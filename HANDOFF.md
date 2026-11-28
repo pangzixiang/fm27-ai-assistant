@@ -1,5 +1,14 @@
 # 开发交接
 
+## 2026-11-28 交互打磨：思考模式选择、通用测试连接与 API Key 密码遮罩
+
+- **改动文件**：[AssistantConfig.cs](src/Fm27AiAssistant.Core/Config/AssistantConfig.cs)、[DomainAnalysisModels.cs](src/Fm27AiAssistant.Core/Models/DomainAnalysisModels.cs)、[OpenAiCompatibleLlmClient.cs](src/Fm27AiAssistant.Core/Llm/OpenAiCompatibleLlmClient.cs)、[AssistantSession.cs](src/Fm27AiAssistant.Core/Orchestration/AssistantSession.cs)、[InGameAssistantUi.cs](src/Fm27AiAssistant.Plugin/UI/InGameAssistantUi.cs)、[AcceptanceSuiteTests.cs](tests/Fm27AiAssistant.Core.Tests/AcceptanceSuiteTests.cs)。
+- **完成内容**：
+  - 模型设置页按钮由「测试 DGX 连接」改为通用「测试连接」；`API Key` 框在已设置密钥时自动显示 `*` 密码遮罩字符，不再留空。
+  - 新增四档思考模式（`关闭` / `低` / `高` / `极高`，映射 `off` / `low` / `high` / `max` 与 `reasoning_effort` + `chat_template_kwargs`）：模型设置页可保存默认思考模式，对话页输入框上方可按单轮即时切换思考模式。
+  - 顶栏按钮移至 `right: 14` 不再贴近 FM27「退出」按钮，所有输入框统一为暗色主题。
+- **验证**：`dotnet build Fm27AiAssistant.slnx -c Release`（0 警告、0 错误），`dotnet test -c Release` 8/8 通过；FM27 实机部署并截屏复核「对话」与「模型设置」两页签显示正常，`/chat` 实测 `thinkingMode: "low"` 端到端返回正常（`2450 ms`）。
+
 ## 2026-11-28 首版架构实现、单元测试、DGX 实连与 FM27 实机启动验收
 
 - **分支与提交**：`main` 分支（首次完整提交见本轮交接后 `git log -n 1`；当前仓库未配置 Git `origin` 远端，待用户指定远端后再推送并核对远端 SHA）。

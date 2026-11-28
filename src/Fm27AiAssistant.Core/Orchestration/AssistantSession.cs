@@ -88,8 +88,17 @@ public sealed class AssistantSession
         var (snapshot, memory) = await RefreshContextAsync(cancellationToken);
         var (preEvidence, preMissing, preWarnings) = PreMatchAnalyzer.Analyze(snapshot);
 
+        var effectiveConfig = _config.Clone();
+        if (!string.IsNullOrWhiteSpace(request.ThinkingMode))
+        {
+            var overrideMode = AssistantConfig.NormalizeThinkingMode(request.ThinkingMode);
+            effectiveConfig.ThinkingMode = overrideMode;
+            effectiveConfig.EnableThinking = overrideMode != "off";
+        }
+
+        var usedThinkingMode = effectiveConfig.EffectiveThinkingMode;
         var messages = PromptBuilder.BuildMessages(snapshot, memory, request);
-        var llm = await _llmClient.CompleteAsync(_config, messages, cancellationToken);
+        var llm = await _llmClient.CompleteAsync(effectiveConfig, messages, cancellationToken);
 
         if (!llm.Success)
         {
@@ -101,6 +110,7 @@ public sealed class AssistantSession
                 ErrorMessage = llm.ErrorMessage,
                 LatencyMs = llm.LatencyMs,
                 ModelUsed = llm.Model,
+                ThinkingModeUsed = usedThinkingMode,
                 SaveBranchKey = snapshot.Save.SaveBranchKey,
                 EvidenceSummary = preEvidence,
                 MissingDataNotes = preMissing,
@@ -146,6 +156,7 @@ public sealed class AssistantSession
             AssistantText = cleanText,
             LatencyMs = llm.LatencyMs,
             ModelUsed = llm.Model,
+            ThinkingModeUsed = usedThinkingMode,
             SaveBranchKey = snapshot.Save.SaveBranchKey,
             Proposals = proposals,
             EvidenceSummary = preEvidence,

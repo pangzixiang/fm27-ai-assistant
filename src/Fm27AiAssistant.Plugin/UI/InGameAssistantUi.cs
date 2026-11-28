@@ -45,8 +45,19 @@ internal sealed class InGameAssistantUi
     private TextField? _modelField;
     private TextField? _apiKeyField;
     private TextField? _timeoutField;
-    private Toggle? _thinkingToggle;
     private Label? _settingsStatusLabel;
+
+    private string _settingsThinkingMode = "off";
+    private string _chatThinkingMode = "off";
+    private readonly Dictionary<string, Button> _settingsThinkingButtons = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Button> _chatThinkingButtons = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly (string Mode, string Label)[] ThinkingModeOptions =
+    {
+        ("off", "关闭"),
+        ("low", "低"),
+        ("high", "高"),
+        ("max", "极高")
+    };
 
     private bool _isOpen;
     private bool _isBusy;
@@ -388,8 +399,18 @@ internal sealed class InGameAssistantUi
         _chatScroll.style.paddingRight = 8;
         _chatScroll.style.paddingTop = 6;
         _chatScroll.style.paddingBottom = 6;
-        _chatScroll.style.marginBottom = 8;
+        _chatScroll.style.marginBottom = 6;
         panel.Add(_chatScroll);
+
+        // Per-chat thinking mode selector (defaults to Settings thinking mode)
+        _chatThinkingMode = _session.GetConfig(redacted: true).EffectiveThinkingMode;
+        var chatThinkingRow = BuildThinkingModeSelector("思考模式：", _chatThinkingButtons, _chatThinkingMode, mode =>
+        {
+            _chatThinkingMode = mode;
+            UpdateThinkingButtonStyles(_chatThinkingButtons, _chatThinkingMode);
+        });
+        chatThinkingRow.style.marginBottom = 6;
+        panel.Add(chatThinkingRow);
 
         var inputRow = new VisualElement();
         inputRow.style.flexDirection = FlexDirection.Row;
@@ -405,7 +426,7 @@ internal sealed class InGameAssistantUi
         inputRow.Add(_sendButton);
         panel.Add(inputRow);
 
-        AppendChatBubble("系统", "已接入 FM27 实机上下文。点击上方快捷场景或输入问题开始与 DGX 助教对话；任何改动都会先在「预览与确认」展示并经你确认后再应用。", isUser: false);
+        AppendChatBubble("系统", "已接入 FM27 实机上下文。点击上方快捷场景或输入问题开始与 AI 助教对话；任何改动都会先在「预览与确认」展示并经你确认后再应用。", isUser: false);
         return panel;
     }
 
@@ -481,9 +502,8 @@ internal sealed class InGameAssistantUi
 
         _baseUrlField = new TextField("API 地址 (OpenAI 兼容)");
         _modelField = new TextField("模型 ID");
-        _apiKeyField = new TextField("API Key (留空保持现有)") { isPasswordField = true };
+        _apiKeyField = new TextField("API Key") { isPasswordField = true, maskChar = '*' };
         _timeoutField = new TextField("超时秒数");
-        _thinkingToggle = new Toggle("启用模型思考模式 (enable_thinking)");
 
         GuardTextFieldInput(_baseUrlField, null);
         GuardTextFieldInput(_modelField, null);
@@ -494,13 +514,20 @@ internal sealed class InGameAssistantUi
         panel.Add(_modelField);
         panel.Add(_apiKeyField);
         panel.Add(_timeoutField);
-        panel.Add(_thinkingToggle);
+
+        var thinkingRow = BuildThinkingModeSelector("默认思考模式：", _settingsThinkingButtons, _settingsThinkingMode, mode =>
+        {
+            _settingsThinkingMode = mode;
+            UpdateThinkingButtonStyles(_settingsThinkingButtons, _settingsThinkingMode);
+        });
+        thinkingRow.style.marginTop = 8;
+        panel.Add(thinkingRow);
 
         var btnRow = new VisualElement();
         btnRow.style.flexDirection = FlexDirection.Row;
-        btnRow.style.marginTop = 8;
+        btnRow.style.marginTop = 10;
         btnRow.Add(CreateSmallButton("保存配置", SaveSettingsFromUi, new Color(0.13f, 0.45f, 0.30f, 1f)));
-        btnRow.Add(CreateSmallButton("测试 DGX 连接", () => _ = TestDgxConnectionAsync(), new Color(0.18f, 0.32f, 0.52f, 1f)));
+        btnRow.Add(CreateSmallButton("测试连接", () => _ = TestConnectionAsync(), new Color(0.18f, 0.32f, 0.52f, 1f)));
         panel.Add(btnRow);
 
         _settingsStatusLabel = new Label("配置仅保存在本机 %LOCALAPPDATA%\\FM27AiAssistant\\config.json，不写入游戏存档。");
@@ -514,14 +541,71 @@ internal sealed class InGameAssistantUi
         return panel;
     }
 
+    private VisualElement BuildThinkingModeSelector(
+        string titleText,
+        Dictionary<string, Button> buttonMap,
+        string initialMode,
+        Action<string> onSelected)
+    {
+        buttonMap.Clear();
+        var row = new VisualElement();
+        row.style.flexDirection = FlexDirection.Row;
+        row.style.alignItems = Align.Center;
+
+        var label = new Label(titleText);
+        label.style.color = new Color(0.84f, 0.89f, 0.96f, 1f);
+        label.style.fontSize = 12;
+        label.style.marginRight = 6;
+        row.Add(label);
+
+        foreach (var (mode, text) in ThinkingModeOptions)
+        {
+            var capturedMode = mode;
+            var btn = CreateSmallButton(text, () => onSelected(capturedMode), new Color(0.15f, 0.19f, 0.26f, 1f));
+            btn.style.fontSize = 11;
+            btn.style.minWidth = 44;
+            buttonMap[mode] = btn;
+            row.Add(btn);
+        }
+
+        UpdateThinkingButtonStyles(buttonMap, initialMode);
+        return row;
+    }
+
+    private static void UpdateThinkingButtonStyles(Dictionary<string, Button> buttonMap, string activeMode)
+    {
+        var normalized = AssistantConfig.NormalizeThinkingMode(activeMode);
+        var activeBg = new Color(0.13f, 0.48f, 0.31f, 1f);
+        var inactiveBg = new Color(0.15f, 0.19f, 0.26f, 1f);
+        var activeBorder = new Color(0.32f, 0.84f, 0.58f, 1f);
+        var inactiveBorder = new Color(0.24f, 0.30f, 0.40f, 1f);
+
+        foreach (var (mode, btn) in buttonMap)
+        {
+            var isSelected = string.Equals(mode, normalized, StringComparison.OrdinalIgnoreCase);
+            btn.style.backgroundColor = isSelected ? activeBg : inactiveBg;
+            btn.style.borderTopWidth = 1;
+            btn.style.borderBottomWidth = 1;
+            btn.style.borderLeftWidth = 1;
+            btn.style.borderRightWidth = 1;
+            var border = isSelected ? activeBorder : inactiveBorder;
+            btn.style.borderTopColor = border;
+            btn.style.borderBottomColor = border;
+            btn.style.borderLeftColor = border;
+            btn.style.borderRightColor = border;
+        }
+    }
+
     private void PopulateSettingsFields()
     {
-        var cfg = _session.GetConfig(redacted: true);
+        // Load full config into password-masked field so an already-configured API Key displays mask characters.
+        var cfg = _session.GetConfig(redacted: false);
         if (_baseUrlField is not null) _baseUrlField.value = cfg.BaseUrl;
         if (_modelField is not null) _modelField.value = cfg.Model;
-        if (_apiKeyField is not null) _apiKeyField.value = string.Empty;
+        if (_apiKeyField is not null) _apiKeyField.value = cfg.ApiKey ?? string.Empty;
         if (_timeoutField is not null) _timeoutField.value = cfg.TimeoutSeconds.ToString();
-        if (_thinkingToggle is not null) _thinkingToggle.value = cfg.EnableThinking;
+        _settingsThinkingMode = cfg.EffectiveThinkingMode;
+        UpdateThinkingButtonStyles(_settingsThinkingButtons, _settingsThinkingMode);
     }
 
     private void SaveSettingsFromUi()
@@ -530,30 +614,35 @@ internal sealed class InGameAssistantUi
         var updated = existing.Clone();
         updated.BaseUrl = _baseUrlField?.value?.Trim() ?? existing.BaseUrl;
         updated.Model = _modelField?.value?.Trim() ?? existing.Model;
-        if (!string.IsNullOrWhiteSpace(_apiKeyField?.value))
-        {
-            updated.ApiKey = _apiKeyField.value.Trim();
-        }
+        updated.ApiKey = _apiKeyField?.value?.Trim() ?? string.Empty;
 
         if (int.TryParse(_timeoutField?.value, out var timeout))
         {
             updated.TimeoutSeconds = timeout;
         }
 
-        updated.EnableThinking = _thinkingToggle?.value ?? false;
+        updated.ThinkingMode = AssistantConfig.NormalizeThinkingMode(_settingsThinkingMode);
+        updated.EnableThinking = updated.ThinkingMode != "off";
 
         var errs = _session.UpdateConfig(updated);
+        if (errs.Count == 0)
+        {
+            _chatThinkingMode = updated.EffectiveThinkingMode;
+            UpdateThinkingButtonStyles(_chatThinkingButtons, _chatThinkingMode);
+        }
+
         if (_settingsStatusLabel is not null)
         {
+            var keyStatus = updated.HasApiKey ? $"已设置（{updated.MaskedApiKey()}）" : "未设置";
             _settingsStatusLabel.text = errs.Count == 0
-                ? $"已保存配置（密钥：{updated.MaskedApiKey()}）。"
+                ? $"已保存配置（API Key：{keyStatus}，默认思考：{AssistantConfig.FormatThinkingModeLabel(updated.EffectiveThinkingMode)}）。"
                 : "配置无效：" + string.Join(" ", errs);
         }
     }
 
-    private async Task TestDgxConnectionAsync()
+    private async Task TestConnectionAsync()
     {
-        SetBanner("正在测试 DGX / 模型接口连接...");
+        SetBanner("正在测试模型接口连接...");
         var result = await Task.Run(() => _session.TestConnectionAsync());
         MainThreadDispatcher.Post(() =>
         {
@@ -563,7 +652,7 @@ internal sealed class InGameAssistantUi
                 _settingsStatusLabel.text = result.Message;
             }
 
-            SetBanner(result.Reachable ? $"模型已连通：{result.Message}" : $"连接失败：{result.Message}");
+            SetBanner(result.Reachable ? $"连接成功：{result.Message}" : $"连接失败：{result.Message}");
         });
     }
 
@@ -591,8 +680,9 @@ internal sealed class InGameAssistantUi
         }
 
         _isBusy = true;
+        var selectedThinkingMode = _chatThinkingMode;
         AppendChatBubble("玩家", prompt, isUser: true);
-        SetBanner("正在向 DGX 请求建议（比赛与游戏界面保持可操作）...");
+        SetBanner($"正在请求模型建议（思考：{AssistantConfig.FormatThinkingModeLabel(selectedThinkingMode)}，比赛与界面保持可操作）...");
 
         _ = Task.Run(async () =>
         {
@@ -601,15 +691,17 @@ internal sealed class InGameAssistantUi
                 var response = await _session.AskAsync(new AssistantTurnRequest
                 {
                     UserMessage = prompt,
-                    TopicHint = topicHint
+                    TopicHint = topicHint,
+                    ThinkingMode = selectedThinkingMode
                 });
 
                 MainThreadDispatcher.Post(() =>
                 {
                     _isBusy = false;
                     _lastLatencyMs = response.LatencyMs;
+                    var thinkLabel = AssistantConfig.FormatThinkingModeLabel(response.ThinkingModeUsed);
                     AppendChatBubble(
-                        response.Success ? $"AI 助教 ({response.ModelUsed} · {response.LatencyMs}ms)" : "AI 助教 (离线保护)",
+                        response.Success ? $"AI 助教 ({response.ModelUsed} · 思考:{thinkLabel} · {response.LatencyMs}ms)" : "AI 助教 (离线保护)",
                         response.AssistantText,
                         isUser: false);
 

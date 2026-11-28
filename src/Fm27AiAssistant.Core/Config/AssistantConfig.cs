@@ -12,12 +12,59 @@ public sealed class AssistantConfig
     public int MaxTokens { get; set; } = 2048;
     public double Temperature { get; set; } = 0.25;
     public bool EnableThinking { get; set; } = false;
+    public string ThinkingMode { get; set; } = "off"; // off | low | medium | high | max
     public int BridgePort { get; set; } = 5727;
     public string PreferredLanguage { get; set; } = "zh-CN";
     public bool AutoRefreshContextOnOpen { get; set; } = true;
 
+    public static readonly string[] ValidThinkingModes = { "off", "low", "medium", "high", "max" };
+
     [JsonIgnore]
     public bool HasApiKey => !string.IsNullOrWhiteSpace(ApiKey);
+
+    [JsonIgnore]
+    public string EffectiveThinkingMode
+    {
+        get
+        {
+            var normalized = NormalizeThinkingMode(ThinkingMode);
+            if (normalized == "off" && EnableThinking)
+            {
+                return "low";
+            }
+
+            return normalized;
+        }
+    }
+
+    public static string NormalizeThinkingMode(string? mode)
+    {
+        if (string.IsNullOrWhiteSpace(mode))
+        {
+            return "off";
+        }
+
+        return mode.Trim().ToLowerInvariant() switch
+        {
+            "off" or "none" or "false" or "0" => "off",
+            "low" => "low",
+            "medium" or "med" => "medium",
+            "high" => "high",
+            "max" => "max",
+            "on" or "true" or "1" => "low",
+            _ => "off"
+        };
+    }
+
+    public static string FormatThinkingModeLabel(string? mode) => NormalizeThinkingMode(mode) switch
+    {
+        "off" => "关闭",
+        "low" => "低",
+        "medium" => "中",
+        "high" => "高",
+        "max" => "极高",
+        _ => "关闭"
+    };
 
     public string MaskedApiKey()
     {
@@ -43,6 +90,7 @@ public sealed class AssistantConfig
         MaxTokens = MaxTokens,
         Temperature = Temperature,
         EnableThinking = EnableThinking,
+        ThinkingMode = EffectiveThinkingMode,
         BridgePort = BridgePort,
         PreferredLanguage = PreferredLanguage,
         AutoRefreshContextOnOpen = AutoRefreshContextOnOpen

@@ -139,18 +139,32 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             cts.CancelAfter(TimeSpan.FromSeconds(config.TimeoutSeconds));
 
+            var thinkingMode = config.EffectiveThinkingMode;
+            var effectiveMaxTokens = thinkingMode == "off"
+                ? config.MaxTokens
+                : Math.Max(config.MaxTokens, 2048);
+
             var payload = new Dictionary<string, object?>
             {
                 ["model"] = config.Model,
                 ["messages"] = messages.Select(m => new { role = m.Role, content = m.Content }).ToArray(),
                 ["temperature"] = config.Temperature,
-                ["max_tokens"] = config.MaxTokens,
+                ["max_tokens"] = effectiveMaxTokens,
                 ["stream"] = false
             };
 
-            if (!config.EnableThinking)
+            if (thinkingMode == "off")
             {
                 payload["chat_template_kwargs"] = new Dictionary<string, object> { ["enable_thinking"] = false };
+            }
+            else
+            {
+                payload["reasoning_effort"] = thinkingMode;
+                payload["chat_template_kwargs"] = new Dictionary<string, object>
+                {
+                    ["enable_thinking"] = true,
+                    ["reasoning_effort"] = thinkingMode
+                };
             }
 
             var url = BuildEndpoint(config.BaseUrl, "chat/completions");

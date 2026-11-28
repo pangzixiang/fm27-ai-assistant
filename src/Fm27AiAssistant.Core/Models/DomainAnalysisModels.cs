@@ -5,6 +5,7 @@ public sealed record AssistantTurnRequest
     public string UserMessage { get; init; } = string.Empty;
     public string TopicHint { get; init; } = "auto"; // auto, prematch, live, postmatch, training, personnel, staff, development
     public bool IncludeSquadAttributes { get; init; } = true;
+    public string? ThinkingMode { get; init; } // null/empty = use saved default; otherwise off | low | medium | high | max
 }
 
 public sealed record AssistantTurnResponse
@@ -14,6 +15,7 @@ public sealed record AssistantTurnResponse
     public string? ErrorMessage { get; init; }
     public long LatencyMs { get; init; }
     public string ModelUsed { get; init; } = string.Empty;
+    public string ThinkingModeUsed { get; init; } = "off";
     public string SaveBranchKey { get; init; } = string.Empty;
     public List<ActionProposal> Proposals { get; init; } = new();
     public List<string> EvidenceSummary { get; init; } = new();

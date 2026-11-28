@@ -301,12 +301,36 @@ public sealed class AcceptanceSuiteTests : IDisposable
         {
             BaseUrl = "http://192.168.1.123:18002/v1",
             Model = "DeepSeek-V4.1-Flash-1017",
-            ApiKey = "sk-local-secret-12345678"
+            ApiKey = "sk-local-secret-12345678",
+            ThinkingMode = "low",
+            EnableThinking = true
         });
         Assert.Empty(errs);
         Assert.Equal("sk-l...5678", session.GetConfig(redacted: true).ApiKey);
+        Assert.Equal("sk-local-secret-12345678", session.GetConfig(redacted: false).ApiKey);
+        Assert.Equal("low", session.GetConfig().EffectiveThinkingMode);
 
-        var reply = await session.AskAsync(new AssistantTurnRequest { UserMessage = "第65分钟怎么稳住比分？" });
+        string? seenTurnThinkingMode = null;
+        llm.OnComplete = (cfg, _) =>
+        {
+            seenTurnThinkingMode = cfg.EffectiveThinkingMode;
+            return new LlmCompletionResult
+            {
+                Success = false,
+                ErrorMessage = "Connection refused (DGX offline)",
+                LatencyMs = 310,
+                Model = cfg.Model
+            };
+        };
+
+        var reply = await session.AskAsync(new AssistantTurnRequest
+        {
+            UserMessage = "第65分钟怎么稳住比分？",
+            ThinkingMode = "high"
+        });
+        Assert.Equal("high", seenTurnThinkingMode);
+        Assert.Equal("high", reply.ThinkingModeUsed);
+        Assert.Equal("low", session.GetConfig().EffectiveThinkingMode); // Saved default unchanged by per-turn override.
         Assert.False(reply.Success);
         Assert.True(reply.LlmUnavailableFallbackUsed);
         Assert.Contains("离线保护模式", reply.AssistantText);
