@@ -14,22 +14,25 @@ No alt-tabbing, no terminal required, and no local build needed for players — 
 
 ## Features
 
-- **Native In-Game Entry (Zero Overlap)**: Slim right-edge vertical handle (`28×96`, vertically draggable with saved position, plus `F8` hotkey) that stays completely clear of FM27's top bar and Continue button.
-- **Full English & Simplified Chinese Support**: Defaults to `Auto` (automatically follows FM27's display language) or switch live between **English** and **简体中文** inside the **Settings** tab with zero restart required.
-- **Bring Your Own Model + 4-Level Thinking Mode**: Configure any OpenAI-compatible endpoint (DGX, vLLM, Ollama, OpenRouter, etc.) inside FM27 with password-masked API Key storage, `Test Connection`, and 4-level thinking depth (`Off` / `Low` / `High` / `Max`) configurable both as a default in Settings and per-turn in Chat.
-- **Stage-Aware Suggested Conversations (Inside the Chat View)**: Automatically detects your current phase (Main Menu, Club Management, Pre-Match, Live Match, Post-Match Review, or Double-Gameweek Training), renders configurable (`0–8`) one-click suggestion cards directly inside the chat dialogue, and starts the conversation immediately on click.
-- **Preview, Confirm & Readback Safety**:
-  - Every proposed pre-match, live-match, or training edit shows a clear before/after diff and rationale first.
-  - Pre-apply guards verify save branch identity, player health/eligibility, double-gameweek match & recovery slot conflicts, and live match staleness (if score, lineup, or screen changes, old proposals become `Stale` and prompt a refresh).
-  - Live readback distinguishes `PendingInGame`, `Applied`, and `Unverified`, halts remaining steps on partial failure (`PartialStopped`), and protects toggle actions from blind double-submission.
-- **Full Management Workflow**:
-  - Pre-match lineup & tactical planning (separate In Possession / Out of Possession roles, bench order, live contingency, and missing opponent intel flags)
-  - Live match coaching & native `Tactical Tweaks` enable/cancel with readback
-  - Rotation, double-gameweek team schedules, and individual training plans
-  - Player role fit & recruitment shortlists preserving scout-masked attribute ranges and missing scouting items
-  - Staff coverage gaps & workload recommendations preserving textual/numeric attribute granularity
-  - Post-match unified timeline correlating applied tweaks with subsequent goals, chances, subs, and red cards
-  - Youth, loan, and expiring-contract tracking persisted in **per-save-branch isolated memory** (offline LLM fallback keeps FM27 responsive even when your model server is unreachable).
+- **Native In-Game ReAct Agent (15 Parallel Tools + 6 Bilingual Skills + Custom Markdown Skills)**:
+  - Injects only a lightweight world header per turn (`< 10ms` cold / `~0.35ms` warm), while the model autonomously calls 15 read/proposal tools in parallel to query tactics, squad, player details, opponent intel, schedule/standings, live match state, training calendar, staff/finances, scouting/registration, and save memory.
+  - Ships with 6 built-in bilingual coaching skills (`new-save-onboarding`, `prematch-prep`, `live-match-director`, `training-load-manager`, `squad-and-contracts`, `postmatch-review`), and supports user-defined Markdown skills in `%LOCALAPPDATA%\FM27AiAssistant\skills\*.md` with no recompilation required.
+  - Defaults to `Auto` agent mode with automatic fallback to the grounded legacy prompt flow for OpenAI-compatible models that do not support `tools` (also switchable manually in Settings).
+- **Streamlined 3-Tab Native UI + Streaming Tool Trace + In-Chat Confirmation Cards**:
+  - Slim right-edge vertical handle (`28×96`, vertically draggable with saved position, plus `F8` hotkey) with zero overlap on FM27's top bar and Continue button.
+  - Simplified drawer with **3 tabs**: **Chat**, **Memory**, and **Settings**, featuring wide/standard toggle, Enter-to-send, live SSE streaming for thinking (`reasoning_content`) and replies, real-time tool-call capsules with durations, collapsible traces, and native Markdown rendering.
+  - Every proposed game change renders directly inside the chat reply bubble as an interactive **Confirm & Apply / Recheck / Cancel** card with live readback results.
+- **4-Layer Context Management**: Includes in-chat **New Chat** reset (preserving save preferences & watchlists), live token meter, history compaction, and automatic background rolling conversation summarization.
+- **Full Bilingual UI, Bring Your Own Model & 4-Level Thinking Mode**: Defaults to `Auto` language (follows FM27) or switches live between **English** and **简体中文**; supports any OpenAI-compatible endpoint (DGX, vLLM, Ollama, OpenRouter, etc.), password-masked API Key storage, 4-level thinking depth (`Off` / `Low` / `High` / `Max`), and stage-aware one-click suggestion cards (`0–8`) directly inside the chat view.
+- **Strict Read/Write Safety & Verified FM27 `27.1.1` Readback**:
+  - Read-only tools execute seamlessly inside the ReAct loop; all FM27 writes go through `propose_*` staging with before/after diffs and require explicit player confirmation.
+  - Pre-apply guards verify save branch identity, player health/eligibility, double-gameweek match & recovery/rest slot protection, and live match staleness (`Stale` on score/lineup/screen drift).
+  - Live readback distinguishes `PendingInGame`, `Applied`, and `Unverified`, halts on partial failure (`PartialStopped`), and protects toggles from double-submission.
+- **End-to-End Coaching Workflow (Live-Verified on FM27 `27.1.1`)**:
+  - Pre-match lineup, tactics & set-pieces setup wizards, In/Out-of-Possession roles, 11 starters + 9 bench, and missing opponent intel markers
+  - Live match coaching & native `Tactical Tweaks` enable, pending/active readback, stale-score guard, and cancel/disable
+  - Rotation, double-gameweek team calendar writes, and individual training focus writes with native readback
+  - Player role fit, scout-masked attribute range preservation, staff coverage gaps, post-match unified timeline (goals, subs, xG), and youth/loan/contract tracking in **strictly isolated per-save-file memory**.
 
 ---
 

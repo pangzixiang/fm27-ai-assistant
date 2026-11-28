@@ -1,5 +1,10 @@
 # 开发交接
 
+## 2026-11-29 v0.2.0 发行：游戏内 ReAct Agent、15 工具、6 双语技能、3 页签内联确认卡与全量实机验收
+
+- 版本号统一升级至 `0.2.0`（[Directory.Build.props](Directory.Build.props)、[Plugin.cs](src/Fm27AiAssistant.Plugin/Plugin.cs)、[AssistantSession.cs](src/Fm27AiAssistant.Core/Orchestration/AssistantSession.cs)、[ReleaseUpdater.cs](src/Fm27AiAssistant.Core/Updates/ReleaseUpdater.cs)），更新 [CHANGELOG.md](CHANGELOG.md)、[README.md](README.md) 与 [README.en.md](README.en.md)。
+- 本地已通过 `./scripts/package-release.sh` 构建 0 警告 0 错误、22/22 单元测试全绿，生成 `FM27AiAssistant-v0.2.0-win-x64-full.zip`、`FM27AiAssistant-v0.2.0-plugin-only.zip` 与 `SHA256SUMS.txt`，同步部署 `0.2.0` DLL 至本机 FM27 插件目录并发布 GitHub Release `v0.2.0`。
+
 ## 2026-11-28 – 2026-11-29 游戏内 Agent（WP1–WP5）与完整实机验收
 
 - 以 `1766544` 为基线。Core 与 Plugin 保持 `net6.0`，测试运行于 WSL 的 `net10.0`。Agent 默认使用 OpenAI SSE 流式并行工具调用，最多执行 6 轮，比赛中最多 4 轮；支持 `legacy` 兼容模式，并在 `auto` 下按 URL 与模型缓存不支持 `tools` 的接口。

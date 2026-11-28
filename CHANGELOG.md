@@ -3,6 +3,31 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [0.2.0] - 2026-11-29
+
+### Added
+- **In-Game ReAct Agent (OpenAI Streaming Parallel Tool Calling)**:
+  - Added streaming & non-streaming OpenAI `tool_calls` orchestration in `OpenAiCompatibleLlmClient` and `AssistantSession` (up to 6 rounds normally, 4 during live matches), with automatic fallback to legacy grounded prompt mode (`AgentMode = "auto" | "tools" | "legacy"`) for models that do not support tool calling.
+  - Added **15 Agent Tools** (`get_tactics`, `get_squad`, `get_player_detail`, `get_opponent_intel`, `get_schedule_and_standings`, `get_live_match_state`, `get_training_overview`, `get_staff_and_finances`, `get_scouting_and_registration`, `get_save_memory`, `load_skill`, `propose_live_tweak`, `propose_setup_wizard`, `propose_squad_or_training_action`, `update_save_memory`) with per-turn snapshot caching, result size budgeting, and strict read/write boundaries (write tools only stage proposals; never mutate FM27 silently).
+  - Added **6 Built-In Bilingual Coaching Skills** (`new-save-onboarding`, `prematch-prep`, `live-match-director`, `training-load-manager`, `squad-and-contracts`, `postmatch-review`) plus user-extensible Markdown skills in `%LOCALAPPDATA%\FM27AiAssistant\skills\*.md`.
+- **Streamlined 3-Tab Native UI & In-Chat Confirmation Cards**:
+  - Removed the redundant **Preview & Confirm** tab; the drawer now has **3 clean tabs**: **Chat**, **Memory**, and **Settings**.
+  - Added real-time SSE streaming for thinking (`reasoning_content`) and replies, live tool-call progress capsules, collapsible tool traces, native Markdown rendering, wide/standard drawer toggle, Enter-to-send, and interactive in-chat **Confirm & Apply / Recheck / Cancel** proposal cards.
+- **4-Layer Context Management & Fast Light Header**:
+  - Added lightweight FM27 world header (`< 10ms` cold / `~0.35ms` warm), history compaction, in-chat **New Chat** reset with live token meter, and automatic background rolling conversation summarization.
+- **Verified FM27 `27.1.1` Global Bindings & Write Executors**:
+  - Added global cross-screen bindings for squad, tactics (11 starters with decoded positions & localized In/Out-of-Possession roles + 9 bench), next opponent intel, upcoming schedule/standings, last match report, club finances, and staff department gaps.
+  - Added confirmed in-game executors with readback verification for **Tactics & Set Pieces Setup Wizards**, **Team Weekly Training Calendar**, **Individual Training Focus**, and **Live Match Tactical Tweaks** (enable, pending/active detection, stale-score guard, and cancel/disable).
+  - Identified saves directly by FM27's actual loaded save file for strict same-club multi-branch isolation.
+- **Diagnostic Endpoints & Tests**:
+  - Added `GET /agent/tools`, `GET /agent/skills`, `GET /context/stats`, and `POST /chat/reset`.
+  - Expanded automated test suite to **22/22 passing tests** (including 7 Agent tests and live DGX tool-calling smoke verification).
+
+### Fixed
+- Fixed `FM.UI.TacticalTweak` `byte` enum resolution in `GameStateReader.NormalizeTweakId` (preventing `ArgumentException` when reading active/pending live tweaks) and generic `Enum.GetName` for role codes.
+- Fixed `TacticPendingTweakOps` operation kind lookup to read FM27's native `TacticTweakPendingOpKind` field (`0=None / 1=Apply / 2=Remove`).
+- Fixed `TrickleDown` keyboard interception preventing typing in input fields and cleaned CJK zero-width spaces (`\u200b`).
+
 ## [0.1.1] - 2026-11-28
 
 ### Added
