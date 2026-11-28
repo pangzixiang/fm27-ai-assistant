@@ -60,6 +60,14 @@ public sealed class SaveMemoryDocument
     public SaveIdentity Identity { get; set; } = new();
     public DateTimeOffset LastUpdatedUtc { get; set; } = DateTimeOffset.UtcNow;
     public List<CoachingPreference> Preferences { get; set; } = new();
+
+    /// <summary>
+    /// Free-form notes scoped strictly to this save branch (SaveBranchKey), edited through
+    /// the Agent memory tool. Kept separate from structured preferences so it can be shown
+    /// verbatim without leaking across save branches.
+    /// </summary>
+    public string SaveNotesMarkdown { get; set; } = string.Empty;
+
     public List<ConfirmedPlanRecord> ConfirmedPlans { get; set; } = new();
     public List<AppliedActionRecord> AppliedActions { get; set; } = new();
     public List<ActionProposal> PendingProposals { get; set; } = new();

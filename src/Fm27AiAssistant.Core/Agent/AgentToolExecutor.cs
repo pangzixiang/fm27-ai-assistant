@@ -25,19 +25,24 @@ internal sealed partial class AgentToolExecutor
     private readonly IGameGateway _gateway;
     private readonly GameSnapshot _header;
     private readonly SaveMemoryStore _memory;
+    private readonly GlobalPreferencesStore _globalPreferences;
     private readonly SkillCatalog _skills;
     private readonly bool _english;
+    private readonly string _userMessage;
     private readonly Lazy<Task<GameSnapshot>> _snapshot;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<Task<ToolValue>>> _reads = new();
 
     internal AgentToolExecutor(IGameGateway gateway, GameSnapshot header, SaveMemoryStore memory,
-        SkillCatalog skills, bool english, CancellationToken cancellationToken)
+        SkillCatalog skills, bool english, CancellationToken cancellationToken,
+        string userMessage = "", GlobalPreferencesStore? globalPreferences = null)
     {
         _gateway = gateway;
         _header = header;
         _memory = memory;
+        _globalPreferences = globalPreferences ?? new GlobalPreferencesStore();
         _skills = skills;
         _english = english;
+        _userMessage = userMessage ?? string.Empty;
         _snapshot = new Lazy<Task<GameSnapshot>>(() => CaptureTurnSnapshotAsync(cancellationToken));
     }
 
@@ -87,8 +92,9 @@ internal sealed partial class AgentToolExecutor
             }
             else if (call.Name == "update_save_memory")
             {
-                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
-                value = UpdateMemory(args);
+                var current = await _gateway.CaptureLightHeaderAsync(ct);
+                VerifyBranch(current);
+                value = UpdateMemory(args, current);
             }
             else
             {
@@ -129,7 +135,9 @@ internal sealed partial class AgentToolExecutor
                     ? new ToolValue(new { ok = false, error = "Skill not found", available = _skills.List(_english) }, "Skill not found", Success: false)
                     : Data(new { name = skill, body }, skill);
             case "get_save_memory":
-                return ReadMemory();
+                var currentHeader = await _gateway.CaptureLightHeaderAsync(ct);
+                VerifyBranch(currentHeader);
+                return ReadMemory(currentHeader);
             case "get_player_detail":
                 return await PlayerAsync(Required(args, "query"), ct);
             case "get_schedule_and_standings":
@@ -152,11 +160,13 @@ internal sealed partial class AgentToolExecutor
             "get_opponent_intel" => Data(s.NextOpponent, s.NextOpponent?.OpponentName ?? "Opponent unavailable"),
             "get_live_match_state" => Data(new { s.Match.IsDuringMatch, s.Match.MatchId, s.Match.Period, s.Match.Minute,
                 s.Match.HomeTeam, s.Match.AwayTeam, s.Match.HomeScore, s.Match.AwayScore, s.Match.IsPaused,
-                playerFields = "id,name,position,condition,yellow,red,rating",
+                s.Match.SubsRemaining, s.Match.HasLiveLineupReadback,
+                playerFields = "id,name,position,condition,yellow,red,rating,slot",
                 lineup = s.Match.KickoffLineup.Select(MatchPlayer).ToList(), bench = s.Match.Bench.Select(MatchPlayer).ToList(),
                 tweakFields = "id,name,conflicting ids",
                 available = s.Match.AvailableTeamTweaks.Select(t => new object[] { t.TweakId, t.DisplayName, t.ConflictsWith }).ToList(),
                 active = s.Match.ActiveTeamTweaks, pending = s.Match.PendingTeamTweaks,
+                activePlayerTweaks = s.Match.ActivePlayerTweaks, pendingPlayerTweaks = s.Match.PendingPlayerTweaks,
                 s.Match.DugoutHint, s.Match.OpponentShapeNote, events = s.Match.RecentEvents.TakeLast(8).ToList() },
                 s.Match.IsDuringMatch ? $"{s.Match.HomeScore}-{s.Match.AwayScore} · {s.Match.Minute}'" : "No live match"),
             "get_training_overview" => Data(new { s.Training.WeekLabel, s.Training.MatchesThisWeek, s.Training.IsDelegatedToStaff,
@@ -168,22 +178,37 @@ internal sealed partial class AgentToolExecutor
                 $"{s.Training.MatchesThisWeek} matches · {s.Training.WeeklySchedule.Count} slots"),
             "get_staff_and_finances" => Data(new { s.Scouting.TransferBudgetText, s.Scouting.WageBudgetRemainingText, s.Scouting.ScoutingBudgetText,
                 s.Staff.StaffBudgetSummary, s.Staff.CategoryCoverage, departments = s.Staff.CurrentStaff.GroupBy(p => p.Department)
-                    .ToDictionary(g => g.Key, g => g.Count()), staff = s.Staff.CurrentStaff.Select(p => new[] { p.Name, p.Role, p.Department }).ToList() },
-                $"{s.Staff.CurrentStaff.Count} staff"),
+                    .ToDictionary(g => g.Key, g => g.Count()), staff = s.Staff.CurrentStaff.Select(p => new[] { p.Name, p.Role, p.Department }).ToList(),
+                candidateStaff = s.Staff.CandidateStaff.Select(c => new { c.StaffId, c.Name, c.Role, c.Department, c.WageText,
+                    attributes = c.Attributes.ToDictionary(a => a.Key, a => a.Value.FormatDisplay()) }).ToList() },
+                $"{s.Staff.CurrentStaff.Count} staff · {s.Staff.CandidateStaff.Count} candidates"),
             "get_scouting_and_registration" => Data(new { s.Scouting.RegistrationRules, candidates = PersonnelAnalyzer.RankScoutingCandidates(s.Scouting)
-                .Select(rank => new { rank, attributes = s.Scouting.Candidates.First(p => p.PlayerId == rank.Id).Attributes
-                    .ToDictionary(a => a.Key, a => a.Value.FormatDisplay()) }).ToList() }, $"{s.Scouting.Candidates.Count} candidates"),
+                .Select(rank => new { rank, attributes = (s.Scouting.Candidates.FirstOrDefault(p => p.PlayerId == rank.Id && p.Name == rank.Name)
+                    ?? s.Scouting.Candidates.FirstOrDefault(p => p.PlayerId == rank.Id))?.Attributes
+                    .ToDictionary(a => a.Key, a => a.Value.FormatDisplay()) ?? new Dictionary<string, string>() }).ToList() },
+                $"{s.Scouting.Candidates.Count} candidates"),
             _ => new ToolValue(new { ok = false, error = "Unknown tool" }, "Unknown tool", Success: false)
         };
     }
 
-    private ToolValue ReadMemory()
+    private ToolValue ReadMemory(GameSnapshot header)
     {
-        var memory = _memory.Load(_header.Save);
-        return Data(new { memory.SaveBranchKey, memory.Preferences, confirmedPlans = memory.ConfirmedPlans.TakeLast(3).ToList(),
+        var memory = _memory.Load(header.Save);
+        var globalRules = _globalPreferences.ParseStructuredRules();
+        return Data(new
+        {
+            saveLoaded = header.Save.IsLoaded,
+            memory.SaveBranchKey,
+            globalAgentsPath = _globalPreferences.FilePath,
+            globalAgentsMarkdown = _globalPreferences.LoadRawMarkdown(),
+            globalRules,
+            memory.Preferences,
+            saveNotesMarkdown = memory.SaveNotesMarkdown,
+            confirmedPlans = memory.ConfirmedPlans.TakeLast(3).ToList(),
             appliedActions = memory.AppliedActions.AsEnumerable().Reverse().Take(8).Select(a => new { a.MatchId, a.MatchMinute, a.Title, a.Status, a.ReadbackSummary }).ToList(),
             watchlist = memory.DevelopmentWatchlist.AsEnumerable().Reverse().Take(12).ToList(),
-            pending = memory.PendingProposals.Select(p => new { p.ProposalId, p.Title, p.Status }).ToList() }, memory.SaveBranchKey);
+            pending = memory.PendingProposals.Select(p => new { p.ProposalId, p.Title, p.Status }).ToList()
+        }, memory.SaveBranchKey);
     }
 
     private async Task<ToolValue> PlayerAsync(string query, CancellationToken ct)
@@ -254,7 +279,7 @@ internal sealed partial class AgentToolExecutor
     }
 
     private static object?[] MatchPlayer(PlayerSnapshot p) =>
-        new object?[] { p.PlayerId, p.Name, p.Position, p.Condition, p.HasYellowCard, p.HasRedCard, p.AverageRating };
+        new object?[] { p.PlayerId, p.Name, p.Position, p.Condition, p.HasYellowCard, p.HasRedCard, p.AverageRating, p.SelectionSlotIndex };
 
     private static ToolValue Data(object? data, string summary) => new(new { ok = true, data }, summary);
 

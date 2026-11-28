@@ -110,6 +110,41 @@ public sealed class SaveMemoryStore
         }
     }
 
+    /// <summary>
+    /// Appends one normalized note line to a save-notes Markdown block, avoiding duplicate lines.
+    /// Pure helper used inside serialized <see cref="Update"/> callbacks.
+    /// </summary>
+    public static string AppendNoteLine(string? markdown, string note)
+    {
+        var normalizedNote = (note ?? string.Empty).Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ').Trim();
+        if (normalizedNote.Length == 0)
+        {
+            return markdown ?? string.Empty;
+        }
+
+        var existing = (markdown ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n').TrimEnd();
+        var lines = existing.Length == 0
+            ? new List<string>()
+            : existing.Split('\n').ToList();
+
+        foreach (var line in lines)
+        {
+            var normalizedLine = line.Trim();
+            if (normalizedLine.StartsWith("- ", StringComparison.Ordinal))
+            {
+                normalizedLine = normalizedLine[2..].Trim();
+            }
+
+            if (normalizedLine.Equals(normalizedNote, StringComparison.OrdinalIgnoreCase))
+            {
+                return existing;
+            }
+        }
+
+        lines.Add($"- {normalizedNote}");
+        return string.Join('\n', lines) + "\n";
+    }
+
     public IReadOnlyList<string> ListStoredSaveKeys()
     {
         lock (_gate)

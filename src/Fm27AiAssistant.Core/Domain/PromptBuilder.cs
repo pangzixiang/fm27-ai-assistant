@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using Fm27AiAssistant.Core.Llm;
+using Fm27AiAssistant.Core.Memory;
 using Fm27AiAssistant.Core.Models;
 using Fm27AiAssistant.Core.Skills;
 
@@ -14,6 +15,8 @@ public static class PromptBuilder
     public const int MaxHistoryUserTurnChars = 400;
     public const int MaxTotalHistoryChars = 2400;
     public const int MaxActiveHistoryMessages = 8;
+    public const int MaxGlobalPreferenceChars = 500;
+    public const int MaxSavePreferenceChars = 250;
 
     private static readonly Regex ProposalFenceRegex = new(
         @"```fm27-proposals[\s\S]*?```",
@@ -38,11 +41,12 @@ public static class PromptBuilder
         GameSnapshot snapshot,
         SaveMemoryDocument memory,
         AssistantTurnRequest request,
-        bool isEnglish = false)
+        bool isEnglish = false,
+        GlobalPreferencesStore? globalPreferences = null)
     {
         var focusScope = DetermineFocusScope(snapshot, request.TopicHint, request.UserMessage);
         var systemText = BuildSystemPrompt(isEnglish);
-        var contextText = BuildGroundedContext(snapshot, memory, request.TopicHint, request.UserMessage, focusScope, isEnglish);
+        var contextText = BuildGroundedContext(snapshot, memory, request.TopicHint, request.UserMessage, focusScope, isEnglish, globalPreferences);
         var contextMessage = isEnglish
             ? $"[LIVE FM27 CONTEXT]\n{contextText}"
             : $"【当前 FM27 实机上下文】\n{contextText}";
@@ -50,19 +54,24 @@ public static class PromptBuilder
     }
 
     public static PromptBuildResult BuildAgentInitialPrompt(GameSnapshot headerSnapshot, SaveMemoryDocument memory,
-        AssistantTurnRequest request, IReadOnlyList<SkillMetadata> skills, bool isEnglish)
+        AssistantTurnRequest request, IReadOnlyList<SkillMetadata> skills, bool isEnglish,
+        GlobalPreferencesStore? globalPreferences = null)
     {
         var index = string.Join(" · ", skills.Take(24).Select(s => $"{s.Name} ({s.Description})"));
         var system = isEnglish
-            ? "You are the FM27 in-game assistant. Reply in English. Use tools for current facts and cite the in-game evidence. Batch independent reads and load relevant skills on demand. Write out the requested rows from current tool results. Never copy omitted-table markers from compressed dialogue. Use propose_* for game changes and report that staged actions await confirmation. Only update memory for requested preferences or watch items. Identify missing data."
-            : "你是 FM27 游戏内助教。用中文答复，用工具获取实机证据并引用。并行查询独立数据，按需加载相关技能。用本轮工具结果逐项列出玩家要求的资料，勿复用历史摘要中的「表格略」占位符。改游戏用 propose_*，暂存后明确等待玩家确认。仅在玩家要求时更新偏好或跟踪事项。明确缺失数据。";
+            ? "You are the FM27 in-game assistant. Reply in English. Use tools for current facts and cite the in-game evidence. Batch independent reads and load relevant skills on demand. Write out the requested rows from current tool results. Never copy omitted-table markers from compressed dialogue. Use propose_* for game changes and report that staged actions await confirmation. Only update memory when the player explicitly asks to remember a preference, note or watch item. Identify missing data."
+            : "你是 FM27 游戏内助教。用中文答复，用工具获取实机证据并引用。并行查询独立数据，按需加载相关技能。用本轮工具结果逐项列出玩家要求的资料，勿复用历史摘要中的「表格略」占位符。改游戏用 propose_*，暂存后明确等待玩家确认。仅在玩家明确要求记住偏好、备注或跟踪事项时才更新记忆。明确缺失数据。";
+        system += isEnglish
+            ? "\nPreference scopes: call update_save_memory(scope=\"global\") only when the player says global / all saves / from now on everywhere; call update_save_memory(scope=\"save\") when the player says this save / this club / here. Save preferences override conflicting global AGENTS.md rules. Never write memory without an explicit player request."
+            : "\n偏好作用域：玩家说「全局 / 所有存档 / 以后通用」时才调用 update_save_memory(scope=\"global\")；玩家说「当前档 / 这支球队 / 本档」时调用 update_save_memory(scope=\"save\")。当前档偏好与全局 AGENTS.md 冲突时以当前档优先。玩家未明确要求时绝不写记忆。";
         system += $"\n{(isEnglish ? "Available skills" : "可用技能")} · {index}";
         return BuildWithHistory(headerSnapshot, memory, request, isEnglish,
             DetermineFocusScope(headerSnapshot, request.TopicHint, request.UserMessage), system,
-            BuildWorldHeader(headerSnapshot, memory, isEnglish));
+            BuildWorldHeader(headerSnapshot, memory, isEnglish, globalPreferences));
     }
 
-    private static string BuildWorldHeader(GameSnapshot s, SaveMemoryDocument memory, bool english)
+    private static string BuildWorldHeader(GameSnapshot s, SaveMemoryDocument memory, bool english,
+        GlobalPreferencesStore? globalPreferences = null)
     {
         var text = new StringBuilder();
         text.AppendLine(english
@@ -83,8 +92,12 @@ public static class PromptBuilder
                 text.AppendLine(english ? "Set pieces require setup." : "定位球待初始化。");
         }
 
-        var preferences = string.Join(" · ", memory.Preferences.TakeLast(5).Select(p => $"{p.Key}={p.Value}"));
-        if (preferences.Length > 0) text.AppendLine($"{(english ? "Preferences" : "执教偏好")} · {TrimHeader(preferences, 115)}");
+        var globalExcerpt = BuildGlobalPreferenceExcerpt(globalPreferences, MaxGlobalPreferenceChars);
+        if (globalExcerpt.Length > 0)
+            text.AppendLine($"{(english ? "Global AGENTS.md" : "全局 AGENTS.md")} · {globalExcerpt.Replace('\n', ' ')}");
+        var savePreferences = BuildSavePreferenceExcerpt(memory, MaxSavePreferenceChars);
+        if (savePreferences.Length > 0)
+            text.AppendLine($"{(english ? "This save (overrides global)" : "本档偏好（优先于全局）")} · {savePreferences.Replace('\n', ' ')}");
         var plans = string.Join(" · ", memory.ConfirmedPlans.TakeLast(3).Select(p => TrimHeader(p.Title, 36)));
         if (plans.Length > 0) text.AppendLine($"{(english ? "Confirmed plans" : "已确认方案")} · {plans}");
         if (!string.IsNullOrWhiteSpace(memory.RollingSummary))
@@ -305,7 +318,8 @@ public static class PromptBuilder
         string topicHint,
         string userMessage = "",
         ContextFocusScope? scopeOverride = null,
-        bool isEnglish = false)
+        bool isEnglish = false,
+        GlobalPreferencesStore? globalPreferences = null)
     {
         var scope = scopeOverride ?? DetermineFocusScope(snapshot, topicHint, userMessage);
         var sb = new StringBuilder();
@@ -458,10 +472,30 @@ public static class PromptBuilder
             }
         }
 
-        // 9. Per-save long-term memory (preferences & confirmed plans always preserved across New Chat!)
+        // 9. Dual-layer long-term memory. Save-scoped preferences take precedence over global AGENTS.md.
+        var globalExcerpt = BuildGlobalPreferenceExcerpt(globalPreferences, MaxGlobalPreferenceChars);
+        if (globalExcerpt.Length > 0)
+        {
+            sb.AppendLine(isEnglish
+                ? "[Global AGENTS.md coaching principles (cross-save, lower precedence)]"
+                : "[全局 AGENTS.md 执教原则（跨存档，优先级低于本档）]");
+            sb.AppendLine(globalExcerpt);
+        }
+
+        var saveExcerpt = BuildSavePreferenceExcerpt(memory, MaxSavePreferenceChars);
+        if (saveExcerpt.Length > 0)
+        {
+            sb.AppendLine(isEnglish
+                ? "[This save preferences/notes (takes precedence over global on conflicts)]"
+                : "[本存档偏好/备注（与全局冲突时以本档为准）]");
+            sb.AppendLine(saveExcerpt);
+        }
+
         if (memory.Preferences.Count > 0)
         {
-            sb.AppendLine("[本存档执教偏好] " + string.Join("；", memory.Preferences.Select(p => $"{p.Key}={p.Value}")));
+            sb.AppendLine(isEnglish
+                ? "[Save preference count] " + memory.Preferences.Count
+                : $"[本存档执教偏好条数] {memory.Preferences.Count}");
         }
 
         if (memory.ConfirmedPlans.Count > 0)
@@ -508,6 +542,100 @@ public static class PromptBuilder
         return sb.ToString();
     }
 
+    private static string BuildGlobalPreferenceExcerpt(GlobalPreferencesStore? store, int maxChars)
+    {
+        if (store is null)
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            return store.BuildPromptExcerpt(maxChars).Trim();
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    private static string BuildSavePreferenceExcerpt(SaveMemoryDocument memory, int maxChars)
+    {
+        var parts = new List<string>();
+        if (memory.Preferences.Count > 0)
+        {
+            parts.Add(string.Join("；", memory.Preferences.Select(p => $"{p.Key}={p.Value}")));
+        }
+
+        if (!string.IsNullOrWhiteSpace(memory.SaveNotesMarkdown))
+        {
+            parts.Add(memory.SaveNotesMarkdown.Trim());
+        }
+
+        var text = string.Join("\n", parts).Trim();
+        if (text.Length <= maxChars)
+        {
+            return text;
+        }
+
+        if (maxChars <= 0) return string.Empty;
+        var cut = maxChars - 1;
+        if (cut > 0 && char.IsHighSurrogate(text[cut - 1])) cut--;
+        return text[..cut].TrimEnd() + "…";
+    }
+
+    /// <summary>
+    /// Detects whether the current player message explicitly authorises an assistant memory write.
+    /// The Agent tool layer uses this to refuse silent preference/notes/watch writes.
+    /// </summary>
+    public static bool HasExplicitMemoryWriteIntent(string? userMessage, string? scope = null, string? operation = null)
+    {
+        var msg = (userMessage ?? string.Empty).Trim().ToLowerInvariant();
+        if (msg.Length == 0)
+        {
+            return false;
+        }
+
+        // Looking up the rules or discussing how to save them does not authorise a write.
+        if (ContainsAny(msg, "如何保存", "怎么保存", "怎样保存", "能否查看", "如何删除", "怎么删除",
+                "不要保存", "不要记住", "不用记住", "别记住", "别保存", "how to save", "how to remember",
+                "how to delete", "don't remember", "do not remember", "don't save", "do not save"))
+        {
+            return false;
+        }
+
+        var persist = ContainsAny(msg, "记住", "记下", "记录", "保存", "写入", "存为", "设为", "添加偏好", "更新偏好") ||
+            Regex.IsMatch(msg, @"\b(?:remember|save|record|store|note down|write down|append|set as)\b");
+        var remove = ContainsAny(msg, "忘掉", "忘记", "删除", "移除") ||
+            Regex.IsMatch(msg, @"\b(?:forget|remove|delete)\b");
+        var track = ContainsAny(msg, "加入跟踪", "添加跟踪", "持续跟踪", "帮我跟踪", "请跟踪") ||
+            Regex.IsMatch(msg, @"\b(?:track|monitor)\b");
+        var normalizedScope = string.IsNullOrWhiteSpace(scope) ? "save" : scope.Trim().ToLowerInvariant();
+        if (normalizedScope == "global")
+        {
+            var globalIntent = ContainsAny(msg,
+                "全局", "所有档", "所有存档", "跨存档", "每个档", "以后所有", "通用", "global", "all saves", "every save",
+                "across saves", "all careers");
+            if (!globalIntent)
+            {
+                return false;
+            }
+        }
+        else if (normalizedScope != "save")
+        {
+            return false;
+        }
+
+        return (operation ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "set_preference" or "append_note" => persist,
+            "remove_preference" => remove,
+            "upsert_watch" => track || persist && ContainsAny(msg, "跟踪", "观察", "外租", "青训", "续约", "watch", "loan", "youth", "contract"),
+            "" => persist || remove || track,
+            _ => false
+        };
+    }
+
     private static string BuildSystemPrompt(bool isEnglish)
     {
         var system = new StringBuilder();
@@ -519,9 +647,11 @@ public static class PromptBuilder
             system.AppendLine("2. When scouted player attributes are masked ranges (e.g., 11-14) or staff ratings are text descriptions, preserve that exact granularity and list missing scouting items.");
             system.AppendLine("3. Pre-match plans must separate In Possession (IP) and Out of Possession (OOP) roles and include at least 1 live tactical contingency.");
             system.AppendLine("4. You cannot directly edit the game; whenever recommending actionable in-game changes, append a fenced ```fm27-proposals JSON block so an interactive Confirm & Apply card renders directly under your reply in chat.");
-            system.AppendLine("5. Supported step kinds: ToggleTeamTacticalTweak, TogglePlayerTacticalTweak, ApplyPreMatchLineupSlot, ApplyPreMatchRole, ApplyPreMatchTacticSlot, ApplyPreMatchTeamInstruction, ApplyTeamTrainingSession, ApplyIndividualTraining, MakeMatchSubstitution, InitializeTacticAndLineup, InitializeSetPieces.");
+            system.AppendLine("5. Supported step kinds: ToggleTeamTacticalTweak, ApplyPreMatchLineupSlot, ApplyPreMatchRole, ApplyPreMatchTacticSlot, ApplyPreMatchTeamInstruction, ApplyTeamTrainingSession, ApplyIndividualTraining, InitializeTacticAndLineup, InitializeSetPieces.");
             system.AppendLine("6. Respond clearly and concisely in English, formatted for an in-game side drawer: use short headings, concise bullet points, and compact tables (max 3-4 short columns) rather than walls of text.");
             system.AppendLine("7. Treat [LIVE FM27 CONTEXT] as the authoritative current state; if older conversation turns carry an earlier date/stage marker, do not confuse them with the live state.");
+            system.AppendLine("8. Only update assistant memory when the player explicitly asks to remember a preference, note or watch item. Use scope=global only for global/all-save wording and scope=save for this-save wording.");
+            system.AppendLine("9. On conflicts between global AGENTS.md and this save's preferences, this save wins.");
             system.AppendLine("JSON example:");
             system.AppendLine("```fm27-proposals");
             system.AppendLine("[{\"category\":\"LiveMatch\",\"title\":\"Enable Ease Off Pressing\",\"rationale\":\"Protecting a lead with tired forwards\",\"steps\":[{\"kind\":\"ToggleTeamTacticalTweak\",\"title\":\"Enable Ease Off Pressing\",\"requiresDuringMatch\":true,\"parameters\":{\"tweakId\":\"EaseOffPressing\",\"turnOff\":\"false\"},\"diff\":{\"target\":\"Team Tweaks\",\"field\":\"Ease Off Pressing\",\"before\":\"Off\",\"after\":\"On\",\"reason\":\"Protect lead\"}}]}]");
@@ -535,9 +665,11 @@ public static class PromptBuilder
             system.AppendLine("2. 若球探属性为区间（如 11-14）或职员属性为文字描述，必须原样保留粒度并标出待补查项。");
             system.AppendLine("3. 赛前排阵必须区分有球（In Possession）与无球（Out of Possession）职责，并给出至少 1 条临场变阵预案。");
             system.AppendLine("4. 你不能直接改写游戏；如需建议具体游戏内修改，请在回答末尾附加一个 ```fm27-proposals JSON 代码块，界面会在你的回复下方直接渲染可一键点击「确认并应用」的提案卡片（玩家无需切换标签页）。");
-            system.AppendLine("5. 支持的 proposal step kind 值：ToggleTeamTacticalTweak, TogglePlayerTacticalTweak, ApplyPreMatchLineupSlot, ApplyPreMatchRole, ApplyPreMatchTacticSlot, ApplyPreMatchTeamInstruction, ApplyTeamTrainingSession, ApplyIndividualTraining, MakeMatchSubstitution, InitializeTacticAndLineup（新档自动建战术与快捷选人）, InitializeSetPieces（自动走完定位球创建向导）。");
+            system.AppendLine("5. 支持的 proposal step kind 值：ToggleTeamTacticalTweak, ApplyPreMatchLineupSlot, ApplyPreMatchRole, ApplyPreMatchTacticSlot, ApplyPreMatchTeamInstruction, ApplyTeamTrainingSession, ApplyIndividualTraining, InitializeTacticAndLineup（新档自动建战术与快捷选人）, InitializeSetPieces（自动走完定位球创建向导）。");
             system.AppendLine("6. 输出面向游戏内侧边栏阅读：请保持简洁分点、小标题清晰，表格最多 3-4 个简短列，避免冗长铺陈。");
             system.AppendLine("7. 以【当前 FM27 实机上下文】为最新权威状态；若历史对话带有更早日期/阶段标记，切勿与当前实机状态混淆。");
+            system.AppendLine("8. 仅在玩家明确要求记住偏好、备注或跟踪事项时才更新助教记忆。玩家说「全局 / 所有存档 / 以后通用」用 scope=global；说「当前档 / 这支球队 / 本档」用 scope=save。");
+            system.AppendLine("9. 全局 AGENTS.md 与本档偏好冲突时，以本档偏好为准。");
             system.AppendLine("JSON 格式示例：");
             system.AppendLine("```fm27-proposals");
             system.AppendLine("[{\"category\":\"LiveMatch\",\"title\":\"启用降低逼抢\",\"rationale\":\"领先且前场体能下降\",\"steps\":[{\"kind\":\"ToggleTeamTacticalTweak\",\"title\":\"启用降低逼抢\",\"requiresDuringMatch\":true,\"parameters\":{\"tweakId\":\"EaseOffPressing\",\"turnOff\":\"false\"},\"diff\":{\"target\":\"团队微调\",\"field\":\"降低逼抢\",\"before\":\"未启用\",\"after\":\"启用\",\"reason\":\"稳守领先优势\"}}]}]");

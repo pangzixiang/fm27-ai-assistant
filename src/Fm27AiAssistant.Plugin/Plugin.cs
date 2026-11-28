@@ -17,7 +17,7 @@ public sealed class Plugin : BasePlugin
 {
     public const string PluginGuid = "com.fm27ai.assistant";
     public const string Name = "FM27 AI Assistant";
-    public const string Version = "0.2.0";
+    public const string Version = "0.3.0";
 
     internal static new ManualLogSource? Log { get; private set; }
 

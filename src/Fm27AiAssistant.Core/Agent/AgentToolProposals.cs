@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Fm27AiAssistant.Core.Actions;
 using Fm27AiAssistant.Core.Domain;
+using Fm27AiAssistant.Core.Memory;
 using Fm27AiAssistant.Core.Models;
 
 namespace Fm27AiAssistant.Core.Agent;
@@ -165,6 +166,18 @@ internal sealed partial class AgentToolExecutor
                     if (!int.TryParse(parameters.GetValueOrDefault("slotIndex"), out var slot) || slot is < 0 or > 29)
                         throw new ArgumentException("A valid lineup slotIndex is required.");
                     break;
+                case AssistantActionKind.ApplyPreMatchRole:
+                    if (!int.TryParse(parameters.GetValueOrDefault("slotIndex"), out var roleSlot) || roleSlot is < 0 or > 10)
+                        throw new ArgumentException("A valid starter slotIndex (0-10) is required for a role change.");
+                    if (step.TargetPlayerId is not > 0 ||
+                        live.Tactic.Starters.All(slot => slot.SlotIndex != roleSlot || slot.PlayerId != step.TargetPlayerId))
+                        throw new InvalidOperationException("The role proposal requires the current player's ID in that slot.");
+                    if (string.IsNullOrWhiteSpace(parameters.GetValueOrDefault("role") ?? parameters.GetValueOrDefault("value")))
+                        throw new ArgumentException("Specify the target role.");
+                    var rolePhase = parameters.GetValueOrDefault("phase") ?? "ip";
+                    if (rolePhase is not ("ip" or "oop"))
+                        throw new ArgumentException("Role phase must be ip or oop.");
+                    break;
                 case AssistantActionKind.ApplyIndividualTraining:
                     if (string.IsNullOrWhiteSpace(parameters.GetValueOrDefault("additionalFocus") ?? parameters.GetValueOrDefault("value")))
                         throw new ArgumentException("Specify an individual training focus or role.");
@@ -199,23 +212,86 @@ internal sealed partial class AgentToolExecutor
             ? s.Date == date : s.DayOfWeek.Equals(day, StringComparison.OrdinalIgnoreCase)));
     }
 
-    private ToolValue UpdateMemory(JsonElement args)
+    private ToolValue UpdateMemory(JsonElement args, GameSnapshot header)
     {
-        if (!_header.Save.IsLoaded)
-            throw new InvalidOperationException("No save is loaded.");
-
         var operation = Required(args, "operation");
+        var scope = (Read(args, "scope") ?? "save").Trim().ToLowerInvariant();
+        if (scope is not ("save" or "global"))
+        {
+            throw new ArgumentException("Memory scope must be 'save' or 'global'.");
+        }
+
+        if (!PromptBuilder.HasExplicitMemoryWriteIntent(_userMessage, scope, operation))
+        {
+            throw new InvalidOperationException(_english
+                ? "The player did not explicitly ask to write this memory. Do not change preferences, notes or watch items without an explicit request."
+                : "玩家未明确要求写入该记忆。未获明确指令时不得修改偏好、备注或跟踪事项。");
+        }
+
+        if (operation == "upsert_watch" && scope == "global")
+        {
+            throw new ArgumentException("Watch items are save-scoped; global scope supports preferences and notes only.");
+        }
+
+        if (scope == "save" && !header.Save.IsLoaded)
+        {
+            throw new InvalidOperationException(_english
+                ? "No save is loaded; use scope=global only for AGENTS.md, or load a save first."
+                : "当前未加载存档；仅全局 AGENTS.md 可在主菜单写入，本档记忆需先载入存档。");
+        }
+
+        var saved = true;
         switch (operation)
         {
             case "set_preference":
                 var key = Required(args, "key");
                 var value = Required(args, "value");
-                _memory.Update(_header.Save, doc =>
+                if (scope == "global")
                 {
-                    doc.Preferences.RemoveAll(p => p.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
-                    doc.Preferences.Add(new CoachingPreference { Key = key, Value = value });
-                });
+                    _globalPreferences.UpsertRule(key, value);
+                }
+                else
+                {
+                    _memory.Update(header.Save, doc =>
+                    {
+                        doc.Preferences.RemoveAll(p => p.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+                        doc.Preferences.Add(new CoachingPreference { Key = key, Value = value });
+                    });
+                }
                 break;
+
+            case "remove_preference":
+                var removeKey = Required(args, "key");
+                if (scope == "global")
+                {
+                    saved = _globalPreferences.RemoveRule(removeKey);
+                }
+                else
+                {
+                    var removed = false;
+                    _memory.Update(header.Save, doc =>
+                    {
+                        removed = doc.Preferences.RemoveAll(p => p.Key.Equals(removeKey, StringComparison.OrdinalIgnoreCase)) > 0;
+                    });
+                    saved = removed;
+                }
+                break;
+
+            case "append_note":
+                var note = Required(args, "note");
+                if (scope == "global")
+                {
+                    _globalPreferences.AppendNote(note);
+                }
+                else
+                {
+                    _memory.Update(header.Save, doc =>
+                    {
+                        doc.SaveNotesMarkdown = SaveMemoryStore.AppendNoteLine(doc.SaveNotesMarkdown, note);
+                    });
+                }
+                break;
+
             case "upsert_watch":
                 var id = args.GetProperty("player_id").GetInt32();
                 var category = Required(args, "category");
@@ -225,18 +301,22 @@ internal sealed partial class AgentToolExecutor
                 {
                     PlayerId = id, Category = category, PlayerName = Required(args, "player_name"),
                     StatusSummary = Required(args, "summary"), RecommendedAction = Read(args, "action") ?? string.Empty,
-                    ReviewDate = Read(args, "review_date") ?? _header.CurrentDate,
+                    ReviewDate = Read(args, "review_date") ?? header.CurrentDate,
                     IsUserManaged = true
                 };
-                _memory.Update(_header.Save, doc =>
+                _memory.Update(header.Save, doc =>
                 {
                     doc.DevelopmentWatchlist.RemoveAll(w => w.PlayerId == id && w.Category.Equals(category, StringComparison.OrdinalIgnoreCase));
                     doc.DevelopmentWatchlist.Add(item);
                 });
                 break;
+
             default:
                 throw new ArgumentException("Unknown memory operation.");
         }
-        return new ToolValue(new { ok = true, saved = true, operation }, _english ? "Save memory updated" : "已更新本档记忆");
+
+        return new ToolValue(new { ok = true, saved, operation, scope }, _english
+            ? $"Memory updated ({scope})"
+            : $"已更新记忆（{scope}）");
     }
 }

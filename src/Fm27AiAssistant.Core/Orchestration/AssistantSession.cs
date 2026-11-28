@@ -7,6 +7,7 @@ using Fm27AiAssistant.Core.Llm;
 using Fm27AiAssistant.Core.Localization;
 using Fm27AiAssistant.Core.Memory;
 using Fm27AiAssistant.Core.Models;
+using Fm27AiAssistant.Core.Proactive;
 using Fm27AiAssistant.Core.Skills;
 using Fm27AiAssistant.Core.Updates;
 
@@ -19,6 +20,7 @@ public sealed class AssistantSession
 
     private readonly ConfigStore _configStore;
     private readonly SaveMemoryStore _memoryStore;
+    private readonly GlobalPreferencesStore _globalPreferences;
     private readonly ILlmClient _llmClient;
     private readonly IGameGateway _gateway;
     private readonly ActionExecutionEngine _actionEngine;
@@ -34,19 +36,24 @@ public sealed class AssistantSession
     public string CurrentVersion { get; }
     public string? PluginInstallDirectory { get; }
     public SkillCatalog Skills { get; }
+    public GlobalPreferencesStore GlobalPreferences { get; }
+    public ProactiveTriggerEngine ProactiveTriggers { get; } = new();
+    public ProactiveAdvisorService ProactiveAdvisor { get; }
 
     public AssistantSession(
         ConfigStore configStore,
         SaveMemoryStore memoryStore,
         ILlmClient llmClient,
         IGameGateway gateway,
-        string currentVersion = "0.2.0",
+        string currentVersion = "0.3.0",
         string? pluginInstallDirectory = null,
         ReleaseUpdater? updater = null,
-        SkillCatalog? skills = null)
+        SkillCatalog? skills = null,
+        GlobalPreferencesStore? globalPreferences = null)
     {
         _configStore = configStore;
         _memoryStore = memoryStore;
+        _globalPreferences = globalPreferences ?? new GlobalPreferencesStore();
         _llmClient = llmClient;
         _gateway = gateway;
         CurrentVersion = currentVersion;
@@ -54,6 +61,8 @@ public sealed class AssistantSession
         _actionEngine = new ActionExecutionEngine(gateway);
         _updater = updater ?? new ReleaseUpdater();
         Skills = skills ?? new SkillCatalog();
+        GlobalPreferences = _globalPreferences;
+        ProactiveAdvisor = new ProactiveAdvisorService(llmClient, memoryStore, _globalPreferences);
         _config = _configStore.Load();
     }
 
@@ -158,6 +167,75 @@ public sealed class AssistantSession
     public StageRecommendationSet GetRecommendationsFromCached(GameSnapshot snapshot, SaveMemoryDocument? memory) =>
         StagePromptRecommender.Recommend(snapshot, memory, _config.RecommendedPromptCount, ResolveIsEnglish(snapshot));
 
+    /// <summary>
+    /// Evaluates proactive triggers for the current snapshot, generates at most a few cards, and
+    /// stages any validated proposal into the current save branch. Never writes FM27 state.
+    /// </summary>
+    public async Task<IReadOnlyList<ProactiveSuggestionCard>> EvaluateProactiveAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var snapshot = await _gateway.CaptureSnapshotAsync(cancellationToken);
+        return await EvaluateProactiveAsync(snapshot, isFullSample: true, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<ProactiveSuggestionCard>> EvaluateProactiveAsync(
+        GameSnapshot sample, bool isFullSample, CancellationToken cancellationToken = default)
+    {
+        var signals = ProactiveTriggers.Evaluate(sample, _config, isFullSample: isFullSample);
+        if (signals.Count == 0) return Array.Empty<ProactiveSuggestionCard>();
+
+        var snapshot = await _gateway.CaptureSnapshotAsync(cancellationToken);
+        if (!SameProactiveContext(sample, snapshot)) return Array.Empty<ProactiveSuggestionCard>();
+
+        var cards = new List<ProactiveSuggestionCard>();
+        foreach (var signal in signals)
+        {
+            var card = await PrepareProactiveCardAsync(signal, snapshot, cancellationToken);
+            if (card is not null) cards.Add(card);
+        }
+        return cards;
+    }
+
+    public async Task<ProactiveSuggestionCard?> PrepareProactiveCardAsync(
+        ProactiveEventSignal signal, GameSnapshot snapshot, CancellationToken cancellationToken = default)
+    {
+        if (!CanShowProactive(snapshot, signal)) return null;
+
+        var card = await ProactiveAdvisor.GenerateAsync(signal, snapshot, _config, cancellationToken);
+        var current = await _gateway.CaptureLightHeaderAsync(cancellationToken);
+        if (!CanShowProactive(current, signal) || !SameProactiveContext(snapshot, current)) return null;
+
+        if (card.Proposal is not { } proposal) return card;
+        AgentToolExecutor.ValidateProposal(proposal, snapshot);
+        var staged = proposal with { IsProactive = true };
+        _memoryStore.Update(snapshot.Save, doc =>
+        {
+            var discard = doc.PendingProposals.Where(p => p.IsProactive &&
+                p.Status is VerificationStatus.PendingConfirmation or VerificationStatus.Stale)
+                .SkipLast(7).Select(p => p.ProposalId).ToHashSet(StringComparer.Ordinal);
+            doc.PendingProposals.RemoveAll(p => discard.Contains(p.ProposalId));
+            doc.PendingProposals.Add(staged);
+        });
+        return card with { Proposal = staged };
+    }
+
+    private bool CanShowProactive(GameSnapshot snapshot, ProactiveEventSignal signal)
+    {
+        var mode = AssistantConfig.NormalizeProactiveAdviceMode(_config.ProactiveAdviceMode);
+        return snapshot.Save.IsLoaded && snapshot.Save.SaveBranchKey == signal.SaveBranchKey &&
+            (mode == "all" || mode == "match" && snapshot.Match.IsDuringMatch) &&
+            (signal.MatchId is null || snapshot.Match.MatchId == signal.MatchId);
+    }
+
+    private static bool SameProactiveContext(GameSnapshot before, GameSnapshot current) =>
+        before.Save.SaveBranchKey == current.Save.SaveBranchKey &&
+        before.Match.IsDuringMatch == current.Match.IsDuringMatch &&
+        (before.Match.IsDuringMatch
+            ? before.Match.MatchId == current.Match.MatchId &&
+              before.Match.HomeScore == current.Match.HomeScore && before.Match.AwayScore == current.Match.AwayScore &&
+              before.Match.Period == current.Match.Period
+            : before.CurrentDate == current.CurrentDate && before.ContinueFlowState == current.ContinueFlowState);
+
     public Task<AssistantTurnResponse> AskAsync(
         AssistantTurnRequest request,
         CancellationToken cancellationToken = default) =>
@@ -198,7 +276,8 @@ public sealed class AssistantSession
         LlmCompletionResult llm;
         if (usedTools)
         {
-            executor = new AgentToolExecutor(_gateway, snapshot, _memoryStore, Skills, isEnglish, cancellationToken);
+            executor = new AgentToolExecutor(_gateway, snapshot, _memoryStore, Skills, isEnglish, cancellationToken,
+                request.UserMessage, _globalPreferences);
             llm = await RunAgentLoopAsync(built.Messages, snapshot, effectiveConfig, executor, trace, staged,
                 onAgentProgress, isEnglish, cancellationToken);
             if (llm.ToolsUnsupportedError && effectiveConfig.AgentMode == "auto" && trace.Count == 0)
@@ -280,6 +359,29 @@ public sealed class AssistantSession
 
         if (snapshot.Save.IsLoaded)
         {
+            // If the player switched saves while the model/tools were running, never persist this
+            // turn into the old branch. The UI will refresh the newly active branch instead.
+            var currentHeader = await _gateway.CaptureLightHeaderAsync(cancellationToken);
+            if (currentHeader.Save.SaveBranchKey != snapshot.Save.SaveBranchKey)
+            {
+                return new AssistantTurnResponse
+                {
+                    Success = true,
+                    AssistantText = cleanText,
+                    ReasoningContent = llm.ReasoningContent,
+                    LatencyMs = llm.LatencyMs,
+                    ModelUsed = llm.Model,
+                    ThinkingModeUsed = usedThinkingMode,
+                    SaveBranchKey = snapshot.Save.SaveBranchKey,
+                    Proposals = proposals,
+                    EvidenceSummary = preEvidence,
+                    MissingDataNotes = preMissing,
+                    ContextMetrics = built.Metrics,
+                    ToolTrace = trace,
+                    UsedAgentToolLoop = usedTools
+                };
+            }
+
             updatedMemory = _memoryStore.Update(snapshot.Save, doc =>
             {
                 doc.RecentConversation.Add(new ConversationTurnRecord
@@ -345,8 +447,8 @@ public sealed class AssistantSession
 
     private PromptBuildResult BuildTurnPrompt(GameSnapshot snapshot, SaveMemoryDocument memory,
         AssistantTurnRequest request, bool english, bool agent) =>
-        agent ? PromptBuilder.BuildAgentInitialPrompt(snapshot, memory, request, Skills.List(english), english)
-            : PromptBuilder.BuildPrompt(snapshot, memory, request, english);
+        agent ? PromptBuilder.BuildAgentInitialPrompt(snapshot, memory, request, Skills.List(english), english, _globalPreferences)
+            : PromptBuilder.BuildPrompt(snapshot, memory, request, english, _globalPreferences);
 
     private Task<LlmCompletionResult> CompleteLegacyAsync(AssistantConfig config, List<LlmMessage> messages,
         Action<AgentStreamUpdate>? progress, CancellationToken ct) =>
@@ -810,18 +912,98 @@ public sealed class AssistantSession
         return removed;
     }
 
+    /// <summary>
+    /// Backwards-compatible save-scoped preference write. New callers should pass an explicit scope
+    /// so global AGENTS.md writes can be requested without ambiguity.
+    /// </summary>
+    public Task<SaveMemoryDocument> SetPreferenceAsync(
+        string key,
+        string value,
+        CancellationToken cancellationToken = default) =>
+        SetPreferenceAsync(key, value, "save", cancellationToken);
+
     public async Task<SaveMemoryDocument> SetPreferenceAsync(
         string key,
         string value,
+        string scope,
         CancellationToken cancellationToken = default)
     {
+        var normalizedScope = NormalizePreferenceScope(scope);
+        if (normalizedScope == "global")
+        {
+            _globalPreferences.UpsertRule(key, value);
+            var header = await _gateway.CaptureLightHeaderAsync(cancellationToken);
+            return _memoryStore.Load(header.Save);
+        }
+
         var snapshot = await _gateway.CaptureSnapshotAsync(cancellationToken);
+        if (!snapshot.Save.IsLoaded)
+        {
+            throw new InvalidOperationException("Load an active save before writing save-scoped preferences.");
+        }
+
         return _memoryStore.Update(snapshot.Save, doc =>
         {
             doc.Preferences.RemoveAll(p => string.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase));
             doc.Preferences.Add(new CoachingPreference { Key = key, Value = value });
         });
     }
+
+    public async Task<bool> RemovePreferenceAsync(
+        string key,
+        string scope = "save",
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedScope = NormalizePreferenceScope(scope);
+        if (normalizedScope == "global")
+        {
+            return _globalPreferences.RemoveRule(key);
+        }
+
+        var snapshot = await _gateway.CaptureSnapshotAsync(cancellationToken);
+        if (!snapshot.Save.IsLoaded)
+        {
+            throw new InvalidOperationException("Load an active save before removing save-scoped preferences.");
+        }
+
+        var removed = false;
+        _memoryStore.Update(snapshot.Save, doc =>
+        {
+            removed = doc.Preferences.RemoveAll(p => string.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase)) > 0;
+        });
+        return removed;
+    }
+
+    public void SaveGlobalPreferencesMarkdown(string markdown) =>
+        _globalPreferences.SaveRawMarkdown(markdown);
+
+    /// <summary>
+    /// Appends a free-form note to the current save branch. SaveMemoryStore.Update serialises the
+    /// read-modify-write so concurrent Agent/UI updates cannot overwrite each other.
+    /// </summary>
+    public async Task<SaveMemoryDocument> AppendSaveNoteAsync(
+        string note,
+        CancellationToken cancellationToken = default)
+    {
+        var snapshot = await _gateway.CaptureSnapshotAsync(cancellationToken);
+        if (!snapshot.Save.IsLoaded)
+        {
+            throw new InvalidOperationException("Load an active save before appending save notes.");
+        }
+
+        return _memoryStore.Update(snapshot.Save, doc =>
+        {
+            doc.SaveNotesMarkdown = SaveMemoryStore.AppendNoteLine(doc.SaveNotesMarkdown, note);
+        });
+    }
+
+    private static string NormalizePreferenceScope(string? scope) =>
+        (scope ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "" or "save" or "current" or "branch" => "save",
+            "global" or "all" or "all_saves" => "global",
+            _ => throw new ArgumentException("Preference scope must be 'save' or 'global'.")
+        };
 
     public async Task<SaveMemoryDocument> UpsertWatchItemAsync(
         DevelopmentWatchItem item,

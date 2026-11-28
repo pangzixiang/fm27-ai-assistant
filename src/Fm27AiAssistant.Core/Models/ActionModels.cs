@@ -63,6 +63,7 @@ public sealed record ActionProposal
     public string? ExpectedMatchFingerprint { get; init; }
     public int? ProposedAtMatchMinute { get; init; }
     public string? ProposedAtScore { get; init; }
+    public bool IsProactive { get; init; }
     public List<ActionStep> Steps { get; init; } = new();
     public List<string> EvidenceNotes { get; init; } = new();
     public List<string> MissingDataNotes { get; init; } = new();

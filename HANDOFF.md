@@ -1,6 +1,19 @@
 # 开发交接
 
-## 2026-11-29 v0.3.0 迭代规划落盘（待接手执行）
+## 2026-11-29 v0.3.0 实现、FM27 27.1.1 实机验收与发布
+
+- **接手背景**：接手 Codex 线程 `01a22456-57f1-7ed2-a37e-c33a473a1fdc`（此前已完成 WP1–WP3 主体代码与 41 项测试并在交接前触发额度上限），补齐 WP4 招募页可见表读回与个人微调执行器、清理 `Plugin.cs` 临时探针钩子、修复实机发现的 4 处细节，并在 FM27 `27.1.1.2511875` 完成全链路实机验收。
+- **核心交付（WP1–WP5）**：
+  1. **WP1 全局 `AGENTS.md` + 本档双层偏好**：`GlobalPreferencesStore`、`SaveMemoryDocument.SaveNotesMarkdown`、`PromptBuilder` 显式写入意图护栏与本档优先覆盖规则、`get_save_memory` / `update_save_memory(scope="global"|"save")` 与 `AssistantSession` 偏好 API；实机在主菜单、`v030-acceptance-A.fm` 与 `v030-acceptance-B.fm` 验证主菜单写全局、本档覆盖全局、双分支零泄漏与磁盘手动编辑 `AGENTS.md` 即时生效。
+  2. **WP2 第 2 页签（「存档记忆」）修复与卡片化重构**：重写 `BuildMemoryTab` / `RenderMemory` 为垂直三行录入区（作用域分段按钮 + 可折叠 `AGENTS.md` 原文编辑器）+ 深色 5 卡片视图（每条规则带「编辑 / ×」按钮），新增 `/preferences/global` 与 `/preferences/delete`；实机截屏定位并修复了加载存档态下 `_prefKeyField` `flexGrow` 导致纵向压扁的问题，复测 540px 主菜单与存档态均零挤压、零重叠、零空白。
+  3. **WP3 全阶段主动建议推送与一键确认浮条**：新增 `ProactiveModels`、`ProactiveTriggerEngine`、`ProactiveAdvisorService`（默认 `ProactiveAdviceMode="all"`、`ProactiveThinkingMode="off"`、去重/冷却/离线规则兜底）、右侧拉手未读琥珀徽章 `●N`、340px 悬停暂停轻量浮条（12s 自动收起、原地一键确认应用）、设置页开关及 `/proactive/*` 诊断接口；实机比赛日验证自动捕捉 `MatchDugoutHint` + 诊断触发 `MatchFatigueDrop`、`PressLessAggressively` 一键确认返回 `PendingInGame`、取消返回 `Applied`、过时指纹返回 `Stale`、`off` 模式立即静音。
+  4. **WP4 实机读回扩展与安全边界**：
+     - 实机已验证并启用：`GameMatchPlayback` 底部球员条实时读回（`HasLiveLineupReadback`、`SubsRemaining`、实时体能、红黄牌）、个人/团队微调读回拆分（`ActivePlayerTweaks` / `PendingPlayerTweaks`）、球员数据库与职员数据库可见表读回（含省略号前缀匹配、`.playertable`/`.nonplayertable` 精确区分、位置掩码解码与 `MultiColumnListView` 同行文字单元格保留）。
+     - 严格遵守安全红线（未 100% 实机闭环不向 Agent 开放）：`TogglePlayerTacticalTweak` 实机已可入队至 `pendingPlayerTweaks` 但 `TargetPlayer` 原生槽位映射尚返回 `-1`，`MakeMatchSubstitution` 需独立球员菜单行派发器，`ApplyPreMatchRole` 在 `27.1.1` 战术页实际走 `TacticRoleMenuModule` / `RoleOptionEvent`；后续版本可围绕这三项补齐原生事件映射并实机闭环后再开放给 Agent。
+  5. **WP5 验收、打包与发布**：`Directory.Build.props`、`Plugin.cs`、`AssistantSession.cs`、`ReleaseUpdater.cs` 统一为 `0.3.0`，更新 [CHANGELOG.md](CHANGELOG.md)、[README.md](README.md)、[README.en.md](README.en.md) 与 [docs/ACCEPTANCE_CHECKLIST.md](docs/ACCEPTANCE_CHECKLIST.md)；WSL 下 `dotnet build Fm27AiAssistant.slnx -c Release` 0 警告 0 错误、**41/41 单元测试全绿**，执行 `./scripts/package-release.sh` 生成 `v0.3.0` 发行包与 `SHA256SUMS.txt` 并提交推送至 `origin/main`。
+- **本机后续提示**：最后 3 行招募页小修复（`.playertable` 点前缀、位置位掩码解码、职员同行 Y 坐标文字抓取）已编入 `src/Fm27AiAssistant.Plugin/bin/Release/net6.0/Fm27AiAssistant.Plugin.dll`；因验收结束时未强关当前运行中的 FM27，下次关闭 FM27 后执行 `scripts/deploy-plugin.ps1` 即可同步最新 DLL。
+
+## 2026-11-29 v0.3.0 迭代规划落盘（已完成执行）
 
 - 已完成 `v0.3.0` 需求确认、代码根因调研与多 Agent 交接方案落盘：[docs/V0_3_0_ITERATION_PLAN.md](docs/V0_3_0_ITERATION_PLAN.md)（基线 `v0.2.0` / `382f66e`）。
 - 涵盖 4 大核心任务与 **WP1–WP5** 分包边界：

@@ -7,6 +7,7 @@ using Fm27AiAssistant.Core.Config;
 using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 using Fm27AiAssistant.Core.Orchestration;
+using Fm27AiAssistant.Core.Proactive;
 using Fm27AiAssistant.Plugin.Runtime;
 using Fm27AiAssistant.Plugin.UI;
 using UnityEngine;
@@ -103,6 +104,12 @@ internal sealed class LocalHttpBridge : IDisposable
                 ("GET", "/context/stats") => await HandleContextStatsAsync(ct),
                 ("GET", "/memory") => (await _session.RefreshContextAsync(ct)).Memory,
                 ("POST", "/memory/preference") => await HandleSetPreferenceAsync(ctx.Request, ct),
+                ("GET", "/preferences/global") => BuildGlobalPreferencesPayload(),
+                ("POST", "/preferences/global") => await HandleGlobalPreferencesAsync(ctx.Request, ct),
+                ("POST", "/preferences/delete") => await HandleDeletePreferenceAsync(ctx.Request, ct),
+                ("GET", "/proactive/status") => await HandleProactiveStatusAsync(ct),
+                ("POST", "/proactive/trigger") => await HandleProactiveTriggerAsync(ctx.Request, ct),
+                ("POST", "/proactive/dismiss") => await HandleProactiveDismissAsync(ctx.Request, ct),
                 ("GET", "/proposals") => (await _session.RefreshContextAsync(ct)).Memory.PendingProposals,
                 ("POST", "/proposals/stage") => await HandleStageProposalAsync(ctx.Request, ct),
                 ("POST", "/proposals/stage-init-tactic") => await HandleStageInitTacticAsync(ctx.Request, ct),
@@ -238,7 +245,112 @@ internal sealed class LocalHttpBridge : IDisposable
         using var doc = JsonDocument.Parse(body);
         var key = doc.RootElement.GetProperty("key").GetString() ?? string.Empty;
         var val = doc.RootElement.GetProperty("value").GetString() ?? string.Empty;
-        return await _session.SetPreferenceAsync(key, val, ct);
+        var scope = doc.RootElement.TryGetProperty("scope", out var scopeEl) ? (scopeEl.GetString() ?? "save") : "save";
+        return await _session.SetPreferenceAsync(key, val, scope, ct);
+    }
+
+    private object BuildGlobalPreferencesPayload()
+    {
+        var store = _session.GlobalPreferences;
+        return new
+        {
+            path = store.FilePath,
+            markdown = store.LoadRawMarkdown(),
+            rules = store.ParseStructuredRules(),
+            excerpt = store.BuildPromptExcerpt()
+        };
+    }
+
+    private async Task<object> HandleGlobalPreferencesAsync(HttpListenerRequest req, CancellationToken ct)
+    {
+        var body = await ReadBodyAsync(req, ct);
+        using var doc = JsonDocument.Parse(body);
+        if (doc.RootElement.TryGetProperty("markdown", out var markdownEl))
+        {
+            _session.SaveGlobalPreferencesMarkdown(markdownEl.GetString() ?? string.Empty);
+        }
+        else
+        {
+            var key = doc.RootElement.TryGetProperty("key", out var keyEl) ? (keyEl.GetString() ?? string.Empty) : string.Empty;
+            var value = doc.RootElement.TryGetProperty("value", out var valueEl) ? (valueEl.GetString() ?? string.Empty) : string.Empty;
+            await _session.SetPreferenceAsync(key, value, "global", ct);
+        }
+
+        return new { ok = true, global = BuildGlobalPreferencesPayload() };
+    }
+
+    private async Task<object> HandleDeletePreferenceAsync(HttpListenerRequest req, CancellationToken ct)
+    {
+        var body = await ReadBodyAsync(req, ct);
+        using var doc = JsonDocument.Parse(body);
+        var key = doc.RootElement.TryGetProperty("key", out var keyEl) ? (keyEl.GetString() ?? string.Empty) : string.Empty;
+        var scope = doc.RootElement.TryGetProperty("scope", out var scopeEl) ? (scopeEl.GetString() ?? "save") : "save";
+        var removed = await _session.RemovePreferenceAsync(key, scope, ct);
+        return new { ok = true, removed, key, scope };
+    }
+
+    private async Task<object> HandleProactiveStatusAsync(CancellationToken ct)
+    {
+        var ui = await MainThreadDispatcher.RunAsync(() => _ui.GetProactiveStatus(), ct);
+        var cfg = _session.GetConfig(redacted: true);
+        return new
+        {
+            adviceMode = cfg.ProactiveAdviceMode,
+            thinkingMode = cfg.ProactiveThinkingMode,
+            toastEnabled = cfg.ProactiveToastEnabled,
+            cooldownSeconds = cfg.ProactiveCooldownSeconds,
+            fatigueThreshold = cfg.ProactiveFatigueThreshold,
+            ui
+        };
+    }
+
+    private async Task<object> HandleProactiveTriggerAsync(HttpListenerRequest request, CancellationToken ct)
+    {
+        var body = await ReadBodyAsync(request, ct);
+        if (string.IsNullOrWhiteSpace(body) || body.Trim() == "{}")
+        {
+            var evaluated = await _session.EvaluateProactiveAsync(ct);
+            _ui.NotifyProactiveCards(evaluated);
+            return new { ok = true, count = evaluated.Count, cards = evaluated };
+        }
+
+        using var json = JsonDocument.Parse(body);
+        var rawKind = json.RootElement.GetProperty("kind").GetString();
+        if (!Enum.TryParse<ProactiveTriggerKind>(rawKind, ignoreCase: true, out var kind) ||
+            !string.Equals(rawKind, kind.ToString(), StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Provide a supported proactive trigger kind.");
+
+        var (snapshot, _) = await _session.RefreshContextAsync(ct);
+        var matchOnly = kind <= ProactiveTriggerKind.MatchDugoutHint;
+        if (!snapshot.Save.IsLoaded || snapshot.Match.IsDuringMatch != matchOnly)
+            return new { ok = false, reason = "This trigger requires the corresponding live FM27 stage." };
+
+        var english = _session.ResolveIsEnglish(snapshot);
+        var signal = new ProactiveEventSignal
+        {
+            EventFingerprint = $"Diagnostic|{Guid.NewGuid():N}",
+            Kind = kind,
+            SaveBranchKey = snapshot.Save.SaveBranchKey,
+            MatchId = matchOnly ? snapshot.Match.MatchId : null,
+            MatchMinute = matchOnly ? snapshot.Match.Minute : null,
+            Headline = english ? $"Diagnostic suggestion · {kind}" : $"验收测试建议 · {kind}",
+            EvidenceSummary = matchOnly
+                ? $"{snapshot.Match.Minute}' · {snapshot.Match.HomeTeam} {snapshot.Match.HomeScore}-{snapshot.Match.AwayScore} {snapshot.Match.AwayTeam}"
+                : snapshot.CurrentDate
+        };
+        var card = await _session.PrepareProactiveCardAsync(signal, snapshot, ct);
+        var cards = card is null ? Array.Empty<ProactiveSuggestionCard>() : new[] { card };
+        _ui.NotifyProactiveCards(cards);
+        return new { ok = true, count = cards.Length, cards };
+    }
+
+    private async Task<object> HandleProactiveDismissAsync(HttpListenerRequest req, CancellationToken ct)
+    {
+        var body = await ReadBodyAsync(req, ct);
+        using var doc = JsonDocument.Parse(body);
+        var id = doc.RootElement.TryGetProperty("suggestionId", out var idEl) ? (idEl.GetString() ?? string.Empty) : string.Empty;
+        await MainThreadDispatcher.RunAsync(() => _ui.DismissProactiveCard(id), ct);
+        return new { ok = true, dismissed = id };
     }
 
     private async Task<object> HandleStageProposalAsync(HttpListenerRequest req, CancellationToken ct)

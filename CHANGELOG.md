@@ -3,6 +3,32 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [0.3.0] - 2026-11-29
+
+### Added
+- **Dual-Layer Coaching Preferences (Global `AGENTS.md` + Per-Save Override)**:
+  - Added `GlobalPreferencesStore` managing `%LOCALAPPDATA%\FM27AiAssistant\AGENTS.md` with atomic writes, structured `## Coaching Preferences` rule upsert/delete, `## Notes` append, full preservation of custom Markdown sections/comments, and prompt excerpt budgeting.
+  - Added `SaveMemoryDocument.SaveNotesMarkdown` for branch-isolated per-save free-form notes.
+  - Extended `get_save_memory` and `update_save_memory` (`scope = "global" | "save"`, `operation = "set_preference" | "remove_preference" | "append_note" | "upsert_watch"`) with explicit user-intent guards, allowing global `AGENTS.md` writes even on the Main Menu while strictly isolating save-scoped preferences by `SaveBranchKey`.
+  - Enforced **per-save overrides global** precedence on conflicting topics across Agent prompts and proactive advice.
+- **Redesigned Memory Tab (Tab 2) & Preferences Endpoints**:
+  - Rebuilt the **Memory** tab into a vertical 3-row input card (scope toggle `[This save]` / `[Global AGENTS.md]` + collapsible raw `AGENTS.md` Markdown editor) above a dark scrollable 5-card layout (**Global `AGENTS.md`**, **Current Save & Preferences**, **Applied Actions & Readbacks**, **Youth / Loan / Contract Watchlist**, and **Proposals & Rolling Summary**) with per-rule Edit / Delete (`×`) buttons and empty/loading states.
+  - Added localhost diagnostic endpoints `GET /preferences/global`, `POST /preferences/global`, and `POST /preferences/delete`.
+- **All-Stage Proactive Advice Engine & One-Click Confirm Toast**:
+  - Added `ProactiveTriggerEngine` and `ProactiveAdvisorService` defaulting to **`ProactiveAdviceMode = "all"`** (live match score changes, red cards, half-time, dugout hints, second-half fatigue drops, yellow-card pressing risks + pre-match lineup risk, double-gameweek training alerts, and post-match summary ready), with fingerprint deduplication, priority cooldowns, configurable `ProactiveThinkingMode` (`off` / `low` / `high` / `max`, default `off`), and deterministic offline fallback.
+  - Added right-edge handle unread amber badge (`●N`) and translucent `340px` hover-pausing toast card (`12s` auto-hide) with inline **Confirm & Apply / Open Chat / Dismiss**, plus in-chat proactive cards and Settings controls (`ProactiveAdviceMode`, `ProactiveThinkingMode`, `ProactiveToastEnabled`).
+  - Added localhost diagnostic endpoints `GET /proactive/status`, `POST /proactive/trigger`, and `POST /proactive/dismiss`.
+- **FM27 `27.1.1` Live Match & Recruitment Readback Improvements (WP4)**:
+  - Added `GameMatchPlayback` live bottom-strip player readback (`HasLiveLineupReadback`, `SubsRemaining`, real-time match `Condition`, match yellow/red cards from `MatchFrame.CommentaryEvents`, and split `ActivePlayerTweaks` / `PendingPlayerTweaks` so individual tweaks no longer pollute team tweak lists).
+  - Added visible-table recruitment readback in `GameStateReader` for Player Database (`.playertable*.Items.*`, decoding position masks and preserving transfer/wage ranges & un-scouted markers) and Staff Database (`.nonplayertable*.Items.*`, reading same-line rendered cells to preserve word-granularity ratings such as `极差` / `合格` / `良好`).
+  - Added gated `ApplyPreMatchRole` and `TogglePlayerTacticalTweak` plugin executors (keeping unverified match actions off the Agent tool schema until fully verified in-game).
+- **Expanded Automated Tests**:
+  - Expanded test suite from 22 to **41/41 passing tests** (`GlobalPreferencesStoreTests` + 10 tests in `V030AcceptanceTests` including live DGX proactive match proposal generation).
+
+### Fixed
+- Fixed Tab 2 (`Memory`) horizontal crowding, label clipping, vertical key-field compression on loaded saves, and blank screen on initial switch or branch change.
+- Fixed live match player tweak readback leaking into `PendingTeamTweaks` and fixed static 100% squad condition masking real live match fatigue.
+
 ## [0.2.0] - 2026-11-29
 
 ### Added

@@ -21,7 +21,32 @@ public sealed class AssistantConfig
     public string AgentMode { get; set; } = "auto";
     public int MaxAgentToolRounds { get; set; } = 6;
 
+    // v0.3.0 proactive advice. Default "all" covers match-day and pre-match/double-gameweek/post-match events.
+    public string ProactiveAdviceMode { get; set; } = "all";
+    public string ProactiveThinkingMode { get; set; } = "off";
+    public int ProactiveCooldownSeconds { get; set; } = 90;
+    public int ProactiveFatigueThreshold { get; set; } = 70;
+    public bool ProactiveToastEnabled { get; set; } = true;
+
     public static readonly string[] ValidThinkingModes = { "off", "low", "medium", "high", "max" };
+    public static readonly string[] ValidProactiveAdviceModes = { "off", "match", "all" };
+
+    public static string NormalizeProactiveAdviceMode(string? mode) =>
+        (mode ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "off" or "none" or "disabled" => "off",
+            "match" or "matchday" or "live" => "match",
+            "all" or "on" or "everywhere" => "all",
+            _ => "all"
+        };
+
+    public static string FormatProactiveAdviceModeLabel(string? mode, bool isEnglish = false) =>
+        NormalizeProactiveAdviceMode(mode) switch
+        {
+            "off" => isEnglish ? "Off" : "关闭",
+            "match" => isEnglish ? "Match only" : "仅比赛中",
+            _ => isEnglish ? "All stages" : "全阶段"
+        };
 
     [JsonIgnore]
     public bool HasApiKey => !string.IsNullOrWhiteSpace(ApiKey);
@@ -112,7 +137,12 @@ public sealed class AssistantConfig
         HandleTopPx = HandleTopPx,
         RecommendedPromptCount = RecommendedPromptCount,
         AgentMode = AgentMode,
-        MaxAgentToolRounds = MaxAgentToolRounds
+        MaxAgentToolRounds = MaxAgentToolRounds,
+        ProactiveAdviceMode = NormalizeProactiveAdviceMode(ProactiveAdviceMode),
+        ProactiveThinkingMode = NormalizeThinkingMode(ProactiveThinkingMode),
+        ProactiveCooldownSeconds = ProactiveCooldownSeconds,
+        ProactiveFatigueThreshold = ProactiveFatigueThreshold,
+        ProactiveToastEnabled = ProactiveToastEnabled
     };
 
     public AssistantConfig Redacted()
@@ -160,6 +190,11 @@ public sealed class AssistantConfig
         {
             errors.Add("MaxAgentToolRounds must be between 1 and 10.");
         }
+
+        ProactiveAdviceMode = NormalizeProactiveAdviceMode(ProactiveAdviceMode);
+        ProactiveThinkingMode = NormalizeThinkingMode(ProactiveThinkingMode);
+        ProactiveCooldownSeconds = Math.Clamp(ProactiveCooldownSeconds, 15, 600);
+        ProactiveFatigueThreshold = Math.Clamp(ProactiveFatigueThreshold, 50, 85);
 
         return errors;
     }

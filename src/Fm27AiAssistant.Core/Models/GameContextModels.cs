@@ -186,6 +186,7 @@ public sealed record MatchEventEntry
     public string EventType { get; init; } = string.Empty; // Goal, Chance, Sub, YellowCard, RedCard, OpponentShapeChange, TweakApplied
     public string Team { get; init; } = string.Empty;
     public string Summary { get; init; } = string.Empty;
+    public int? PlayerId { get; init; }
 }
 
 public sealed record MatchSnapshot
@@ -206,11 +207,15 @@ public sealed record MatchSnapshot
     public string Commentary { get; init; } = string.Empty;
     public string? OpponentShapeNote { get; init; }
     public string? DugoutHint { get; init; }
+    public int? SubsRemaining { get; init; }
+    public bool HasLiveLineupReadback { get; init; }
     public List<PlayerSnapshot> KickoffLineup { get; init; } = new();
     public List<PlayerSnapshot> Bench { get; init; } = new();
     public List<MatchTweakOption> AvailableTeamTweaks { get; init; } = new();
     public List<string> ActiveTeamTweaks { get; init; } = new();
     public List<PendingTweakOperation> PendingTeamTweaks { get; init; } = new();
+    public List<PendingTweakOperation> ActivePlayerTweaks { get; init; } = new();
+    public List<PendingTweakOperation> PendingPlayerTweaks { get; init; } = new();
     public List<MatchEventEntry> RecentEvents { get; init; } = new();
     public Dictionary<string, string> Stats { get; init; } = new(StringComparer.OrdinalIgnoreCase);
 

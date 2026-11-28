@@ -27,6 +27,8 @@ internal static class GameActionExecutor
         {
             AssistantActionKind.ToggleTeamTacticalTweak =>
                 await ExecuteTeamTweakAsync(step, cancellationToken),
+            AssistantActionKind.TogglePlayerTacticalTweak =>
+                await ExecutePlayerTweakAsync(step, cancellationToken),
             AssistantActionKind.ApplyPreMatchLineupSlot =>
                 await ExecutePreMatchLineupPickAsync(step, cancellationToken),
             AssistantActionKind.InitializeTacticAndLineup =>
@@ -35,10 +37,11 @@ internal static class GameActionExecutor
                 await ExecuteInitializeSetPiecesAsync(step, cancellationToken),
             AssistantActionKind.ApplyIndividualTraining =>
                 await ExecuteIndividualTrainingAsync(step, cancellationToken),
+            AssistantActionKind.ApplyPreMatchRole =>
+                await ExecutePreMatchRoleAsync(step, cancellationToken),
             AssistantActionKind.ApplyTeamTrainingSession when !step.Parameters.ContainsKey("bindingPath") =>
                 await ExecuteTeamTrainingAsync(step, currentSnapshot, cancellationToken),
             AssistantActionKind.ApplyPreMatchTacticSlot or
-            AssistantActionKind.ApplyPreMatchRole or
             AssistantActionKind.ApplyPreMatchTeamInstruction or
             AssistantActionKind.ApplyTeamTrainingSession =>
                 await ExecuteBoundPropertyOrDropdownAsync(step, cancellationToken),
@@ -78,6 +81,29 @@ internal static class GameActionExecutor
             }, cancellationToken);
         }
 
+        if (step.Kind == AssistantActionKind.TogglePlayerTacticalTweak)
+        {
+            var tweakId = step.Parameters.GetValueOrDefault("tweakId", string.Empty);
+            var turnOff = string.Equals(step.Parameters.GetValueOrDefault("turnOff", "false"), "true", StringComparison.OrdinalIgnoreCase);
+            var slotIndex = int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var s) ? s : -1;
+
+            return await MainThreadDispatcher.RunAsync(() =>
+            {
+                var path = GameStateReader.FindMatchTacticPath();
+                if (string.IsNullOrWhiteSpace(path) || slotIndex is < 0 or > 10)
+                {
+                    return new GameActionApplyResult
+                    {
+                        Submitted = false,
+                        ObservedStatus = VerificationStatus.Unverified,
+                        Message = "当前界面未找到比赛战术绑定节点或球员槽位无效，无法回读个人微调状态。"
+                    };
+                }
+
+                return EvaluatePlayerTweakReadback(path, tweakId, slotIndex, turnOff, beforeSummary: null, submitted: false);
+            }, cancellationToken);
+        }
+
         if (step.Kind == AssistantActionKind.ApplyPreMatchLineupSlot)
         {
             return await MainThreadDispatcher.RunAsync(() =>
@@ -96,6 +122,31 @@ internal static class GameActionExecutor
                         ? $"回读确认槽位 {slot} 已为球员 #{pid} ({found?.PlayerName})。"
                         : $"回读槽位 {slot} 当前为 {found?.PlayerName ?? "空"} (#{found?.PlayerId})，尚未确认变更。",
                     ReadbackAfter = found is null ? "空" : $"{found.PlayerName} (#{found.PlayerId})"
+                };
+            }, cancellationToken);
+        }
+
+        if (step.Kind == AssistantActionKind.ApplyPreMatchRole)
+        {
+            return await MainThreadDispatcher.RunAsync(() =>
+            {
+                var slot = int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var s) ? s : -1;
+                var phase = (step.Parameters.GetValueOrDefault("phase") ?? "ip").Trim().ToLowerInvariant();
+                var wanted = (step.Parameters.GetValueOrDefault("role") ?? step.Parameters.GetValueOrDefault("value") ?? string.Empty).Trim();
+                var snap = GameStateReader.CaptureOnMainThread();
+                var found = snap.Tactic.Starters.FirstOrDefault(x => x.SlotIndex == slot);
+                var actual = found is null ? null : phase == "oop" ? found.OutOfPossessionRole : found.InPossessionRole;
+                var code = GameStateReader.ReadNativeRoleCode(slot, phase == "oop");
+                var matched = found?.PlayerId == step.TargetPlayerId && step.TargetPlayerId is > 0 &&
+                    (RoleLabelEquals(actual, wanted) || code is not null && RoleChoiceEquals(wanted, actual, code, phase == "oop"));
+                return new GameActionApplyResult
+                {
+                    Submitted = false,
+                    ObservedStatus = matched ? VerificationStatus.Applied : VerificationStatus.Unverified,
+                    Message = matched
+                        ? $"回读确认槽位 {slot} {(phase == "oop" ? "无球" : "有球")}角色：{actual}。"
+                        : $"回读槽位 {slot} 当前角色为 {actual ?? "未读到"}，尚未确认目标角色。",
+                    ReadbackAfter = actual
                 };
             }, cancellationToken);
         }
@@ -281,6 +332,226 @@ internal static class GameActionExecutor
             Submitted = submitted,
             ObservedStatus = VerificationStatus.Unverified,
             Message = $"已发送事件，但暂未从 TacticActiveTweaks/TacticPendingTweakOps 确认 {tweakId} 状态（{afterSummary}）。请先回读，勿盲目重复提交。",
+            ReadbackBefore = beforeSummary,
+            ReadbackAfter = afterSummary
+        };
+    }
+
+    private static async Task<GameActionApplyResult> ExecutePlayerTweakAsync(
+        ActionStep step,
+        CancellationToken cancellationToken)
+    {
+        var tweakId = step.Parameters.GetValueOrDefault("tweakId", string.Empty).Trim();
+        var turnOff = string.Equals(step.Parameters.GetValueOrDefault("turnOff", "false"), "true", StringComparison.OrdinalIgnoreCase);
+        if (!int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var slotIndex) || slotIndex is < 0 or > 10)
+        {
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Failed,
+                Message = "缺少有效的场上球员 slotIndex（0-10）。"
+            };
+        }
+
+        var submitResult = await MainThreadDispatcher.RunAsync<(bool Submitted, string? Path, string Before, string? Error)>(() =>
+        {
+            if (!Enum.TryParse<FM.UI.TacticalTweak>(tweakId, ignoreCase: true, out var enumId) ||
+                !GameStateReader.IsIndividualTweak(enumId.ToString()))
+            {
+                return (false, null, string.Empty, $"不支持的个人微调项：{tweakId}");
+            }
+
+            var snap = GameStateReader.CaptureOnMainThread();
+            if (!snap.Match.IsDuringMatch || !snap.CanApplyWrites)
+            {
+                return (false, null, string.Empty, "当前不在可应用的比赛日画面。");
+            }
+
+            var starter = snap.Match.KickoffLineup.FirstOrDefault(p => p.SelectionSlotIndex == slotIndex);
+            if (starter is null || (step.TargetPlayerId is > 0 && starter.PlayerId != step.TargetPlayerId))
+            {
+                return (false, null, string.Empty, $"槽位 {slotIndex} 场上球员与目标球员不匹配，请重新生成提案。");
+            }
+
+            var entry = FindIndividualTweakEntry(enumId);
+            if (entry is null)
+            {
+                return (false, null, string.Empty, $"当前比赛未加载个人微调定义 {enumId}。");
+            }
+
+            var path = GameStateReader.FindMatchTacticPath();
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return (false, null, string.Empty, "绑定树中未找到 FM.UI.MatchTacticReference（请确认处于比赛画面）。");
+            }
+
+            var tactic = BindingAccess.TryGetValue(path)?.Get()?.TryCast<FM.UI.MatchTacticReference>();
+            if (tactic is null)
+            {
+                return (false, null, string.Empty, $"节点 {path} 不是有效的 MatchTacticReference。");
+            }
+
+            var dummy = false;
+            GameStateReader.ReadMatchTweaks(path, ref dummy, out var beforeActive, out var beforePending);
+            var beforeSummary = FormatPlayerTweakSummary(slotIndex, beforeActive, beforePending);
+
+            var events = BindingAccess.Events;
+            if (events is null)
+            {
+                return (false, path, beforeSummary, "EventSubsystem 不可用。");
+            }
+
+            var evt = new FM.UI.ToggleTacticalTweakEvent
+            {
+                Target = tactic,
+                Tweak = entry,
+                TargetPlayer = TypedValue.Create(slotIndex),
+                TurnOff = turnOff
+            };
+            events.SendEvent(evt.TryCast<SI.Core.EventBase>());
+            Plugin.Log?.LogInfo($"[Fm27AiAssistant] Sent player ToggleTacticalTweakEvent {enumId} slot={slotIndex} TurnOff={turnOff}");
+            return (true, path, beforeSummary, (string?)null);
+        }, cancellationToken);
+
+        if (!submitResult.Submitted || submitResult.Error is not null)
+        {
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Failed,
+                Message = submitResult.Error ?? "发送个人微调事件失败。",
+                ReadbackBefore = submitResult.Before
+            };
+        }
+
+        await Task.Delay(SettleDelayMs, cancellationToken);
+
+        return await MainThreadDispatcher.RunAsync(() =>
+            EvaluatePlayerTweakReadback(submitResult.Path!, tweakId, slotIndex, turnOff, submitResult.Before, submitted: true),
+            cancellationToken);
+    }
+
+    private static FM.UI.TacticalTweakEntry? FindIndividualTweakEntry(FM.UI.TacticalTweak enumId)
+    {
+        try
+        {
+            foreach (var data in Resources.FindObjectsOfTypeAll<FM.UI.TacticalTweakData>())
+            {
+                if (data is null) continue;
+                var entry = data.GetEntry(enumId);
+                if (entry is not null) return entry;
+            }
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            foreach (var entry in Resources.FindObjectsOfTypeAll<FM.UI.TacticalTweakEntry>())
+            {
+                if (entry is not null && entry.TweakID == enumId) return entry;
+            }
+        }
+        catch
+        {
+        }
+
+        return null;
+    }
+
+    private static string FormatPlayerTweakSummary(
+        int slotIndex,
+        List<PendingTweakOperation> activePlayers,
+        List<PendingTweakOperation> pendingPlayers)
+    {
+        var active = activePlayers.Where(p => p.TargetPlayerIndex == slotIndex).Select(p => p.TweakId);
+        var pending = pendingPlayers.Where(p => p.TargetPlayerIndex == slotIndex).Select(p => $"{p.Operation}:{p.TweakId}");
+        return $"Slot{slotIndex} Active=[{string.Join(",", active)}] Pending=[{string.Join(",", pending)}]";
+    }
+
+    private static GameActionApplyResult EvaluatePlayerTweakReadback(
+        string matchTacticPath,
+        string tweakId,
+        int slotIndex,
+        bool turnOff,
+        string? beforeSummary,
+        bool submitted)
+    {
+        var dummy = false;
+        GameStateReader.ReadMatchTweaks(matchTacticPath, ref dummy, out var activePlayers, out var pendingPlayers);
+        var afterSummary = FormatPlayerTweakSummary(slotIndex, activePlayers, pendingPlayers);
+
+        var isActive = activePlayers.Any(p =>
+            p.TargetPlayerIndex == slotIndex &&
+            string.Equals(p.TweakId, tweakId, StringComparison.OrdinalIgnoreCase));
+        var isPendingApply = pendingPlayers.Any(p =>
+            p.TargetPlayerIndex == slotIndex &&
+            string.Equals(p.TweakId, tweakId, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(p.Operation, "Apply", StringComparison.OrdinalIgnoreCase));
+        var isPendingRemove = pendingPlayers.Any(p =>
+            p.TargetPlayerIndex == slotIndex &&
+            string.Equals(p.TweakId, tweakId, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(p.Operation, "Remove", StringComparison.OrdinalIgnoreCase));
+
+        if (!turnOff)
+        {
+            if (isActive)
+            {
+                return new GameActionApplyResult
+                {
+                    Submitted = submitted,
+                    ObservedStatus = VerificationStatus.Applied,
+                    Message = $"已回读确认槽位 {slotIndex} 个人微调 {tweakId}【已生效】。",
+                    ReadbackBefore = beforeSummary,
+                    ReadbackAfter = afterSummary
+                };
+            }
+
+            if (isPendingApply)
+            {
+                return new GameActionApplyResult
+                {
+                    Submitted = submitted,
+                    ObservedStatus = VerificationStatus.PendingInGame,
+                    Message = $"已回读确认槽位 {slotIndex} 个人微调 {tweakId} 进入【待生效】队列。",
+                    ReadbackBefore = beforeSummary,
+                    ReadbackAfter = afterSummary
+                };
+            }
+        }
+        else
+        {
+            if (!isActive && !isPendingApply && !isPendingRemove)
+            {
+                return new GameActionApplyResult
+                {
+                    Submitted = submitted,
+                    ObservedStatus = VerificationStatus.Applied,
+                    Message = $"已回读确认槽位 {slotIndex} 个人微调 {tweakId} 已【停用】。",
+                    ReadbackBefore = beforeSummary,
+                    ReadbackAfter = afterSummary
+                };
+            }
+
+            if (isPendingRemove)
+            {
+                return new GameActionApplyResult
+                {
+                    Submitted = submitted,
+                    ObservedStatus = VerificationStatus.PendingInGame,
+                    Message = $"已回读确认槽位 {slotIndex} 个人微调 {tweakId} 的取消操作进入【待生效】队列。",
+                    ReadbackBefore = beforeSummary,
+                    ReadbackAfter = afterSummary
+                };
+            }
+        }
+
+        return new GameActionApplyResult
+        {
+            Submitted = submitted,
+            ObservedStatus = VerificationStatus.Unverified,
+            Message = $"已发送个人微调事件，但暂未确认槽位 {slotIndex} 的 {tweakId} 状态（{afterSummary}）。请先回读。",
             ReadbackBefore = beforeSummary,
             ReadbackAfter = afterSummary
         };
@@ -1462,6 +1733,185 @@ internal static class GameActionExecutor
         };
     }
 
+    /// <summary>
+    /// Pre-match IP/OOP role write. Gated on a visible SIDropdown whose event is RoleOption and
+    /// whose bound Position carries the exact TeamSelectionIndex; the dropdown's current selection
+    /// must also match the snapshot role. If any of those proofs is missing we refuse instead of
+    /// guessing, because a wrong role list belongs to another slot or phase.
+    /// </summary>
+    private static async Task<GameActionApplyResult> ExecutePreMatchRoleAsync(
+        ActionStep step,
+        CancellationToken cancellationToken)
+    {
+        if (!int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var slotIndex) || slotIndex is < 0 or > 10)
+        {
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Failed,
+                Message = "缺少有效的首发 slotIndex（0-10）。"
+            };
+        }
+
+        var phase = (step.Parameters.GetValueOrDefault("phase") ?? "ip").Trim().ToLowerInvariant();
+        if (phase is not ("ip" or "oop"))
+            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Failed, Message = "phase 须为 ip 或 oop。" };
+        var withoutBall = phase == "oop";
+        var wantedRole = (step.Parameters.GetValueOrDefault("role") ?? step.Parameters.GetValueOrDefault("value") ?? string.Empty).Trim();
+        if (wantedRole.Length == 0)
+        {
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Failed,
+                Message = "缺少目标角色 role/value。"
+            };
+        }
+
+        var submit = await MainThreadDispatcher.RunAsync<(bool Submitted, string? Error, string? Before, string? RoleCode)>(() =>
+        {
+            var snap = GameStateReader.CaptureOnMainThread();
+            var slot = snap.Tactic.Starters.FirstOrDefault(s => s.SlotIndex == slotIndex);
+            if (slot is null)
+            {
+                return (false, $"当前战术未读到槽位 {slotIndex}，请打开 FM27 战术页后重试。", null, null);
+            }
+            if (snap.Match.IsDuringMatch || !snap.CanApplyWrites || step.TargetPlayerId is not > 0 || step.TargetPlayerId != slot.PlayerId)
+                return (false, "场景或槽位球员已变更，请重新生成角色提案。", null, null);
+
+            var currentRole = withoutBall ? slot.OutOfPossessionRole : slot.InPossessionRole;
+            if (string.IsNullOrWhiteSpace(currentRole))
+            {
+                return (false, $"槽位 {slotIndex} 当前{(withoutBall ? "无球" : "有球")}角色未读回，无法安全匹配角色下拉。", null, null);
+            }
+
+            var queue = BindingAccess.UiEvents;
+            if (queue is null)
+            {
+                return (false, "UIEventQueue 不可用。", currentRole, null);
+            }
+
+            foreach (var doc in Resources.FindObjectsOfTypeAll<UIDocument>())
+            {
+                if (doc?.rootVisualElement is null || !doc.gameObject.activeInHierarchy)
+                {
+                    continue;
+                }
+
+                foreach (var dropdown in FindElementsOfType<SIDropdown>(doc.rootVisualElement))
+                {
+                    if (dropdown.panel is null || !dropdown.enabledInHierarchy || !dropdown.visible ||
+                        dropdown.worldBound.width <= 0 || dropdown.m_choices is not { Count: > 0 } choices)
+                    {
+                        continue;
+                    }
+
+                    SI.Bindable.EventList? events;
+                    try { events = dropdown.SelectionEvents; } catch { continue; }
+                    if (events is null || !HasRoleContext(events, slotIndex, inPossession: !withoutBall))
+                    {
+                        continue;
+                    }
+
+                    for (var i = 0; i < choices.Count; i++)
+                    {
+                        var (roleCode, label) = GameStateReader.ExtractRoleBitAndLabel(choices[i]);
+                        if (string.IsNullOrWhiteSpace(roleCode) || !RoleChoiceEquals(wantedRole, label, roleCode, withoutBall))
+                        {
+                            continue;
+                        }
+
+                        if (roleCode == GameStateReader.ReadNativeRoleCode(slotIndex, withoutBall))
+                            return (false, "目标角色已经生效。", currentRole, roleCode);
+                        dropdown.OnSelectionChangedInternal(i);
+                        queue.QueueEvents(events);
+                        Plugin.Log?.LogInfo($"[Fm27AiAssistant] Pre-match role slot {slotIndex} {(withoutBall ? "OOP" : "IP")} {currentRole} -> {label}");
+                        return (true, null, currentRole, roleCode);
+                    }
+                }
+            }
+
+            return (false,
+                $"无法确认槽位 {slotIndex} 的{(withoutBall ? "无球" : "有球")}角色下拉（需可见 RoleOption 事件且绑定 Position.TeamSelectionIndex）。请在 FM27 战术页选中该槽位后重试。",
+                currentRole, null);
+        }, cancellationToken);
+
+        if (!submit.Submitted)
+        {
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = submit.RoleCode is null ? VerificationStatus.Failed : VerificationStatus.Applied,
+                Message = submit.Error ?? "赛前角色写入失败。",
+                ReadbackBefore = submit.Before
+            };
+        }
+
+        await Task.Delay(SettleDelayMs, cancellationToken);
+        return await MainThreadDispatcher.RunAsync(() =>
+        {
+            var snap = GameStateReader.CaptureOnMainThread();
+            var slot = snap.Tactic.Starters.FirstOrDefault(s => s.SlotIndex == slotIndex);
+            var actual = slot is null ? null : withoutBall ? slot.OutOfPossessionRole : slot.InPossessionRole;
+            var matched = slot?.PlayerId == step.TargetPlayerId &&
+                submit.RoleCode == GameStateReader.ReadNativeRoleCode(slotIndex, withoutBall);
+            return new GameActionApplyResult
+            {
+                Submitted = true,
+                ObservedStatus = matched ? VerificationStatus.Applied : VerificationStatus.Unverified,
+                Message = matched
+                    ? $"槽位 {slotIndex} {(withoutBall ? "无球" : "有球")}角色已回读确认：{actual}。"
+                    : $"已提交角色变更，但槽位 {slotIndex} 回读仍为 {actual ?? "未读到"}，请核对 FM27 战术页。",
+                ReadbackBefore = submit.Before,
+                ReadbackAfter = actual
+            };
+        }, cancellationToken);
+    }
+
+    private static bool HasRoleContext(SI.Bindable.EventList events, int slot, bool inPossession)
+    {
+        try
+        {
+            for (var i = 0; i < events.Events.Length; i++)
+            {
+                var context = events.Events[i]?.TryCast<FM.UI.RoleOptionEventContext>();
+                if (context is null) continue;
+                context.BindDataBeforeQueue();
+                if (int.TryParse(BindingAccess.FormatTypedValue(context.m_selectionIndex), out var actualSlot) &&
+                    actualSlot == slot &&
+                    bool.TryParse(BindingAccess.FormatTypedValue(context.m_inPossession), out var actualPhase) &&
+                    actualPhase == inPossession)
+                    return true;
+            }
+        }
+        catch
+        {
+        }
+
+        return false;
+    }
+
+    private static bool RoleChoiceEquals(string wanted, string? label, string code, bool withoutBall)
+    {
+        if (wanted == code || RoleLabelEquals(wanted, label)) return true;
+        if (!ulong.TryParse(code, out var number)) return false;
+        var name = withoutBall
+            ? Enum.GetName((FM.UI.OutOfPossessionRole)number)
+            : Enum.GetName((FM.UI.InPossessionRole)number);
+        return name is not null && RoleLabelEquals(wanted, GameStateReader.FormatRoleCodeName(name));
+    }
+
+    private static bool RoleLabelEquals(string? left, string? right)
+    {
+        static string Normalize(string? text) =>
+            new string((text ?? string.Empty).Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
+
+        var a = Normalize(left);
+        var b = Normalize(right);
+        if (a.Length == 0 || b.Length == 0) return false;
+        return a == b;
+    }
+
     private static async Task<GameActionApplyResult> ExecuteIndividualTrainingAsync(
         ActionStep step,
         CancellationToken cancellationToken)
@@ -1473,6 +1923,16 @@ internal static class GameActionExecutor
 
         var wantedFocus = IndividualTrainingValue(step);
         var part = step.Parameters.GetValueOrDefault("part", "focus").Trim().ToLowerInvariant();
+        if (part is not ("focus" or "role" or "position" or "oop"))
+        {
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Failed,
+                Message = $"不支持的个人训练写入部分「{part}」（仅 focus/role/position/oop）。"
+            };
+        }
+
         var targetEvent = part switch
         {
             "position" or "role" => "EventFmxPlayerTrainingPositionChanged",

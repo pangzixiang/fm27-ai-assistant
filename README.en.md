@@ -14,6 +14,13 @@ No alt-tabbing, no terminal required, and no local build needed for players — 
 
 ## Features
 
+- **Dual-Layer Coaching Preferences (Global `AGENTS.md` + Save-Scoped Override) & Card-Based Memory Tab**:
+  - Stores cross-save coaching rules in `%LOCALAPPDATA%\FM27AiAssistant\AGENTS.md` (editable via natural-language chat even from the Main Menu, in-game rule cards / raw Markdown editor, or any external text editor with immediate effect).
+  - Keeps per-save preferences and notes strictly isolated by `SaveBranchKey`, with **save preferences overriding global rules** on any conflict.
+  - Features a 5-card **Memory** tab (**Global `AGENTS.md`**, **Current Save & Preferences**, **Applied Actions & Readbacks**, **Youth / Loan / Contract Watchlist**, and **Proposals & Summary**) with scope switching and per-rule edit/delete controls.
+- **All-Stage Proactive Advice & One-Click Confirm Toast (Enabled by Default)**:
+  - Defaults to `ProactiveAdviceMode = "all"` (live match score/red-card/half-time/dugout-hint/fatigue/yellow-card triggers + pre-match lineup risk, double-gameweek alerts, and post-match review; switchable in Settings to `Match Only` or `Off`).
+  - When the drawer is collapsed, lights up an amber unread badge (`●N`) on the right-edge handle and displays a translucent `340px` toast card (hover-pausing, `12s` auto-hide) with inline **Confirm & Apply / Open Chat / Dismiss**; supports an independent proactive thinking depth setting (default `Off` for fast responses), deterministic offline fallback, and full `Stale` staleness protection.
 - **Native In-Game ReAct Agent (15 Parallel Tools + 6 Bilingual Skills + Custom Markdown Skills)**:
   - Injects only a lightweight world header per turn (`< 10ms` cold / `~0.35ms` warm), while the model autonomously calls 15 read/proposal tools in parallel to query tactics, squad, player details, opponent intel, schedule/standings, live match state, training calendar, staff/finances, scouting/registration, and save memory.
   - Ships with 6 built-in bilingual coaching skills (`new-save-onboarding`, `prematch-prep`, `live-match-director`, `training-load-manager`, `squad-and-contracts`, `postmatch-review`), and supports user-defined Markdown skills in `%LOCALAPPDATA%\FM27AiAssistant\skills\*.md` with no recompilation required.

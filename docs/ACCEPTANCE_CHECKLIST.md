@@ -19,3 +19,22 @@
 - 分支 A（`t t-北京国安-agent-A.fm`）：比分从 0–0 漂移到 1–0 后旧临场提案返回 `Stale`（0 步提交）；完赛后原生读回富川 5–1 北京国安、6 粒进球、换人与 xG `2.17–1.46`；张玉宁个人训练附加重点从「无」改为「把握机会」返回 `Applied` 并经原生页面核对一致；重启后原分支键、偏好、历史与提案均完整恢复。
 - 分支 B（`t t-北京国安-agent-B.fm`）：切换后验证与分支 A 完全隔离（`Marker=0 / Pending=0 / History=0 / Applied=0`，张玉宁个人训练为「无」）；团队训练实测将 `2026-02-10` 第 2 课次（`slotIndex=1`）从「进攻组织」改为「传球风格」，返回 `Applied` 并经原生训练日历回读一致；比赛第 3 分钟启用 `PressLessAggressively` 立即返回 `PendingInGame`，第 4 分钟生效转入 `Active`，随后发送取消操作并在第 7 分钟停用、`/proposals/recheck` 返回 `Applied`（`Active=[] Pending=[]`）。
 - 实机联调期间定位并修复两处 FM27 `27.1.1` 运行时细节：`FM.UI.TacticalTweak` 底层类型为 `byte`（修复 `NormalizeTweakId` 中 `Enum.IsDefined` 传入 `int` 导致 `ArgumentException` 及 `Enum.GetName` 泛型化），以及 `TacticPendingTweakOps` 动态记录中的操作类型字段名为 `TacticTweakPendingOpKind`（`0=None / 1=Apply / 2=Remove`，修复取消微调入队时被误判为 `Apply` 的问题）。
+
+## v0.3.0 迭代实机验收记录（2026-11-29）
+
+- **构建与自动化测试**：WSL 下 `dotnet build Fm27AiAssistant.slnx -c Release` **0 警告 0 错误**，`dotnet test tests/Fm27AiAssistant.Core.Tests/Fm27AiAssistant.Core.Tests.csproj -c Release --no-build` **41/41 通过**（含 `GlobalPreferencesStoreTests` 9 项 + `V030AcceptanceTests` 10 项，含真实 DGX 主动建议生成）。
+- **WP1 双层偏好（全局 `AGENTS.md` + 本档优先覆盖 + 双分支隔离 + 手动编辑生效）**：
+  - 主菜单未加载存档时对话写入两条全局偏好（`战术风格偏好`、`青训使用偏好`），并行调用 `update_save_memory(scope="global")` 成功落盘至 `C:\Users\pangzixiang\AppData\Local\FM27AiAssistant\AGENTS.md`（耗时 `8809 ms`）；
+  - 载入 `v030-acceptance-A.fm`（`v030-acceptance-a-fm-9e2e6acf6af7`）写入本档偏好 `战术风格偏好 = 低位稳守反击，不打高位逼抢`，实测问答与比赛主动建议均按 **本档优先覆盖全局**、未覆盖项沿用全局执行；
+  - 切换至 `v030-acceptance-B.fm`（`v030-acceptance-b-fm-8dbfd1e03ad0`）核验本档偏好为 `[]`（分支 A 零泄漏）、全局规则自动生效；直接在磁盘向 `AGENTS.md` 追加 `## House Rules`（友谊赛体能红线 75%）后无需重启即刻在新对话中被准确读取并引用（`4634 ms`）。
+- **WP2 第 2 页签（「存档记忆」）与第 3 页签（「模型设置」）**：
+  - 在 `540px` 标准宽度、主菜单态与已加载存档态下实机截屏核验：顶部作用域切换、`偏好项` / `内容 + 保存` 行、`编辑全局原文` 按钮及深色 5 卡片（含逐条 `编辑` / `×` 按钮与原文预览）零挤压、零重叠、零空白（实机修复了加载存档后 `_prefKeyField` `flexGrow` 纵向压扁问题）；
+  - 设置页确认默认 `主动推送 · 全阶段`、`浮条提醒：开`、`主动思考模式：关闭`。
+- **WP3 主动建议推送与一键确认应用**：
+  - 抽屉关闭状态下进入对阵富川的比赛，引擎自动捕捉 `MatchDugoutHint`（0'）并与诊断触发的 `MatchFatigueDrop` 一并推送（`generatedByRuleFallback: false`）；截屏确认右侧拉手亮起琥珀徽章 `●2` 并弹出 `340px` 半透明浮条（含 `✓ 确认并应用 / 打开对话 / 忽略`）；
+  - 确认应用主动提案 `PressLessAggressively` 返回 **`PendingInGame`**（`Pending=[Apply:PressLessAggressively]`），随后取消微调返回 **`Applied`**（`Pending=[]`）；
+  - 过时指纹触发 **`Stale`**（0 步提交）；设置切换 `proactiveAdviceMode = "off"` 后未读数与浮条立即归零静音（`unread: 0, toastVisible: false`）。
+- **WP4 实机读回与动作边界**：
+  - 比赛日底部球员条实机回读 `hasLiveLineupReadback: true`、`subsRemaining: 15`、11 名首发真实实时体能 `99`、`MatchFrame.CommentaryEvents` 红黄牌，且 `ActivePlayerTweaks` / `PendingPlayerTweaks` 与团队微调彻底拆分不互相污染；
+  - 招募页实机回读球员数据库 14 名可见候选（真实 ID、年龄、身价区间、周薪区间与未侦察项）与职员数据库 23 名可见候选，并修复 `.nonplayertable` 误匹配 `.playertable`、数字 `ScoutedBestPosition` 位掩码解码及 `MultiColumnListView` 同行 Y 坐标文字单元格采集；
+  - 严格遵守「未 100% 实机回读验证通过的写入不向 Agent 开放」红线：`TogglePlayerTacticalTweak`（实机入队但 `TargetPlayer` 原生槽位映射仍返回 `-1`）、`MakeMatchSubstitution`（需专用菜单行派发器）暂未开放至 `AgentToolRegistry`；`ApplyPreMatchRole` 保留严格安全门控（无精确绑定上下文时拒绝提交，不误改游戏）。

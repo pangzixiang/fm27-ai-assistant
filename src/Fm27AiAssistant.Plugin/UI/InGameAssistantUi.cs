@@ -5,6 +5,7 @@ using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Localization;
 using Fm27AiAssistant.Core.Models;
 using Fm27AiAssistant.Core.Orchestration;
+using Fm27AiAssistant.Core.Proactive;
 using Fm27AiAssistant.Plugin.Runtime;
 using UnityEngine;
 using UnityEngine.TextCore.Text;
@@ -79,6 +80,16 @@ internal sealed class InGameAssistantUi
     private TextField? _prefKeyField;
     private TextField? _prefValField;
     private Button? _savePrefButton;
+    private Button? _memorySaveScopeBtn;
+    private Button? _memoryGlobalScopeBtn;
+    private Button? _editGlobalMarkdownBtn;
+    private TextField? _globalMarkdownField;
+    private VisualElement? _globalEditorPanel;
+    private Button? _saveGlobalMarkdownBtn;
+    private Button? _cancelGlobalMarkdownBtn;
+    private Label? _memoryStatusLabel;
+    private string _memoryScope = "save";
+    private bool _memoryRefreshRequested;
 
     private TextField? _baseUrlField;
     private TextField? _modelField;
@@ -101,6 +112,25 @@ internal sealed class InGameAssistantUi
     private string _settingsThinkingMode = "off";
     private string _chatThinkingMode = "off";
     private string _settingsLanguage = AssistantLanguage.Auto;
+    private string _settingsProactiveMode = "all";
+    private string _settingsProactiveThinking = "off";
+    private bool _settingsProactiveToast = true;
+    private Button? _proactiveModeButton;
+    private Button? _proactiveToastButton;
+    private Label? _proactiveThinkingLabel;
+    private readonly Dictionary<string, Button> _proactiveThinkingButtons = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly List<ProactiveSuggestionCard> _proactiveCards = new();
+    private readonly Dictionary<string, VisualElement> _proactiveChatItems = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ActionExecutionResult> _proactiveOutcomes = new(StringComparer.Ordinal);
+    private int _unreadProactiveCount;
+    private long _lastProactiveCheckMs;
+    private string _proactiveBranch = "no-save";
+    private bool _proactiveCheckInFlight;
+    private VisualElement? _proactiveToast;
+    private Label? _proactiveToastBody;
+    private Label? _proactiveToastResult;
+    private IVisualElementScheduledItem? _proactiveToastTimer;
     private readonly Dictionary<string, Button> _settingsThinkingButtons = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Button> _chatThinkingButtons = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Button> _languageButtons = new(StringComparer.OrdinalIgnoreCase);
@@ -178,15 +208,74 @@ internal sealed class InGameAssistantUi
 
         _lastAttachCheckMs = now;
         EnsureAttached();
+        var header = GameStateReader.CaptureLightHeaderOnMainThread();
+        SetProactiveBranch(header.Save.SaveBranchKey);
         if (_isOpen && _lastSnapshot is { } previous)
         {
-            var header = GameStateReader.CaptureLightHeaderOnMainThread();
             if (header.Save.SaveBranchKey != previous.Save.SaveBranchKey)
             {
                 SetChatBranch(header);
                 _ = RefreshContextAsync();
             }
         }
+
+        var config = _session.GetConfig(redacted: true);
+        var mode = AssistantConfig.NormalizeProactiveAdviceMode(config.ProactiveAdviceMode);
+        if (mode == "off")
+        {
+            if (_unreadProactiveCount != 0 || _proactiveToast is not null)
+            {
+                _unreadProactiveCount = 0;
+                HideProactiveToast();
+                UpdateEdgeHandlePlacement();
+            }
+            return;
+        }
+        if (!config.ProactiveToastEnabled) HideProactiveToast();
+        if (_proactiveCheckInFlight || !header.Save.IsLoaded || !header.CanApplyWrites ||
+            (mode == "match" && !header.Match.IsDuringMatch)) return;
+
+        var isFullSample = now - _lastProactiveCheckMs >= (header.Match.IsDuringMatch ? 6000 : 12000);
+        if (isFullSample) _lastProactiveCheckMs = now;
+        if (isFullSample || header.Match.IsDuringMatch)
+            _ = CheckProactiveAsync(header, isFullSample);
+    }
+
+    private async Task CheckProactiveAsync(GameSnapshot header, bool isFullSample)
+    {
+        if (_proactiveCheckInFlight) return;
+        _proactiveCheckInFlight = true;
+        try
+        {
+            var sample = isFullSample
+                ? await MainThreadDispatcher.RunAsync(GameStateReader.CaptureProactiveSampleOnMainThread)
+                : header;
+            if (sample.Save.SaveBranchKey != header.Save.SaveBranchKey) return;
+            var cards = await Task.Run(() => _session.EvaluateProactiveAsync(sample, isFullSample));
+            NotifyProactiveCards(cards);
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log?.LogWarning($"Proactive advice unavailable: {ex.GetType().Name}.");
+        }
+        finally
+        {
+            MainThreadDispatcher.Post(() => _proactiveCheckInFlight = false);
+        }
+    }
+
+    private void SetProactiveBranch(string branch)
+    {
+        if (_proactiveBranch == branch) return;
+        _proactiveBranch = branch;
+        _lastProactiveCheckMs = 0;
+        _unreadProactiveCount = 0;
+        foreach (var item in _proactiveChatItems.Values) item.RemoveFromHierarchy();
+        _proactiveChatItems.Clear();
+        _proactiveOutcomes.Clear();
+        _proactiveCards.Clear();
+        HideProactiveToast();
+        UpdateEdgeHandlePlacement();
     }
 
     public void SetDrawerOpen(bool open)
@@ -202,6 +291,9 @@ internal sealed class InGameAssistantUi
 
         if (_isOpen)
         {
+            _unreadProactiveCount = 0;
+            HideProactiveToast();
+            UpdateEdgeHandlePlacement();
             _ = RefreshContextAsync();
         }
     }
@@ -303,9 +395,23 @@ internal sealed class InGameAssistantUi
         _edgeHandle.style.right = _isOpen ? CurrentDrawerWidthPx() + DrawerRightMarginPx : 0f;
         if (_edgeHandleLabel is not null)
         {
-            _edgeHandleLabel.text = _isOpen
+            var baseText = _isOpen
                 ? T(">\n收\n起", ">\n×")
                 : T("<\nA\nI\n助\n教", "<\nA\nI");
+            _edgeHandleLabel.text = !_isOpen && _unreadProactiveCount > 0
+                ? $"●{Math.Min(9, _unreadProactiveCount)}\n{baseText}"
+                : baseText;
+        }
+
+        if (_edgeHandle is not null)
+        {
+            var color = !_isOpen && _unreadProactiveCount > 0
+                ? new Color(0.98f, 0.74f, 0.30f, 1f)
+                : new Color(0.28f, 0.42f, 0.58f, 0.95f);
+            _edgeHandle.style.borderTopColor = color;
+            _edgeHandle.style.borderBottomColor = color;
+            _edgeHandle.style.borderLeftColor = color;
+            _edgeHandle.style.borderRightColor = color;
         }
     }
 
@@ -576,6 +682,8 @@ internal sealed class InGameAssistantUi
 
         ApplyLocalizedLabels();
         SwitchTab(_activeTab);
+        _proactiveChatItems.Clear();
+        foreach (var card in _proactiveCards.Where(card => !card.IsDismissed)) AppendProactiveCardToChat(card);
     }
 
     private VisualElement BuildChatTab()
@@ -707,48 +815,232 @@ internal sealed class InGameAssistantUi
         panel.style.overflow = Overflow.Hidden;
         panel.style.flexDirection = FlexDirection.Column;
 
-        var prefRow = new VisualElement();
-        prefRow.style.flexDirection = FlexDirection.Row;
-        prefRow.style.flexShrink = 0;
-        prefRow.style.marginBottom = 6;
+        // Row 1: scope segmented control + raw AGENTS.md editor toggle.
+        var scopeRow = new VisualElement();
+        scopeRow.style.flexDirection = FlexDirection.Row;
+        scopeRow.style.alignItems = Align.Center;
+        scopeRow.style.flexShrink = 0;
+        scopeRow.style.marginBottom = 5;
 
-        _prefKeyField = new TextField(T("偏好项", "Key")) { value = T("战术偏好", "Tactical Preference") };
-        _prefKeyField.style.flexGrow = 1;
+        _memorySaveScopeBtn = CreateSmallButton(T("当前档", "This save"), () => SetMemoryScope("save"), new Color(0.15f, 0.19f, 0.26f, 1f));
+        _memoryGlobalScopeBtn = CreateSmallButton(T("全局 AGENTS.md", "Global AGENTS.md"), () => SetMemoryScope("global"), new Color(0.15f, 0.19f, 0.26f, 1f));
+        _memorySaveScopeBtn.style.fontSize = 11;
+        _memoryGlobalScopeBtn.style.fontSize = 11;
+        scopeRow.Add(_memorySaveScopeBtn);
+        scopeRow.Add(_memoryGlobalScopeBtn);
+
+        var scopeSpacer = new VisualElement();
+        scopeSpacer.style.flexGrow = 1;
+        scopeRow.Add(scopeSpacer);
+
+        _editGlobalMarkdownBtn = CreateSmallButton(T("编辑全局原文", "Edit AGENTS.md"), ToggleGlobalMarkdownEditor, new Color(0.18f, 0.26f, 0.34f, 1f));
+        _editGlobalMarkdownBtn.style.fontSize = 11;
+        scopeRow.Add(_editGlobalMarkdownBtn);
+        panel.Add(scopeRow);
+
+        // Row 2: preference key.
+        _prefKeyField = new TextField(T("偏好项", "Key")) { value = string.Empty };
+        _prefKeyField.style.flexGrow = 0;
+        _prefKeyField.style.minWidth = 0;
+        _prefKeyField.style.minHeight = 28;
+        _prefKeyField.style.marginBottom = 4;
         GuardTextFieldInput(_prefKeyField, null);
+        _prefKeyField.style.flexShrink = 0;
+        ConstrainFieldLabel(_prefKeyField, 54f);
+        panel.Add(_prefKeyField);
 
-        _prefValField = new TextField(T("内容", "Value")) { value = T("领先65分钟后优先稳守降逼抢", "Ease off pressing after 65' when leading") };
+        // Row 3: preference value + save button.
+        var valueRow = new VisualElement();
+        valueRow.style.flexDirection = FlexDirection.Row;
+        valueRow.style.alignItems = Align.Center;
+        valueRow.style.flexShrink = 0;
+        valueRow.style.marginBottom = 5;
+
+        _prefValField = new TextField(T("内容", "Value")) { value = string.Empty };
         _prefValField.style.flexGrow = 1;
+        _prefValField.style.minWidth = 0;
+        _prefValField.style.marginRight = 6;
         GuardTextFieldInput(_prefValField, null);
+        _prefValField.style.flexShrink = 1;
+        ConstrainFieldLabel(_prefValField, 54f);
+        valueRow.Add(_prefValField);
 
-        _savePrefButton = CreateSmallButton(string.Empty, () =>
+        _savePrefButton = CreateSmallButton(string.Empty, SavePreferenceFromUi, new Color(0.13f, 0.45f, 0.30f, 1f));
+        _savePrefButton.style.minWidth = 58;
+        _savePrefButton.style.marginRight = 0;
+        valueRow.Add(_savePrefButton);
+        panel.Add(valueRow);
+
+        // Collapsible raw Markdown editor for AGENTS.md.
+        _globalEditorPanel = new VisualElement();
+        _globalEditorPanel.style.flexShrink = 0;
+        _globalEditorPanel.style.display = DisplayStyle.None;
+        _globalEditorPanel.style.backgroundColor = new Color(0.06f, 0.09f, 0.13f, 0.95f);
+        _globalEditorPanel.style.paddingLeft = 8;
+        _globalEditorPanel.style.paddingRight = 8;
+        _globalEditorPanel.style.paddingTop = 6;
+        _globalEditorPanel.style.paddingBottom = 6;
+        _globalEditorPanel.style.marginBottom = 6;
+        _globalEditorPanel.style.borderTopLeftRadius = 6;
+        _globalEditorPanel.style.borderTopRightRadius = 6;
+        _globalEditorPanel.style.borderBottomLeftRadius = 6;
+        _globalEditorPanel.style.borderBottomRightRadius = 6;
+
+        _globalMarkdownField = new TextField { multiline = true };
+        _globalMarkdownField.style.height = 130;
+        _globalMarkdownField.style.minHeight = 130;
+        _globalMarkdownField.style.whiteSpace = WhiteSpace.Normal;
+        GuardTextFieldInput(_globalMarkdownField, null);
+        _globalEditorPanel.Add(_globalMarkdownField);
+
+        var editorActions = new VisualElement();
+        editorActions.style.flexDirection = FlexDirection.Row;
+        editorActions.style.marginTop = 5;
+        _saveGlobalMarkdownBtn = CreateSmallButton(string.Empty, SaveGlobalMarkdownFromUi, new Color(0.13f, 0.45f, 0.30f, 1f));
+        _cancelGlobalMarkdownBtn = CreateSmallButton(string.Empty, () =>
         {
-            var k = _prefKeyField?.value?.Trim() ?? string.Empty;
-            var v = _prefValField?.value?.Trim() ?? string.Empty;
-            if (string.IsNullOrWhiteSpace(k) || string.IsNullOrWhiteSpace(v))
-            {
-                return;
-            }
+            if (_globalEditorPanel is not null) _globalEditorPanel.style.display = DisplayStyle.None;
+        }, new Color(0.28f, 0.20f, 0.22f, 1f));
+        _saveGlobalMarkdownBtn.style.fontSize = 11;
+        _cancelGlobalMarkdownBtn.style.fontSize = 11;
+        editorActions.Add(_saveGlobalMarkdownBtn);
+        editorActions.Add(_cancelGlobalMarkdownBtn);
+        _globalEditorPanel.Add(editorActions);
+        panel.Add(_globalEditorPanel);
 
-            _ = Task.Run(async () =>
-            {
-                await _session.SetPreferenceAsync(k, v);
-                await RefreshContextAsync();
-            });
-        }, new Color(0.13f, 0.45f, 0.30f, 1f));
-
-        prefRow.Add(_prefKeyField);
-        prefRow.Add(_prefValField);
-        prefRow.Add(_savePrefButton);
-        panel.Add(prefRow);
+        _memoryStatusLabel = new Label();
+        _memoryStatusLabel.style.color = new Color(0.76f, 0.84f, 0.92f, 1f);
+        _memoryStatusLabel.style.fontSize = 10;
+        _memoryStatusLabel.style.whiteSpace = WhiteSpace.Normal;
+        _memoryStatusLabel.style.flexShrink = 0;
+        _memoryStatusLabel.style.marginBottom = 4;
+        panel.Add(_memoryStatusLabel);
 
         _memoryScroll = new ScrollView(ScrollViewMode.Vertical);
         _memoryScroll.style.flexGrow = 1;
         _memoryScroll.style.flexShrink = 1;
         _memoryScroll.style.minHeight = 0;
         _memoryScroll.style.overflow = Overflow.Hidden;
+        _memoryScroll.style.backgroundColor = new Color(0.05f, 0.07f, 0.10f, 0.9f);
+        _memoryScroll.style.paddingLeft = 8;
+        _memoryScroll.style.paddingRight = 6;
+        _memoryScroll.style.paddingTop = 6;
+        _memoryScroll.style.paddingBottom = 6;
+        _memoryScroll.style.borderTopLeftRadius = 6;
+        _memoryScroll.style.borderTopRightRadius = 6;
+        _memoryScroll.style.borderBottomLeftRadius = 6;
+        _memoryScroll.style.borderBottomRightRadius = 6;
         StyleSlimScrollView(_memoryScroll);
         panel.Add(_memoryScroll);
+
+        UpdateMemoryScopeStyles();
         return panel;
+    }
+
+    private void SetMemoryScope(string scope)
+    {
+        _memoryScope = scope == "global" ? "global" : "save";
+        UpdateMemoryScopeStyles();
+        if (_memoryStatusLabel is not null)
+        {
+            _memoryStatusLabel.text = _memoryScope == "global"
+                ? T("作用域：全局 AGENTS.md（跨存档生效，优先级低于本档）", "Scope: global AGENTS.md (all saves; lower precedence than this save)")
+                : T("作用域：当前存档（与全局冲突时优先）", "Scope: this save (overrides global on conflicts)");
+        }
+    }
+
+    private void UpdateMemoryScopeStyles()
+    {
+        var activeBg = new Color(0.13f, 0.48f, 0.31f, 1f);
+        var inactiveBg = new Color(0.15f, 0.19f, 0.26f, 1f);
+        if (_memorySaveScopeBtn is not null) _memorySaveScopeBtn.style.backgroundColor = _memoryScope == "save" ? activeBg : inactiveBg;
+        if (_memoryGlobalScopeBtn is not null) _memoryGlobalScopeBtn.style.backgroundColor = _memoryScope == "global" ? activeBg : inactiveBg;
+    }
+
+    private void SavePreferenceFromUi()
+    {
+        var k = _prefKeyField?.value?.Trim() ?? string.Empty;
+        var v = _prefValField?.value?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(k))
+        {
+            SetMemoryStatus(T("请输入偏好项名称。", "Enter a preference key."));
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(v))
+        {
+            SetMemoryStatus(T("请输入偏好内容，或使用 × 删除该条。", "Enter a value, or use × to remove the rule."));
+            return;
+        }
+
+        var scope = _memoryScope;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await _session.SetPreferenceAsync(k, v, scope);
+                MainThreadDispatcher.Post(() =>
+                {
+                    SetMemoryStatus(scope == "global"
+                        ? T($"已写入全局 AGENTS.md：{k}", $"Global AGENTS.md updated: {k}")
+                        : T($"已写入当前档偏好：{k}", $"Save preference updated: {k}"));
+                    _ = RefreshContextAsync();
+                });
+            }
+            catch (Exception ex)
+            {
+                MainThreadDispatcher.Post(() => SetMemoryStatus(T($"保存失败：{ex.Message}", $"Save failed: {ex.Message}")));
+            }
+        });
+    }
+
+    private void ToggleGlobalMarkdownEditor()
+    {
+        if (_globalEditorPanel is null) return;
+        var showing = _globalEditorPanel.style.display.value == DisplayStyle.Flex;
+        if (!showing)
+        {
+            if (_globalMarkdownField is not null)
+            {
+                _globalMarkdownField.value = _session.GlobalPreferences.LoadRawMarkdown();
+            }
+            _globalEditorPanel.style.display = DisplayStyle.Flex;
+            _editGlobalMarkdownBtn!.text = T("收起原文", "Hide raw");
+        }
+        else
+        {
+            _globalEditorPanel.style.display = DisplayStyle.None;
+            _editGlobalMarkdownBtn!.text = T("编辑全局原文", "Edit AGENTS.md");
+        }
+    }
+
+    private void SaveGlobalMarkdownFromUi()
+    {
+        var markdown = _globalMarkdownField?.value ?? string.Empty;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                _session.SaveGlobalPreferencesMarkdown(markdown);
+                await Task.CompletedTask;
+                MainThreadDispatcher.Post(() =>
+                {
+                    SetMemoryStatus(T("全局 AGENTS.md 原文已保存。", "Global AGENTS.md saved."));
+                    if (_globalEditorPanel is not null) _globalEditorPanel.style.display = DisplayStyle.None;
+                    if (_editGlobalMarkdownBtn is not null) _editGlobalMarkdownBtn.text = T("编辑全局原文", "Edit AGENTS.md");
+                    _ = RefreshContextAsync();
+                });
+            }
+            catch (Exception ex)
+            {
+                MainThreadDispatcher.Post(() => SetMemoryStatus(T($"保存原文失败：{ex.Message}", $"Saving AGENTS.md failed: {ex.Message}")));
+            }
+        });
+    }
+
+    private void SetMemoryStatus(string text)
+    {
+        if (_memoryStatusLabel is not null) _memoryStatusLabel.text = text;
     }
 
     private VisualElement BuildSettingsTab()
@@ -827,6 +1119,46 @@ internal sealed class InGameAssistantUi
         _agentModeButton.style.alignSelf = Align.FlexStart;
         _agentModeButton.style.marginTop = 8;
         panel.Add(_agentModeButton);
+
+        var proactiveRow = new VisualElement();
+        proactiveRow.style.flexDirection = FlexDirection.Row;
+        proactiveRow.style.alignItems = Align.Center;
+        proactiveRow.style.flexWrap = Wrap.Wrap;
+        proactiveRow.style.marginTop = 8;
+
+        _proactiveModeButton = CreateSmallButton(string.Empty, () =>
+        {
+            _settingsProactiveMode = AssistantConfig.NormalizeProactiveAdviceMode(_settingsProactiveMode) switch
+            {
+                "off" => "all",
+                "match" => "off",
+                _ => "match"
+            };
+            UpdateProactiveSettingsText();
+        }, new Color(0.15f, 0.27f, 0.34f, 1f));
+        _proactiveModeButton.style.fontSize = 11;
+        proactiveRow.Add(_proactiveModeButton);
+
+        _proactiveToastButton = CreateSmallButton(string.Empty, () =>
+        {
+            _settingsProactiveToast = !_settingsProactiveToast;
+            UpdateProactiveSettingsText();
+        }, new Color(0.15f, 0.22f, 0.30f, 1f));
+        _proactiveToastButton.style.fontSize = 11;
+        proactiveRow.Add(_proactiveToastButton);
+        panel.Add(proactiveRow);
+
+        var (proactiveThinkingRow, proactiveThinkingLbl) = BuildThinkingModeSelector(
+            _proactiveThinkingButtons,
+            _settingsProactiveThinking,
+            mode =>
+            {
+                _settingsProactiveThinking = mode;
+                UpdateThinkingButtonStyles(_proactiveThinkingButtons, _settingsProactiveThinking);
+            });
+        _proactiveThinkingLabel = proactiveThinkingLbl;
+        proactiveThinkingRow.style.marginTop = 6;
+        panel.Add(proactiveThinkingRow);
 
         _skillsDirectoryLabel = new Label { tooltip = _session.Skills.DirectoryPath };
         _skillsDirectoryLabel.style.whiteSpace = WhiteSpace.Normal;
@@ -927,6 +1259,17 @@ internal sealed class InGameAssistantUi
         if (_prefKeyField is not null) _prefKeyField.label = T("偏好项", "Key");
         if (_prefValField is not null) _prefValField.label = T("内容", "Value");
         if (_savePrefButton is not null) _savePrefButton.text = T("保存", "Save");
+        if (_memorySaveScopeBtn is not null) _memorySaveScopeBtn.text = T("当前档", "This save");
+        if (_memoryGlobalScopeBtn is not null) _memoryGlobalScopeBtn.text = T("全局 AGENTS.md", "Global AGENTS.md");
+        if (_editGlobalMarkdownBtn is not null) _editGlobalMarkdownBtn.text = T("编辑全局原文", "Edit AGENTS.md");
+        if (_saveGlobalMarkdownBtn is not null) _saveGlobalMarkdownBtn.text = T("保存原文", "Save raw");
+        if (_cancelGlobalMarkdownBtn is not null) _cancelGlobalMarkdownBtn.text = T("取消", "Cancel");
+        if (_memoryStatusLabel is not null && string.IsNullOrWhiteSpace(_memoryStatusLabel.text))
+        {
+            _memoryStatusLabel.text = T("当前档偏好优先于全局 AGENTS.md；所有记忆仅写入本机，不改动 .fm 存档。",
+                "Save preferences override global AGENTS.md; memory is stored locally and never modifies .fm saves.");
+        }
+        UpdateMemoryScopeStyles();
 
         if (_baseUrlField is not null) _baseUrlField.label = T("API 地址 (OpenAI 兼容)", "API Base URL (OpenAI)");
         if (_modelField is not null) _modelField.label = T("模型 ID", "Model ID");
@@ -956,6 +1299,7 @@ internal sealed class InGameAssistantUi
         {
             if (_chatThinkingButtons.TryGetValue(mode, out var cb)) cb.text = IsEn ? en : zh;
             if (_settingsThinkingButtons.TryGetValue(mode, out var sb)) sb.text = IsEn ? en : zh;
+            if (_proactiveThinkingButtons.TryGetValue(mode, out var pb)) pb.text = IsEn ? en : zh;
         }
 
         foreach (var (code, zh, en) in LanguageOptions)
@@ -965,8 +1309,10 @@ internal sealed class InGameAssistantUi
 
         UpdateThinkingButtonStyles(_chatThinkingButtons, _chatThinkingMode);
         UpdateThinkingButtonStyles(_settingsThinkingButtons, _settingsThinkingMode);
+        UpdateThinkingButtonStyles(_proactiveThinkingButtons, _settingsProactiveThinking);
         UpdateLanguageButtonStyles();
         UpdateAgentSettingsText();
+        UpdateProactiveSettingsText();
         UpdateContextBadgeText();
         RenderRecommendations();
         RenderMemory();
@@ -1035,9 +1381,27 @@ internal sealed class InGameAssistantUi
         _settingsThinkingMode = cfg.EffectiveThinkingMode;
         _settingsLanguage = AssistantLanguage.Normalize(cfg.PreferredLanguage);
         _settingsAgentMode = cfg.AgentMode;
+        _settingsProactiveMode = AssistantConfig.NormalizeProactiveAdviceMode(cfg.ProactiveAdviceMode);
+        _settingsProactiveThinking = AssistantConfig.NormalizeThinkingMode(cfg.ProactiveThinkingMode);
+        _settingsProactiveToast = cfg.ProactiveToastEnabled;
         UpdateThinkingButtonStyles(_settingsThinkingButtons, _settingsThinkingMode);
+        UpdateThinkingButtonStyles(_proactiveThinkingButtons, _settingsProactiveThinking);
         UpdateLanguageButtonStyles();
         UpdateAgentSettingsText();
+        UpdateProactiveSettingsText();
+    }
+
+    private void UpdateProactiveSettingsText()
+    {
+        if (_proactiveModeButton is not null)
+            _proactiveModeButton.text = T("主动推送 · ", "Proactive · ") +
+                AssistantConfig.FormatProactiveAdviceModeLabel(_settingsProactiveMode, IsEn);
+        if (_proactiveToastButton is not null)
+            _proactiveToastButton.text = _settingsProactiveToast
+                ? T("浮条提醒：开", "Toast: On")
+                : T("浮条提醒：关", "Toast: Off");
+        if (_proactiveThinkingLabel is not null)
+            _proactiveThinkingLabel.text = T("主动思考模式：", "Proactive thinking:");
     }
 
     private void UpdateAgentSettingsText()
@@ -1075,6 +1439,9 @@ internal sealed class InGameAssistantUi
         updated.EnableThinking = updated.ThinkingMode != "off";
         updated.PreferredLanguage = AssistantLanguage.Normalize(_settingsLanguage);
         updated.AgentMode = _settingsAgentMode;
+        updated.ProactiveAdviceMode = AssistantConfig.NormalizeProactiveAdviceMode(_settingsProactiveMode);
+        updated.ProactiveThinkingMode = AssistantConfig.NormalizeThinkingMode(_settingsProactiveThinking);
+        updated.ProactiveToastEnabled = _settingsProactiveToast;
 
         var errs = _session.UpdateConfig(updated);
         if (errs.Count == 0)
@@ -1321,6 +1688,7 @@ internal sealed class InGameAssistantUi
                 if (snap.Save.SaveBranchKey != GameStateReader.CaptureLightHeaderOnMainThread().Save.SaveBranchKey) return;
                 SetChatBranch(snap);
                 _lastMemory = mem;
+                _memoryRefreshRequested = false;
                 var nowEn = _session.ResolveIsEnglish(_lastSnapshot);
 
                 if (prevEn != nowEn)
@@ -1343,10 +1711,16 @@ internal sealed class InGameAssistantUi
 
     private void SetChatBranch(GameSnapshot snapshot)
     {
-        var changed = _lastSnapshot is not null && _lastSnapshot.Save.SaveBranchKey != snapshot.Save.SaveBranchKey;
+        var previousBranch = _lastSnapshot?.Save.SaveBranchKey;
+        var changed = _lastSnapshot is not null && previousBranch != snapshot.Save.SaveBranchKey;
         _lastSnapshot = snapshot;
         if (!changed) return;
+        if (!string.IsNullOrWhiteSpace(previousBranch)) _session.ProactiveTriggers.ResetBranch(previousBranch);
+        _proactiveCards.Clear();
+        _unreadProactiveCount = 0;
+        HideProactiveToast();
         _lastMemory = null;
+        _memoryRefreshRequested = false;
         _lastContextMetrics = null;
         _lastLatencyMs = 0;
         _hasUserSpoken = false;
@@ -1483,61 +1857,522 @@ internal sealed class InGameAssistantUi
 
     private void RenderMemory()
     {
-        if (_memoryScroll is null || _lastMemory is null)
+        if (_memoryScroll is null)
         {
             return;
         }
 
         _memoryScroll.Clear();
-        AddMemoryLine(
-            T($"存档分支 Key：{_lastMemory.SaveBranchKey}（俱乐部：{_lastMemory.Identity.ClubName}，文件：{_lastMemory.Identity.SaveFileName}）",
-              $"Save Branch Key: {_lastMemory.SaveBranchKey} (Club: {_lastMemory.Identity.ClubName}, File: {_lastMemory.Identity.SaveFileName})"),
-            bold: true);
 
-        AddMemoryLine(T($"— 执教偏好（{_lastMemory.Preferences.Count}）—", $"-- Coaching Preferences ({_lastMemory.Preferences.Count}) --"), bold: true);
-        foreach (var p in _lastMemory.Preferences)
+        // Card 1 is always rendered, even on the main menu or while save memory is still loading.
+        var global = _session.GlobalPreferences;
+        var globalCard = AddMemoryCard(T("全局执教偏好 · AGENTS.md", "Global Coaching Preferences · AGENTS.md"), null);
+        AddMemoryLineTo(globalCard, T($"路径：{global.FilePath}", $"Path: {global.FilePath}"), subtle: true);
+        var globalRules = global.ParseStructuredRules();
+        if (globalRules.Count == 0)
         {
-            AddMemoryLine($"- {p.Key} = {p.Value}");
+            AddMemoryLineTo(globalCard, T("暂无结构化规则；可在上方「全局 AGENTS.md」作用域新增，或编辑原文。", "No structured rules yet. Add one with the Global AGENTS.md scope or edit the raw file."), subtle: true);
+        }
+        else
+        {
+            foreach (var rule in globalRules)
+            {
+                AddRuleRow(globalCard, rule.Key, rule.Value, "global");
+            }
         }
 
-        AddMemoryLine(T($"— 已应用操作与回读（{_lastMemory.AppliedActions.Count}）—", $"-- Applied Actions & Readbacks ({_lastMemory.AppliedActions.Count}) --"), bold: true);
-        foreach (var a in _lastMemory.AppliedActions.TakeLast(10).Reverse())
+        var globalExcerpt = global.BuildPromptExcerpt(600);
+        if (!string.IsNullOrWhiteSpace(globalExcerpt))
         {
-            var minText = a.MatchMinute.HasValue ? $" {a.MatchMinute}'" : string.Empty;
-            AddMemoryLine($"- [{a.GameDate}{minText}] {a.Title} -> {a.Status} ({a.ReadbackSummary})");
+            AddMemoryLineTo(globalCard, T("原文预览（≤600 字）", "Raw preview (≤600 chars)"), bold: true);
+            AddMemoryLineTo(globalCard, globalExcerpt, subtle: true);
         }
 
-        if (_lastMemory.PendingProposals.Count > 0)
+        if (_lastMemory is null)
         {
-            AddMemoryLine(T("— 提案记录 —", "-- Proposal records --"), bold: true);
+            var pendingCard = AddMemoryCard(T("当前存档记忆", "Current Save Memory"), null);
+            AddMemoryLineTo(pendingCard, T("正在读取当前存档记忆…（切换存档时会自动刷新，不会显示其他分支的数据）", "Reading current save memory… (switches refresh automatically; other branches never leak here)"), subtle: true);
+            if (!_memoryRefreshRequested)
+            {
+                _memoryRefreshRequested = true;
+                _ = RefreshContextAsync();
+            }
+            ApplyFontRecursive(_memoryScroll);
+            return;
+        }
+
+        _memoryRefreshRequested = false;
+        var saveCard = AddMemoryCard(T("当前存档与本档偏好", "Current Save & Preferences"), _lastMemory.Preferences.Count);
+        AddMemoryLineTo(saveCard, T($"分支 Key：{_lastMemory.SaveBranchKey}", $"Branch key: {_lastMemory.SaveBranchKey}"), subtle: true);
+        AddMemoryLineTo(saveCard, T($"俱乐部：{_lastMemory.Identity.ClubName} · 文件：{_lastMemory.Identity.SaveFileName}", $"Club: {_lastMemory.Identity.ClubName} · File: {_lastMemory.Identity.SaveFileName}"), subtle: true);
+        AddMemoryLineTo(saveCard, T("本档偏好与全局冲突时优先。", "This save overrides global rules on conflicts."), subtle: true);
+        if (_lastMemory.Preferences.Count == 0)
+        {
+            AddMemoryLineTo(saveCard, T("暂无本档偏好。", "No save-scoped preferences."), subtle: true);
+        }
+        else
+        {
+            foreach (var p in _lastMemory.Preferences)
+            {
+                AddRuleRow(saveCard, p.Key, p.Value, "save");
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(_lastMemory.SaveNotesMarkdown))
+        {
+            AddMemoryLineTo(saveCard, T($"本档自由备注", "Save notes"), bold: true);
+            AddMemoryLineTo(saveCard, _lastMemory.SaveNotesMarkdown.Trim(), subtle: true);
+        }
+
+        var appliedCard = AddMemoryCard(T("已应用操作与回读", "Applied Actions & Readbacks"), _lastMemory.AppliedActions.Count);
+        if (_lastMemory.AppliedActions.Count == 0)
+        {
+            AddMemoryLineTo(appliedCard, T("暂无已应用操作。", "No applied actions yet."), subtle: true);
+        }
+        else
+        {
+            foreach (var a in _lastMemory.AppliedActions.TakeLast(10).Reverse())
+            {
+                var minText = a.MatchMinute.HasValue ? $" {a.MatchMinute}'" : string.Empty;
+                AddMemoryLineTo(appliedCard, $"[{a.GameDate}{minText}] {a.Title} → {a.Status} ({a.ReadbackSummary})",
+                    color: StatusColor(a.Status));
+            }
+        }
+
+        var watchCard = AddMemoryCard(T("青训 / 外租 / 续约跟踪", "Youth / Loan / Contract Watchlist"), _lastMemory.DevelopmentWatchlist.Count);
+        if (_lastMemory.DevelopmentWatchlist.Count == 0)
+        {
+            AddMemoryLineTo(watchCard, T("暂无跟踪事项。", "No watch items yet."), subtle: true);
+        }
+        else
+        {
+            foreach (var w in _lastMemory.DevelopmentWatchlist.TakeLast(12))
+            {
+                AddMemoryLineTo(watchCard, $"[{w.Category}] {w.PlayerName}: {w.StatusSummary} | {w.RecommendedAction}", subtle: false);
+            }
+        }
+
+        var proposalCard = AddMemoryCard(T("提案记录与摘要", "Proposals & Summary"), _lastMemory.PendingProposals.Count);
+        if (_lastMemory.PendingProposals.Count == 0)
+        {
+            AddMemoryLineTo(proposalCard, T("暂无待确认提案。", "No pending proposals."), subtle: true);
+        }
+        else
+        {
             foreach (var proposal in _lastMemory.PendingProposals.TakeLast(10).Reverse())
-                AddMemoryLine($"- {proposal.Title} · {proposal.Status}");
-        }
-
-        AddMemoryLine(T($"— 青训 / 外租 / 续约跟踪（{_lastMemory.DevelopmentWatchlist.Count}）—", $"-- Youth / Loan / Contract Watchlist ({_lastMemory.DevelopmentWatchlist.Count}) --"), bold: true);
-        foreach (var w in _lastMemory.DevelopmentWatchlist.TakeLast(12))
-        {
-            AddMemoryLine($"- [{w.Category}] {w.PlayerName}: {w.StatusSummary} | {w.RecommendedAction}");
+            {
+                AddMemoryLineTo(proposalCard, $"{proposal.Title} · {proposal.Status}", color: StatusColor(proposal.Status));
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(_lastMemory.RollingSummary))
         {
-            AddMemoryLine(T($"— 当前对话压缩摘要（已压缩 {_lastMemory.RollingSummaryTurnCount} 轮）—", $"-- Active Rolling Summary ({_lastMemory.RollingSummaryTurnCount} condensed turns) --"), bold: true);
-            AddMemoryLine(_lastMemory.RollingSummary.Trim());
+            AddMemoryLineTo(proposalCard, T($"当前对话压缩摘要（已压缩 {_lastMemory.RollingSummaryTurnCount} 轮）", $"Active rolling summary ({_lastMemory.RollingSummaryTurnCount} condensed turns)"), bold: true);
+            AddMemoryLineTo(proposalCard, _lastMemory.RollingSummary.Trim(), subtle: true);
         }
+
+        ApplyFontRecursive(_memoryScroll);
     }
 
-    private void AddMemoryLine(string text, bool bold = false)
+    private VisualElement AddMemoryCard(string title, int? count)
     {
-        if (_memoryScroll is null) return;
+        var card = new VisualElement();
+        card.style.backgroundColor = new Color(0.08f, 0.11f, 0.16f, 0.95f);
+        card.style.paddingLeft = 10;
+        card.style.paddingRight = 10;
+        card.style.paddingTop = 8;
+        card.style.paddingBottom = 8;
+        card.style.marginBottom = 8;
+        card.style.borderTopLeftRadius = 7;
+        card.style.borderTopRightRadius = 7;
+        card.style.borderBottomLeftRadius = 7;
+        card.style.borderBottomRightRadius = 7;
+        card.style.borderTopWidth = 1;
+        card.style.borderRightWidth = 1;
+        card.style.borderBottomWidth = 1;
+        card.style.borderLeftWidth = 3;
+        var border = new Color(0.20f, 0.30f, 0.40f, 0.85f);
+        card.style.borderTopColor = border;
+        card.style.borderRightColor = border;
+        card.style.borderBottomColor = border;
+        card.style.borderLeftColor = new Color(0.24f, 0.72f, 0.58f, 0.95f);
+
+        var header = new Label(count.HasValue ? $"{title} · {count}" : title);
+        header.style.color = new Color(0.86f, 0.95f, 0.98f, 1f);
+        header.style.fontSize = 12;
+        header.style.unityFontStyleAndWeight = FontStyle.Bold;
+        header.style.whiteSpace = WhiteSpace.Normal;
+        header.style.marginBottom = 4;
+        card.Add(header);
+        _memoryScroll!.Add(card);
+        return card;
+    }
+
+    private void AddMemoryLineTo(VisualElement card, string text, bool bold = false, bool subtle = false, Color? color = null)
+    {
         var lbl = new Label(text);
-        lbl.style.color = bold ? new Color(0.85f, 0.94f, 0.98f, 1f) : new Color(0.75f, 0.80f, 0.88f, 1f);
+        lbl.style.color = color ?? (bold ? new Color(0.86f, 0.94f, 0.98f, 1f) : subtle ? new Color(0.66f, 0.74f, 0.82f, 1f) : new Color(0.78f, 0.85f, 0.92f, 1f));
         lbl.style.fontSize = 11;
         lbl.style.whiteSpace = WhiteSpace.Normal;
         lbl.style.marginBottom = 3;
         if (bold) lbl.style.unityFontStyleAndWeight = FontStyle.Bold;
         if (_fontApplied && _resolvedFontDef is not null) lbl.style.unityFontDefinition = _resolvedFontDef;
-        _memoryScroll.Add(lbl);
+        card.Add(lbl);
+    }
+
+    private void AddRuleRow(VisualElement card, string key, string value, string scope)
+    {
+        var row = new VisualElement();
+        row.style.flexDirection = FlexDirection.Row;
+        row.style.alignItems = Align.Center;
+        row.style.marginBottom = 3;
+
+        var lbl = new Label($"• {key} = {value}");
+        lbl.style.color = new Color(0.78f, 0.88f, 0.94f, 1f);
+        lbl.style.fontSize = 11;
+        lbl.style.whiteSpace = WhiteSpace.Normal;
+        lbl.style.flexGrow = 1;
+        lbl.style.flexShrink = 1;
+        lbl.style.minWidth = 0;
+        row.Add(lbl);
+
+        var edit = CreateSmallButton(T("编辑", "Edit"), () =>
+        {
+            if (_prefKeyField is not null) _prefKeyField.value = key;
+            if (_prefValField is not null) _prefValField.value = value;
+            SetMemoryScope(scope);
+            SetMemoryStatus(scope == "global"
+                ? T($"已载入全局规则「{key}」，修改后保存即覆盖。", $"Loaded global rule '{key}'; saving replaces it.")
+                : T($"已载入本档偏好「{key}」，修改后保存即覆盖。", $"Loaded save preference '{key}'; saving replaces it."));
+        }, new Color(0.16f, 0.24f, 0.34f, 1f));
+        edit.style.fontSize = 10;
+        edit.style.minWidth = 42;
+        edit.style.marginRight = 4;
+        row.Add(edit);
+
+        var remove = CreateSmallButton("×", () => RemovePreferenceFromUi(scope, key), new Color(0.32f, 0.16f, 0.18f, 1f));
+        remove.style.fontSize = 11;
+        remove.style.minWidth = 24;
+        remove.style.marginRight = 0;
+        row.Add(remove);
+        card.Add(row);
+    }
+
+    private void RemovePreferenceFromUi(string scope, string key)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var removed = await _session.RemovePreferenceAsync(key, scope);
+                MainThreadDispatcher.Post(() =>
+                {
+                    SetMemoryStatus(removed
+                        ? T($"已删除{(scope == "global" ? "全局" : "本档")}偏好：{key}", $"Removed {(scope == "global" ? "global" : "save")} preference: {key}")
+                        : T($"未找到偏好：{key}", $"Preference not found: {key}"));
+                    _ = RefreshContextAsync();
+                });
+            }
+            catch (Exception ex)
+            {
+                MainThreadDispatcher.Post(() => SetMemoryStatus(T($"删除失败：{ex.Message}", $"Remove failed: {ex.Message}")));
+            }
+        });
+    }
+
+    private Color StatusColor(VerificationStatus status) => status switch
+    {
+        VerificationStatus.Applied => new Color(0.42f, 0.92f, 0.62f, 1f),
+        VerificationStatus.PendingInGame => new Color(0.98f, 0.78f, 0.35f, 1f),
+        VerificationStatus.Unverified => new Color(0.95f, 0.86f, 0.38f, 1f),
+        VerificationStatus.Failed => new Color(1f, 0.48f, 0.42f, 1f),
+        VerificationStatus.Stale => new Color(0.62f, 0.68f, 0.76f, 1f),
+        _ => new Color(0.78f, 0.85f, 0.92f, 1f)
+    };
+
+    public void NotifyProactiveCards(IReadOnlyList<ProactiveSuggestionCard> cards)
+    {
+        if (cards.Count == 0) return;
+        MainThreadDispatcher.Post(() =>
+        {
+            var current = GameStateReader.CaptureLightHeaderOnMainThread();
+            SetProactiveBranch(current.Save.SaveBranchKey);
+            var mode = AssistantConfig.NormalizeProactiveAdviceMode(_session.GetConfig(redacted: true).ProactiveAdviceMode);
+            if (mode == "off" || (mode == "match" && !current.Match.IsDuringMatch)) return;
+            foreach (var card in cards)
+            {
+                if (card.SaveBranchKey != _proactiveBranch || _proactiveCards.Any(c => c.SuggestionId == card.SuggestionId))
+                    continue;
+                _proactiveCards.Add(card);
+                if (_proactiveCards.Count > 12)
+                {
+                    var oldest = _proactiveCards[0].SuggestionId;
+                    _proactiveCards.RemoveAt(0);
+                    if (_proactiveChatItems.Remove(oldest, out var item)) item.RemoveFromHierarchy();
+                    _proactiveOutcomes.Remove(oldest);
+                }
+                AppendProactiveCardToChat(card);
+                if (!_isOpen)
+                {
+                    _unreadProactiveCount++;
+                    ShowProactiveToast(card);
+                }
+            }
+            UpdateEdgeHandlePlacement();
+        });
+    }
+
+    public object GetProactiveStatus() => new
+    {
+        unread = _unreadProactiveCount,
+        toastVisible = _proactiveToast is not null,
+        cards = _proactiveCards.Select(c => new
+        {
+            c.SuggestionId,
+            c.SaveBranchKey,
+            kind = c.Signal.Kind.ToString(),
+            c.Signal.Headline,
+            c.Signal.Priority,
+            c.Summary,
+            hasProposal = c.Proposal is not null,
+            proposalId = c.Proposal?.ProposalId,
+            c.GeneratedByRuleFallback,
+            c.IsDismissed
+        }).ToList()
+    };
+
+    public void DismissProactiveCard(string suggestionId)
+    {
+        var card = _proactiveCards.FirstOrDefault(c => c.SuggestionId == suggestionId && !c.IsDismissed);
+        if (card is null) return;
+        card.IsDismissed = true;
+        _unreadProactiveCount = Math.Max(0, _unreadProactiveCount - 1);
+        if (_proactiveChatItems.Remove(suggestionId, out var item)) item.RemoveFromHierarchy();
+        if (_proactiveToastSuggestionId == suggestionId) HideProactiveToast();
+        if (!_proactiveOutcomes.ContainsKey(suggestionId) && card.Proposal is { } proposal)
+            _ = CancelDismissedSuggestionAsync(proposal.ProposalId);
+        UpdateEdgeHandlePlacement();
+    }
+
+    private async Task CancelDismissedSuggestionAsync(string proposalId)
+    {
+        try { await _session.CancelProposalAsync(proposalId); }
+        catch (Exception ex) { Plugin.Log?.LogWarning($"Dismissed suggestion cleanup failed: {ex.GetType().Name}."); }
+    }
+
+    private void AppendProactiveCardToChat(ProactiveSuggestionCard card)
+    {
+        if (_chatScroll is null || card.IsDismissed) return;
+        var item = new VisualElement();
+        item.style.marginTop = 8;
+        var title = new Label(T($"主动建议 · {card.Signal.Headline}", $"Proactive advice · {card.Signal.Headline}"));
+        title.style.color = new Color(0.98f, 0.86f, 0.55f, 1f);
+        title.style.whiteSpace = WhiteSpace.Normal;
+        title.style.unityFontStyleAndWeight = FontStyle.Bold;
+        item.Add(title);
+        var summary = new Label(card.Summary);
+        summary.style.whiteSpace = WhiteSpace.Normal;
+        summary.style.color = new Color(0.89f, 0.93f, 0.97f, 1f);
+        item.Add(summary);
+        _proactiveChatItems[card.SuggestionId] = item;
+        if (card.Proposal is { } proposal)
+        {
+            item.Add(_proactiveOutcomes.TryGetValue(card.SuggestionId, out var result)
+                ? BuildProactiveOutcome(result)
+                : BuildInlineProposalCard(proposal));
+        }
+        InsertIntoChatStream(item);
+        if (_isOpen && _activeTab == "chat") ScrollChatToBottom();
+    }
+
+    private string? _proactiveToastSuggestionId;
+
+    private Label BuildProactiveOutcome(ActionExecutionResult result)
+    {
+        var detail = string.Join("\n", result.StepOutcomes.Select(step =>
+            string.Join(" · ", new[] { step.Message, step.ReadbackAfter }.Where(value => !string.IsNullOrWhiteSpace(value)))));
+        var label = new Label($"[{result.OverallStatus}] {result.Summary}" + (detail.Length == 0 ? "" : "\n" + detail));
+        label.style.color = StatusColor(result.OverallStatus);
+        label.style.whiteSpace = WhiteSpace.Normal;
+        return label;
+    }
+
+    private void ShowProactiveToast(ProactiveSuggestionCard card)
+    {
+        if (!_session.GetConfig(redacted: true).ProactiveToastEnabled) return;
+        EnsureAttached();
+        if (_overlayRoot is null) return;
+        HideProactiveToast();
+
+        var toast = new VisualElement();
+        toast.style.position = Position.Absolute;
+        toast.style.right = 40;
+        toast.style.top = Mathf.Clamp(_handleTopPx, TopSafeInsetPx, Math.Max(TopSafeInsetPx, _overlayRoot.worldBound.height - 220));
+        toast.style.width = Mathf.Min(340f, Math.Max(180f, _overlayRoot.worldBound.width - 48f));
+        toast.style.backgroundColor = new Color(0.08f, 0.12f, 0.17f, 0.94f);
+        toast.style.paddingLeft = 10;
+        toast.style.paddingRight = 10;
+        toast.style.paddingTop = 8;
+        toast.style.paddingBottom = 8;
+        toast.style.borderTopLeftRadius = 7;
+        toast.style.borderTopRightRadius = 7;
+        toast.style.borderBottomLeftRadius = 7;
+        toast.style.borderBottomRightRadius = 7;
+        toast.style.borderTopWidth = 1;
+        toast.style.borderBottomWidth = 1;
+        toast.style.borderLeftWidth = 3;
+        toast.style.borderRightWidth = 1;
+        var border = new Color(0.32f, 0.42f, 0.50f, 0.9f);
+        toast.style.borderTopColor = border;
+        toast.style.borderRightColor = border;
+        toast.style.borderBottomColor = border;
+        toast.style.borderLeftColor = new Color(0.98f, 0.74f, 0.30f, 1f);
+
+        var title = new Label(card.Signal.Headline);
+        title.style.color = new Color(0.98f, 0.86f, 0.45f, 1f);
+        title.style.fontSize = 11;
+        title.style.unityFontStyleAndWeight = FontStyle.Bold;
+        title.style.whiteSpace = WhiteSpace.Normal;
+        title.style.marginBottom = 4;
+        toast.Add(title);
+
+        _proactiveToastBody = new Label(card.Summary);
+        _proactiveToastBody.style.color = new Color(0.88f, 0.92f, 0.96f, 1f);
+        _proactiveToastBody.style.fontSize = 11;
+        _proactiveToastBody.style.whiteSpace = WhiteSpace.Normal;
+        _proactiveToastBody.style.marginBottom = 5;
+        toast.Add(_proactiveToastBody);
+
+        if (card.Proposal?.Steps.FirstOrDefault()?.Diff is { } diff)
+        {
+            var changes = new Label($"{diff.Before} → {diff.After}");
+            changes.style.color = new Color(0.68f, 0.91f, 0.77f, 1f);
+            changes.style.fontSize = 11;
+            changes.style.whiteSpace = WhiteSpace.Normal;
+            toast.Add(changes);
+        }
+
+        _proactiveToastResult = new Label(string.Empty);
+        _proactiveToastResult.style.color = new Color(0.76f, 0.88f, 0.82f, 1f);
+        _proactiveToastResult.style.fontSize = 10;
+        _proactiveToastResult.style.whiteSpace = WhiteSpace.Normal;
+        _proactiveToastResult.style.display = DisplayStyle.None;
+        toast.Add(_proactiveToastResult);
+
+        var actions = new VisualElement();
+        actions.style.flexDirection = FlexDirection.Row;
+        actions.style.flexWrap = Wrap.Wrap;
+        actions.style.marginTop = 5;
+
+        bool applying = false;
+        bool hovered = false;
+        void ScheduleExpiry()
+        {
+            _proactiveToastTimer?.Pause();
+            if (!hovered && !applying && _proactiveToast == toast)
+            {
+                _proactiveToastTimer = toast.schedule.Execute((Action)HideProactiveToast);
+                _proactiveToastTimer.ExecuteLater(12000);
+            }
+        }
+        toast.RegisterCallback<PointerEnterEvent>((Action<PointerEnterEvent>)(_ =>
+        {
+            hovered = true;
+            _proactiveToastTimer?.Pause();
+        }));
+        toast.RegisterCallback<PointerLeaveEvent>((Action<PointerLeaveEvent>)(_ =>
+        {
+            hovered = false;
+            ScheduleExpiry();
+        }));
+
+        var outcomeLabel = _proactiveToastResult;
+        Button? confirm = null;
+        confirm = CreateSmallButton(T("✓ 确认并应用", "✓ Confirm & Apply"), () =>
+        {
+            if (card.Proposal is null || applying) return;
+            applying = true;
+            confirm?.SetEnabled(false);
+            _proactiveToastTimer?.Pause();
+            outcomeLabel.text = T("正在核对实机状态…", "Verifying live state…");
+            outcomeLabel.style.display = DisplayStyle.Flex;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var res = await _session.ConfirmProposalAsync(card.Proposal.ProposalId);
+                    MainThreadDispatcher.Post(() =>
+                    {
+                        applying = false;
+                        if (_proactiveBranch != card.SaveBranchKey || card.IsDismissed) return;
+                        _proactiveOutcomes[card.SuggestionId] = res;
+                        if (_proactiveChatItems.Remove(card.SuggestionId, out var previous)) previous.RemoveFromHierarchy();
+                        AppendProactiveCardToChat(card);
+                        if (_proactiveToast == toast)
+                        {
+                            var outcome = BuildProactiveOutcome(res);
+                            outcomeLabel.text = outcome.text;
+                            outcomeLabel.style.color = StatusColor(res.OverallStatus);
+                            var canRecheck = res.OverallStatus is VerificationStatus.PendingInGame or VerificationStatus.Unverified;
+                            if (confirm is not null)
+                            {
+                                if (canRecheck) confirm.text = T("回读核对", "Recheck");
+                                confirm.SetEnabled(canRecheck);
+                            }
+                            ScheduleExpiry();
+                        }
+                        _ = RefreshContextAsync();
+                    });
+                }
+                catch (Exception ex)
+                {
+                    MainThreadDispatcher.Post(() =>
+                    {
+                        applying = false;
+                        if (_proactiveToast == toast)
+                        {
+                            outcomeLabel.text = ex.Message;
+                            confirm?.SetEnabled(true);
+                            ScheduleExpiry();
+                        }
+                    });
+                }
+            });
+        }, new Color(0.12f, 0.50f, 0.30f, 1f));
+        confirm.style.fontSize = 10;
+        if (card.Proposal is not null) actions.Add(confirm);
+
+        var open = CreateSmallButton(T("打开对话", "Open chat"), () =>
+        {
+            SetDrawerOpen(true);
+            SwitchTab("chat");
+            if (_proactiveChatItems.TryGetValue(card.SuggestionId, out var item)) _chatScroll?.ScrollTo(item);
+        }, new Color(0.18f, 0.30f, 0.46f, 1f));
+        open.style.fontSize = 10;
+        actions.Add(open);
+
+        var ignore = CreateSmallButton(T("忽略", "Ignore"), () =>
+        {
+            if (!applying) DismissProactiveCard(card.SuggestionId);
+        }, new Color(0.28f, 0.20f, 0.22f, 1f));
+        ignore.style.fontSize = 10;
+        actions.Add(ignore);
+        toast.Add(actions);
+
+        _proactiveToast = toast;
+        _proactiveToastSuggestionId = card.SuggestionId;
+        _overlayRoot.Add(toast);
+        ApplyFontRecursive(toast);
+        ScheduleExpiry();
+    }
+
+    private void HideProactiveToast()
+    {
+        _proactiveToastTimer?.Pause();
+        _proactiveToastTimer = null;
+        _proactiveToast?.RemoveFromHierarchy();
+        _proactiveToast = null;
+        _proactiveToastSuggestionId = null;
     }
 
     private void StartNewChatFromUi()
@@ -2488,6 +3323,24 @@ internal sealed class InGameAssistantUi
         btn.style.borderBottomLeftRadius = 4;
         btn.style.borderBottomRightRadius = 4;
         return btn;
+    }
+
+    private static void ConstrainFieldLabel(TextField field, float widthPx)
+    {
+        try
+        {
+            var lbl = field.labelElement;
+            if (lbl is not null)
+            {
+                lbl.style.minWidth = widthPx;
+                lbl.style.width = widthPx;
+                lbl.style.flexShrink = 0;
+                lbl.style.color = new Color(0.76f, 0.84f, 0.92f, 1f);
+            }
+        }
+        catch
+        {
+        }
     }
 
     private static void GuardTextFieldInput(TextField field, Action? onEnter)
