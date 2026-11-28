@@ -17,7 +17,7 @@ public sealed class Plugin : BasePlugin
 {
     public const string PluginGuid = "com.fm27ai.assistant";
     public const string Name = "FM27 AI Assistant";
-    public const string Version = "0.1.0";
+    public const string Version = "0.1.1";
 
     internal static new ManualLogSource? Log { get; private set; }
 
@@ -35,7 +35,8 @@ public sealed class Plugin : BasePlugin
         var memoryStore = new SaveMemoryStore();
         _llmClient = new OpenAiCompatibleLlmClient();
         var gateway = new Fm27GameGateway();
-        var session = new AssistantSession(configStore, memoryStore, _llmClient, gateway);
+        var pluginDir = Path.GetDirectoryName(typeof(Plugin).Assembly.Location);
+        var session = new AssistantSession(configStore, memoryStore, _llmClient, gateway, Version, pluginDir);
 
         _ui = new InGameAssistantUi(session);
 

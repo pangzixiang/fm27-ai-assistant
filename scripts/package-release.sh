@@ -35,6 +35,7 @@ for target in "$STAGE_FULL" "$STAGE_PLUGIN"; do
   cp "$PLUGIN_OUT/Fm27AiAssistant.Plugin.dll" "$target/plugin/"
   cp "$PLUGIN_OUT/Fm27AiAssistant.Core.dll" "$target/plugin/"
   cp "$ROOT_DIR/scripts/install.ps1" "$target/"
+  cp "$ROOT_DIR/scripts/update.ps1" "$target/"
   cp "$ROOT_DIR/scripts/disable-mod.ps1" "$target/"
   cp "$ROOT_DIR/scripts/enable-mod.ps1" "$target/"
   cp "$ROOT_DIR/LICENSE" "$target/"

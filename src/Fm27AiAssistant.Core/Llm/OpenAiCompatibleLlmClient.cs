@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Fm27AiAssistant.Core.Config;
+using Fm27AiAssistant.Core.Localization;
 
 namespace Fm27AiAssistant.Core.Llm;
 
@@ -84,34 +85,45 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
                 // Non-standard /models response still counts as reachable if 200 OK.
             }
 
+            var isEn = AssistantLanguage.IsEnglish(config.PreferredLanguage, null);
             return new LlmHealthCheckResult
             {
                 Reachable = true,
                 LatencyMs = sw.ElapsedMilliseconds,
                 Models = models,
-                Message = models.Count > 0
-                    ? $"连接正常 ({sw.ElapsedMilliseconds} ms)，可用模型: {string.Join(", ", models)}"
-                    : $"连接正常 ({sw.ElapsedMilliseconds} ms)"
+                Message = isEn
+                    ? (models.Count > 0
+                        ? $"Connected ({sw.ElapsedMilliseconds} ms), models: {string.Join(", ", models)}"
+                        : $"Connected ({sw.ElapsedMilliseconds} ms)")
+                    : (models.Count > 0
+                        ? $"连接正常 ({sw.ElapsedMilliseconds} ms)，可用模型: {string.Join(", ", models)}"
+                        : $"连接正常 ({sw.ElapsedMilliseconds} ms)")
             };
         }
         catch (OperationCanceledException)
         {
             sw.Stop();
+            var isEn = AssistantLanguage.IsEnglish(config.PreferredLanguage, null);
             return new LlmHealthCheckResult
             {
                 Reachable = false,
                 LatencyMs = sw.ElapsedMilliseconds,
-                Message = $"连接超时 ({sw.ElapsedMilliseconds} ms)"
+                Message = isEn
+                    ? $"Connection timed out ({sw.ElapsedMilliseconds} ms)"
+                    : $"连接超时 ({sw.ElapsedMilliseconds} ms)"
             };
         }
         catch (Exception ex)
         {
             sw.Stop();
+            var isEn = AssistantLanguage.IsEnglish(config.PreferredLanguage, null);
             return new LlmHealthCheckResult
             {
                 Reachable = false,
                 LatencyMs = sw.ElapsedMilliseconds,
-                Message = $"无法连接模型服务: {ex.Message}"
+                Message = isEn
+                    ? $"Unable to reach model endpoint: {ex.Message}"
+                    : $"无法连接模型服务: {ex.Message}"
             };
         }
     }
@@ -219,12 +231,15 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
                 content = reasoning;
             }
 
+            var isEn = AssistantLanguage.IsEnglish(config.PreferredLanguage, null);
             return new LlmCompletionResult
             {
                 Success = !string.IsNullOrWhiteSpace(content),
                 Content = content.Trim(),
                 ReasoningContent = reasoning,
-                ErrorMessage = string.IsNullOrWhiteSpace(content) ? "模型返回空内容。" : null,
+                ErrorMessage = string.IsNullOrWhiteSpace(content)
+                    ? (isEn ? "Model returned empty content." : "模型返回空内容。")
+                    : null,
                 StatusCode = (int)resp.StatusCode,
                 LatencyMs = sw.ElapsedMilliseconds,
                 Model = root.TryGetProperty("model", out var modelEl) && modelEl.GetString() is { Length: > 0 } modelName
@@ -235,10 +250,13 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
         catch (OperationCanceledException)
         {
             sw.Stop();
+            var isEn = AssistantLanguage.IsEnglish(config.PreferredLanguage, null);
             return new LlmCompletionResult
             {
                 Success = false,
-                ErrorMessage = $"模型请求超时（>{config.TimeoutSeconds}s），游戏界面仍可正常操作。",
+                ErrorMessage = isEn
+                    ? $"Model request timed out (>{config.TimeoutSeconds}s). FM27 remains responsive."
+                    : $"模型请求超时（>{config.TimeoutSeconds}s），游戏界面仍可正常操作。",
                 LatencyMs = sw.ElapsedMilliseconds,
                 Model = config.Model
             };
@@ -246,10 +264,13 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
         catch (Exception ex)
         {
             sw.Stop();
+            var isEn = AssistantLanguage.IsEnglish(config.PreferredLanguage, null);
             return new LlmCompletionResult
             {
                 Success = false,
-                ErrorMessage = $"模型服务暂不可用（{ex.Message}），游戏界面仍可正常操作。",
+                ErrorMessage = isEn
+                    ? $"Model service unavailable ({ex.Message}). FM27 remains responsive."
+                    : $"模型服务暂不可用（{ex.Message}），游戏界面仍可正常操作。",
                 LatencyMs = sw.ElapsedMilliseconds,
                 Model = config.Model
             };

@@ -14,7 +14,7 @@ public sealed class AssistantConfig
     public bool EnableThinking { get; set; } = false;
     public string ThinkingMode { get; set; } = "off"; // off | low | medium | high | max
     public int BridgePort { get; set; } = 5727;
-    public string PreferredLanguage { get; set; } = "zh-CN";
+    public string PreferredLanguage { get; set; } = "auto"; // auto | zh-CN | en
     public bool AutoRefreshContextOnOpen { get; set; } = true;
     public float HandleTopPx { get; set; } = -1f; // < 0 means auto-center along right edge
     public int RecommendedPromptCount { get; set; } = 3; // 0..8 stage-based recommended conversation starters
@@ -58,15 +58,26 @@ public sealed class AssistantConfig
         };
     }
 
-    public static string FormatThinkingModeLabel(string? mode) => NormalizeThinkingMode(mode) switch
-    {
-        "off" => "关闭",
-        "low" => "低",
-        "medium" => "中",
-        "high" => "高",
-        "max" => "极高",
-        _ => "关闭"
-    };
+    public static string FormatThinkingModeLabel(string? mode, bool isEnglish = false) =>
+        isEnglish
+            ? NormalizeThinkingMode(mode) switch
+            {
+                "off" => "Off",
+                "low" => "Low",
+                "medium" => "Med",
+                "high" => "High",
+                "max" => "Max",
+                _ => "Off"
+            }
+            : NormalizeThinkingMode(mode) switch
+            {
+                "off" => "关闭",
+                "low" => "低",
+                "medium" => "中",
+                "high" => "高",
+                "max" => "极高",
+                _ => "关闭"
+            };
 
     public string MaskedApiKey()
     {

@@ -91,6 +91,8 @@ internal sealed class LocalHttpBridge : IDisposable
                 ("GET", "/config") => _session.GetConfig(redacted: true),
                 ("POST", "/config") => await UpdateConfigAsync(ctx.Request, ct),
                 ("GET", "/llm/test") => await _session.TestConnectionAsync(ct),
+                ("GET", "/update/check") => await _session.CheckForUpdatesAsync(null, ct),
+                ("POST", "/update/apply") => await _session.ApplyLatestUpdateAsync(null, ct),
                 ("POST", "/chat") => await HandleChatAsync(ctx.Request, ct),
                 ("GET", "/memory") => (await _session.RefreshContextAsync(ct)).Memory,
                 ("POST", "/memory/preference") => await HandleSetPreferenceAsync(ctx.Request, ct),

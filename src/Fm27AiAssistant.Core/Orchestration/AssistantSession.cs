@@ -2,8 +2,10 @@ using Fm27AiAssistant.Core.Actions;
 using Fm27AiAssistant.Core.Config;
 using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Llm;
+using Fm27AiAssistant.Core.Localization;
 using Fm27AiAssistant.Core.Memory;
 using Fm27AiAssistant.Core.Models;
+using Fm27AiAssistant.Core.Updates;
 
 namespace Fm27AiAssistant.Core.Orchestration;
 
@@ -14,21 +16,66 @@ public sealed class AssistantSession
     private readonly ILlmClient _llmClient;
     private readonly IGameGateway _gateway;
     private readonly ActionExecutionEngine _actionEngine;
+    private readonly ReleaseUpdater _updater;
+    private UpdateCheckResult? _lastUpdateCheck;
 
     private AssistantConfig _config;
+
+    public string CurrentVersion { get; }
+    public string? PluginInstallDirectory { get; }
 
     public AssistantSession(
         ConfigStore configStore,
         SaveMemoryStore memoryStore,
         ILlmClient llmClient,
-        IGameGateway gateway)
+        IGameGateway gateway,
+        string currentVersion = "0.1.1",
+        string? pluginInstallDirectory = null,
+        ReleaseUpdater? updater = null)
     {
         _configStore = configStore;
         _memoryStore = memoryStore;
         _llmClient = llmClient;
         _gateway = gateway;
+        CurrentVersion = currentVersion;
+        PluginInstallDirectory = pluginInstallDirectory;
         _actionEngine = new ActionExecutionEngine(gateway);
+        _updater = updater ?? new ReleaseUpdater();
         _config = _configStore.Load();
+    }
+
+    public async Task<UpdateCheckResult> CheckForUpdatesAsync(GameSnapshot? snapshot = null, CancellationToken cancellationToken = default)
+    {
+        var result = await _updater.CheckLatestAsync(CurrentVersion, ResolveIsEnglish(snapshot), cancellationToken);
+        _lastUpdateCheck = result;
+        return result;
+    }
+
+    public async Task<UpdateApplyResult> ApplyLatestUpdateAsync(GameSnapshot? snapshot = null, CancellationToken cancellationToken = default)
+    {
+        var isEn = ResolveIsEnglish(snapshot);
+        var check = _lastUpdateCheck ?? await CheckForUpdatesAsync(snapshot, cancellationToken);
+        if (!check.Success)
+        {
+            return new UpdateApplyResult { Success = false, Message = check.Message };
+        }
+
+        if (!check.HasUpdate)
+        {
+            return new UpdateApplyResult
+            {
+                Success = true,
+                TargetVersion = check.LatestVersion,
+                Message = check.Message
+            };
+        }
+
+        return await _updater.DownloadVerifyAndStageAsync(
+            check,
+            PluginInstallDirectory,
+            armWindowsDeferredSwap: true,
+            isEn,
+            cancellationToken);
     }
 
     public AssistantConfig GetConfig(bool redacted = false) =>
@@ -81,14 +128,17 @@ public sealed class AssistantSession
         return (snapshot, memory);
     }
 
+    public bool ResolveIsEnglish(GameSnapshot? snapshot = null) =>
+        AssistantLanguage.IsEnglish(_config.PreferredLanguage, snapshot?.Save.Language);
+
     public async Task<StageRecommendationSet> GetRecommendationsAsync(CancellationToken cancellationToken = default)
     {
         var (snapshot, memory) = await RefreshContextAsync(cancellationToken);
-        return StagePromptRecommender.Recommend(snapshot, memory, _config.RecommendedPromptCount);
+        return StagePromptRecommender.Recommend(snapshot, memory, _config.RecommendedPromptCount, ResolveIsEnglish(snapshot));
     }
 
     public StageRecommendationSet GetRecommendationsFromCached(GameSnapshot snapshot, SaveMemoryDocument? memory) =>
-        StagePromptRecommender.Recommend(snapshot, memory, _config.RecommendedPromptCount);
+        StagePromptRecommender.Recommend(snapshot, memory, _config.RecommendedPromptCount, ResolveIsEnglish(snapshot));
 
     public async Task<AssistantTurnResponse> AskAsync(
         AssistantTurnRequest request,
@@ -96,8 +146,10 @@ public sealed class AssistantSession
     {
         var (snapshot, memory) = await RefreshContextAsync(cancellationToken);
         var (preEvidence, preMissing, preWarnings) = PreMatchAnalyzer.Analyze(snapshot);
+        var isEnglish = ResolveIsEnglish(snapshot);
 
         var effectiveConfig = _config.Clone();
+        effectiveConfig.PreferredLanguage = isEnglish ? AssistantLanguage.English : AssistantLanguage.Chinese;
         if (!string.IsNullOrWhiteSpace(request.ThinkingMode))
         {
             var overrideMode = AssistantConfig.NormalizeThinkingMode(request.ThinkingMode);
@@ -106,12 +158,12 @@ public sealed class AssistantSession
         }
 
         var usedThinkingMode = effectiveConfig.EffectiveThinkingMode;
-        var messages = PromptBuilder.BuildMessages(snapshot, memory, request);
+        var messages = PromptBuilder.BuildMessages(snapshot, memory, request, isEnglish);
         var llm = await _llmClient.CompleteAsync(effectiveConfig, messages, cancellationToken);
 
         if (!llm.Success)
         {
-            var fallback = BuildOfflineFallbackAdvice(snapshot, preEvidence, preMissing, preWarnings, llm.ErrorMessage);
+            var fallback = BuildOfflineFallbackAdvice(snapshot, preEvidence, preMissing, preWarnings, llm.ErrorMessage, isEnglish);
             return new AssistantTurnResponse
             {
                 Success = false,
@@ -325,8 +377,30 @@ public sealed class AssistantSession
         List<string> evidence,
         List<string> missing,
         List<string> warnings,
-        string? error)
+        string? error,
+        bool isEnglish)
     {
+        if (isEnglish)
+        {
+            var enLines = new List<string>
+            {
+                $"[Offline Protection] Model endpoint unavailable: {error ?? "connection failed"}. FM27 gameplay and match UI remain unaffected.",
+                $"Live save: {(snapshot.Save.IsLoaded ? snapshot.Save.ClubName : "No save loaded")} ({snapshot.CurrentDate}, state: {snapshot.ContinueFlowState})."
+            };
+
+            if (snapshot.Match.IsDuringMatch)
+            {
+                enLines.Add($"Live match: {snapshot.Match.HomeTeam} {snapshot.Match.HomeScore}-{snapshot.Match.AwayScore} {snapshot.Match.AwayTeam} ({snapshot.Match.Minute}').");
+            }
+
+            if (warnings.Count > 0)
+            {
+                enLines.Add("Local checks: " + string.Join("; ", warnings));
+            }
+
+            return string.Join("\n", enLines);
+        }
+
         var lines = new List<string>
         {
             $"【离线保护模式】模型接口暂不可用：{error ?? "连接失败"}。FM27 比赛与界面操作不受影响。",

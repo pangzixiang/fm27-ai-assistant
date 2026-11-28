@@ -1,5 +1,7 @@
 # FM27 AI 助教 (FM27 AI Assistant)
 
+**简体中文** | [English](README.en.md)
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![FM27](https://img.shields.io/badge/FM27-27.1.1%20%28Build%2026797085%29-blue.svg)](#兼容性与实测版本)
 [![BepInEx](https://img.shields.io/badge/BepInEx-6.0.0--be.791%20IL2CPP-orange.svg)](#基于与致谢的开源项目)
@@ -67,7 +69,20 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -FM27Dir "D:\SteamLibrary
    - **默认思考模式**与**推荐对话数量 (0-8)**
 4. 点击 **「保存配置」** → **「测试连接」**，确认返回可用模型与延迟后，即可切回 **「对话」** 页开始使用。
 
-### 4. 临时禁用模组 / 彻底恢复纯净游戏
+### 4. 如何更新（已安装用户）
+
+- **方式 A：游戏内一键检查与更新（推荐）**
+  1. 在 FM27 中打开助教面板 → **「模型设置」** → 点击 **「检查更新」**。
+  2. 检测到新版本后点击 **「一键更新」**：插件会自动下载轻量升级包并校验 `SHA-256`，然后静默待命（**绝不强杀游戏丢存档**）；当你正常保存存档并关闭 FM27 后，后台脚本会自动备份旧版 DLL 并完成替换，下次启动即生效。
+- **方式 B：游戏外一键脚本更新**
+  关闭 FM27 后，在解压目录运行：
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\update.ps1
+  ```
+- **方式 C：手动升级**：下载新版 `FM27AiAssistant-vX.Y.Z-plugin-only.zip`，关闭 FM27 后运行 `powershell -ExecutionPolicy Bypass -File .\install.ps1 -SkipBepInEx`。
+- 以上所有更新方式均保留你原有的模型配置（`%LOCALAPPDATA%\FM27AiAssistant`）、分存档记忆和 FM27 存档文件。
+
+### 5. 临时禁用模组 / 彻底恢复纯净游戏
 
 关闭 FM27 后，在安装脚本目录执行：
 

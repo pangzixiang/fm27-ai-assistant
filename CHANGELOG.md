@@ -3,6 +3,20 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [0.1.1] - 2026-11-28
+
+### Added
+- **Full English & Simplified Chinese Support (`Auto` / `中文` / `English`)**:
+  - Added `AssistantLanguage` resolver (`auto` follows FM27's live display language; manual override available in-game in **Settings** with immediate live UI update and no restart required).
+  - Full English and Chinese localization for system prompts, stage-aware recommended prompts, LLM client status/error messages, offline fallback messages, and all 4 in-game UI tabs.
+  - Added complete English documentation ([README.en.md](README.en.md)) linked with [README.md](README.md).
+- **In-Dialogue Recommended Conversation Cards**:
+  - Moved stage-aware recommended prompts directly inside the chat dialogue scroll view as full-width clickable cards that immediately send and start the conversation.
+- **In-Game Check for Updates & Safe One-Click Update**:
+  - Added `ReleaseUpdater` (`GET /update/check`, `POST /update/apply`) plus **Check Updates** & **One-Click Update** buttons in **Settings**.
+  - Downloads `plugin-only.zip`, verifies `SHA256SUMS.txt`, backs up previous DLLs, and arms a non-destructive Windows deferred swap helper that applies cleanly when FM27 exits (never force-killing the game).
+  - Added standalone `scripts/update.ps1` bundled inside every Release archive.
+
 ## [0.1.0] - 2026-11-28
 
 ### Added

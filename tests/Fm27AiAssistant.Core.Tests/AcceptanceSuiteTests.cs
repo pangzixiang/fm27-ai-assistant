@@ -694,6 +694,56 @@ public sealed class AcceptanceSuiteTests : IDisposable
         Assert.Empty(zeroRecs.Prompts);
         Assert.NotEmpty(new AssistantConfig { RecommendedPromptCount = 9 }.Validate());
         Assert.Empty(new AssistantConfig { RecommendedPromptCount = 5 }.Validate());
+
+        // 7. English & Auto language resolution + English prompts and recommendations
+        Assert.True(Fm27AiAssistant.Core.Localization.AssistantLanguage.IsEnglish("auto", "english"));
+        Assert.False(Fm27AiAssistant.Core.Localization.AssistantLanguage.IsEnglish("auto", "chinese"));
+        Assert.True(Fm27AiAssistant.Core.Localization.AssistantLanguage.IsEnglish("en", "chinese"));
+        Assert.False(Fm27AiAssistant.Core.Localization.AssistantLanguage.IsEnglish("zh-CN", "english"));
+
+        var enLiveRecs = StagePromptRecommender.Recommend(liveSnap, null, requestedCount: 3, isEnglish: true);
+        Assert.Contains("Live Match", enLiveRecs.StageLabel);
+        Assert.Contains(enLiveRecs.Prompts, p => p.Title.Contains("Protect Lead"));
+        Assert.Equal("Low", AssistantConfig.FormatThinkingModeLabel("low", isEnglish: true));
+
+        var enMessages = PromptBuilder.BuildMessages(liveSnap, new SaveMemoryDocument(), new AssistantTurnRequest { UserMessage = "How do we hold the lead?" }, isEnglish: true);
+        Assert.Contains("Respond clearly and concisely in English", enMessages[0].Content);
+    }
+
+    [Fact]
+    public void ReleaseUpdater_ComparesSemVerParsesReleaseAndVerifiesSha256()
+    {
+        Assert.True(Fm27AiAssistant.Core.Updates.ReleaseUpdater.CompareSemVer("v0.1.1", "0.1.0") > 0);
+        Assert.Equal(0, Fm27AiAssistant.Core.Updates.ReleaseUpdater.CompareSemVer("v0.1.1", "0.1.1"));
+        Assert.True(Fm27AiAssistant.Core.Updates.ReleaseUpdater.CompareSemVer("0.2.0", "0.1.9") > 0);
+
+        const string sampleReleaseJson = """
+        {
+          "tag_name": "v0.1.2",
+          "html_url": "https://github.com/pangzixiang/fm27-ai-assistant/releases/tag/v0.1.2",
+          "assets": [
+            { "name": "FM27AiAssistant-v0.1.2-plugin-only.zip", "browser_download_url": "https://example.invalid/plugin-only.zip" },
+            { "name": "SHA256SUMS.txt", "browser_download_url": "https://example.invalid/SHA256SUMS.txt" }
+          ]
+        }
+        """;
+
+        var check = Fm27AiAssistant.Core.Updates.ReleaseUpdater.ParseReleaseJson(sampleReleaseJson, "0.1.1", isEnglish: true);
+        Assert.True(check.Success);
+        Assert.True(check.HasUpdate);
+        Assert.Equal("0.1.2", check.LatestVersion);
+        Assert.Equal("FM27AiAssistant-v0.1.2-plugin-only.zip", check.PluginZipFileName);
+        Assert.Contains("Update available", check.Message);
+
+        var bytes = Encoding.UTF8.GetBytes("test-zip-bytes");
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
+        var validSums = $"{hash}  FM27AiAssistant-v0.1.2-plugin-only.zip\n";
+        Assert.True(Fm27AiAssistant.Core.Updates.ReleaseUpdater.VerifySha256FromSumsText(validSums, "FM27AiAssistant-v0.1.2-plugin-only.zip", bytes, out var err));
+        Assert.Null(err);
+
+        var badSums = "0000000000000000000000000000000000000000000000000000000000000000  FM27AiAssistant-v0.1.2-plugin-only.zip\n";
+        Assert.False(Fm27AiAssistant.Core.Updates.ReleaseUpdater.VerifySha256FromSumsText(badSums, "FM27AiAssistant-v0.1.2-plugin-only.zip", bytes, out var badErr));
+        Assert.Contains("mismatch", badErr);
     }
 
     [Fact]

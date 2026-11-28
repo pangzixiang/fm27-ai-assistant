@@ -1,5 +1,6 @@
 using Fm27AiAssistant.Core.Config;
 using Fm27AiAssistant.Core.Domain;
+using Fm27AiAssistant.Core.Localization;
 using Fm27AiAssistant.Core.Models;
 using Fm27AiAssistant.Core.Orchestration;
 using Fm27AiAssistant.Plugin.Runtime;
@@ -12,11 +13,30 @@ namespace Fm27AiAssistant.Plugin.UI;
 
 /// <summary>
 /// Native in-game FM27 AI Assistant UI built directly with Unity UI Toolkit (VisualElement).
-/// Inherits FM27's active CJK font definition so Simplified Chinese renders crisply inside the game.
+/// Supports Simplified Chinese, English, and Auto (following FM27's display language) with live switching,
+/// draggable right-edge handle, and in-dialogue stage-aware recommended conversation cards.
 /// </summary>
 internal sealed class InGameAssistantUi
 {
     private const string RootElementName = "fm27-ai-assistant-overlay";
+    private const float DrawerWidthPx = 460f;
+    private const float DrawerRightMarginPx = 8f;
+    private const float TopSafeInsetPx = 54f;
+
+    private static readonly (string Mode, string Zh, string En)[] ThinkingModeOptions =
+    {
+        ("off", "关闭", "Off"),
+        ("low", "低", "Low"),
+        ("high", "高", "High"),
+        ("max", "极高", "Max")
+    };
+
+    private static readonly (string Code, string Zh, string En)[] LanguageOptions =
+    {
+        (AssistantLanguage.Auto, "自动", "Auto"),
+        (AssistantLanguage.Chinese, "中文", "中文"),
+        (AssistantLanguage.English, "English", "English")
+    };
 
     private readonly AssistantSession _session;
 
@@ -25,16 +45,16 @@ internal sealed class InGameAssistantUi
     private VisualElement? _drawer;
     private VisualElement? _edgeHandle;
     private Label? _edgeHandleLabel;
+    private Label? _titleLabel;
+    private Button? _refreshButton;
+    private Button? _closeButton;
     private Label? _contextBadge;
     private Label? _statusBanner;
-    private float _handleTopPx = -1f;
-    private bool _isDraggingHandle;
-    private bool _handleDragged;
-    private float _dragStartPointerY;
-    private float _dragStartTop;
-    private const float DrawerWidthPx = 460f;
-    private const float DrawerRightMarginPx = 8f;
-    private const float TopSafeInsetPx = 54f;
+
+    private Button? _chatTabBtn;
+    private Button? _proposalsTabBtn;
+    private Button? _memoryTabBtn;
+    private Button? _settingsTabBtn;
 
     private VisualElement? _chatTabView;
     private VisualElement? _proposalsTabView;
@@ -42,38 +62,52 @@ internal sealed class InGameAssistantUi
     private VisualElement? _settingsTabView;
 
     private ScrollView? _chatScroll;
-    private VisualElement? _recommendationsContainer;
+    private VisualElement? _recommendationsBlock;
     private Label? _recommendationsHeader;
-    private VisualElement? _recommendationsButtons;
+    private VisualElement? _recommendationsList;
+    private Label? _chatThinkingLabel;
     private TextField? _chatInput;
     private Button? _sendButton;
 
+    private Label? _proposalsHintLabel;
     private ScrollView? _proposalsScroll;
+
     private ScrollView? _memoryScroll;
     private TextField? _prefKeyField;
     private TextField? _prefValField;
+    private Button? _savePrefButton;
 
     private TextField? _baseUrlField;
     private TextField? _modelField;
     private TextField? _apiKeyField;
     private TextField? _timeoutField;
     private TextField? _recommendedCountField;
+    private Label? _settingsThinkingLabel;
+    private Label? _settingsLanguageLabel;
+    private Button? _saveSettingsBtn;
+    private Button? _testConnBtn;
+    private Button? _checkUpdateBtn;
+    private Button? _applyUpdateBtn;
+    private Label? _versionLabel;
     private Label? _settingsStatusLabel;
+    private bool _updateAvailable;
 
     private string _settingsThinkingMode = "off";
     private string _chatThinkingMode = "off";
+    private string _settingsLanguage = AssistantLanguage.Auto;
     private readonly Dictionary<string, Button> _settingsThinkingButtons = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Button> _chatThinkingButtons = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly (string Mode, string Label)[] ThinkingModeOptions =
-    {
-        ("off", "关闭"),
-        ("low", "低"),
-        ("high", "高"),
-        ("max", "极高")
-    };
+    private readonly Dictionary<string, Button> _languageButtons = new(StringComparer.OrdinalIgnoreCase);
+
+    private float _handleTopPx = -1f;
+    private bool _isDraggingHandle;
+    private bool _handleDragged;
+    private float _dragStartPointerY;
+    private float _dragStartTop;
 
     private bool _isOpen;
     private bool _isBusy;
+    private bool _hasUserSpoken;
     private string _activeTab = "chat";
     private long _lastAttachCheckMs;
     private long _lastLatencyMs;
@@ -89,6 +123,11 @@ internal sealed class InGameAssistantUi
     public bool IsDrawerOpen => _isOpen;
     public string ActiveTab => _activeTab;
     public string AttachedDocumentName => _attachedDoc?.name ?? string.Empty;
+    public string ActiveLanguageCode => IsEn ? "en" : "zh-CN";
+
+    private bool IsEn => _session.ResolveIsEnglish(_lastSnapshot);
+    private string T(string zh, string en) => IsEn ? en : zh;
+
     public string OverlayRectSummary
     {
         get
@@ -98,7 +137,7 @@ internal sealed class InGameAssistantUi
             {
                 var b = _edgeHandle.worldBound;
                 var d = _drawer.worldBound;
-                return $"handle=({b.x:0},{b.y:0} {b.width:0}x{b.height:0}) drawer=({d.x:0},{d.y:0} {d.width:0}x{d.height:0}) fontApplied={_fontApplied} font={_resolvedFontName}";
+                return $"handle=({b.x:0},{b.y:0} {b.width:0}x{b.height:0}) drawer=({d.x:0},{d.y:0} {d.width:0}x{d.height:0}) fontApplied={_fontApplied} font={_resolvedFontName} lang={ActiveLanguageCode}";
             }
             catch
             {
@@ -114,7 +153,6 @@ internal sealed class InGameAssistantUi
 
     public void TickOnMainThread()
     {
-        // F8 shortcut toggles the native in-game panel cleanly.
         try
         {
             if (Input.GetKeyDown(KeyCode.F8))
@@ -124,7 +162,6 @@ internal sealed class InGameAssistantUi
         }
         catch
         {
-            // Ignore if legacy input is unavailable during scene transition.
         }
 
         var now = Environment.TickCount64;
@@ -154,20 +191,6 @@ internal sealed class InGameAssistantUi
         }
     }
 
-    private void UpdateEdgeHandlePlacement()
-    {
-        if (_edgeHandle is null)
-        {
-            return;
-        }
-
-        _edgeHandle.style.right = _isOpen ? DrawerWidthPx + DrawerRightMarginPx : 0f;
-        if (_edgeHandleLabel is not null)
-        {
-            _edgeHandleLabel.text = _isOpen ? ">\n收\n起" : "<\nA\nI\n助\n教";
-        }
-    }
-
     public void ToggleDrawer() => SetDrawerOpen(!_isOpen);
 
     public void SwitchTab(string tab)
@@ -193,14 +216,33 @@ internal sealed class InGameAssistantUi
     {
         MainThreadDispatcher.Post(() =>
         {
+            _hasUserSpoken = true;
             _lastLatencyMs = response.LatencyMs;
-            AppendChatBubble("玩家", userPrompt, isUser: true);
-            AppendChatBubble(
-                response.Success ? $"AI 助教 ({response.ModelUsed} · {response.LatencyMs}ms)" : "AI 助教 (离线降级)",
-                response.AssistantText,
-                isUser: false);
+            AppendChatBubble(T("玩家", "You"), userPrompt, isUser: true);
+            var thinkLabel = AssistantConfig.FormatThinkingModeLabel(response.ThinkingModeUsed, IsEn);
+            var sender = response.Success
+                ? T($"AI 助教 ({response.ModelUsed} · 思考:{thinkLabel} · {response.LatencyMs}ms)",
+                    $"AI Assistant ({response.ModelUsed} · Think:{thinkLabel} · {response.LatencyMs}ms)")
+                : T("AI 助教 (离线保护)", "AI Assistant (Offline Fallback)");
+            AppendChatBubble(sender, response.AssistantText, isUser: false);
             _ = RefreshContextAsync();
         });
+    }
+
+    private void UpdateEdgeHandlePlacement()
+    {
+        if (_edgeHandle is null)
+        {
+            return;
+        }
+
+        _edgeHandle.style.right = _isOpen ? DrawerWidthPx + DrawerRightMarginPx : 0f;
+        if (_edgeHandleLabel is not null)
+        {
+            _edgeHandleLabel.text = _isOpen
+                ? T(">\n收\n起", ">\n×")
+                : T("<\nA\nI\n助\n教", "<\nA\nI");
+        }
     }
 
     private void EnsureAttached()
@@ -227,7 +269,6 @@ internal sealed class InGameAssistantUi
                 }
 
                 var rect = doc.rootVisualElement.worldBound;
-                // Skip 0-height helper documents (e.g., VirtualMouseSubsystem 1680x0).
                 if (rect.width < 640 || rect.height < 360)
                 {
                     continue;
@@ -247,7 +288,6 @@ internal sealed class InGameAssistantUi
                 return;
             }
 
-            // Avoid duplicating if already present.
             var existing = bestDoc.rootVisualElement.Q<VisualElement>(RootElementName);
             existing?.RemoveFromHierarchy();
 
@@ -273,8 +313,7 @@ internal sealed class InGameAssistantUi
         _overlayRoot.style.right = 0;
         _overlayRoot.style.bottom = 0;
 
-        // Slim collapsible right-edge vertical handle: never blocks top bar, Continue button, or match header.
-        // Supports vertical drag-to-reposition along the right edge and click-to-toggle (plus F8 hotkey).
+        // Slim vertically draggable right-edge handle (never blocks top bar or Continue button)
         var hostHeight = hostRoot.worldBound.height;
         var savedTop = _session.GetConfig(redacted: true).HandleTopPx;
         var maxHandleTop = Mathf.Max(TopSafeInsetPx + 40f, (hostHeight >= 360f ? hostHeight : 760f) - 140f);
@@ -304,12 +343,13 @@ internal sealed class InGameAssistantUi
         _edgeHandle.style.justifyContent = Justify.Center;
         _edgeHandle.style.alignItems = Align.Center;
 
-        _edgeHandleLabel = new Label(_isOpen ? ">\n收\n起" : "<\nA\nI\n助\n教");
+        _edgeHandleLabel = new Label();
         _edgeHandleLabel.style.color = Color.white;
         _edgeHandleLabel.style.fontSize = 11;
         _edgeHandleLabel.style.unityTextAlign = TextAnchor.MiddleCenter;
         _edgeHandleLabel.pickingMode = PickingMode.Ignore;
         _edgeHandle.Add(_edgeHandleLabel);
+        UpdateEdgeHandlePlacement();
 
         _edgeHandle.RegisterCallback<PointerDownEvent>((Action<PointerDownEvent>)(evt =>
         {
@@ -371,7 +411,7 @@ internal sealed class InGameAssistantUi
 
         _overlayRoot.Add(_edgeHandle);
 
-        // Collapsible right-side drawer positioned cleanly below FM27's top bar (top >= 54px)
+        // Collapsible right-side drawer positioned cleanly below FM27's top bar
         var drawerHeight = hostHeight >= 500 ? Mathf.Clamp(hostHeight - (TopSafeInsetPx + 20f), 420f, 860f) : 620f;
         _drawer = new VisualElement();
         _drawer.style.position = Position.Absolute;
@@ -407,21 +447,23 @@ internal sealed class InGameAssistantUi
         header.style.alignItems = Align.Center;
         header.style.marginBottom = 6;
 
-        var title = new Label("FM27 AI 助教");
-        title.style.color = new Color(0.95f, 0.97f, 1f, 1f);
-        title.style.fontSize = 16;
-        title.style.unityFontStyleAndWeight = FontStyle.Bold;
-        header.Add(title);
+        _titleLabel = new Label();
+        _titleLabel.style.color = new Color(0.95f, 0.97f, 1f, 1f);
+        _titleLabel.style.fontSize = 16;
+        _titleLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
+        header.Add(_titleLabel);
 
         var headerActions = new VisualElement();
         headerActions.style.flexDirection = FlexDirection.Row;
-        headerActions.Add(CreateSmallButton("刷新状态", () => _ = RefreshContextAsync(), new Color(0.18f, 0.24f, 0.34f, 1f)));
-        headerActions.Add(CreateSmallButton("关闭", () => SetDrawerOpen(false), new Color(0.32f, 0.16f, 0.18f, 1f)));
+        _refreshButton = CreateSmallButton(string.Empty, () => _ = RefreshContextAsync(), new Color(0.18f, 0.24f, 0.34f, 1f));
+        _closeButton = CreateSmallButton(string.Empty, () => SetDrawerOpen(false), new Color(0.32f, 0.16f, 0.18f, 1f));
+        headerActions.Add(_refreshButton);
+        headerActions.Add(_closeButton);
         header.Add(headerActions);
         _drawer.Add(header);
 
         // Context badge
-        _contextBadge = new Label("正在读取 FM27 存档与比赛状态...");
+        _contextBadge = new Label();
         _contextBadge.style.color = new Color(0.72f, 0.87f, 0.80f, 1f);
         _contextBadge.style.fontSize = 11;
         _contextBadge.style.whiteSpace = WhiteSpace.Normal;
@@ -441,13 +483,16 @@ internal sealed class InGameAssistantUi
         var tabs = new VisualElement();
         tabs.style.flexDirection = FlexDirection.Row;
         tabs.style.marginBottom = 8;
-        tabs.Add(CreateTabButton("对话", () => SwitchTab("chat")));
-        tabs.Add(CreateTabButton("预览与确认", () => SwitchTab("proposals")));
-        tabs.Add(CreateTabButton("存档记忆", () => SwitchTab("memory")));
-        tabs.Add(CreateTabButton("模型设置", () => SwitchTab("settings")));
+        _chatTabBtn = CreateTabButton(string.Empty, () => SwitchTab("chat"));
+        _proposalsTabBtn = CreateTabButton(string.Empty, () => SwitchTab("proposals"));
+        _memoryTabBtn = CreateTabButton(string.Empty, () => SwitchTab("memory"));
+        _settingsTabBtn = CreateTabButton(string.Empty, () => SwitchTab("settings"));
+        tabs.Add(_chatTabBtn);
+        tabs.Add(_proposalsTabBtn);
+        tabs.Add(_memoryTabBtn);
+        tabs.Add(_settingsTabBtn);
         _drawer.Add(tabs);
 
-        // Tab containers
         _chatTabView = BuildChatTab();
         _proposalsTabView = BuildProposalsTab();
         _memoryTabView = BuildMemoryTab();
@@ -461,6 +506,7 @@ internal sealed class InGameAssistantUi
         _overlayRoot.Add(_drawer);
         hostRoot.Add(_overlayRoot);
 
+        ApplyLocalizedLabels();
         SwitchTab(_activeTab);
     }
 
@@ -469,26 +515,6 @@ internal sealed class InGameAssistantUi
         var panel = new VisualElement();
         panel.style.flexGrow = 1;
         panel.style.flexDirection = FlexDirection.Column;
-
-        _recommendationsContainer = new VisualElement();
-        _recommendationsContainer.style.flexDirection = FlexDirection.Column;
-        _recommendationsContainer.style.marginBottom = 6;
-        _recommendationsContainer.style.paddingBottom = 4;
-        _recommendationsContainer.style.borderBottomWidth = 1;
-        _recommendationsContainer.style.borderBottomColor = new Color(0.18f, 0.24f, 0.34f, 0.9f);
-
-        _recommendationsHeader = new Label("当前阶段推荐对话（点击直接开始）：");
-        _recommendationsHeader.style.color = new Color(0.68f, 0.88f, 0.78f, 1f);
-        _recommendationsHeader.style.fontSize = 11;
-        _recommendationsHeader.style.marginBottom = 4;
-        _recommendationsContainer.Add(_recommendationsHeader);
-
-        _recommendationsButtons = new VisualElement();
-        _recommendationsButtons.style.flexDirection = FlexDirection.Row;
-        _recommendationsButtons.style.flexWrap = Wrap.Wrap;
-        _recommendationsContainer.Add(_recommendationsButtons);
-        panel.Add(_recommendationsContainer);
-        RenderRecommendations();
 
         _chatScroll = new ScrollView();
         _chatScroll.style.flexGrow = 1;
@@ -500,13 +526,52 @@ internal sealed class InGameAssistantUi
         _chatScroll.style.marginBottom = 6;
         panel.Add(_chatScroll);
 
-        // Per-chat thinking mode selector (defaults to Settings thinking mode)
+        // Stage-aware recommendations rendered INSIDE the dialogue area (_chatScroll)
+        _recommendationsBlock = new VisualElement();
+        _recommendationsBlock.style.flexDirection = FlexDirection.Column;
+        _recommendationsBlock.style.backgroundColor = new Color(0.09f, 0.13f, 0.19f, 0.92f);
+        _recommendationsBlock.style.paddingLeft = 8;
+        _recommendationsBlock.style.paddingRight = 8;
+        _recommendationsBlock.style.paddingTop = 6;
+        _recommendationsBlock.style.paddingBottom = 4;
+        _recommendationsBlock.style.marginTop = 4;
+        _recommendationsBlock.style.marginBottom = 6;
+        _recommendationsBlock.style.borderTopLeftRadius = 6;
+        _recommendationsBlock.style.borderTopRightRadius = 6;
+        _recommendationsBlock.style.borderBottomLeftRadius = 6;
+        _recommendationsBlock.style.borderBottomRightRadius = 6;
+        _recommendationsBlock.style.borderTopWidth = 1;
+        _recommendationsBlock.style.borderBottomWidth = 1;
+        _recommendationsBlock.style.borderLeftWidth = 1;
+        _recommendationsBlock.style.borderRightWidth = 1;
+        var recBorder = new Color(0.20f, 0.34f, 0.44f, 0.9f);
+        _recommendationsBlock.style.borderTopColor = recBorder;
+        _recommendationsBlock.style.borderBottomColor = recBorder;
+        _recommendationsBlock.style.borderLeftColor = recBorder;
+        _recommendationsBlock.style.borderRightColor = recBorder;
+
+        _recommendationsHeader = new Label();
+        _recommendationsHeader.style.color = new Color(0.66f, 0.89f, 0.78f, 1f);
+        _recommendationsHeader.style.fontSize = 11;
+        _recommendationsHeader.style.unityFontStyleAndWeight = FontStyle.Bold;
+        _recommendationsHeader.style.marginBottom = 5;
+        _recommendationsBlock.Add(_recommendationsHeader);
+
+        _recommendationsList = new VisualElement();
+        _recommendationsList.style.flexDirection = FlexDirection.Column;
+        _recommendationsBlock.Add(_recommendationsList);
+
+        // Per-chat thinking mode selector
         _chatThinkingMode = _session.GetConfig(redacted: true).EffectiveThinkingMode;
-        var chatThinkingRow = BuildThinkingModeSelector("思考模式：", _chatThinkingButtons, _chatThinkingMode, mode =>
-        {
-            _chatThinkingMode = mode;
-            UpdateThinkingButtonStyles(_chatThinkingButtons, _chatThinkingMode);
-        });
+        var (chatThinkingRow, chatThinkingLbl) = BuildThinkingModeSelector(
+            _chatThinkingButtons,
+            _chatThinkingMode,
+            mode =>
+            {
+                _chatThinkingMode = mode;
+                UpdateThinkingButtonStyles(_chatThinkingButtons, _chatThinkingMode);
+            });
+        _chatThinkingLabel = chatThinkingLbl;
         chatThinkingRow.style.marginBottom = 6;
         panel.Add(chatThinkingRow);
 
@@ -520,11 +585,16 @@ internal sealed class InGameAssistantUi
         GuardTextFieldInput(_chatInput, onEnter: () => SendCurrentChat("auto"));
         inputRow.Add(_chatInput);
 
-        _sendButton = CreateSmallButton("发送", () => SendCurrentChat("auto"), new Color(0.13f, 0.45f, 0.30f, 1f));
+        _sendButton = CreateSmallButton(string.Empty, () => SendCurrentChat("auto"), new Color(0.13f, 0.45f, 0.30f, 1f));
         inputRow.Add(_sendButton);
         panel.Add(inputRow);
 
-        AppendChatBubble("系统", "已接入 FM27 实机上下文。点击上方快捷场景或输入问题开始与 AI 助教对话；任何改动都会先在「预览与确认」展示并经你确认后再应用。", isUser: false);
+        AppendChatBubble(
+            T("系统", "System"),
+            T("已接入 FM27 实机上下文。你可以直接点击下方推荐对话，或输入任何战术/阵容/训练问题；所有游戏修改均会先预览并经你确认后再应用。",
+              "Connected to live FM27 context. Click any suggested conversation below or type your own question; every in-game change is previewed and confirmed before applying."),
+            isUser: false);
+        RenderRecommendations();
         return panel;
     }
 
@@ -534,12 +604,12 @@ internal sealed class InGameAssistantUi
         panel.style.flexGrow = 1;
         panel.style.flexDirection = FlexDirection.Column;
 
-        var hint = new Label("所有赛前、临场和训练修改均先预览前后对比，经你点击「确认应用」后再写入并回读 FM27 实际状态。");
-        hint.style.color = new Color(0.75f, 0.80f, 0.88f, 1f);
-        hint.style.fontSize = 11;
-        hint.style.whiteSpace = WhiteSpace.Normal;
-        hint.style.marginBottom = 6;
-        panel.Add(hint);
+        _proposalsHintLabel = new Label();
+        _proposalsHintLabel.style.color = new Color(0.75f, 0.80f, 0.88f, 1f);
+        _proposalsHintLabel.style.fontSize = 11;
+        _proposalsHintLabel.style.whiteSpace = WhiteSpace.Normal;
+        _proposalsHintLabel.style.marginBottom = 6;
+        panel.Add(_proposalsHintLabel);
 
         _proposalsScroll = new ScrollView();
         _proposalsScroll.style.flexGrow = 1;
@@ -557,15 +627,15 @@ internal sealed class InGameAssistantUi
         prefRow.style.flexDirection = FlexDirection.Row;
         prefRow.style.marginBottom = 6;
 
-        _prefKeyField = new TextField("偏好项") { value = "战术偏好" };
+        _prefKeyField = new TextField(T("偏好项", "Key")) { value = T("战术偏好", "Tactical Preference") };
         _prefKeyField.style.flexGrow = 1;
         GuardTextFieldInput(_prefKeyField, null);
 
-        _prefValField = new TextField("内容") { value = "领先65分钟后优先稳守降逼抢" };
+        _prefValField = new TextField(T("内容", "Value")) { value = T("领先65分钟后优先稳守降逼抢", "Ease off pressing after 65' when leading") };
         _prefValField.style.flexGrow = 1;
         GuardTextFieldInput(_prefValField, null);
 
-        var savePrefBtn = CreateSmallButton("保存", () =>
+        _savePrefButton = CreateSmallButton(string.Empty, () =>
         {
             var k = _prefKeyField?.value?.Trim() ?? string.Empty;
             var v = _prefValField?.value?.Trim() ?? string.Empty;
@@ -583,7 +653,7 @@ internal sealed class InGameAssistantUi
 
         prefRow.Add(_prefKeyField);
         prefRow.Add(_prefValField);
-        prefRow.Add(savePrefBtn);
+        prefRow.Add(_savePrefButton);
         panel.Add(prefRow);
 
         _memoryScroll = new ScrollView();
@@ -598,11 +668,11 @@ internal sealed class InGameAssistantUi
         panel.style.flexGrow = 1;
         panel.style.flexDirection = FlexDirection.Column;
 
-        _baseUrlField = new TextField("API 地址 (OpenAI 兼容)");
-        _modelField = new TextField("模型 ID");
-        _apiKeyField = new TextField("API Key") { isPasswordField = true, maskChar = '*' };
-        _timeoutField = new TextField("超时秒数");
-        _recommendedCountField = new TextField("推荐对话数量 (0-8)");
+        _baseUrlField = new TextField();
+        _modelField = new TextField();
+        _apiKeyField = new TextField { isPasswordField = true, maskChar = '*' };
+        _timeoutField = new TextField();
+        _recommendedCountField = new TextField();
 
         GuardTextFieldInput(_baseUrlField, null);
         GuardTextFieldInput(_modelField, null);
@@ -616,22 +686,79 @@ internal sealed class InGameAssistantUi
         panel.Add(_timeoutField);
         panel.Add(_recommendedCountField);
 
-        var thinkingRow = BuildThinkingModeSelector("默认思考模式：", _settingsThinkingButtons, _settingsThinkingMode, mode =>
-        {
-            _settingsThinkingMode = mode;
-            UpdateThinkingButtonStyles(_settingsThinkingButtons, _settingsThinkingMode);
-        });
+        var (thinkingRow, thinkingLbl) = BuildThinkingModeSelector(
+            _settingsThinkingButtons,
+            _settingsThinkingMode,
+            mode =>
+            {
+                _settingsThinkingMode = mode;
+                UpdateThinkingButtonStyles(_settingsThinkingButtons, _settingsThinkingMode);
+            });
+        _settingsThinkingLabel = thinkingLbl;
         thinkingRow.style.marginTop = 8;
         panel.Add(thinkingRow);
+
+        // Language selector row (Auto / 中文 / English)
+        var langRow = new VisualElement();
+        langRow.style.flexDirection = FlexDirection.Row;
+        langRow.style.alignItems = Align.Center;
+        langRow.style.marginTop = 8;
+
+        _settingsLanguageLabel = new Label();
+        _settingsLanguageLabel.style.color = new Color(0.84f, 0.89f, 0.96f, 1f);
+        _settingsLanguageLabel.style.fontSize = 12;
+        _settingsLanguageLabel.style.marginRight = 6;
+        langRow.Add(_settingsLanguageLabel);
+
+        _languageButtons.Clear();
+        foreach (var (code, zh, en) in LanguageOptions)
+        {
+            var captured = code;
+            var btn = CreateSmallButton(IsEn ? en : zh, () =>
+            {
+                _settingsLanguage = captured;
+                UpdateLanguageButtonStyles();
+            }, new Color(0.15f, 0.19f, 0.26f, 1f));
+            btn.style.fontSize = 11;
+            btn.style.minWidth = 54;
+            _languageButtons[code] = btn;
+            langRow.Add(btn);
+        }
+
+        panel.Add(langRow);
 
         var btnRow = new VisualElement();
         btnRow.style.flexDirection = FlexDirection.Row;
         btnRow.style.marginTop = 10;
-        btnRow.Add(CreateSmallButton("保存配置", SaveSettingsFromUi, new Color(0.13f, 0.45f, 0.30f, 1f)));
-        btnRow.Add(CreateSmallButton("测试连接", () => _ = TestConnectionAsync(), new Color(0.18f, 0.32f, 0.52f, 1f)));
+        _saveSettingsBtn = CreateSmallButton(string.Empty, SaveSettingsFromUi, new Color(0.13f, 0.45f, 0.30f, 1f));
+        _testConnBtn = CreateSmallButton(string.Empty, () => _ = TestConnectionAsync(), new Color(0.18f, 0.32f, 0.52f, 1f));
+        btnRow.Add(_saveSettingsBtn);
+        btnRow.Add(_testConnBtn);
         panel.Add(btnRow);
 
-        _settingsStatusLabel = new Label("配置仅保存在本机 %LOCALAPPDATA%\\FM27AiAssistant\\config.json，不写入游戏存档。");
+        // Version & Check / One-Click Update row
+        var updateRow = new VisualElement();
+        updateRow.style.flexDirection = FlexDirection.Row;
+        updateRow.style.alignItems = Align.Center;
+        updateRow.style.marginTop = 10;
+        updateRow.style.paddingTop = 8;
+        updateRow.style.borderTopWidth = 1;
+        updateRow.style.borderTopColor = new Color(0.20f, 0.26f, 0.36f, 1f);
+
+        _versionLabel = new Label();
+        _versionLabel.style.color = new Color(0.76f, 0.84f, 0.92f, 1f);
+        _versionLabel.style.fontSize = 11;
+        _versionLabel.style.marginRight = 8;
+        updateRow.Add(_versionLabel);
+
+        _checkUpdateBtn = CreateSmallButton(string.Empty, () => _ = CheckUpdatesFromUiAsync(), new Color(0.20f, 0.26f, 0.36f, 1f));
+        _applyUpdateBtn = CreateSmallButton(string.Empty, () => _ = ApplyUpdateFromUiAsync(), new Color(0.14f, 0.50f, 0.32f, 1f));
+        _applyUpdateBtn.style.display = DisplayStyle.None;
+        updateRow.Add(_checkUpdateBtn);
+        updateRow.Add(_applyUpdateBtn);
+        panel.Add(updateRow);
+
+        _settingsStatusLabel = new Label();
         _settingsStatusLabel.style.color = new Color(0.76f, 0.84f, 0.92f, 1f);
         _settingsStatusLabel.style.fontSize = 11;
         _settingsStatusLabel.style.whiteSpace = WhiteSpace.Normal;
@@ -642,8 +769,7 @@ internal sealed class InGameAssistantUi
         return panel;
     }
 
-    private VisualElement BuildThinkingModeSelector(
-        string titleText,
+    private (VisualElement Row, Label Label) BuildThinkingModeSelector(
         Dictionary<string, Button> buttonMap,
         string initialMode,
         Action<string> onSelected)
@@ -653,16 +779,16 @@ internal sealed class InGameAssistantUi
         row.style.flexDirection = FlexDirection.Row;
         row.style.alignItems = Align.Center;
 
-        var label = new Label(titleText);
+        var label = new Label();
         label.style.color = new Color(0.84f, 0.89f, 0.96f, 1f);
         label.style.fontSize = 12;
         label.style.marginRight = 6;
         row.Add(label);
 
-        foreach (var (mode, text) in ThinkingModeOptions)
+        foreach (var (mode, zh, en) in ThinkingModeOptions)
         {
             var capturedMode = mode;
-            var btn = CreateSmallButton(text, () => onSelected(capturedMode), new Color(0.15f, 0.19f, 0.26f, 1f));
+            var btn = CreateSmallButton(IsEn ? en : zh, () => onSelected(capturedMode), new Color(0.15f, 0.19f, 0.26f, 1f));
             btn.style.fontSize = 11;
             btn.style.minWidth = 44;
             buttonMap[mode] = btn;
@@ -670,7 +796,106 @@ internal sealed class InGameAssistantUi
         }
 
         UpdateThinkingButtonStyles(buttonMap, initialMode);
-        return row;
+        return (row, label);
+    }
+
+    private void ApplyLocalizedLabels()
+    {
+        UpdateEdgeHandlePlacement();
+
+        if (_titleLabel is not null) _titleLabel.text = T("FM27 AI 助教", "FM27 AI Assistant");
+        if (_refreshButton is not null) _refreshButton.text = T("刷新状态", "Refresh");
+        if (_closeButton is not null) _closeButton.text = T("关闭", "Close");
+
+        if (_chatTabBtn is not null) _chatTabBtn.text = T("对话", "Chat");
+        if (_proposalsTabBtn is not null) _proposalsTabBtn.text = T("预览与确认", "Confirm");
+        if (_memoryTabBtn is not null) _memoryTabBtn.text = T("存档记忆", "Memory");
+        if (_settingsTabBtn is not null) _settingsTabBtn.text = T("模型设置", "Settings");
+
+        if (_chatThinkingLabel is not null) _chatThinkingLabel.text = T("思考模式：", "Thinking:");
+        if (_sendButton is not null) _sendButton.text = T("发送", "Send");
+
+        if (_proposalsHintLabel is not null)
+        {
+            _proposalsHintLabel.text = T(
+                "所有赛前、临场和训练修改均先预览前后对比，经你点击「确认应用」后再写入并回读 FM27 实际状态。",
+                "Every pre-match, live-match, and training edit is previewed first. Changes are only applied after you click Confirm & Apply and are verified by live readback.");
+        }
+
+        if (_prefKeyField is not null) _prefKeyField.label = T("偏好项", "Key");
+        if (_prefValField is not null) _prefValField.label = T("内容", "Value");
+        if (_savePrefButton is not null) _savePrefButton.text = T("保存", "Save");
+
+        if (_baseUrlField is not null) _baseUrlField.label = T("API 地址 (OpenAI 兼容)", "API Base URL (OpenAI)");
+        if (_modelField is not null) _modelField.label = T("模型 ID", "Model ID");
+        if (_apiKeyField is not null) _apiKeyField.label = "API Key";
+        if (_timeoutField is not null) _timeoutField.label = T("超时秒数", "Timeout (s)");
+        if (_recommendedCountField is not null) _recommendedCountField.label = T("推荐对话数量 (0-8)", "Suggested Prompts (0-8)");
+        if (_settingsThinkingLabel is not null) _settingsThinkingLabel.text = T("默认思考模式：", "Default Thinking:");
+        if (_settingsLanguageLabel is not null) _settingsLanguageLabel.text = T("界面语言：", "Language:");
+        if (_saveSettingsBtn is not null) _saveSettingsBtn.text = T("保存配置", "Save Settings");
+        if (_testConnBtn is not null) _testConnBtn.text = T("测试连接", "Test Connection");
+        if (_versionLabel is not null) _versionLabel.text = T($"当前版本：v{_session.CurrentVersion}", $"Version: v{_session.CurrentVersion}");
+        if (_checkUpdateBtn is not null) _checkUpdateBtn.text = T("检查更新", "Check Updates");
+        if (_applyUpdateBtn is not null)
+        {
+            _applyUpdateBtn.text = T("一键更新", "One-Click Update");
+            _applyUpdateBtn.style.display = _updateAvailable ? DisplayStyle.Flex : DisplayStyle.None;
+        }
+
+        if (_settingsStatusLabel is not null && string.IsNullOrWhiteSpace(_settingsStatusLabel.text))
+        {
+            _settingsStatusLabel.text = T(
+                "配置仅保存在本机 %LOCALAPPDATA%\\FM27AiAssistant\\config.json，不写入游戏存档。",
+                "Settings are saved locally in %LOCALAPPDATA%\\FM27AiAssistant\\config.json and never modify save files.");
+        }
+
+        foreach (var (mode, zh, en) in ThinkingModeOptions)
+        {
+            if (_chatThinkingButtons.TryGetValue(mode, out var cb)) cb.text = IsEn ? en : zh;
+            if (_settingsThinkingButtons.TryGetValue(mode, out var sb)) sb.text = IsEn ? en : zh;
+        }
+
+        foreach (var (code, zh, en) in LanguageOptions)
+        {
+            if (_languageButtons.TryGetValue(code, out var lb)) lb.text = IsEn ? en : zh;
+        }
+
+        UpdateThinkingButtonStyles(_chatThinkingButtons, _chatThinkingMode);
+        UpdateThinkingButtonStyles(_settingsThinkingButtons, _settingsThinkingMode);
+        UpdateLanguageButtonStyles();
+        UpdateContextBadgeText();
+        RenderRecommendations();
+        RenderProposals();
+        RenderMemory();
+
+        if (_overlayRoot is not null)
+        {
+            ApplyFontRecursive(_overlayRoot);
+        }
+    }
+
+    private void UpdateLanguageButtonStyles()
+    {
+        var activeBg = new Color(0.13f, 0.48f, 0.31f, 1f);
+        var inactiveBg = new Color(0.15f, 0.19f, 0.26f, 1f);
+        var activeBorder = new Color(0.32f, 0.84f, 0.58f, 1f);
+        var inactiveBorder = new Color(0.24f, 0.30f, 0.40f, 1f);
+
+        foreach (var (code, btn) in _languageButtons)
+        {
+            var isSelected = string.Equals(code, AssistantLanguage.Normalize(_settingsLanguage), StringComparison.OrdinalIgnoreCase);
+            btn.style.backgroundColor = isSelected ? activeBg : inactiveBg;
+            btn.style.borderTopWidth = 1;
+            btn.style.borderBottomWidth = 1;
+            btn.style.borderLeftWidth = 1;
+            btn.style.borderRightWidth = 1;
+            var border = isSelected ? activeBorder : inactiveBorder;
+            btn.style.borderTopColor = border;
+            btn.style.borderBottomColor = border;
+            btn.style.borderLeftColor = border;
+            btn.style.borderRightColor = border;
+        }
     }
 
     private static void UpdateThinkingButtonStyles(Dictionary<string, Button> buttonMap, string activeMode)
@@ -699,7 +924,6 @@ internal sealed class InGameAssistantUi
 
     private void PopulateSettingsFields()
     {
-        // Load full config into password-masked field so an already-configured API Key displays mask characters.
         var cfg = _session.GetConfig(redacted: false);
         if (_baseUrlField is not null) _baseUrlField.value = cfg.BaseUrl;
         if (_modelField is not null) _modelField.value = cfg.Model;
@@ -707,7 +931,9 @@ internal sealed class InGameAssistantUi
         if (_timeoutField is not null) _timeoutField.value = cfg.TimeoutSeconds.ToString();
         if (_recommendedCountField is not null) _recommendedCountField.value = cfg.RecommendedPromptCount.ToString();
         _settingsThinkingMode = cfg.EffectiveThinkingMode;
+        _settingsLanguage = AssistantLanguage.Normalize(cfg.PreferredLanguage);
         UpdateThinkingButtonStyles(_settingsThinkingButtons, _settingsThinkingMode);
+        UpdateLanguageButtonStyles();
     }
 
     private void SaveSettingsFromUi()
@@ -730,27 +956,32 @@ internal sealed class InGameAssistantUi
 
         updated.ThinkingMode = AssistantConfig.NormalizeThinkingMode(_settingsThinkingMode);
         updated.EnableThinking = updated.ThinkingMode != "off";
+        updated.PreferredLanguage = AssistantLanguage.Normalize(_settingsLanguage);
 
         var errs = _session.UpdateConfig(updated);
         if (errs.Count == 0)
         {
             _chatThinkingMode = updated.EffectiveThinkingMode;
-            UpdateThinkingButtonStyles(_chatThinkingButtons, _chatThinkingMode);
-            RenderRecommendations();
+            ApplyLocalizedLabels();
         }
 
         if (_settingsStatusLabel is not null)
         {
-            var keyStatus = updated.HasApiKey ? $"已设置（{updated.MaskedApiKey()}）" : "未设置";
+            var keyStatus = updated.HasApiKey
+                ? T($"已设置（{updated.MaskedApiKey()}）", $"Set ({updated.MaskedApiKey()})")
+                : T("未设置", "Not set");
+            var thinkStr = AssistantConfig.FormatThinkingModeLabel(updated.EffectiveThinkingMode, IsEn);
+            var langStr = AssistantLanguage.FormatLanguageLabel(updated.PreferredLanguage, IsEn);
             _settingsStatusLabel.text = errs.Count == 0
-                ? $"已保存配置（API Key：{keyStatus}，默认思考：{AssistantConfig.FormatThinkingModeLabel(updated.EffectiveThinkingMode)}，推荐对话：{updated.RecommendedPromptCount} 条）。"
-                : "配置无效：" + string.Join(" ", errs);
+                ? T($"已保存配置（API Key：{keyStatus}，默认思考：{thinkStr}，推荐：{updated.RecommendedPromptCount} 条，语言：{langStr}）。",
+                    $"Settings saved (API Key: {keyStatus}, Thinking: {thinkStr}, Prompts: {updated.RecommendedPromptCount}, Language: {langStr}).")
+                : T("配置无效：", "Invalid settings: ") + string.Join(" ", errs);
         }
     }
 
     private async Task TestConnectionAsync()
     {
-        SetBanner("正在测试模型接口连接...");
+        SetBanner(T("正在测试模型接口连接...", "Testing model API connection..."));
         var result = await Task.Run(() => _session.TestConnectionAsync());
         MainThreadDispatcher.Post(() =>
         {
@@ -760,7 +991,53 @@ internal sealed class InGameAssistantUi
                 _settingsStatusLabel.text = result.Message;
             }
 
-            SetBanner(result.Reachable ? $"连接成功：{result.Message}" : $"连接失败：{result.Message}");
+            SetBanner(result.Reachable
+                ? T($"连接成功：{result.Message}", $"Connected: {result.Message}")
+                : T($"连接失败：{result.Message}", $"Connection failed: {result.Message}"));
+        });
+    }
+
+    private async Task CheckUpdatesFromUiAsync()
+    {
+        SetBanner(T("正在检查 GitHub 最新版本...", "Checking GitHub for updates..."));
+        var res = await Task.Run(() => _session.CheckForUpdatesAsync(_lastSnapshot));
+        MainThreadDispatcher.Post(() =>
+        {
+            _updateAvailable = res.Success && res.HasUpdate;
+            if (_applyUpdateBtn is not null)
+            {
+                _applyUpdateBtn.style.display = _updateAvailable ? DisplayStyle.Flex : DisplayStyle.None;
+                _applyUpdateBtn.text = _updateAvailable
+                    ? T($"一键更新到 v{res.LatestVersion}", $"Update to v{res.LatestVersion}")
+                    : T("一键更新", "One-Click Update");
+            }
+
+            if (_settingsStatusLabel is not null)
+            {
+                _settingsStatusLabel.text = res.Message;
+            }
+
+            SetBanner(res.Message);
+        });
+    }
+
+    private async Task ApplyUpdateFromUiAsync()
+    {
+        SetBanner(T("正在下载并校验更新包...", "Downloading & verifying update package..."));
+        var res = await Task.Run(() => _session.ApplyLatestUpdateAsync(_lastSnapshot));
+        MainThreadDispatcher.Post(() =>
+        {
+            if (_settingsStatusLabel is not null)
+            {
+                _settingsStatusLabel.text = res.Message;
+            }
+
+            if (res.Success && res.DeferredHelperArmed && _applyUpdateBtn is not null)
+            {
+                _applyUpdateBtn.text = T("已就绪（退出游戏后自动生效）", "Ready (applies on FM27 exit)");
+            }
+
+            SetBanner(res.Message);
         });
     }
 
@@ -788,9 +1065,12 @@ internal sealed class InGameAssistantUi
         }
 
         _isBusy = true;
+        _hasUserSpoken = true;
         var selectedThinkingMode = _chatThinkingMode;
-        AppendChatBubble("玩家", prompt, isUser: true);
-        SetBanner($"正在请求模型建议（思考：{AssistantConfig.FormatThinkingModeLabel(selectedThinkingMode)}，比赛与界面保持可操作）...");
+        AppendChatBubble(T("玩家", "You"), prompt, isUser: true);
+        SetBanner(T(
+            $"正在请求模型建议（思考：{AssistantConfig.FormatThinkingModeLabel(selectedThinkingMode, false)}，比赛与界面保持可操作）...",
+            $"Requesting advice (Thinking: {AssistantConfig.FormatThinkingModeLabel(selectedThinkingMode, true)}; FM27 stays responsive)..."));
 
         _ = Task.Run(async () =>
         {
@@ -807,19 +1087,24 @@ internal sealed class InGameAssistantUi
                 {
                     _isBusy = false;
                     _lastLatencyMs = response.LatencyMs;
-                    var thinkLabel = AssistantConfig.FormatThinkingModeLabel(response.ThinkingModeUsed);
-                    AppendChatBubble(
-                        response.Success ? $"AI 助教 ({response.ModelUsed} · 思考:{thinkLabel} · {response.LatencyMs}ms)" : "AI 助教 (离线保护)",
-                        response.AssistantText,
-                        isUser: false);
+                    var thinkLabel = AssistantConfig.FormatThinkingModeLabel(response.ThinkingModeUsed, IsEn);
+                    var sender = response.Success
+                        ? T($"AI 助教 ({response.ModelUsed} · 思考:{thinkLabel} · {response.LatencyMs}ms)",
+                            $"AI Assistant ({response.ModelUsed} · Think:{thinkLabel} · {response.LatencyMs}ms)")
+                        : T("AI 助教 (离线保护)", "AI Assistant (Offline Fallback)");
+                    AppendChatBubble(sender, response.AssistantText, isUser: false);
 
                     if (response.Proposals.Count > 0)
                     {
-                        SetBanner($"已生成 {response.Proposals.Count} 条待确认修改建议，请切换到「预览与确认」核对。");
+                        SetBanner(T(
+                            $"已生成 {response.Proposals.Count} 条待确认修改建议，请切换到「预览与确认」核对。",
+                            $"Generated {response.Proposals.Count} proposal(s). Switch to Confirm to review and apply."));
                     }
                     else
                     {
-                        SetBanner(response.Success ? $"答复完成（耗时 {response.LatencyMs} ms）" : (response.ErrorMessage ?? "模型暂不可用"));
+                        SetBanner(response.Success
+                            ? T($"答复完成（耗时 {response.LatencyMs} ms）", $"Reply ready ({response.LatencyMs} ms)")
+                            : (response.ErrorMessage ?? T("模型暂不可用", "Model unavailable")));
                     }
 
                     _ = RefreshContextAsync();
@@ -830,7 +1115,7 @@ internal sealed class InGameAssistantUi
                 MainThreadDispatcher.Post(() =>
                 {
                     _isBusy = false;
-                    SetBanner($"问答异常：{ex.Message}");
+                    SetBanner(T($"问答异常：{ex.Message}", $"Chat error: {ex.Message}"));
                 });
             }
         });
@@ -843,55 +1128,102 @@ internal sealed class InGameAssistantUi
             var (snap, mem) = await _session.RefreshContextAsync();
             MainThreadDispatcher.Post(() =>
             {
+                var prevEn = _lastSnapshot is not null && _session.ResolveIsEnglish(_lastSnapshot);
                 _lastSnapshot = snap;
                 _lastMemory = mem;
+                var nowEn = _session.ResolveIsEnglish(_lastSnapshot);
 
-                if (_contextBadge is not null)
+                if (prevEn != nowEn)
                 {
-                    var matchStr = snap.Match.IsDuringMatch
-                        ? $"比赛中 {snap.Match.HomeTeam} {snap.Match.HomeScore}-{snap.Match.AwayScore} {snap.Match.AwayTeam} ({snap.Match.Minute}')"
-                        : $"状态:{snap.ContinueFlowState}";
-                    var latStr = _lastLatencyMs > 0 ? $" | DGX:{_lastLatencyMs}ms" : string.Empty;
-                    _contextBadge.text =
-                        $"{(snap.Save.IsLoaded ? snap.Save.ClubName : "未加载存档")} | {snap.CurrentDate} | {matchStr} | 待确认:{mem.PendingProposals.Count}{latStr}";
+                    ApplyLocalizedLabels();
                 }
-
-                RenderRecommendations();
-                RenderProposals();
-                RenderMemory();
+                else
+                {
+                    UpdateContextBadgeText();
+                    RenderRecommendations();
+                    RenderProposals();
+                    RenderMemory();
+                }
             });
         }
         catch (Exception ex)
         {
-            MainThreadDispatcher.Post(() => SetBanner($"刷新上下文失败：{ex.Message}"));
+            MainThreadDispatcher.Post(() => SetBanner(T($"刷新上下文失败：{ex.Message}", $"Context refresh failed: {ex.Message}")));
         }
     }
 
+    private void UpdateContextBadgeText()
+    {
+        if (_contextBadge is null)
+        {
+            return;
+        }
+
+        if (_lastSnapshot is null)
+        {
+            _contextBadge.text = T("正在读取 FM27 存档与比赛状态...", "Reading FM27 save and match context...");
+            return;
+        }
+
+        var snap = _lastSnapshot;
+        var pendingCount = _lastMemory?.PendingProposals.Count ?? 0;
+        var matchStr = snap.Match.IsDuringMatch
+            ? T($"比赛中 {snap.Match.HomeTeam} {snap.Match.HomeScore}-{snap.Match.AwayScore} {snap.Match.AwayTeam} ({snap.Match.Minute}')",
+                $"Live {snap.Match.HomeTeam} {snap.Match.HomeScore}-{snap.Match.AwayScore} {snap.Match.AwayTeam} ({snap.Match.Minute}')")
+            : T($"状态:{snap.ContinueFlowState}", $"State:{snap.ContinueFlowState}");
+        var latStr = _lastLatencyMs > 0 ? $" | {_lastLatencyMs}ms" : string.Empty;
+        var clubLabel = snap.Save.IsLoaded ? snap.Save.ClubName : T("未加载存档", "No save loaded");
+        _contextBadge.text = T(
+            $"{clubLabel} | {snap.CurrentDate} | {matchStr} | 待确认:{pendingCount}{latStr}",
+            $"{clubLabel} | {snap.CurrentDate} | {matchStr} | Pending:{pendingCount}{latStr}");
+    }
+
+    /// <summary>
+    /// Renders clickable stage-based recommended conversation cards directly INSIDE _chatScroll.
+    /// </summary>
     private void RenderRecommendations()
     {
-        if (_recommendationsContainer is null || _recommendationsHeader is null || _recommendationsButtons is null)
+        if (_chatScroll is null || _recommendationsBlock is null || _recommendationsHeader is null || _recommendationsList is null)
         {
             return;
         }
 
         var snapshot = _lastSnapshot ?? new GameSnapshot();
         var recSet = _session.GetRecommendationsFromCached(snapshot, _lastMemory);
+
+        // Always keep the recommendation card block positioned cleanly at the bottom of the chat stream.
+        if (_recommendationsBlock.parent is not null)
+        {
+            _recommendationsBlock.RemoveFromHierarchy();
+        }
+
         if (recSet.Prompts.Count == 0)
         {
-            _recommendationsContainer.style.display = DisplayStyle.None;
             return;
         }
 
-        _recommendationsContainer.style.display = DisplayStyle.Flex;
-        _recommendationsHeader.text = $"推荐对话 · {recSet.StageLabel}（点击直接开始）";
-        _recommendationsButtons.Clear();
+        _recommendationsHeader.text = _hasUserSpoken
+            ? T($"继续聊聊 · {recSet.StageLabel}（点击直接发送）", $"Suggested Next · {recSet.StageLabel} (click to ask)")
+            : T($"推荐对话 · {recSet.StageLabel}（点击直接开始）", $"Suggested Prompts · {recSet.StageLabel} (click to start)");
+
+        _recommendationsList.Clear();
 
         foreach (var rec in recSet.Prompts)
         {
             var captured = rec;
-            var btn = CreateSmallButton(captured.Title, () => TriggerChatPrompt(captured.TopicHint, captured.Prompt), new Color(0.13f, 0.24f, 0.32f, 1f));
-            btn.style.fontSize = 11;
-            btn.style.marginBottom = 4;
+            var btn = CreateSmallButton(
+                $"{(IsEn ? ">" : "▸")} {captured.Title}",
+                () => TriggerChatPrompt(captured.TopicHint, captured.Prompt),
+                new Color(0.13f, 0.22f, 0.30f, 0.96f));
+            btn.style.fontSize = 12;
+            btn.style.marginRight = 0;
+            btn.style.marginBottom = 5;
+            btn.style.paddingTop = 6;
+            btn.style.paddingBottom = 6;
+            btn.style.paddingLeft = 10;
+            btn.style.paddingRight = 10;
+            btn.style.unityTextAlign = TextAnchor.MiddleLeft;
+            btn.style.whiteSpace = WhiteSpace.Normal;
             btn.style.borderTopWidth = 1;
             btn.style.borderBottomWidth = 1;
             btn.style.borderLeftWidth = 1;
@@ -901,10 +1233,11 @@ internal sealed class InGameAssistantUi
             btn.style.borderBottomColor = bColor;
             btn.style.borderLeftColor = bColor;
             btn.style.borderRightColor = bColor;
-            _recommendationsButtons.Add(btn);
+            _recommendationsList.Add(btn);
         }
 
-        ApplyFontRecursive(_recommendationsContainer);
+        _chatScroll.Add(_recommendationsBlock);
+        ApplyFontRecursive(_recommendationsBlock);
     }
 
     private void RenderProposals()
@@ -916,7 +1249,6 @@ internal sealed class InGameAssistantUi
 
         _proposalsScroll.Clear();
 
-        // Quick native match tweak staging buttons when in a match!
         if (_lastSnapshot?.Match.IsDuringMatch == true && _lastSnapshot.Match.AvailableTeamTweaks.Count > 0)
         {
             var quickBox = new VisualElement();
@@ -925,7 +1257,7 @@ internal sealed class InGameAssistantUi
             quickBox.style.borderBottomWidth = 1;
             quickBox.style.borderBottomColor = new Color(0.22f, 0.28f, 0.36f, 1f);
 
-            var quickTitle = new Label("临场快捷微调预览（生成待确认提案）：");
+            var quickTitle = new Label(T("临场快捷微调预览（生成待确认提案）：", "Quick Live Tweak Preview (stages a confirmable proposal):"));
             quickTitle.style.color = new Color(0.75f, 0.90f, 0.80f, 1f);
             quickTitle.style.fontSize = 11;
             quickBox.Add(quickTitle);
@@ -936,7 +1268,9 @@ internal sealed class InGameAssistantUi
             foreach (var tw in _lastSnapshot.Match.AvailableTeamTweaks.Take(6))
             {
                 var isActive = _lastSnapshot.Match.ActiveTeamTweaks.Contains(tw.TweakId, StringComparer.OrdinalIgnoreCase);
-                var label = isActive ? $"取消 {tw.DisplayName}" : $"预览 {tw.DisplayName}";
+                var label = isActive
+                    ? T($"取消 {tw.DisplayName}", $"Cancel {tw.DisplayName}")
+                    : T($"预览 {tw.DisplayName}", $"Preview {tw.DisplayName}");
                 var captured = tw;
                 var capturedOff = isActive;
                 row.Add(CreateSmallButton(label, () =>
@@ -946,7 +1280,9 @@ internal sealed class InGameAssistantUi
                         _lastSnapshot,
                         captured.TweakId,
                         turnOff: capturedOff,
-                        rationale: capturedOff ? "玩家主动请求停用该临场微调。" : "玩家从比赛日面板发起临场微调预览。");
+                        rationale: capturedOff
+                            ? T("玩家主动请求停用该临场微调。", "Player requested to disable this live tweak.")
+                            : T("玩家从比赛日面板发起临场微调预览。", "Player staged a live tweak preview from matchday UI."));
                     _ = Task.Run(async () =>
                     {
                         await _session.StageProposalAsync(prop);
@@ -962,10 +1298,11 @@ internal sealed class InGameAssistantUi
         var proposals = _lastMemory?.PendingProposals ?? new List<ActionProposal>();
         if (proposals.Count == 0)
         {
-            var empty = new Label("当前存档暂无待确认的修改提案。");
+            var empty = new Label(T("当前存档暂无待确认的修改提案。", "No pending action proposals for this save branch."));
             empty.style.color = new Color(0.62f, 0.68f, 0.76f, 1f);
             empty.style.fontSize = 12;
             _proposalsScroll.Add(empty);
+            ApplyFontRecursive(_proposalsScroll);
             return;
         }
 
@@ -983,7 +1320,7 @@ internal sealed class InGameAssistantUi
             card.style.borderBottomLeftRadius = 6;
             card.style.borderBottomRightRadius = 6;
 
-            var header = new Label($"[{proposal.Category}] {proposal.Title}（状态：{proposal.Status}）");
+            var header = new Label($"[{proposal.Category}] {proposal.Title} ({proposal.Status})");
             header.style.color = Color.white;
             header.style.fontSize = 13;
             header.style.unityFontStyleAndWeight = FontStyle.Bold;
@@ -992,7 +1329,7 @@ internal sealed class InGameAssistantUi
 
             if (!string.IsNullOrWhiteSpace(proposal.Rationale))
             {
-                var rat = new Label($"理由：{proposal.Rationale}");
+                var rat = new Label(T($"理由：{proposal.Rationale}", $"Rationale: {proposal.Rationale}"));
                 rat.style.color = new Color(0.80f, 0.85f, 0.92f, 1f);
                 rat.style.fontSize = 11;
                 rat.style.whiteSpace = WhiteSpace.Normal;
@@ -1001,7 +1338,9 @@ internal sealed class InGameAssistantUi
 
             foreach (var step in proposal.Steps)
             {
-                var diff = new Label($"• {step.Title} | 当前：{step.Diff.Before} -> 拟改：{step.Diff.After}");
+                var diff = new Label(T(
+                    $"• {step.Title} | 当前：{step.Diff.Before} -> 拟改：{step.Diff.After}",
+                    $"- {step.Title} | Now: {step.Diff.Before} -> Proposed: {step.Diff.After}"));
                 diff.style.color = new Color(0.68f, 0.92f, 0.78f, 1f);
                 diff.style.fontSize = 11;
                 diff.style.whiteSpace = WhiteSpace.Normal;
@@ -1010,7 +1349,7 @@ internal sealed class InGameAssistantUi
 
             foreach (var warn in proposal.PreApplyWarnings)
             {
-                var w = new Label($"⚠ {warn}");
+                var w = new Label($"! {warn}");
                 w.style.color = new Color(0.98f, 0.78f, 0.35f, 1f);
                 w.style.fontSize = 11;
                 w.style.whiteSpace = WhiteSpace.Normal;
@@ -1022,9 +1361,9 @@ internal sealed class InGameAssistantUi
             actions.style.marginTop = 6;
 
             var pid = proposal.ProposalId;
-            actions.Add(CreateSmallButton("确认应用", () => ConfirmProposalFromUi(pid), new Color(0.12f, 0.48f, 0.28f, 1f)));
-            actions.Add(CreateSmallButton("回读核对", () => RecheckProposalFromUi(pid), new Color(0.45f, 0.36f, 0.14f, 1f)));
-            actions.Add(CreateSmallButton("取消", () =>
+            actions.Add(CreateSmallButton(T("确认应用", "Confirm & Apply"), () => ConfirmProposalFromUi(pid), new Color(0.12f, 0.48f, 0.28f, 1f)));
+            actions.Add(CreateSmallButton(T("回读核对", "Recheck"), () => RecheckProposalFromUi(pid), new Color(0.45f, 0.36f, 0.14f, 1f)));
+            actions.Add(CreateSmallButton(T("取消", "Cancel"), () =>
             {
                 _ = Task.Run(async () =>
                 {
@@ -1042,14 +1381,14 @@ internal sealed class InGameAssistantUi
 
     private void ConfirmProposalFromUi(string proposalId)
     {
-        SetBanner("正在核对实机状态并应用变更...");
+        SetBanner(T("正在核对实机状态并应用变更...", "Checking live state and applying changes..."));
         _ = Task.Run(async () =>
         {
             var res = await _session.ConfirmProposalAsync(proposalId);
             MainThreadDispatcher.Post(() =>
             {
                 SetBanner($"[{res.OverallStatus}] {res.Summary}");
-                AppendChatBubble("应用回读", $"[{res.OverallStatus}] {res.Summary}", isUser: false);
+                AppendChatBubble(T("应用回读", "Apply Readback"), $"[{res.OverallStatus}] {res.Summary}", isUser: false);
                 _ = RefreshContextAsync();
             });
         });
@@ -1057,13 +1396,13 @@ internal sealed class InGameAssistantUi
 
     private void RecheckProposalFromUi(string proposalId)
     {
-        SetBanner("正在回读 FM27 实际状态...");
+        SetBanner(T("正在回读 FM27 实际状态...", "Reading back live FM27 state..."));
         _ = Task.Run(async () =>
         {
             var res = await _session.RecheckProposalAsync(proposalId);
             MainThreadDispatcher.Post(() =>
             {
-                SetBanner($"[回读:{res.OverallStatus}] {res.Summary}");
+                SetBanner($"[{T("回读", "Readback")}:{res.OverallStatus}] {res.Summary}");
                 _ = RefreshContextAsync();
             });
         });
@@ -1077,25 +1416,28 @@ internal sealed class InGameAssistantUi
         }
 
         _memoryScroll.Clear();
-        AddMemoryLine($"存档分支 Key：{_lastMemory.SaveBranchKey}（俱乐部：{_lastMemory.Identity.ClubName}，文件：{_lastMemory.Identity.SaveFileName}）", bold: true);
+        AddMemoryLine(
+            T($"存档分支 Key：{_lastMemory.SaveBranchKey}（俱乐部：{_lastMemory.Identity.ClubName}，文件：{_lastMemory.Identity.SaveFileName}）",
+              $"Save Branch Key: {_lastMemory.SaveBranchKey} (Club: {_lastMemory.Identity.ClubName}, File: {_lastMemory.Identity.SaveFileName})"),
+            bold: true);
 
-        AddMemoryLine($"— 执教偏好（{_lastMemory.Preferences.Count}）—", bold: true);
+        AddMemoryLine(T($"— 执教偏好（{_lastMemory.Preferences.Count}）—", $"-- Coaching Preferences ({_lastMemory.Preferences.Count}) --"), bold: true);
         foreach (var p in _lastMemory.Preferences)
         {
-            AddMemoryLine($"• {p.Key} = {p.Value}");
+            AddMemoryLine($"- {p.Key} = {p.Value}");
         }
 
-        AddMemoryLine($"— 已应用操作与回读（{_lastMemory.AppliedActions.Count}）—", bold: true);
+        AddMemoryLine(T($"— 已应用操作与回读（{_lastMemory.AppliedActions.Count}）—", $"-- Applied Actions & Readbacks ({_lastMemory.AppliedActions.Count}) --"), bold: true);
         foreach (var a in _lastMemory.AppliedActions.TakeLast(10).Reverse())
         {
-            var minText = a.MatchMinute.HasValue ? $" 第{a.MatchMinute}'" : string.Empty;
-            AddMemoryLine($"• [{a.GameDate}{minText}] {a.Title} -> {a.Status} ({a.ReadbackSummary})");
+            var minText = a.MatchMinute.HasValue ? $" {a.MatchMinute}'" : string.Empty;
+            AddMemoryLine($"- [{a.GameDate}{minText}] {a.Title} -> {a.Status} ({a.ReadbackSummary})");
         }
 
-        AddMemoryLine($"— 青训 / 外租 / 续约跟踪（{_lastMemory.DevelopmentWatchlist.Count}）—", bold: true);
+        AddMemoryLine(T($"— 青训 / 外租 / 续约跟踪（{_lastMemory.DevelopmentWatchlist.Count}）—", $"-- Youth / Loan / Contract Watchlist ({_lastMemory.DevelopmentWatchlist.Count}) --"), bold: true);
         foreach (var w in _lastMemory.DevelopmentWatchlist.TakeLast(12))
         {
-            AddMemoryLine($"• [{w.Category}] {w.PlayerName}: {w.StatusSummary} | 建议：{w.RecommendedAction}");
+            AddMemoryLine($"- [{w.Category}] {w.PlayerName}: {w.StatusSummary} | {w.RecommendedAction}");
         }
     }
 
@@ -1145,7 +1487,24 @@ internal sealed class InGameAssistantUi
         body.style.whiteSpace = WhiteSpace.Normal;
         box.Add(body);
 
-        _chatScroll.Add(box);
+        // Insert new message BEFORE the recommendation card block so recommendations stay at the bottom of the stream.
+        if (_recommendationsBlock is not null && _recommendationsBlock.parent == _chatScroll.contentContainer)
+        {
+            var recIndex = _chatScroll.contentContainer.IndexOf(_recommendationsBlock);
+            if (recIndex >= 0)
+            {
+                _chatScroll.Insert(recIndex, box);
+            }
+            else
+            {
+                _chatScroll.Add(box);
+            }
+        }
+        else
+        {
+            _chatScroll.Add(box);
+        }
+
         ApplyFontRecursive(box);
     }
 
@@ -1160,14 +1519,6 @@ internal sealed class InGameAssistantUi
     {
         var btn = CreateSmallButton(label, onClick, new Color(0.16f, 0.20f, 0.28f, 1f));
         btn.style.flexGrow = 1;
-        return btn;
-    }
-
-    private Button CreateChip(string label, string topicHint, string prompt)
-    {
-        var btn = CreateSmallButton(label, () => TriggerChatPrompt(topicHint, prompt), new Color(0.14f, 0.24f, 0.30f, 1f));
-        btn.style.fontSize = 11;
-        btn.style.marginBottom = 4;
         return btn;
     }
 
@@ -1227,7 +1578,6 @@ internal sealed class InGameAssistantUi
                 return;
             }
 
-            // Prevent Space / arrows / hotkeys from leaking into FM27 while typing.
             evt.StopPropagation();
         }));
     }
@@ -1289,13 +1639,8 @@ internal sealed class InGameAssistantUi
         }
     }
 
-    /// <summary>
-    /// Resolves a verified CJK-capable SDF FontAsset (1: live FM27 CJK TextElement, 2: loaded FM27 CJK FontAsset,
-    /// 3: Windows OS dynamic Microsoft YaHei SDF FontAsset) and applies it recursively to the entire overlay tree.
-    /// </summary>
     private bool ResolveAndApplyCjkFont(VisualElement targetRoot)
     {
-        // Tier 1: Find a live FM27 TextElement that actually displays Chinese text and verify its FontAsset.
         try
         {
             foreach (var doc in Resources.FindObjectsOfTypeAll<UIDocument>())
@@ -1316,7 +1661,6 @@ internal sealed class InGameAssistantUi
             Plugin.Log?.LogWarning($"[Fm27AiAssistant] Tier-1 CJK font lookup failed: {ex.Message}");
         }
 
-        // Tier 2: Search all loaded FM27 FontAsset objects for one supporting Simplified Chinese + ASCII.
         try
         {
             FontAsset? best = null;
@@ -1363,7 +1707,6 @@ internal sealed class InGameAssistantUi
             Plugin.Log?.LogWarning($"[Fm27AiAssistant] Tier-2 CJK font lookup failed: {ex.Message}");
         }
 
-        // Tier 3: Guaranteed Windows OS dynamic SDF FontAsset (Microsoft YaHei / SimHei).
         try
         {
             if (_cachedOsCjkFontAsset is null)

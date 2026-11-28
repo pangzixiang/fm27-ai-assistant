@@ -1,5 +1,13 @@
 # 开发交接
 
+## 2026-11-28 v0.1.1：完整中英文支持、对话框内推荐卡片与游戏内检查/一键更新
+
+- **GitHub 公开仓库与发行**：`https://github.com/pangzixiang/fm27-ai-assistant`（`main` + Tag/Release `v0.1.1`）。
+- **新增与改动**：
+  - 全程序完整双语（`Auto` 自动跟随 FM27 显示语言 / `中文` / `English`）：[AssistantLanguage.cs](src/Fm27AiAssistant.Core/Localization/AssistantLanguage.cs)、[PromptBuilder.cs](src/Fm27AiAssistant.Core/Domain/PromptBuilder.cs)、[StagePromptRecommender.cs](src/Fm27AiAssistant.Core/Domain/StagePromptRecommender.cs)、[OpenAiCompatibleLlmClient.cs](src/Fm27AiAssistant.Core/Llm/OpenAiCompatibleLlmClient.cs)、[InGameAssistantUi.cs](src/Fm27AiAssistant.Plugin/UI/InGameAssistantUi.cs)，在设置页切换语言即时生效无需重启；新增英文版 [README.en.md](README.en.md) 并与 [README.md](README.md) 互链。
+  - 推荐对话移至对话框（`_chatScroll`）内部作为整行可点击卡片展示，点击即发送开始对话。
+  - 新增游戏内检查更新与安全一键更新（[ReleaseUpdater.cs](src/Fm27AiAssistant.Core/Updates/ReleaseUpdater.cs)、`GET /update/check`、`POST /update/apply`）：自动下载 `plugin-only.zip` 并校验 `SHA256SUMS.txt`，采用非破坏性后台脚本在玩家正常保存退出 FM27 后自动备份旧版并完成替换；同时提供独立升级脚本 [scripts/update.ps1](scripts/update.ps1) 并打包进 Release。
+
 ## 2026-11-28 开源仓库发布、版本管理与 v0.1.0 Release 打包
 
 - **GitHub 公开仓库**：`https://github.com/pangzixiang/fm27-ai-assistant`（分支 `main`，标签 `v0.1.0`）。

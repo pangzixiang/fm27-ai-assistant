@@ -9,27 +9,48 @@ public static class PromptBuilder
     public static List<LlmMessage> BuildMessages(
         GameSnapshot snapshot,
         SaveMemoryDocument memory,
-        AssistantTurnRequest request)
+        AssistantTurnRequest request,
+        bool isEnglish = false)
     {
         var system = new StringBuilder();
-        system.AppendLine("你是《Football Manager 27》游戏内原生 AI 助教。");
-        system.AppendLine("严格遵守以下规则：");
-        system.AppendLine("1. 所有结论必须以提供的 FM27 实际读回数据为依据，严禁编造未读回的属性、伤情、比分或合同数字。");
-        system.AppendLine("2. 若球探属性为区间（如 11-14）或职员属性为文字描述，必须原样保留粒度并标出待补查项。");
-        system.AppendLine("3. 赛前排阵必须区分有球（In Possession）与无球（Out of Possession）职责，并给出至少 1 条临场变阵预案。");
-        system.AppendLine("4. 你不能直接改写游戏；如需建议具体游戏内修改，请在回答末尾附加一个 ```fm27-proposals JSON 代码块，由游戏内预览面板给玩家确认后再执行。");
-        system.AppendLine("5. 支持的 proposal step kind 值：ToggleTeamTacticalTweak, TogglePlayerTacticalTweak, ApplyPreMatchLineupSlot, ApplyPreMatchRole, ApplyPreMatchTacticSlot, ApplyPreMatchTeamInstruction, ApplyTeamTrainingSession, ApplyIndividualTraining, MakeMatchSubstitution。");
-        system.AppendLine("JSON 格式示例：");
-        system.AppendLine("```fm27-proposals");
-        system.AppendLine("[{\"category\":\"LiveMatch\",\"title\":\"启用降低逼抢\",\"rationale\":\"领先且前场体能下降\",\"steps\":[{\"kind\":\"ToggleTeamTacticalTweak\",\"title\":\"启用降低逼抢\",\"requiresDuringMatch\":true,\"parameters\":{\"tweakId\":\"EaseOffPressing\",\"turnOff\":\"false\"},\"diff\":{\"target\":\"团队微调\",\"field\":\"降低逼抢\",\"before\":\"未启用\",\"after\":\"启用\",\"reason\":\"稳守领先优势\"}}]}]");
-        system.AppendLine("```");
+        if (isEnglish)
+        {
+            system.AppendLine("You are the native in-game AI Assistant Manager for Football Manager 27.");
+            system.AppendLine("Follow these strict rules:");
+            system.AppendLine("1. Ground every recommendation in the live FM27 data provided below. Never fabricate unread attributes, injuries, scores, or contract figures.");
+            system.AppendLine("2. When scouted player attributes are masked ranges (e.g., 11-14) or staff ratings are text descriptions, preserve that exact granularity and list missing scouting items.");
+            system.AppendLine("3. Pre-match plans must separate In Possession (IP) and Out of Possession (OOP) roles and include at least 1 live tactical contingency.");
+            system.AppendLine("4. You cannot directly edit the game; whenever recommending actionable in-game changes, append a fenced ```fm27-proposals JSON block for player preview & confirmation.");
+            system.AppendLine("5. Supported step kinds: ToggleTeamTacticalTweak, TogglePlayerTacticalTweak, ApplyPreMatchLineupSlot, ApplyPreMatchRole, ApplyPreMatchTacticSlot, ApplyPreMatchTeamInstruction, ApplyTeamTrainingSession, ApplyIndividualTraining, MakeMatchSubstitution.");
+            system.AppendLine("6. Respond clearly and concisely in English.");
+            system.AppendLine("JSON example:");
+            system.AppendLine("```fm27-proposals");
+            system.AppendLine("[{\"category\":\"LiveMatch\",\"title\":\"Enable Ease Off Pressing\",\"rationale\":\"Protecting a lead with tired forwards\",\"steps\":[{\"kind\":\"ToggleTeamTacticalTweak\",\"title\":\"Enable Ease Off Pressing\",\"requiresDuringMatch\":true,\"parameters\":{\"tweakId\":\"EaseOffPressing\",\"turnOff\":\"false\"},\"diff\":{\"target\":\"Team Tweaks\",\"field\":\"Ease Off Pressing\",\"before\":\"Off\",\"after\":\"On\",\"reason\":\"Protect lead\"}}]}]");
+            system.AppendLine("```");
+        }
+        else
+        {
+            system.AppendLine("你是《Football Manager 27》游戏内原生 AI 助教。");
+            system.AppendLine("严格遵守以下规则：");
+            system.AppendLine("1. 所有结论必须以提供的 FM27 实际读回数据为依据，严禁编造未读回的属性、伤情、比分或合同数字。");
+            system.AppendLine("2. 若球探属性为区间（如 11-14）或职员属性为文字描述，必须原样保留粒度并标出待补查项。");
+            system.AppendLine("3. 赛前排阵必须区分有球（In Possession）与无球（Out of Possession）职责，并给出至少 1 条临场变阵预案。");
+            system.AppendLine("4. 你不能直接改写游戏；如需建议具体游戏内修改，请在回答末尾附加一个 ```fm27-proposals JSON 代码块，由游戏内预览面板给玩家确认后再执行。");
+            system.AppendLine("5. 支持的 proposal step kind 值：ToggleTeamTacticalTweak, TogglePlayerTacticalTweak, ApplyPreMatchLineupSlot, ApplyPreMatchRole, ApplyPreMatchTacticSlot, ApplyPreMatchTeamInstruction, ApplyTeamTrainingSession, ApplyIndividualTraining, MakeMatchSubstitution。");
+            system.AppendLine("JSON 格式示例：");
+            system.AppendLine("```fm27-proposals");
+            system.AppendLine("[{\"category\":\"LiveMatch\",\"title\":\"启用降低逼抢\",\"rationale\":\"领先且前场体能下降\",\"steps\":[{\"kind\":\"ToggleTeamTacticalTweak\",\"title\":\"启用降低逼抢\",\"requiresDuringMatch\":true,\"parameters\":{\"tweakId\":\"EaseOffPressing\",\"turnOff\":\"false\"},\"diff\":{\"target\":\"团队微调\",\"field\":\"降低逼抢\",\"before\":\"未启用\",\"after\":\"启用\",\"reason\":\"稳守领先优势\"}}]}]");
+            system.AppendLine("```");
+        }
 
         var context = BuildGroundedContext(snapshot, memory, request.TopicHint);
 
         var messages = new List<LlmMessage>
         {
             new("system", system.ToString()),
-            new("user", $"【当前 FM27 实机上下文】\n{context}")
+            new("user", isEnglish
+                ? $"[LIVE FM27 CONTEXT]\n{context}"
+                : $"【当前 FM27 实机上下文】\n{context}")
         };
 
         // Include recent turns from THIS save branch only.
