@@ -1,5 +1,13 @@
 # 开发交接
 
+## 2026-11-28 右侧贴边可拖拽拉手与 FM27 实体链接文本清洗
+
+- **改动文件**：[AssistantConfig.cs](src/Fm27AiAssistant.Core/Config/AssistantConfig.cs)、[BindingAccess.cs](src/Fm27AiAssistant.Plugin/Runtime/BindingAccess.cs)、[InGameAssistantUi.cs](src/Fm27AiAssistant.Plugin/UI/InGameAssistantUi.cs)。
+- **完成内容**：
+  - 入口按钮由顶栏悬浮改为**窗口最右侧贴边竖向拉手**（`28×96`，默认垂直居中，完全避开 FM27 顶栏与「继续」按钮）；支持按住上下拖拽并持久化 `HandleTopPx` 到本机 `config.json`，点击展开/收起抽屉（抽屉从 `top: 54` 以下展开，不遮挡顶栏），仍保留 `F8` 快捷键。
+  - 修复 `BindingAccess.CleanRichText` 清洗 FM27 实机存档字符串中的 `\u0001<base64>\u0002<可见名>\u0001` 实体链接头（此前实测读回 `北京国安` 存档时俱乐部名与教练名带该前缀）。
+- **验证**：`dotnet build Fm27AiAssistant.slnx -c Release` 0 警告 0 错误，`dotnet test -c Release` 8/8 通过；FM27 实机部署并核验 `/health` 返回 `handle=(996,543 28x96)`、`fontApplied=True`；本机已存在测试存档 `t t-北京国安.fm`，下一步载入该存档继续跑通验收项 2–7。
+
 ## 2026-11-28 交互打磨：思考模式选择、通用测试连接与 API Key 密码遮罩
 
 - **改动文件**：[AssistantConfig.cs](src/Fm27AiAssistant.Core/Config/AssistantConfig.cs)、[DomainAnalysisModels.cs](src/Fm27AiAssistant.Core/Models/DomainAnalysisModels.cs)、[OpenAiCompatibleLlmClient.cs](src/Fm27AiAssistant.Core/Llm/OpenAiCompatibleLlmClient.cs)、[AssistantSession.cs](src/Fm27AiAssistant.Core/Orchestration/AssistantSession.cs)、[InGameAssistantUi.cs](src/Fm27AiAssistant.Plugin/UI/InGameAssistantUi.cs)、[AcceptanceSuiteTests.cs](tests/Fm27AiAssistant.Core.Tests/AcceptanceSuiteTests.cs)。

@@ -356,10 +356,35 @@ internal static class BindingAccess
             return string.Empty;
         }
 
-        // Strip Unity UI rich text tags (<color=...>, <b>, <link=...>) for clean model/UI text.
-        var sb = new System.Text.StringBuilder(text.Length);
-        var inTag = false;
+        // Strip FM27 binary/base64 entity-link headers: \x01<metadata>\x02<visible text>\x01
+        var unlinked = new System.Text.StringBuilder(text.Length);
+        var inLinkHeader = false;
         foreach (var ch in text)
+        {
+            if (ch == '\u0001')
+            {
+                inLinkHeader = !inLinkHeader;
+                continue;
+            }
+
+            if (ch == '\u0002')
+            {
+                inLinkHeader = false;
+                continue;
+            }
+
+            if (!inLinkHeader)
+            {
+                unlinked.Append(ch);
+            }
+        }
+
+        var cleaned = unlinked.ToString();
+
+        // Strip Unity UI rich text tags (<color=...>, <b>, <link=...>) for clean model/UI text.
+        var sb = new System.Text.StringBuilder(cleaned.Length);
+        var inTag = false;
+        foreach (var ch in cleaned)
         {
             if (ch == '<')
             {

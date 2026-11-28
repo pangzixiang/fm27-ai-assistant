@@ -23,9 +23,18 @@ internal sealed class InGameAssistantUi
     private UIDocument? _attachedDoc;
     private VisualElement? _overlayRoot;
     private VisualElement? _drawer;
-    private Button? _toggleButton;
+    private VisualElement? _edgeHandle;
+    private Label? _edgeHandleLabel;
     private Label? _contextBadge;
     private Label? _statusBanner;
+    private float _handleTopPx = -1f;
+    private bool _isDraggingHandle;
+    private bool _handleDragged;
+    private float _dragStartPointerY;
+    private float _dragStartTop;
+    private const float DrawerWidthPx = 460f;
+    private const float DrawerRightMarginPx = 8f;
+    private const float TopSafeInsetPx = 54f;
 
     private VisualElement? _chatTabView;
     private VisualElement? _proposalsTabView;
@@ -80,12 +89,12 @@ internal sealed class InGameAssistantUi
     {
         get
         {
-            if (_toggleButton is null || _drawer is null) return "none";
+            if (_edgeHandle is null || _drawer is null) return "none";
             try
             {
-                var b = _toggleButton.worldBound;
+                var b = _edgeHandle.worldBound;
                 var d = _drawer.worldBound;
-                return $"button=({b.x:0},{b.y:0} {b.width:0}x{b.height:0}) drawer=({d.x:0},{d.y:0} {d.width:0}x{d.height:0}) fontApplied={_fontApplied} font={_resolvedFontName}";
+                return $"handle=({b.x:0},{b.y:0} {b.width:0}x{b.height:0}) drawer=({d.x:0},{d.y:0} {d.width:0}x{d.height:0}) fontApplied={_fontApplied} font={_resolvedFontName}";
             }
             catch
             {
@@ -133,14 +142,25 @@ internal sealed class InGameAssistantUi
             _drawer.style.display = _isOpen ? DisplayStyle.Flex : DisplayStyle.None;
         }
 
-        if (_toggleButton is not null)
-        {
-            _toggleButton.text = _isOpen ? "收起 AI 助教 (F8)" : "AI 助教 (F8)";
-        }
+        UpdateEdgeHandlePlacement();
 
         if (_isOpen)
         {
             _ = RefreshContextAsync();
+        }
+    }
+
+    private void UpdateEdgeHandlePlacement()
+    {
+        if (_edgeHandle is null)
+        {
+            return;
+        }
+
+        _edgeHandle.style.right = _isOpen ? DrawerWidthPx + DrawerRightMarginPx : 0f;
+        if (_edgeHandleLabel is not null)
+        {
+            _edgeHandleLabel.text = _isOpen ? ">\n收\n起" : "<\nA\nI\n助\n教";
         }
     }
 
@@ -249,45 +269,112 @@ internal sealed class InGameAssistantUi
         _overlayRoot.style.right = 0;
         _overlayRoot.style.bottom = 0;
 
-        // Top-bar floating entry pill anchored cleanly at top-right above the drawer
-        _toggleButton = new Button((Action)ToggleDrawer)
-        {
-            text = _isOpen ? "收起 AI 助教 (F8)" : "AI 助教 (F8)"
-        };
-        _toggleButton.style.position = Position.Absolute;
-        _toggleButton.style.top = 10;
-        _toggleButton.style.right = 14;
-        _toggleButton.style.minWidth = 128;
-        _toggleButton.style.height = 30;
-        _toggleButton.style.paddingLeft = 12;
-        _toggleButton.style.paddingRight = 12;
-        _toggleButton.style.backgroundColor = new Color(0.11f, 0.36f, 0.25f, 0.96f);
-        _toggleButton.style.color = Color.white;
-        _toggleButton.style.fontSize = 13;
-        _toggleButton.style.borderTopLeftRadius = 6;
-        _toggleButton.style.borderTopRightRadius = 6;
-        _toggleButton.style.borderBottomLeftRadius = 6;
-        _toggleButton.style.borderBottomRightRadius = 6;
-        _toggleButton.style.borderTopWidth = 1;
-        _toggleButton.style.borderBottomWidth = 1;
-        _toggleButton.style.borderLeftWidth = 1;
-        _toggleButton.style.borderRightWidth = 1;
-        var accentBorder = new Color(0.27f, 0.78f, 0.55f, 0.9f);
-        _toggleButton.style.borderTopColor = accentBorder;
-        _toggleButton.style.borderBottomColor = accentBorder;
-        _toggleButton.style.borderLeftColor = accentBorder;
-        _toggleButton.style.borderRightColor = accentBorder;
-        _overlayRoot.Add(_toggleButton);
-
-        // Collapsible right-side drawer
+        // Slim collapsible right-edge vertical handle: never blocks top bar, Continue button, or match header.
+        // Supports vertical drag-to-reposition along the right edge and click-to-toggle (plus F8 hotkey).
         var hostHeight = hostRoot.worldBound.height;
-        var drawerHeight = hostHeight >= 500 ? Mathf.Clamp(hostHeight - 72f, 440f, 880f) : 640f;
+        var savedTop = _session.GetConfig(redacted: true).HandleTopPx;
+        var maxHandleTop = Mathf.Max(TopSafeInsetPx + 40f, (hostHeight >= 360f ? hostHeight : 760f) - 140f);
+        _handleTopPx = savedTop >= TopSafeInsetPx
+            ? Mathf.Clamp(savedTop, TopSafeInsetPx, maxHandleTop)
+            : Mathf.Clamp((hostHeight >= 360f ? hostHeight : 760f) * 0.42f, TopSafeInsetPx + 20f, maxHandleTop);
+
+        _edgeHandle = new VisualElement { name = "fm27-ai-edge-handle" };
+        _edgeHandle.style.position = Position.Absolute;
+        _edgeHandle.style.top = _handleTopPx;
+        _edgeHandle.style.right = _isOpen ? DrawerWidthPx + DrawerRightMarginPx : 0f;
+        _edgeHandle.style.width = 28;
+        _edgeHandle.style.height = 96;
+        _edgeHandle.style.backgroundColor = new Color(0.10f, 0.34f, 0.24f, 0.92f);
+        _edgeHandle.style.borderTopLeftRadius = 8;
+        _edgeHandle.style.borderBottomLeftRadius = 8;
+        _edgeHandle.style.borderTopRightRadius = 0;
+        _edgeHandle.style.borderBottomRightRadius = 0;
+        _edgeHandle.style.borderTopWidth = 1;
+        _edgeHandle.style.borderBottomWidth = 1;
+        _edgeHandle.style.borderLeftWidth = 1;
+        _edgeHandle.style.borderRightWidth = 0;
+        var accentBorder = new Color(0.27f, 0.78f, 0.55f, 0.9f);
+        _edgeHandle.style.borderTopColor = accentBorder;
+        _edgeHandle.style.borderBottomColor = accentBorder;
+        _edgeHandle.style.borderLeftColor = accentBorder;
+        _edgeHandle.style.justifyContent = Justify.Center;
+        _edgeHandle.style.alignItems = Align.Center;
+
+        _edgeHandleLabel = new Label(_isOpen ? ">\n收\n起" : "<\nA\nI\n助\n教");
+        _edgeHandleLabel.style.color = Color.white;
+        _edgeHandleLabel.style.fontSize = 11;
+        _edgeHandleLabel.style.unityTextAlign = TextAnchor.MiddleCenter;
+        _edgeHandleLabel.pickingMode = PickingMode.Ignore;
+        _edgeHandle.Add(_edgeHandleLabel);
+
+        _edgeHandle.RegisterCallback<PointerDownEvent>((Action<PointerDownEvent>)(evt =>
+        {
+            if (evt.button != 0) return;
+            _isDraggingHandle = true;
+            _handleDragged = false;
+            _dragStartPointerY = evt.position.y;
+            _dragStartTop = _handleTopPx;
+            var handler = _edgeHandle.TryCast<IEventHandler>();
+            if (handler is not null) PointerCaptureHelper.CapturePointer(handler, evt.pointerId);
+            evt.StopPropagation();
+        }));
+
+        _edgeHandle.RegisterCallback<PointerMoveEvent>((Action<PointerMoveEvent>)(evt =>
+        {
+            if (!_isDraggingHandle) return;
+            var handler = _edgeHandle.TryCast<IEventHandler>();
+            if (handler is not null && !PointerCaptureHelper.HasPointerCapture(handler, evt.pointerId)) return;
+            var deltaY = evt.position.y - _dragStartPointerY;
+            if (Mathf.Abs(deltaY) > 6f)
+            {
+                _handleDragged = true;
+            }
+
+            if (_handleDragged)
+            {
+                var curHostHeight = _attachedDoc?.rootVisualElement?.worldBound.height ?? 760f;
+                var limit = Mathf.Max(TopSafeInsetPx + 40f, curHostHeight - 140f);
+                _handleTopPx = Mathf.Clamp(_dragStartTop + deltaY, TopSafeInsetPx, limit);
+                _edgeHandle.style.top = _handleTopPx;
+            }
+
+            evt.StopPropagation();
+        }));
+
+        _edgeHandle.RegisterCallback<PointerUpEvent>((Action<PointerUpEvent>)(evt =>
+        {
+            if (!_isDraggingHandle) return;
+            _isDraggingHandle = false;
+            var handler = _edgeHandle.TryCast<IEventHandler>();
+            if (handler is not null && PointerCaptureHelper.HasPointerCapture(handler, evt.pointerId))
+            {
+                PointerCaptureHelper.ReleasePointer(handler, evt.pointerId);
+            }
+
+            if (_handleDragged)
+            {
+                var updated = _session.GetConfig(redacted: false);
+                updated.HandleTopPx = _handleTopPx;
+                _session.UpdateConfig(updated);
+            }
+            else
+            {
+                ToggleDrawer();
+            }
+
+            evt.StopPropagation();
+        }));
+
+        _overlayRoot.Add(_edgeHandle);
+
+        // Collapsible right-side drawer positioned cleanly below FM27's top bar (top >= 54px)
+        var drawerHeight = hostHeight >= 500 ? Mathf.Clamp(hostHeight - (TopSafeInsetPx + 20f), 420f, 860f) : 620f;
         _drawer = new VisualElement();
         _drawer.style.position = Position.Absolute;
-        _drawer.style.top = 48;
-        _drawer.style.right = 12;
+        _drawer.style.top = TopSafeInsetPx;
+        _drawer.style.right = DrawerRightMarginPx;
         _drawer.style.height = drawerHeight;
-        _drawer.style.width = 470;
+        _drawer.style.width = DrawerWidthPx;
         _drawer.style.backgroundColor = new Color(0.08f, 0.10f, 0.14f, 0.96f);
         _drawer.style.borderTopLeftRadius = 10;
         _drawer.style.borderTopRightRadius = 10;

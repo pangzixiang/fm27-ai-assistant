@@ -16,6 +16,7 @@ public sealed class AssistantConfig
     public int BridgePort { get; set; } = 5727;
     public string PreferredLanguage { get; set; } = "zh-CN";
     public bool AutoRefreshContextOnOpen { get; set; } = true;
+    public float HandleTopPx { get; set; } = -1f; // < 0 means auto-center along right edge
 
     public static readonly string[] ValidThinkingModes = { "off", "low", "medium", "high", "max" };
 
@@ -93,7 +94,8 @@ public sealed class AssistantConfig
         ThinkingMode = EffectiveThinkingMode,
         BridgePort = BridgePort,
         PreferredLanguage = PreferredLanguage,
-        AutoRefreshContextOnOpen = AutoRefreshContextOnOpen
+        AutoRefreshContextOnOpen = AutoRefreshContextOnOpen,
+        HandleTopPx = HandleTopPx
     };
 
     public AssistantConfig Redacted()
