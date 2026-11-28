@@ -19,6 +19,107 @@ internal static class GameStateReader
     private static string _lastSaveBranchKey = string.Empty;
     private static int _pullGen;
     private static readonly Dictionary<string, string> RoleNameCache = new(StringComparer.OrdinalIgnoreCase);
+    private static string? _roleLanguage;
+    private static readonly Dictionary<string, string> MatchFieldPaths = new(StringComparer.OrdinalIgnoreCase);
+    private static string? _lastSavePreferencePath;
+    private static DateTime _lastSavePreferenceWritten;
+    private static string? _lastSavePreferenceValue;
+    private static string _unsavedSession = Guid.NewGuid().ToString("N");
+
+    public static GameSnapshot CaptureLightHeaderOnMainThread()
+    {
+        if (BindingAccess.Bindings is null)
+            return new GameSnapshot { ContinueFlowState = "Booting", CanApplyWrites = false };
+
+        var bound = false;
+        var flow = BindingAccess.TryReadString("continue.State") ?? string.Empty;
+        var date = ReadCurrentDate(flow);
+        var save = ReadSaveIdentity(flow, ref bound);
+        UpdateBranch(save);
+        var duringMatch = IsTrue("game.IsDuringMatch");
+        var tactic = save.IsLoaded ? ReadGlobalTacticHeader(ref bound) : new TacticSnapshot();
+        var next = save.IsLoaded
+            ? BindingAccess.TryReadOrBindString("Human.Team.NextFixture.TeamOpponent.Name", ref bound) : null;
+        var teams = duringMatch ? ReadFixtureTeams(ref bound) : (string.Empty, string.Empty);
+        return new GameSnapshot
+        {
+            Save = save, CurrentDate = date, ContinueFlowState = string.IsNullOrEmpty(flow) ? "MainMenu" : flow,
+            ActiveScreen = DetectActiveScreen(duringMatch, flow, tactic),
+            CanApplyWrites = save.IsLoaded && !IsTrue("game.GameProcessing") && !IsTrue("game.GameSaving"),
+            Tactic = tactic with
+            {
+                NeedsSetPieceSetup = save.IsLoaded && !duringMatch &&
+                    string.Equals(BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping"), "14", StringComparison.Ordinal)
+            },
+            NextOpponent = string.IsNullOrWhiteSpace(next) ? null : new OpponentIntelSnapshot { OpponentName = next },
+            Match = duringMatch ? new MatchSnapshot
+            {
+                IsDuringMatch = true, Period = ReadMatchPeriod(),
+                HomeTeam = ReadMatchField("HomeTeamName") ?? teams.Item1,
+                AwayTeam = ReadMatchField("AwayTeamName") ?? teams.Item2,
+                HomeScore = ParseInt(ReadMatchField("MatchHomeScore")), AwayScore = ParseInt(ReadMatchField("MatchAwayScore")),
+                Minute = ParseMinute(ReadMatchField("MatchTime"))
+            } : new MatchSnapshot()
+        };
+    }
+
+    public static PlayerSnapshot? QueryPlayerDetailOnMainThread(string query, out bool newlyBound)
+    {
+        newlyBound = false;
+        if (!CaptureLightHeaderOnMainThread().Save.IsLoaded) return null;
+        var (squad, training) = ReadSquadAndIndividualTraining(ref newlyBound, allowScreenFallback: false);
+        var card = TryReadOpenPlayerCard();
+        var numeric = int.TryParse(query, out var id);
+        bool Matches(PlayerSnapshot player) => numeric ? player.PlayerId == id :
+            player.Name.Equals(query, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(player.EnglishName, query, StringComparison.OrdinalIgnoreCase);
+        var found = squad.FirstOrDefault(Matches);
+        if (found is null)
+            return card is not null && Matches(card) ? card : null;
+        if (card is not null && (card.PlayerId > 0 ? card.PlayerId == found.PlayerId :
+                found.Name.Equals(card.Name, StringComparison.OrdinalIgnoreCase)))
+            found = found with { Attributes = card.Attributes, UnknownScoutFields = card.UnknownScoutFields };
+        return found with { IndividualTraining = training.FirstOrDefault(p => p.PlayerId == found.PlayerId) };
+    }
+
+    public static (List<TrainingSessionSlot> UpcomingFixtures, string? LeagueStandingSummary, PostMatchReportSnapshot? LastMatch)
+        QueryScheduleAndStandingsOnMainThread(int futureCount, out bool newlyBound)
+    {
+        newlyBound = false;
+        var header = CaptureLightHeaderOnMainThread();
+        if (!header.Save.IsLoaded) return (new(), null, null);
+        var fixtures = ReadUpcomingFixtures(futureCount, ref newlyBound);
+        var division = BindingAccess.TryReadOrBindString("Human.Team.Division.Name", ref newlyBound);
+        var position = BindingAccess.TryReadOrBindString("Human.Team.LeaguePosition", ref newlyBound)
+            ?? BindingAccess.TryReadOrBindString("Human.Team.DivisionPosition", ref newlyBound);
+        var standing = string.Join(" · ", new[] { division, position }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        return (fixtures, standing.Length == 0 ? null : standing, ReadLastMatchReport(header.Save, ref newlyBound));
+    }
+
+    private static bool IsTrue(string path) =>
+        string.Equals(BindingAccess.TryReadString(path), "True", StringComparison.OrdinalIgnoreCase);
+
+    private static string? ReadMatchField(string name) =>
+        (MatchFieldPaths.TryGetValue(name, out var path) ? BindingAccess.TryReadString(path) : null)
+        ?? BindingAccess.TryReadString($"match.{name}")
+        ?? BindingAccess.TryReadString($"Match.{name}")
+        ?? BindingAccess.TryReadString($"data.{name}");
+
+    private static (string Home, string Away) ReadFixtureTeams(ref bool newlyBound)
+    {
+        var home = BindingAccess.TryReadOrBindString("Human.Team.NextFixture.HomeTeam.Name", ref newlyBound) ?? string.Empty;
+        var away = BindingAccess.TryReadOrBindString("Human.Team.NextFixture.AwayTeam.Name", ref newlyBound) ?? string.Empty;
+        return (home, away);
+    }
+
+    private static void UpdateBranch(SaveIdentity save)
+    {
+        if (string.Equals(_lastSaveBranchKey, save.SaveBranchKey, StringComparison.Ordinal)) return;
+        _lastSaveBranchKey = save.SaveBranchKey;
+        _pullGen++;
+        MatchFieldPaths.Clear();
+        BindingAccess.ResetBoundTracking();
+    }
 
     public static GameSnapshot CaptureOnMainThread() => CaptureOnMainThread(out _);
 
@@ -49,14 +150,9 @@ internal static class GameStateReader
         var duringMatch = string.Equals(BindingAccess.TryReadString("game.IsDuringMatch"), "True", StringComparison.OrdinalIgnoreCase);
 
         var currentDate = ReadCurrentDate(flowState);
-        var saveIdentity = ReadSaveIdentity(flowState, currentDate, ref newlyBound);
+        var saveIdentity = ReadSaveIdentity(flowState, ref newlyBound);
 
-        if (!string.Equals(_lastSaveBranchKey, saveIdentity.SaveBranchKey, StringComparison.Ordinal))
-        {
-            _lastSaveBranchKey = saveIdentity.SaveBranchKey;
-            _pullGen++;
-            BindingAccess.ResetBoundTracking();
-        }
+        UpdateBranch(saveIdentity);
 
         var tactic = saveIdentity.IsLoaded ? ReadTactic(ref newlyBound) : new TacticSnapshot();
         if (saveIdentity.IsLoaded && !duringMatch)
@@ -126,7 +222,7 @@ internal static class GameStateReader
         };
     }
 
-    private static SaveIdentity ReadSaveIdentity(string flowState, string currentDate, ref bool newlyBound)
+    private static SaveIdentity ReadSaveIdentity(string flowState, ref bool newlyBound)
     {
         var inSave = !string.IsNullOrWhiteSpace(flowState);
         var managerName = inSave
@@ -155,18 +251,24 @@ internal static class GameStateReader
                     Application.productName,
                     "games");
 
-                if (Directory.Exists(gamesDir))
+                var filePath = ReadLastSavePreference();
+                if (string.IsNullOrWhiteSpace(filePath))
                 {
-                    var latest = new DirectoryInfo(gamesDir)
-                        .GetFiles("*.fm")
-                        .OrderByDescending(f => f.LastWriteTimeUtc)
-                        .FirstOrDefault();
-
-                    if (latest is not null)
+                    var selected = BindingAccess.TryReadOrBindString("app.LastSave.SelectedFileName", ref newlyBound);
+                    if (!string.IsNullOrWhiteSpace(selected))
                     {
-                        saveFileName = latest.Name;
-                        branchFingerprint = $"{latest.Name}:{latest.CreationTimeUtc.Ticks}";
+                        var folder = BindingAccess.TryReadOrBindString("app.LastSave.SelectedFolderName", ref newlyBound);
+                        filePath = Path.Combine(string.IsNullOrWhiteSpace(folder) ? gamesDir : folder, selected);
+                        if (!filePath.EndsWith(".fm", StringComparison.OrdinalIgnoreCase)) filePath += ".fm";
                     }
+                }
+                if (!string.IsNullOrWhiteSpace(filePath))
+                {
+                    var file = new FileInfo(filePath);
+                    saveFileName = file.Name;
+                    // Keep the original key format for saves in FM27's default folder.
+                    branchFingerprint = file.DirectoryName?.Equals(gamesDir, StringComparison.OrdinalIgnoreCase) == true
+                        ? $"{file.Name}:{file.CreationTimeUtc.Ticks}" : file.FullName;
                 }
             }
             catch
@@ -175,8 +277,12 @@ internal static class GameStateReader
 
             if (string.IsNullOrWhiteSpace(branchFingerprint))
             {
-                branchFingerprint = $"{clubId}:{managerName}:{currentDate}";
+                branchFingerprint = $"{clubId}:{managerName}:{_unsavedSession}";
             }
+        }
+        else if (_lastSaveBranchKey != "no-save")
+        {
+            _unsavedSession = Guid.NewGuid().ToString("N");
         }
 
         return new SaveIdentity
@@ -189,6 +295,29 @@ internal static class GameStateReader
             GameVersion = SafeGameVersion(),
             Language = SafeLanguage()
         };
+    }
+
+    private static string? ReadLastSavePreference()
+    {
+        if (_lastSavePreferencePath is null)
+        {
+            var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                Application.companyName, Application.productName, "Preferences");
+            if (!Directory.Exists(root)) return null;
+            _lastSavePreferencePath = Directory.EnumerateFiles(root, "last_saved_game.xml", SearchOption.AllDirectories)
+                .OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+        }
+        if (_lastSavePreferencePath is null) return null;
+        var written = File.GetLastWriteTimeUtc(_lastSavePreferencePath);
+        if (written != _lastSavePreferenceWritten)
+        {
+            using var file = File.Open(_lastSavePreferencePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var document = System.Xml.Linq.XDocument.Load(file);
+            _lastSavePreferenceValue = document.Root?.Elements("string")
+                .FirstOrDefault(entry => (string?)entry.Attribute("id") == "value")?.Attribute("value")?.Value;
+            _lastSavePreferenceWritten = written;
+        }
+        return _lastSavePreferenceValue;
     }
 
     private static string ReadCurrentDate(string flowState)
@@ -218,7 +347,8 @@ internal static class GameStateReader
         return _lastKnownDate;
     }
 
-    private static (List<PlayerSnapshot> Squad, List<IndividualTrainingRecord> IndividualPlans) ReadSquadAndIndividualTraining(ref bool newlyBound)
+    private static (List<PlayerSnapshot> Squad, List<IndividualTrainingRecord> IndividualPlans) ReadSquadAndIndividualTraining(
+        ref bool newlyBound, bool allowScreenFallback = true)
     {
         var players = new List<PlayerSnapshot>();
         var individualPlans = new List<IndividualTrainingRecord>();
@@ -235,10 +365,14 @@ internal static class GameStateReader
         {
             "UniqueId",
             "Name",
+            "EnglishName",
+            "FullName",
             "Age",
             "PositionCombinedString",
             "PositionCombined",
             "IsInjured",
+            "IsSuspended",
+            "IsIneligible",
             "InjuryDescription",
             "Condition",
             "Sharpness",
@@ -252,6 +386,7 @@ internal static class GameStateReader
             "PlayerTraining.IsVisible",
             "PlayerTraining.TrainingPosition.NewPositionAndRoleRow.DisplayValue",
             "PlayerTraining.OOPTraining.IndividualOOPTrainingRoleRow.DisplayValue",
+            "PlayerTraining.Intensity.DisplayValue",
             "PlayerTraining.AdditionalFocus.IndividualTrainingTypeRow.DisplayValue"
         };
 
@@ -289,17 +424,22 @@ internal static class GameStateReader
             {
                 PlayerId = pid,
                 Name = name,
+                EnglishName = fields.GetValueOrDefault("EnglishName") ?? fields.GetValueOrDefault("FullName"),
                 Age = age,
                 Position = pos,
                 Condition = rawCondition is >= 0 ? rawCondition : null,
                 Sharpness = rawSharpness is >= 0 ? rawSharpness : null,
                 Morale = fields.GetValueOrDefault("MoraleString"),
                 IsInjured = isInjured,
+                IsSuspended = string.Equals(fields.GetValueOrDefault("IsSuspended"), "True", StringComparison.OrdinalIgnoreCase),
+                IsIneligible = string.Equals(fields.GetValueOrDefault("IsIneligible"), "True", StringComparison.OrdinalIgnoreCase),
+                InjuryDescription = injuryDesc,
                 EligibilityNote = isInjured && !string.IsNullOrWhiteSpace(injuryDesc) ? injuryDesc : null,
                 BestRole = fields.GetValueOrDefault("BestRole"),
                 AverageRating = TryParseDouble(fields.GetValueOrDefault("AverageRating")),
                 ContractExpiry = fields.GetValueOrDefault("FullContract.EndDateDescription"),
                 WageText = fields.GetValueOrDefault("FullContract.Wage.DisplayValue"),
+                AgreedPlayingTime = fields.GetValueOrDefault("FullContract.AgreedPlayingTime.DisplayValue"),
                 IsYouthProspect = age is > 0 and <= 20,
                 IsOnLoan = isOnLoan,
                 LoanClub = isOnLoan ? loanClub : null
@@ -326,13 +466,14 @@ internal static class GameStateReader
                     PlayerId = pid,
                     PlayerName = name,
                     PositionRoleFocus = roleFocus,
-                    AdditionalFocus = trainFocus
+                    AdditionalFocus = trainFocus,
+                    Intensity = fields.GetValueOrDefault("PlayerTraining.Intensity.DisplayValue", string.Empty)
                 });
             }
         }
 
         // Also enrich from on-screen PersonReference nodes when Squad/PlayerCard screens are open.
-        if (players.Count == 0)
+        if (allowScreenFallback && players.Count == 0)
         {
             foreach (var (_, node) in BindingAccess.WalkTree(22000))
             {
@@ -466,27 +607,43 @@ internal static class GameStateReader
             };
         }
 
-        // Pull upcoming fixtures via Team.FixtureList to detect double-gameweeks from any screen.
+        if (DateTime.TryParse(currentDate, out var today))
+        {
+            upcomingSlots = ReadUpcomingFixtures(8, ref newlyBound).Where(slot =>
+                DateTime.TryParse(slot.Date, out var date) && (date - today).TotalDays is >= 0 and <= 7).ToList();
+        }
+        matchesThisWeek = upcomingSlots.Count;
+        if (matchesThisWeek == 0 && int.TryParse(daysUntil, out var nextDays) && nextDays is >= 0 and <= 7)
+        {
+            matchesThisWeek = 1;
+        }
+        return (nextOpponent, matchesThisWeek, upcomingSlots);
+    }
+
+    private static List<TrainingSessionSlot> ReadUpcomingFixtures(int futureCount, ref bool newlyBound)
+    {
+        futureCount = Math.Clamp(futureCount, 1, 20);
         var fixRoot = $"fm27ai.g{_pullGen}.fix";
         var fixCtxPaths = new Dictionary<string, string> { ["team"] = "Human.Team" };
         var fixCtxInts = new Dictionary<string, int>
         {
-            ["previousamount"] = 2,
-            ["futureamount"] = 7,
+            ["previousamount"] = 0,
+            ["futureamount"] = 20,
             ["fixturepadding"] = 0,
             ["yearindex"] = 0
         };
 
         var fixtures = BindingAccess.TryPullList(
             $"{fixRoot}.team.FixtureList",
-            $"{fixRoot}.items",
+            fixRoot,
             new[] { "FixtureDate", "HasResult", "HomeTeam.Name", "AwayTeam.Name", "Competition.Name" },
             ref newlyBound,
             contextFromPaths: fixCtxPaths,
             contextInts: fixCtxInts,
-            maxItems: 12);
+            maxItems: 24);
 
-        System.DateTime.TryParse(currentDate, out var curDt);
+        var upcomingSlots = new List<TrainingSessionSlot>();
+        DateTime.TryParse(_lastKnownDate, out var curDt);
         foreach (var fx in fixtures)
         {
             if (string.Equals(fx.GetValueOrDefault("HasResult"), "True", StringComparison.OrdinalIgnoreCase))
@@ -501,31 +658,20 @@ internal static class GameStateReader
             var a = fx.GetValueOrDefault("AwayTeam.Name", string.Empty);
             var comp = fx.GetValueOrDefault("Competition.Name", string.Empty);
 
-            if (parsed is not null && curDt != default)
+            if (parsed is not null && (curDt == default || parsed.Value.Day >= curDt))
             {
-                var diffDays = (parsed.Value.Day - curDt).TotalDays;
-                if (diffDays is >= 0 and <= 7)
+                upcomingSlots.Add(new TrainingSessionSlot
                 {
-                    matchesThisWeek++;
-                    upcomingSlots.Add(new TrainingSessionSlot
-                    {
-                        DayOfWeek = parsed.Value.Day.DayOfWeek.ToString(),
-                        Date = fxDateStr,
-                        SlotIndex = 0,
-                        SessionName = $"比赛：{h} vs {a}" + (string.IsNullOrWhiteSpace(comp) ? string.Empty : $" ({comp})"),
-                        IsMatchSlot = true,
-                        IsLocked = true
-                    });
-                }
+                    DayOfWeek = parsed.Value.Day.DayOfWeek.ToString(),
+                    Date = fxDateStr,
+                    SlotIndex = 0,
+                    SessionName = $"{h} vs {a}" + (string.IsNullOrWhiteSpace(comp) ? string.Empty : $" ({comp})"),
+                    IsMatchSlot = true,
+                    IsLocked = true
+                });
             }
         }
-
-        if (matchesThisWeek == 0 && int.TryParse(daysUntil, out var nextDays) && nextDays is >= 0 and <= 7)
-        {
-            matchesThisWeek = 1;
-        }
-
-        return (nextOpponent, matchesThisWeek, upcomingSlots);
+        return upcomingSlots.OrderBy(slot => slot.Date, StringComparer.Ordinal).Take(futureCount).ToList();
     }
 
     private static PostMatchReportSnapshot? ReadLastMatchReport(SaveIdentity save, ref bool newlyBound)
@@ -561,51 +707,93 @@ internal static class GameStateReader
         if (!string.IsNullOrWhiteSpace(hXg) || !string.IsNullOrWhiteSpace(aXg)) stats["xG"] = $"{hXg} - {aXg}";
         if (!string.IsNullOrWhiteSpace(potm)) stats["PlayerOfTheMatch"] = string.IsNullOrWhiteSpace(potmRating) ? potm : $"{potm} ({potmRating})";
 
-        var events = new List<MatchEventEntry>();
-        foreach (var (sidePath, teamName) in new[] { ($"{at}.HomeEventInfos", home), ($"{at}.AwayEventInfos", away) })
+        var reportRoot = $"fm27ai.g{_pullGen}.last";
+        var events = ReadFixtureIncidents(at, reportRoot, home, away, ref newlyBound);
+        if (events.Count == 0)
         {
-            var tag = sidePath.Contains("Home") ? "home" : "away";
-            var rows = BindingAccess.TryPullList(
-                sidePath,
-                $"fm27ai.g{_pullGen}.lastmatch.{tag}",
-                new[] { "EventType", "TimeString", "Player.Name" },
-                ref newlyBound,
-                maxItems: 20);
-
-            foreach (var r in rows)
+            foreach (var (sidePath, teamName, side) in new[] { ($"{at}.HomeEventInfos", home, "home"), ($"{at}.AwayEventInfos", away, "away") })
             {
-                var evtType = r.GetValueOrDefault("EventType", string.Empty);
-                var timeText = r.GetValueOrDefault("TimeString", string.Empty);
-                var scorer = r.GetValueOrDefault("Player.Name", string.Empty);
-                var kind = evtType switch
+                var rows = BindingAccess.TryPullList(sidePath, $"{reportRoot}.{side}",
+                    new[] { "EventType", "TimeString", "Player.Name" }, ref newlyBound, maxItems: 24);
+                foreach (var row in rows)
                 {
-                    "0" or "1" or "2" => "Goal",
-                    _ => "Event"
-                };
-                if (!string.IsNullOrWhiteSpace(scorer) || !string.IsNullOrWhiteSpace(timeText))
-                {
-                    events.Add(new MatchEventEntry
+                    var time = row.GetValueOrDefault("TimeString", string.Empty);
+                    var kind = FixtureEventKind(row.GetValueOrDefault("EventType"));
+                    if (kind is null || time.Length == 0) continue;
+                    foreach (var entry in time.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                     {
-                        Minute = ParseMinute(timeText),
-                        EventType = kind,
-                        Team = teamName,
-                        Summary = $"{scorer} {timeText}".Trim()
-                    });
+                        events.Add(new MatchEventEntry
+                        {
+                            Minute = ParseMinute(entry), EventType = kind, Team = teamName,
+                            Summary = $"{row.GetValueOrDefault("Player.Name")} {entry}".Trim()
+                        });
+                    }
                 }
+            }
+        }
+        foreach (var (side, team) in new[] { ("Home", home), ("Away", away) })
+        {
+            var root = $"{reportRoot}.{side}.stats";
+            BindingAccess.TryCopyNode($"{root}.fixture", at, ref newlyBound);
+            BindingAccess.TryCopyNode($"{root}.IsHomeTeam", side == "Home" ? "const.True" : "const.False", ref newlyBound);
+            var players = BindingAccess.TryPullList($"{root}.fixture.PlayerMatchStats", root,
+                new[] { "IncidentType", "TimeString", "MatchTime", "Player.Name" }, ref newlyBound, maxItems: 35);
+            foreach (var player in players.Where(row => row.GetValueOrDefault("IncidentType") == "1"))
+            {
+                var when = player.GetValueOrDefault("TimeString") ?? player.GetValueOrDefault("MatchTime");
+                if (string.IsNullOrWhiteSpace(when)) continue;
+                events.Add(new MatchEventEntry
+                {
+                    Minute = ParseMinute(when), EventType = "Sub", Team = team,
+                    Summary = $"{player.GetValueOrDefault("Player.Name")} {when}".Trim()
+                });
             }
         }
 
         var opponent = string.Equals(home, save.ClubName, StringComparison.OrdinalIgnoreCase) ? away : home;
+        var matchDate = BindingAccess.ParsePackedDate(BindingAccess.TryReadOrBindString($"{at}.FixtureDate", ref newlyBound))
+            ?.Day.ToString("yyyy-MM-dd") ?? _lastKnownDate;
         return new PostMatchReportSnapshot
         {
-            MatchId = $"{home}_vs_{away}_{_lastKnownDate}",
-            MatchDate = _lastKnownDate,
+            MatchId = $"{home}_vs_{away}_{matchDate}",
+            MatchDate = matchDate,
             OpponentName = opponent,
             FinalScore = $"{home} {homeScore}-{awayScore} {away}".Trim(),
             DataHubSummary = stats,
-            Events = events.OrderBy(e => e.Minute).ToList()
+            Events = events.Distinct().OrderBy(e => e.Minute).ToList()
         };
     }
+
+    private static List<MatchEventEntry> ReadFixtureIncidents(string fixture, string root, string home, string away,
+        ref bool newlyBound)
+    {
+        BindingAccess.TryCopyNode($"{root}.fixture", fixture, ref newlyBound);
+        BindingAccess.TryCopyNode($"{root}.ShowAllEventTypes", "const.True", ref newlyBound);
+        var rows = BindingAccess.TryPullList($"{root}.fixture.Incidents", root,
+            new[] { "IncidentType", "TeamSelectionIndex", "TimeString", "Player.Name", "Player2.Name" },
+            ref newlyBound, maxItems: 40);
+        return rows.Where(r => FixtureEventKind(r.GetValueOrDefault("IncidentType")) is not null &&
+                !string.IsNullOrWhiteSpace(r.GetValueOrDefault("TimeString")))
+            .Select(r =>
+            {
+                var time = r["TimeString"];
+                var summary = string.Join(" · ", new[] { r.GetValueOrDefault("Player.Name"), r.GetValueOrDefault("Player2.Name"), time }
+                    .Where(value => !string.IsNullOrWhiteSpace(value)));
+                return new MatchEventEntry
+                {
+                    Minute = ParseMinute(time), EventType = FixtureEventKind(r.GetValueOrDefault("IncidentType"))!,
+                    Team = r.GetValueOrDefault("TeamSelectionIndex") switch { "0" => home, "1" => away, _ => string.Empty },
+                    Summary = summary
+                };
+            }).OrderBy(e => e.Minute).ToList();
+    }
+
+    private static string? FixtureEventKind(string? code) => code switch
+    {
+        "0" or "1" or "2" => "Goal",
+        "3" => "RedCard",
+        _ => null
+    };
 
     private static MatchSnapshot ReadMatch(List<PlayerSnapshot> squad, TacticSnapshot tactic, ref bool newlyBound)
     {
@@ -656,6 +844,7 @@ internal static class GameStateReader
                 if (!string.IsNullOrWhiteSpace(txt))
                 {
                     fields[name] = txt;
+                    MatchFieldPaths[name] = path.TrimStart('.');
                 }
             }
             else if (wantedDugout.Contains(name) && !dugout.ContainsKey(name) && node.Value is { IsNull: false } dv)
@@ -671,8 +860,9 @@ internal static class GameStateReader
         var minute = ParseMinute(fields.GetValueOrDefault("MatchTime"));
         var homeScore = ParseInt(fields.GetValueOrDefault("MatchHomeScore"));
         var awayScore = ParseInt(fields.GetValueOrDefault("MatchAwayScore"));
-        var homeTeam = fields.GetValueOrDefault("HomeTeamName", "主队");
-        var awayTeam = fields.GetValueOrDefault("AwayTeamName", "客队");
+        var (fixtureHome, fixtureAway) = ReadFixtureTeams(ref newlyBound);
+        var homeTeam = fields.GetValueOrDefault("HomeTeamName", fixtureHome);
+        var awayTeam = fields.GetValueOrDefault("AwayTeamName", fixtureAway);
         var humanIsHome = !string.Equals(fields.GetValueOrDefault("IsHomeTeamHuman"), "False", StringComparison.OrdinalIgnoreCase);
         var isPlaying = string.Equals(fields.GetValueOrDefault("IsPlaying"), "True", StringComparison.OrdinalIgnoreCase);
 
@@ -692,6 +882,10 @@ internal static class GameStateReader
                         Position = s.PositionLabel
                     };
             })
+            .ToList();
+        var bench = tactic.Bench.Where(slot => slot.PlayerId is > 0)
+            .Select(slot => squad.FirstOrDefault(player => player.PlayerId == slot.PlayerId)
+                ?? new PlayerSnapshot { PlayerId = slot.PlayerId!.Value, Name = slot.PlayerName ?? string.Empty })
             .ToList();
 
         var dugoutHint = dugout.Count > 0
@@ -716,9 +910,12 @@ internal static class GameStateReader
             Commentary = fields.GetValueOrDefault("MatchHighlightCommentary", string.Empty),
             DugoutHint = dugoutHint,
             KickoffLineup = kickoffLineup,
+            Bench = bench,
             AvailableTeamTweaks = availableTweaks,
             ActiveTeamTweaks = activeTweaks,
-            PendingTeamTweaks = pendingTweaks
+            PendingTeamTweaks = pendingTweaks,
+            RecentEvents = ReadFixtureIncidents("Human.Team.NextFixture", $"fm27ai.g{_pullGen}.live",
+                homeTeam, awayTeam, ref newlyBound).Where(e => e.Minute <= minute + 1).TakeLast(8).ToList()
         };
     }
 
@@ -814,9 +1011,19 @@ internal static class GameStateReader
                         }
 
                         var fields = BindingAccess.ReadDynamicRecordFields(rec);
-                        var id = fields.GetValueOrDefault("TacticTweakID", string.Empty);
-                        var opRaw = fields.GetValueOrDefault("TacticTweakOpType", fields.GetValueOrDefault("Operation", "Apply"));
-                        var op = opRaw is "2" or "Remove" ? "Remove" : "Apply";
+                        var id = NormalizeTweakId(fields.GetValueOrDefault("TacticTweakID", string.Empty));
+                        var opRaw = fields.GetValueOrDefault("TacticTweakPendingOpKind",
+                            fields.GetValueOrDefault("TacticTweakOpType",
+                                fields.GetValueOrDefault("Operation", "Apply")));
+                        if (string.Equals(opRaw, "0", StringComparison.Ordinal) ||
+                            string.Equals(opRaw, "None", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        var op = string.Equals(opRaw, "2", StringComparison.Ordinal) ||
+                            string.Equals(opRaw, "Remove", StringComparison.OrdinalIgnoreCase)
+                            ? "Remove" : "Apply";
                         if (!string.IsNullOrWhiteSpace(id))
                         {
                             pending.Add(new PendingTweakOperation { TweakId = id, Operation = op });
@@ -839,7 +1046,7 @@ internal static class GameStateReader
             {
                 if (row.TryGetValue("TacticTweakID", out var id) && !string.IsNullOrWhiteSpace(id))
                 {
-                    active.Add(id);
+                    active.Add(NormalizeTweakId(id));
                 }
             }
 
@@ -862,7 +1069,7 @@ internal static class GameStateReader
                             var fields = BindingAccess.ReadDynamicRecordFields(rec);
                             if (fields.TryGetValue("TacticTweakID", out var id) && !string.IsNullOrWhiteSpace(id))
                             {
-                                active.Add(id);
+                                active.Add(NormalizeTweakId(id));
                             }
                         }
                     }
@@ -872,6 +1079,20 @@ internal static class GameStateReader
         }
 
         return (available, active.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), pending);
+    }
+
+    private static string NormalizeTweakId(string id)
+    {
+        if (byte.TryParse(id, out var numeric))
+        {
+            var value = (FM.UI.TacticalTweak)numeric;
+            if (Enum.IsDefined(value))
+            {
+                return value.ToString();
+            }
+        }
+
+        return id;
     }
 
     internal static string? FindMatchTacticPath()
@@ -1055,10 +1276,8 @@ internal static class GameStateReader
         };
     }
 
-    private static TacticSnapshot ReadGlobalTeamTactic(ref bool newlyBound)
+    private static TacticSnapshot ReadGlobalTacticHeader(ref bool newlyBound)
     {
-        var screenRoleHints = HarvestRoleNamesFromUiAndBindings();
-
         var ipScope = $"fm27ai.g{_pullGen}.tactic.ip";
         var oopScope = $"fm27ai.g{_pullGen}.tactic.oop";
 
@@ -1084,7 +1303,23 @@ internal static class GameStateReader
         var oopFormation = BindingAccess.TryReadOrBindString($"{oopTac}.FormationName", ref newlyBound) ?? string.Empty;
         var currentSlotRaw = BindingAccess.TryReadOrBindString($"{ipTac}.CurrentTacticSlot", ref newlyBound);
         var overallEff = BindingAccess.TryReadOrBindString($"{ipTac}.TacticalEffectiveness.OverallEffectiveness.MinValue", ref newlyBound);
+        return new TacticSnapshot
+        {
+            ActiveSlot = int.TryParse(currentSlotRaw, out var slotNum) ? slotNum : 1,
+            TacticName = tacticName,
+            TacticalStyle = style,
+            Mentality = mentality,
+            InPossessionFormation = ipFormation,
+            OutOfPossessionFormation = oopFormation,
+            OverallEffectiveness = overallEff
+        };
+    }
 
+    private static TacticSnapshot ReadGlobalTeamTactic(ref bool newlyBound)
+    {
+        var screenRoleHints = HarvestRoleNamesFromUiAndBindings();
+        var header = ReadGlobalTacticHeader(ref newlyBound);
+        var ipTac = $"fm27ai.g{_pullGen}.tactic.ip.team.Tactic";
         var availableSlots = new Dictionary<int, string>();
         for (var n = 1; n <= 3; n++)
         {
@@ -1151,15 +1386,8 @@ internal static class GameStateReader
             }
         }
 
-        return new TacticSnapshot
+        return header with
         {
-            ActiveSlot = int.TryParse(currentSlotRaw, out var slotNum) ? slotNum : 1,
-            TacticName = string.IsNullOrWhiteSpace(tacticName) ? "当前战术" : tacticName,
-            TacticalStyle = style,
-            Mentality = mentality,
-            InPossessionFormation = ipFormation,
-            OutOfPossessionFormation = oopFormation,
-            OverallEffectiveness = overallEff,
             AvailableSlots = availableSlots,
             Starters = starters,
             Bench = bench
@@ -1204,6 +1432,12 @@ internal static class GameStateReader
 
     private static Dictionary<string, string> HarvestRoleNamesFromUiAndBindings()
     {
+        var language = SafeLanguage();
+        if (!string.Equals(language, _roleLanguage, StringComparison.OrdinalIgnoreCase))
+        {
+            RoleNameCache.Clear();
+            _roleLanguage = language;
+        }
         var hints = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         // 1. Harvest localized role names directly from Tactics SIDropdown m_choices (RowData -> DisplayValue -> Role + TacticsRoleName/DisplayValue).
@@ -1375,11 +1609,21 @@ internal static class GameStateReader
 
         var phaseKey = (isOop ? "oop:" : "ip:") + rawRole;
         if (RoleNameCache.TryGetValue(phaseKey, out var cachedPhase)) return cachedPhase;
-        if (RoleNameCache.TryGetValue(rawRole, out var cachedAny)) return cachedAny;
+        if (ulong.TryParse(rawRole, out var bits) && bits > 0)
+        {
+            const ulong duties = (ulong)(FM.UI.InPossessionRole.DefendDuty | FM.UI.InPossessionRole.SupportDuty |
+                FM.UI.InPossessionRole.AttackDuty | FM.UI.InPossessionRole.DefendStopperDuty |
+                FM.UI.InPossessionRole.DefendCoveringDuty | FM.UI.InPossessionRole.FloatDuty);
+            bits &= ~duties;
+        }
         if (screenHints.TryGetValue(phaseKey, out var hintPhase)) return hintPhase;
-        if (screenHints.TryGetValue($"slot:{slotIndex}:{(isOop ? "oop" : "ip")}", out var hintSlot)) return hintSlot;
-        if (screenHints.TryGetValue(rawRole, out var hintAny)) return hintAny;
-        return rawRole;
+        if (bits > 0)
+        {
+            var code = isOop ? Enum.GetName((FM.UI.OutOfPossessionRole)bits)
+                : Enum.GetName((FM.UI.InPossessionRole)bits);
+            if (code is not null) return FormatRoleCodeName(code);
+        }
+        return screenHints.GetValueOrDefault($"slot:{slotIndex}:{(isOop ? "oop" : "ip")}", FormatRoleCodeName(rawRole));
     }
 
     private static string FormatRoleCodeName(string entry)
@@ -1447,9 +1691,10 @@ internal static class GameStateReader
         int matchesThisWeek,
         List<TrainingSessionSlot> upcomingMatchSlots)
     {
-        var schedule = new List<TrainingSessionSlot>();
+        var nativeSchedule = GameActionExecutor.ReadNativeTrainingCalendar(_lastKnownDate);
+        var schedule = new List<TrainingSessionSlot>(nativeSchedule);
 
-        foreach (var (_, node) in BindingAccess.WalkTree(45000))
+        foreach (var (_, node) in nativeSchedule.Count == 0 ? BindingAccess.WalkTree(45000) : Enumerable.Empty<(string, IReadOnlyNode)>())
         {
             if (node.Name == "TrainingSession")
             {
@@ -1467,9 +1712,12 @@ internal static class GameStateReader
             }
         }
 
-        if (schedule.Count == 0 && upcomingMatchSlots.Count > 0)
+        foreach (var fixture in upcomingMatchSlots)
         {
-            schedule.AddRange(upcomingMatchSlots);
+            if (schedule.Any(s => s.Date == fixture.Date && s.IsMatchSlot)) continue;
+            var sameDay = schedule.Where(s => s.Date == fixture.Date).Select(s => s.SlotIndex).ToHashSet();
+            var available = Enumerable.Range(0, 3).Where(index => !sameDay.Contains(index)).ToList();
+            schedule.Add(available.Count == 1 ? fixture with { SlotIndex = available[0] } : fixture);
         }
 
         var matchCount = Math.Max(matchesThisWeek, schedule.Count(s => s.IsMatchSlot));
@@ -1477,7 +1725,8 @@ internal static class GameStateReader
         {
             WeekLabel = string.IsNullOrWhiteSpace(_lastKnownDate) ? "本周训练" : $"{_lastKnownDate} 所在周",
             MatchesThisWeek = matchCount,
-            WeeklySchedule = schedule.Take(21).ToList(),
+            WeeklySchedule = schedule.OrderByDescending(s => s.IsMatchSlot || s.IsRecoverySlot || s.IsLocked).Take(21)
+                .OrderBy(s => s.Date, StringComparer.Ordinal).ThenBy(s => s.SlotIndex).ToList(),
             IndividualPlans = individualPlans
         };
     }
@@ -1548,6 +1797,7 @@ internal static class GameStateReader
         }
 
         var name = string.Empty;
+        var id = 0;
         var age = 0;
         var pos = string.Empty;
         var attrs = new Dictionary<string, AttributeValue>(StringComparer.OrdinalIgnoreCase);
@@ -1569,6 +1819,7 @@ internal static class GameStateReader
                 if (pf.TryGetValue("Name", out var n) && pf.ContainsKey("Age"))
                 {
                     name = n;
+                    id = ParseInt(pf.GetValueOrDefault("UniqueId"));
                     age = ParseInt(pf.GetValueOrDefault("Age"));
                     pos = pf.GetValueOrDefault("PositionCombinedString", string.Empty);
                 }
@@ -1603,6 +1854,7 @@ internal static class GameStateReader
 
         return new PlayerSnapshot
         {
+            PlayerId = id,
             Name = name,
             Age = age,
             Position = pos,

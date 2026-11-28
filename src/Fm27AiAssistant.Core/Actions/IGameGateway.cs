@@ -18,6 +18,16 @@ public interface IGameGateway
 {
     Task<GameSnapshot> CaptureSnapshotAsync(CancellationToken cancellationToken = default);
 
+    Task<GameSnapshot> CaptureLightHeaderAsync(CancellationToken cancellationToken = default) =>
+        CaptureSnapshotAsync(cancellationToken);
+
+    Task<PlayerSnapshot?> QueryPlayerDetailAsync(string nameOrId, CancellationToken cancellationToken = default) =>
+        Task.FromResult<PlayerSnapshot?>(null);
+
+    Task<(List<TrainingSessionSlot> UpcomingFixtures, string? LeagueStandingSummary, PostMatchReportSnapshot? LastMatch)>
+        QueryScheduleAndStandingsAsync(int futureCount, CancellationToken cancellationToken = default) =>
+        Task.FromResult((new List<TrainingSessionSlot>(), (string?)null, (PostMatchReportSnapshot?)null));
+
     Task<GameActionApplyResult> ExecuteStepAsync(
         ActionStep step,
         GameSnapshot currentSnapshot,

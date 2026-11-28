@@ -101,6 +101,7 @@ public sealed record PlayerSnapshot
 {
     public int PlayerId { get; init; }
     public string Name { get; init; } = string.Empty;
+    public string? EnglishName { get; init; }
     public int Age { get; init; }
     public string Position { get; init; } = string.Empty;
     public int? Condition { get; init; }
@@ -121,6 +122,9 @@ public sealed record PlayerSnapshot
     public int? MinutesPlayed { get; init; }
     public string? ContractExpiry { get; init; }
     public string? WageText { get; init; }
+    public string? AgreedPlayingTime { get; init; }
+    public string? InjuryDescription { get; init; }
+    public IndividualTrainingRecord? IndividualTraining { get; init; }
     public string? EstimatedCostText { get; init; }
     public string? ScoutKnowledgePercent { get; init; }
     public string? ScoutGrade { get; init; }

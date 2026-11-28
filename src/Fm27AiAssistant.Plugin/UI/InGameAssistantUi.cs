@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Fm27AiAssistant.Core.Agent;
 using Fm27AiAssistant.Core.Config;
 using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Localization;
@@ -59,12 +60,10 @@ internal sealed class InGameAssistantUi
     private ContextMetrics? _lastContextMetrics;
 
     private Button? _chatTabBtn;
-    private Button? _proposalsTabBtn;
     private Button? _memoryTabBtn;
     private Button? _settingsTabBtn;
 
     private VisualElement? _chatTabView;
-    private VisualElement? _proposalsTabView;
     private VisualElement? _memoryTabView;
     private VisualElement? _settingsTabView;
 
@@ -75,9 +74,6 @@ internal sealed class InGameAssistantUi
     private Label? _chatThinkingLabel;
     private TextField? _chatInput;
     private Button? _sendButton;
-
-    private Label? _proposalsHintLabel;
-    private ScrollView? _proposalsScroll;
 
     private ScrollView? _memoryScroll;
     private TextField? _prefKeyField;
@@ -91,6 +87,9 @@ internal sealed class InGameAssistantUi
     private TextField? _recommendedCountField;
     private Label? _settingsThinkingLabel;
     private Label? _settingsLanguageLabel;
+    private Label? _skillsDirectoryLabel;
+    private Button? _agentModeButton;
+    private string _settingsAgentMode = "auto";
     private Button? _saveSettingsBtn;
     private Button? _testConnBtn;
     private Button? _checkUpdateBtn;
@@ -179,6 +178,15 @@ internal sealed class InGameAssistantUi
 
         _lastAttachCheckMs = now;
         EnsureAttached();
+        if (_isOpen && _lastSnapshot is { } previous)
+        {
+            var header = GameStateReader.CaptureLightHeaderOnMainThread();
+            if (header.Save.SaveBranchKey != previous.Save.SaveBranchKey)
+            {
+                SetChatBranch(header);
+                _ = RefreshContextAsync();
+            }
+        }
     }
 
     public void SetDrawerOpen(bool open)
@@ -202,9 +210,9 @@ internal sealed class InGameAssistantUi
 
     public void SwitchTab(string tab)
     {
+        if (tab is not ("memory" or "settings")) tab = "chat";
         _activeTab = tab;
         if (_chatTabView is not null) _chatTabView.style.display = tab == "chat" ? DisplayStyle.Flex : DisplayStyle.None;
-        if (_proposalsTabView is not null) _proposalsTabView.style.display = tab == "proposals" ? DisplayStyle.Flex : DisplayStyle.None;
         if (_memoryTabView is not null) _memoryTabView.style.display = tab == "memory" ? DisplayStyle.Flex : DisplayStyle.None;
         if (_settingsTabView is not null) _settingsTabView.style.display = tab == "settings" ? DisplayStyle.Flex : DisplayStyle.None;
 
@@ -214,9 +222,8 @@ internal sealed class InGameAssistantUi
         {
             PopulateSettingsFields();
         }
-        else if (tab is "proposals" or "memory")
+        else if (tab == "memory")
         {
-            RenderProposals();
             RenderMemory();
         }
     }
@@ -226,7 +233,6 @@ internal sealed class InGameAssistantUi
         var activeBg = new Color(0.12f, 0.42f, 0.30f, 1f);
         var inactiveBg = new Color(0.14f, 0.18f, 0.25f, 1f);
         if (_chatTabBtn is not null) _chatTabBtn.style.backgroundColor = _activeTab == "chat" ? activeBg : inactiveBg;
-        if (_proposalsTabBtn is not null) _proposalsTabBtn.style.backgroundColor = _activeTab == "proposals" ? activeBg : inactiveBg;
         if (_memoryTabBtn is not null) _memoryTabBtn.style.backgroundColor = _activeTab == "memory" ? activeBg : inactiveBg;
         if (_settingsTabBtn is not null) _settingsTabBtn.style.backgroundColor = _activeTab == "settings" ? activeBg : inactiveBg;
     }
@@ -259,6 +265,9 @@ internal sealed class InGameAssistantUi
     {
         MainThreadDispatcher.Post(() =>
         {
+            var header = GameStateReader.CaptureLightHeaderOnMainThread();
+            if (response.SaveBranchKey != header.Save.SaveBranchKey) return;
+            SetChatBranch(header);
             _hasUserSpoken = true;
             _lastLatencyMs = response.LatencyMs;
             if (response.ContextMetrics is not null) _lastContextMetrics = response.ContextMetrics;
@@ -268,7 +277,8 @@ internal sealed class InGameAssistantUi
                 ? T($"AI 助教 ({response.ModelUsed} · 思考:{thinkLabel} · {response.LatencyMs}ms)",
                     $"AI Assistant ({response.ModelUsed} · Think:{thinkLabel} · {response.LatencyMs}ms)")
                 : T("AI 助教 (离线保护)", "AI Assistant (Offline Fallback)");
-            AppendChatBubble(sender, response.AssistantText, isUser: false, reasoningText: response.ReasoningContent, proposals: response.Proposals);
+            AppendChatBubble(sender, response.AssistantText, isUser: false, reasoningText: response.ReasoningContent,
+                proposals: response.Proposals, toolTrace: response.ToolTrace);
             UpdateContextStatsText();
             _ = RefreshContextAsync();
         });
@@ -546,22 +556,18 @@ internal sealed class InGameAssistantUi
         tabs.style.minHeight = 30;
         tabs.style.marginBottom = 8;
         _chatTabBtn = CreateTabButton(string.Empty, () => SwitchTab("chat"));
-        _proposalsTabBtn = CreateTabButton(string.Empty, () => SwitchTab("proposals"));
         _memoryTabBtn = CreateTabButton(string.Empty, () => SwitchTab("memory"));
         _settingsTabBtn = CreateTabButton(string.Empty, () => SwitchTab("settings"));
         tabs.Add(_chatTabBtn);
-        tabs.Add(_proposalsTabBtn);
         tabs.Add(_memoryTabBtn);
         tabs.Add(_settingsTabBtn);
         _drawer.Add(tabs);
 
         _chatTabView = BuildChatTab();
-        _proposalsTabView = BuildProposalsTab();
         _memoryTabView = BuildMemoryTab();
         _settingsTabView = BuildSettingsTab();
 
         _drawer.Add(_chatTabView);
-        _drawer.Add(_proposalsTabView);
         _drawer.Add(_memoryTabView);
         _drawer.Add(_settingsTabView);
 
@@ -692,33 +698,6 @@ internal sealed class InGameAssistantUi
         return panel;
     }
 
-    private VisualElement BuildProposalsTab()
-    {
-        var panel = new VisualElement();
-        panel.style.flexGrow = 1;
-        panel.style.flexShrink = 1;
-        panel.style.minHeight = 0;
-        panel.style.overflow = Overflow.Hidden;
-        panel.style.flexDirection = FlexDirection.Column;
-
-        _proposalsHintLabel = new Label();
-        _proposalsHintLabel.style.color = new Color(0.75f, 0.80f, 0.88f, 1f);
-        _proposalsHintLabel.style.fontSize = 11;
-        _proposalsHintLabel.style.whiteSpace = WhiteSpace.Normal;
-        _proposalsHintLabel.style.flexShrink = 0;
-        _proposalsHintLabel.style.marginBottom = 6;
-        panel.Add(_proposalsHintLabel);
-
-        _proposalsScroll = new ScrollView(ScrollViewMode.Vertical);
-        _proposalsScroll.style.flexGrow = 1;
-        _proposalsScroll.style.flexShrink = 1;
-        _proposalsScroll.style.minHeight = 0;
-        _proposalsScroll.style.overflow = Overflow.Hidden;
-        StyleSlimScrollView(_proposalsScroll);
-        panel.Add(_proposalsScroll);
-        return panel;
-    }
-
     private VisualElement BuildMemoryTab()
     {
         var panel = new VisualElement();
@@ -840,6 +819,22 @@ internal sealed class InGameAssistantUi
 
         panel.Add(langRow);
 
+        _agentModeButton = CreateSmallButton(string.Empty, () =>
+        {
+            _settingsAgentMode = _settingsAgentMode == "legacy" ? "auto" : "legacy";
+            UpdateAgentSettingsText();
+        }, new Color(0.15f, 0.27f, 0.34f, 1f));
+        _agentModeButton.style.alignSelf = Align.FlexStart;
+        _agentModeButton.style.marginTop = 8;
+        panel.Add(_agentModeButton);
+
+        _skillsDirectoryLabel = new Label { tooltip = _session.Skills.DirectoryPath };
+        _skillsDirectoryLabel.style.whiteSpace = WhiteSpace.Normal;
+        _skillsDirectoryLabel.style.color = new Color(0.76f, 0.84f, 0.92f, 1f);
+        _skillsDirectoryLabel.style.fontSize = 11;
+        _skillsDirectoryLabel.style.marginTop = 5;
+        panel.Add(_skillsDirectoryLabel);
+
         var btnRow = new VisualElement();
         btnRow.style.flexDirection = FlexDirection.Row;
         btnRow.style.marginTop = 10;
@@ -923,19 +918,11 @@ internal sealed class InGameAssistantUi
         if (_newChatBtn is not null) _newChatBtn.text = T("新对话", "New Chat");
 
         if (_chatTabBtn is not null) _chatTabBtn.text = T("对话", "Chat");
-        if (_proposalsTabBtn is not null) _proposalsTabBtn.text = T("预览与确认", "Confirm");
         if (_memoryTabBtn is not null) _memoryTabBtn.text = T("存档记忆", "Memory");
         if (_settingsTabBtn is not null) _settingsTabBtn.text = T("模型设置", "Settings");
 
         if (_chatThinkingLabel is not null) _chatThinkingLabel.text = T("思考模式：", "Thinking:");
         if (_sendButton is not null) _sendButton.text = T("发送", "Send");
-
-        if (_proposalsHintLabel is not null)
-        {
-            _proposalsHintLabel.text = T(
-                "所有赛前、临场和训练修改均先预览前后对比，经你点击「确认应用」后再写入并回读 FM27 实际状态。",
-                "Every pre-match, live-match, and training edit is previewed first. Changes are only applied after you click Confirm & Apply and are verified by live readback.");
-        }
 
         if (_prefKeyField is not null) _prefKeyField.label = T("偏好项", "Key");
         if (_prefValField is not null) _prefValField.label = T("内容", "Value");
@@ -979,9 +966,9 @@ internal sealed class InGameAssistantUi
         UpdateThinkingButtonStyles(_chatThinkingButtons, _chatThinkingMode);
         UpdateThinkingButtonStyles(_settingsThinkingButtons, _settingsThinkingMode);
         UpdateLanguageButtonStyles();
+        UpdateAgentSettingsText();
         UpdateContextBadgeText();
         RenderRecommendations();
-        RenderProposals();
         RenderMemory();
 
         if (_overlayRoot is not null)
@@ -1047,8 +1034,23 @@ internal sealed class InGameAssistantUi
         if (_recommendedCountField is not null) _recommendedCountField.value = cfg.RecommendedPromptCount.ToString();
         _settingsThinkingMode = cfg.EffectiveThinkingMode;
         _settingsLanguage = AssistantLanguage.Normalize(cfg.PreferredLanguage);
+        _settingsAgentMode = cfg.AgentMode;
         UpdateThinkingButtonStyles(_settingsThinkingButtons, _settingsThinkingMode);
         UpdateLanguageButtonStyles();
+        UpdateAgentSettingsText();
+    }
+
+    private void UpdateAgentSettingsText()
+    {
+        if (_agentModeButton is not null)
+            _agentModeButton.text = _settingsAgentMode switch
+            {
+                "legacy" => T("模式 · 兼容", "Mode · Compatible"),
+                "tools" => T("模式 · 强制 Agent", "Mode · Require Agent"),
+                _ => T("模式 · 自动 (Agent)", "Mode · Auto (Agent)")
+            };
+        if (_skillsDirectoryLabel is not null)
+            _skillsDirectoryLabel.text = T("本地技能目录", "Local skills directory") + "\n" + _session.Skills.DirectoryPath;
     }
 
     private void SaveSettingsFromUi()
@@ -1072,6 +1074,7 @@ internal sealed class InGameAssistantUi
         updated.ThinkingMode = AssistantConfig.NormalizeThinkingMode(_settingsThinkingMode);
         updated.EnableThinking = updated.ThinkingMode != "off";
         updated.PreferredLanguage = AssistantLanguage.Normalize(_settingsLanguage);
+        updated.AgentMode = _settingsAgentMode;
 
         var errs = _session.UpdateConfig(updated);
         if (errs.Count == 0)
@@ -1188,7 +1191,7 @@ internal sealed class InGameAssistantUi
             $"Requesting advice (Thinking: {AssistantConfig.FormatThinkingModeLabel(selectedThinkingMode, true)}; FM27 stays responsive)..."));
 
         // Insert a live streaming / thinking indicator card immediately so the user sees live progress & reasoning.
-        var (liveCard, liveHeader, liveReasonLbl, liveBodyLbl) = CreateLiveStreamingCard(selectedThinkingMode);
+        var (liveCard, liveHeader, liveReasonLbl, liveBodyLbl, liveTools) = CreateLiveStreamingCard(selectedThinkingMode);
         InsertIntoChatStream(liveCard);
         ScrollChatToBottom();
 
@@ -1223,11 +1226,16 @@ internal sealed class InGameAssistantUi
                         TopicHint = topicHint,
                         ThinkingMode = selectedThinkingMode
                     },
-                    onStreamProgress: (reasoningSoFar, contentSoFar) =>
+                    onAgentProgress: update =>
                     {
                         MainThreadDispatcher.Post(() =>
                         {
                             if (finished) return;
+                            var reasoningSoFar = update.ReasoningSoFar;
+                            var contentSoFar = update.ContentSoFar;
+                            RenderToolTrace(liveTools, update.CompletedTools, update.ActiveToolNames, includeArguments: false);
+                            liveReasonLbl.style.display = string.IsNullOrEmpty(reasoningSoFar) ? DisplayStyle.None : DisplayStyle.Flex;
+                            liveBodyLbl.style.display = string.IsNullOrEmpty(contentSoFar) ? DisplayStyle.None : DisplayStyle.Flex;
                             if (!string.IsNullOrEmpty(reasoningSoFar))
                             {
                                 hasStreamedText = true;
@@ -1254,6 +1262,13 @@ internal sealed class InGameAssistantUi
                     timerItem?.Pause();
                     liveCard.RemoveFromHierarchy();
                     _isBusy = false;
+                    var header = GameStateReader.CaptureLightHeaderOnMainThread();
+                    SetChatBranch(header);
+                    if (response.SaveBranchKey != header.Save.SaveBranchKey)
+                    {
+                        _ = RefreshContextAsync();
+                        return;
+                    }
                     _lastLatencyMs = response.LatencyMs;
                     if (response.ContextMetrics is not null) _lastContextMetrics = response.ContextMetrics;
                     var thinkLabel = AssistantConfig.FormatThinkingModeLabel(response.ThinkingModeUsed, IsEn);
@@ -1261,7 +1276,8 @@ internal sealed class InGameAssistantUi
                         ? T($"AI 助教 ({response.ModelUsed} · 思考:{thinkLabel} · {response.LatencyMs}ms)",
                             $"AI Assistant ({response.ModelUsed} · Think:{thinkLabel} · {response.LatencyMs}ms)")
                         : T("AI 助教 (离线保护)", "AI Assistant (Offline Fallback)");
-                    AppendChatBubble(sender, response.AssistantText, isUser: false, reasoningText: response.ReasoningContent, proposals: response.Proposals);
+                    AppendChatBubble(sender, response.AssistantText, isUser: false, reasoningText: response.ReasoningContent,
+                        proposals: response.Proposals, toolTrace: response.ToolTrace);
                     UpdateContextStatsText();
 
                     if (response.Proposals.Count > 0)
@@ -1302,7 +1318,8 @@ internal sealed class InGameAssistantUi
             MainThreadDispatcher.Post(() =>
             {
                 var prevEn = _lastSnapshot is not null && _session.ResolveIsEnglish(_lastSnapshot);
-                _lastSnapshot = snap;
+                if (snap.Save.SaveBranchKey != GameStateReader.CaptureLightHeaderOnMainThread().Save.SaveBranchKey) return;
+                SetChatBranch(snap);
                 _lastMemory = mem;
                 var nowEn = _session.ResolveIsEnglish(_lastSnapshot);
 
@@ -1314,7 +1331,6 @@ internal sealed class InGameAssistantUi
                 {
                     UpdateContextBadgeText();
                     RenderRecommendations();
-                    RenderProposals();
                     RenderMemory();
                 }
             });
@@ -1323,6 +1339,20 @@ internal sealed class InGameAssistantUi
         {
             MainThreadDispatcher.Post(() => SetBanner(T($"刷新上下文失败：{ex.Message}", $"Context refresh failed: {ex.Message}")));
         }
+    }
+
+    private void SetChatBranch(GameSnapshot snapshot)
+    {
+        var changed = _lastSnapshot is not null && _lastSnapshot.Save.SaveBranchKey != snapshot.Save.SaveBranchKey;
+        _lastSnapshot = snapshot;
+        if (!changed) return;
+        _lastMemory = null;
+        _lastContextMetrics = null;
+        _lastLatencyMs = 0;
+        _hasUserSpoken = false;
+        _chatScroll?.Clear();
+        _memoryScroll?.Clear();
+        SetBanner(string.Empty);
     }
 
     private void UpdateContextBadgeText()
@@ -1339,16 +1369,13 @@ internal sealed class InGameAssistantUi
         }
 
         var snap = _lastSnapshot;
-        var pendingCount = _lastMemory?.PendingProposals.Count ?? 0;
         var matchStr = snap.Match.IsDuringMatch
             ? T($"比赛中 {snap.Match.HomeTeam} {snap.Match.HomeScore}-{snap.Match.AwayScore} {snap.Match.AwayTeam} ({snap.Match.Minute}')",
                 $"Live {snap.Match.HomeTeam} {snap.Match.HomeScore}-{snap.Match.AwayScore} {snap.Match.AwayTeam} ({snap.Match.Minute}')")
             : T($"状态:{snap.ContinueFlowState}", $"State:{snap.ContinueFlowState}");
         var latStr = _lastLatencyMs > 0 ? $" | {_lastLatencyMs}ms" : string.Empty;
         var clubLabel = snap.Save.IsLoaded ? snap.Save.ClubName : T("未加载存档", "No save loaded");
-        _contextBadge.text = T(
-            $"{clubLabel} | {snap.CurrentDate} | {matchStr} | 待确认:{pendingCount}{latStr}",
-            $"{clubLabel} | {snap.CurrentDate} | {matchStr} | Pending:{pendingCount}{latStr}");
+        _contextBadge.text = $"{clubLabel} | {snap.CurrentDate} | {matchStr}{latStr}";
 
         if (_lastMemory is not null)
         {
@@ -1454,174 +1481,6 @@ internal sealed class InGameAssistantUi
         ApplyFontRecursive(_recommendationsBlock);
     }
 
-    private void RenderProposals()
-    {
-        if (_proposalsScroll is null)
-        {
-            return;
-        }
-
-        _proposalsScroll.Clear();
-
-        if (_lastSnapshot?.Match.IsDuringMatch == true && _lastSnapshot.Match.AvailableTeamTweaks.Count > 0)
-        {
-            var quickBox = new VisualElement();
-            quickBox.style.marginBottom = 8;
-            quickBox.style.paddingBottom = 6;
-            quickBox.style.borderBottomWidth = 1;
-            quickBox.style.borderBottomColor = new Color(0.22f, 0.28f, 0.36f, 1f);
-
-            var quickTitle = new Label(T("临场快捷微调预览（生成待确认提案）：", "Quick Live Tweak Preview (stages a confirmable proposal):"));
-            quickTitle.style.color = new Color(0.75f, 0.90f, 0.80f, 1f);
-            quickTitle.style.fontSize = 11;
-            quickBox.Add(quickTitle);
-
-            var row = new VisualElement();
-            row.style.flexDirection = FlexDirection.Row;
-            row.style.flexWrap = Wrap.Wrap;
-            foreach (var tw in _lastSnapshot.Match.AvailableTeamTweaks.Take(6))
-            {
-                var isActive = _lastSnapshot.Match.ActiveTeamTweaks.Contains(tw.TweakId, StringComparer.OrdinalIgnoreCase);
-                var label = isActive
-                    ? T($"取消 {tw.DisplayName}", $"Cancel {tw.DisplayName}")
-                    : T($"预览 {tw.DisplayName}", $"Preview {tw.DisplayName}");
-                var captured = tw;
-                var capturedOff = isActive;
-                row.Add(CreateSmallButton(label, () =>
-                {
-                    if (_lastSnapshot is null) return;
-                    var prop = LiveMatchAnalyzer.BuildTweakProposal(
-                        _lastSnapshot,
-                        captured.TweakId,
-                        turnOff: capturedOff,
-                        rationale: capturedOff
-                            ? T("玩家主动请求停用该临场微调。", "Player requested to disable this live tweak.")
-                            : T("玩家从比赛日面板发起临场微调预览。", "Player staged a live tweak preview from matchday UI."));
-                    _ = Task.Run(async () =>
-                    {
-                        await _session.StageProposalAsync(prop);
-                        await RefreshContextAsync();
-                    });
-                }, isActive ? new Color(0.45f, 0.25f, 0.16f, 1f) : new Color(0.16f, 0.30f, 0.42f, 1f)));
-            }
-
-            quickBox.Add(row);
-            _proposalsScroll.Add(quickBox);
-        }
-
-        var proposals = _lastMemory?.PendingProposals ?? new List<ActionProposal>();
-        if (proposals.Count == 0)
-        {
-            var empty = new Label(T("当前存档暂无待确认的修改提案。", "No pending action proposals for this save branch."));
-            empty.style.color = new Color(0.62f, 0.68f, 0.76f, 1f);
-            empty.style.fontSize = 12;
-            _proposalsScroll.Add(empty);
-            ApplyFontRecursive(_proposalsScroll);
-            return;
-        }
-
-        foreach (var proposal in proposals)
-        {
-            var card = new VisualElement();
-            card.style.backgroundColor = new Color(0.12f, 0.15f, 0.21f, 0.95f);
-            card.style.paddingLeft = 8;
-            card.style.paddingRight = 8;
-            card.style.paddingTop = 6;
-            card.style.paddingBottom = 6;
-            card.style.marginBottom = 8;
-            card.style.borderTopLeftRadius = 6;
-            card.style.borderTopRightRadius = 6;
-            card.style.borderBottomLeftRadius = 6;
-            card.style.borderBottomRightRadius = 6;
-
-            var header = new Label($"[{proposal.Category}] {proposal.Title} ({proposal.Status})");
-            header.style.color = Color.white;
-            header.style.fontSize = 13;
-            header.style.unityFontStyleAndWeight = FontStyle.Bold;
-            header.style.whiteSpace = WhiteSpace.Normal;
-            card.Add(header);
-
-            if (!string.IsNullOrWhiteSpace(proposal.Rationale))
-            {
-                var rat = new Label(T($"理由：{proposal.Rationale}", $"Rationale: {proposal.Rationale}"));
-                rat.style.color = new Color(0.80f, 0.85f, 0.92f, 1f);
-                rat.style.fontSize = 11;
-                rat.style.whiteSpace = WhiteSpace.Normal;
-                card.Add(rat);
-            }
-
-            foreach (var step in proposal.Steps)
-            {
-                var diff = new Label(T(
-                    $"• {step.Title} | 当前：{step.Diff.Before} -> 拟改：{step.Diff.After}",
-                    $"- {step.Title} | Now: {step.Diff.Before} -> Proposed: {step.Diff.After}"));
-                diff.style.color = new Color(0.68f, 0.92f, 0.78f, 1f);
-                diff.style.fontSize = 11;
-                diff.style.whiteSpace = WhiteSpace.Normal;
-                card.Add(diff);
-            }
-
-            foreach (var warn in proposal.PreApplyWarnings)
-            {
-                var w = new Label($"! {warn}");
-                w.style.color = new Color(0.98f, 0.78f, 0.35f, 1f);
-                w.style.fontSize = 11;
-                w.style.whiteSpace = WhiteSpace.Normal;
-                card.Add(w);
-            }
-
-            var actions = new VisualElement();
-            actions.style.flexDirection = FlexDirection.Row;
-            actions.style.marginTop = 6;
-
-            var pid = proposal.ProposalId;
-            actions.Add(CreateSmallButton(T("确认应用", "Confirm & Apply"), () => ConfirmProposalFromUi(pid), new Color(0.12f, 0.48f, 0.28f, 1f)));
-            actions.Add(CreateSmallButton(T("回读核对", "Recheck"), () => RecheckProposalFromUi(pid), new Color(0.45f, 0.36f, 0.14f, 1f)));
-            actions.Add(CreateSmallButton(T("取消", "Cancel"), () =>
-            {
-                _ = Task.Run(async () =>
-                {
-                    await _session.CancelProposalAsync(pid);
-                    await RefreshContextAsync();
-                });
-            }, new Color(0.30f, 0.20f, 0.22f, 1f)));
-
-            card.Add(actions);
-            _proposalsScroll.Add(card);
-        }
-
-        ApplyFontRecursive(_proposalsScroll);
-    }
-
-    private void ConfirmProposalFromUi(string proposalId)
-    {
-        SetBanner(T("正在核对实机状态并应用变更...", "Checking live state and applying changes..."));
-        _ = Task.Run(async () =>
-        {
-            var res = await _session.ConfirmProposalAsync(proposalId);
-            MainThreadDispatcher.Post(() =>
-            {
-                SetBanner($"[{res.OverallStatus}] {res.Summary}");
-                AppendChatBubble(T("应用回读", "Apply Readback"), $"[{res.OverallStatus}] {res.Summary}", isUser: false);
-                _ = RefreshContextAsync();
-            });
-        });
-    }
-
-    private void RecheckProposalFromUi(string proposalId)
-    {
-        SetBanner(T("正在回读 FM27 实际状态...", "Reading back live FM27 state..."));
-        _ = Task.Run(async () =>
-        {
-            var res = await _session.RecheckProposalAsync(proposalId);
-            MainThreadDispatcher.Post(() =>
-            {
-                SetBanner($"[{T("回读", "Readback")}:{res.OverallStatus}] {res.Summary}");
-                _ = RefreshContextAsync();
-            });
-        });
-    }
-
     private void RenderMemory()
     {
         if (_memoryScroll is null || _lastMemory is null)
@@ -1646,6 +1505,13 @@ internal sealed class InGameAssistantUi
         {
             var minText = a.MatchMinute.HasValue ? $" {a.MatchMinute}'" : string.Empty;
             AddMemoryLine($"- [{a.GameDate}{minText}] {a.Title} -> {a.Status} ({a.ReadbackSummary})");
+        }
+
+        if (_lastMemory.PendingProposals.Count > 0)
+        {
+            AddMemoryLine(T("— 提案记录 —", "-- Proposal records --"), bold: true);
+            foreach (var proposal in _lastMemory.PendingProposals.TakeLast(10).Reverse())
+                AddMemoryLine($"- {proposal.Title} · {proposal.Status}");
         }
 
         AddMemoryLine(T($"— 青训 / 外租 / 续约跟踪（{_lastMemory.DevelopmentWatchlist.Count}）—", $"-- Youth / Loan / Contract Watchlist ({_lastMemory.DevelopmentWatchlist.Count}) --"), bold: true);
@@ -1713,7 +1579,8 @@ internal sealed class InGameAssistantUi
         RenderRecommendations();
     }
 
-    private (VisualElement Card, Label Header, Label ReasonLabel, Label BodyLabel) CreateLiveStreamingCard(string thinkingMode)
+    private (VisualElement Card, Label Header, Label ReasonLabel, Label BodyLabel, VisualElement Tools)
+        CreateLiveStreamingCard(string thinkingMode)
     {
         var card = new VisualElement();
         card.style.backgroundColor = new Color(0.08f, 0.12f, 0.17f, 0.94f);
@@ -1737,6 +1604,9 @@ internal sealed class InGameAssistantUi
         header.style.marginBottom = 5;
         card.Add(header);
 
+        var tools = new VisualElement();
+        card.Add(tools);
+
         var reasonLbl = new Label(string.Empty);
         reasonLbl.style.color = new Color(0.74f, 0.80f, 0.88f, 0.95f);
         reasonLbl.style.backgroundColor = new Color(0.06f, 0.09f, 0.13f, 0.9f);
@@ -1759,7 +1629,42 @@ internal sealed class InGameAssistantUi
         bodyLbl.style.display = DisplayStyle.None;
         card.Add(bodyLbl);
 
-        return (card, header, reasonLbl, bodyLbl);
+        return (card, header, reasonLbl, bodyLbl, tools);
+    }
+
+    private void RenderToolTrace(VisualElement container, IReadOnlyList<AgentToolCallRecord> trace,
+        IReadOnlyList<string> active, bool includeArguments)
+    {
+        container.Clear();
+        foreach (var call in trace)
+        {
+            var flag = call.Success ? "✓" : "!";
+            var args = includeArguments ? call.ArgumentsSummary : string.Empty;
+            AddChip($"{flag} {call.ToolName}({args}) — {call.ResultSummary} ({call.DurationMs} ms)",
+                call.Success ? new Color(0.60f, 0.89f, 0.80f) : new Color(1f, 0.77f, 0.54f));
+        }
+        foreach (var name in active)
+            AddChip(T($"正在调用 {name}()…", $"Calling {name}()…"), new Color(0.98f, 0.83f, 0.49f));
+
+        ApplyFontRecursive(container);
+        void AddChip(string text, Color color)
+        {
+            var chip = new Label(text) { enableRichText = false };
+            chip.style.color = color;
+            chip.style.backgroundColor = new Color(0.10f, 0.19f, 0.23f, 0.95f);
+            chip.style.whiteSpace = WhiteSpace.Normal;
+            chip.style.fontSize = 11;
+            chip.style.paddingLeft = 7;
+            chip.style.paddingRight = 7;
+            chip.style.paddingTop = 3;
+            chip.style.paddingBottom = 3;
+            chip.style.marginBottom = 3;
+            chip.style.borderTopLeftRadius = 5;
+            chip.style.borderTopRightRadius = 5;
+            chip.style.borderBottomLeftRadius = 5;
+            chip.style.borderBottomRightRadius = 5;
+            container.Add(chip);
+        }
     }
 
     private void InsertIntoChatStream(VisualElement element)
@@ -1813,7 +1718,8 @@ internal sealed class InGameAssistantUi
         string text,
         bool isUser,
         string? reasoningText = null,
-        IReadOnlyList<ActionProposal>? proposals = null)
+        IReadOnlyList<ActionProposal>? proposals = null,
+        IReadOnlyList<AgentToolCallRecord>? toolTrace = null)
     {
         if (_chatScroll is null)
         {
@@ -1907,6 +1813,25 @@ internal sealed class InGameAssistantUi
         }
         else
         {
+            if (toolTrace is { Count: > 0 })
+            {
+                var detail = new VisualElement();
+                detail.style.display = DisplayStyle.None;
+                RenderToolTrace(detail, toolTrace, Array.Empty<string>(), includeArguments: true);
+                var collapsed = T($"▸ 已调用 {toolTrace.Count} 次工具", $"▸ {toolTrace.Count} tool calls");
+                var expanded = T($"▾ 已调用 {toolTrace.Count} 次工具", $"▾ {toolTrace.Count} tool calls");
+                Button? toggle = null;
+                toggle = CreateSmallButton(collapsed, () =>
+                {
+                    var show = detail.style.display.value == DisplayStyle.None;
+                    detail.style.display = show ? DisplayStyle.Flex : DisplayStyle.None;
+                    if (toggle is not null) toggle.text = show ? expanded : collapsed;
+                }, new Color(0.11f, 0.19f, 0.23f, 0.95f));
+                toggle.style.unityTextAlign = TextAnchor.MiddleLeft;
+                toggle.style.marginBottom = 4;
+                box.Add(toggle);
+                box.Add(detail);
+            }
             RenderMarkdownInto(box, text);
 
             // Render interactive Confirm/Apply cards directly inside chat so players never have to switch tabs!
@@ -2024,7 +1949,9 @@ internal sealed class InGameAssistantUi
 
         void UpdateInlineOutcome(ActionExecutionResult res)
         {
-            resultLbl.text = $"[{res.OverallStatus}] {res.Summary}";
+            resultLbl.text = $"[{res.OverallStatus}] {res.Summary}" +
+                string.Concat(res.StepOutcomes.Select(step => $"\n{step.Message}" +
+                    (string.IsNullOrWhiteSpace(step.ReadbackAfter) ? string.Empty : $"\n{step.ReadbackAfter}")));
             resultLbl.style.display = DisplayStyle.Flex;
 
             if (res.OverallStatus == VerificationStatus.Applied)
@@ -2043,6 +1970,7 @@ internal sealed class InGameAssistantUi
                 statusLbl.style.color = new Color(0.52f, 0.86f, 1f, 1f);
                 if (confirmBtn is not null) confirmBtn.style.display = DisplayStyle.None;
                 if (recheckBtn is not null) recheckBtn.style.display = DisplayStyle.Flex;
+                if (cancelBtn is not null) cancelBtn.style.display = DisplayStyle.None;
             }
             else
             {
@@ -2050,7 +1978,7 @@ internal sealed class InGameAssistantUi
                     ? T("已过期", "Stale")
                     : T("未应用", res.OverallStatus.ToString());
                 statusLbl.style.color = new Color(0.98f, 0.56f, 0.45f, 1f);
-                if (confirmBtn is not null) confirmBtn.SetEnabled(true);
+                if (confirmBtn is not null) confirmBtn.SetEnabled(res.OverallStatus != VerificationStatus.Stale);
             }
 
             SetBanner($"[{res.OverallStatus}] {res.Summary}");
@@ -2158,16 +2086,10 @@ internal sealed class InGameAssistantUi
             return;
         }
 
-        // Strip raw fm27-proposals JSON fenced blocks from visible chat and show a clean clickable badge instead.
-        var hasProposalBlock = false;
         var cleaned = Regex.Replace(
             rawText,
             @"```fm27-proposals\s*[\s\S]*?```",
-            _ =>
-            {
-                hasProposalBlock = true;
-                return string.Empty;
-            },
+            string.Empty,
             RegexOptions.IgnoreCase);
 
         var lines = cleaned.Replace("\r\n", "\n").Split('\n');
@@ -2359,19 +2281,6 @@ internal sealed class InGameAssistantUi
             container.Add(pLbl);
         }
 
-        if (hasProposalBlock)
-        {
-            var chip = CreateSmallButton(
-                T("✓ 已生成待确认提案 — 点此前往「预览与确认」", "✓ Action proposal staged — open Confirm tab"),
-                () => SwitchTab("proposals"),
-                new Color(0.11f, 0.42f, 0.27f, 0.95f));
-            chip.style.marginTop = 6;
-            chip.style.marginRight = 0;
-            chip.style.paddingTop = 6;
-            chip.style.paddingBottom = 6;
-            chip.style.fontSize = 12;
-            container.Add(chip);
-        }
     }
 
     private static bool IsMarkdownTableSeparator(string line)

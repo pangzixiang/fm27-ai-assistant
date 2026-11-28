@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Fm27AiAssistant.Core.Agent;
 using Fm27AiAssistant.Core.Config;
 using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
@@ -91,6 +92,10 @@ internal sealed class LocalHttpBridge : IDisposable
                 ("GET", "/config") => _session.GetConfig(redacted: true),
                 ("POST", "/config") => await UpdateConfigAsync(ctx.Request, ct),
                 ("GET", "/llm/test") => await _session.TestConnectionAsync(ct),
+                ("GET", "/agent/tools") => AgentToolRegistry.Tools,
+                ("GET", "/agent/skills") => await MainThreadDispatcher.RunAsync(() =>
+                    _session.Skills.List(_session.ResolveIsEnglish(GameStateReader.CaptureLightHeaderOnMainThread())), ct),
+                ("GET", "/agent/header") => await ReadAgentHeaderAsync(ct),
                 ("GET", "/update/check") => await _session.CheckForUpdatesAsync(null, ct),
                 ("POST", "/update/apply") => await _session.ApplyLatestUpdateAsync(null, ct),
                 ("POST", "/chat") => await HandleChatAsync(ctx.Request, ct),
@@ -120,6 +125,14 @@ internal sealed class LocalHttpBridge : IDisposable
             await WriteJsonAsync(ctx.Response, 500, new { error = ex.Message, type = ex.GetType().Name });
         }
     }
+
+    private static Task<object> ReadAgentHeaderAsync(CancellationToken ct) =>
+        MainThreadDispatcher.RunAsync<object>(() =>
+        {
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            var snapshot = GameStateReader.CaptureLightHeaderOnMainThread();
+            return new { snapshot, elapsedMs = timer.Elapsed.TotalMilliseconds };
+        }, ct);
 
     private async Task<object> BuildHealthAsync(CancellationToken ct)
     {

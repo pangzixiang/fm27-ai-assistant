@@ -11,7 +11,7 @@ using Xunit;
 
 namespace Fm27AiAssistant.Core.Tests;
 
-public sealed class AcceptanceSuiteTests : IDisposable
+public sealed partial class AcceptanceSuiteTests : IDisposable
 {
     private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "fm27-ai-tests-" + Guid.NewGuid().ToString("N")[..8]);
 
@@ -551,6 +551,7 @@ public sealed class AcceptanceSuiteTests : IDisposable
 
         // Verify youth + loan + contract watchlist auto-persists into save memory for next Q&A.
         var cfgStore = new ConfigStore(Path.Combine(_tempDir, "config.json"));
+        cfgStore.Save(new AssistantConfig { AgentMode = "legacy" });
         var memStore = new SaveMemoryStore(Path.Combine(_tempDir, "saves"));
         var llm = new FakeLlmClient();
         var gateway = new FakeGameGateway { Snapshot = snap };
@@ -818,7 +819,7 @@ public sealed class AcceptanceSuiteTests : IDisposable
         // Messages: [0]=system, [1]=context, [2..5]=4 historical turns, [6]=current user message.
         Assert.Equal(7, built.Messages.Count);
         var earlierUser = built.Messages[2].Content;
-        var earlierAssistant = built.Messages[3].Content;
+        var earlierAssistant = Assert.IsType<string>(built.Messages[3].Content);
         var sameStageAssistant = built.Messages[5].Content;
 
         // Date/Stage changed -> transition marker prepended.
@@ -837,6 +838,7 @@ public sealed class AcceptanceSuiteTests : IDisposable
     public async Task ContextManagement_Layer3_StartNewConversationClearsWindowPreservesLongTermMemory()
     {
         var cfgStore = new ConfigStore(Path.Combine(_tempDir, "config.json"));
+        cfgStore.Save(new AssistantConfig { AgentMode = "legacy" });
         var memStore = new SaveMemoryStore(Path.Combine(_tempDir, "saves"));
         var llm = new FakeLlmClient();
         var gateway = new FakeGameGateway { Snapshot = CreateBaseSnapshot("branch-reset") };
@@ -866,13 +868,14 @@ public sealed class AcceptanceSuiteTests : IDisposable
     public async Task ContextManagement_Layer4_AutoRollingSummaryCompactsAfterSixTurns()
     {
         var cfgStore = new ConfigStore(Path.Combine(_tempDir, "config.json"));
+        cfgStore.Save(new AssistantConfig { AgentMode = "legacy" });
         var memStore = new SaveMemoryStore(Path.Combine(_tempDir, "saves"));
         AssistantConfig? compactionConfigSeen = null;
         var llm = new FakeLlmClient
         {
             OnComplete = (cfg, msgs) =>
             {
-                if (msgs[0].Content.Contains("压缩为精简记忆摘要"))
+                if (msgs[0].Content?.Contains("压缩为精简记忆摘要") == true)
                 {
                     compactionConfigSeen = cfg;
                     return new LlmCompletionResult

@@ -1,10 +1,13 @@
+using System.Collections.Concurrent;
 using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Agent;
 using Fm27AiAssistant.Core.Config;
 using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Llm;
 using Fm27AiAssistant.Core.Localization;
 using Fm27AiAssistant.Core.Memory;
 using Fm27AiAssistant.Core.Models;
+using Fm27AiAssistant.Core.Skills;
 using Fm27AiAssistant.Core.Updates;
 
 namespace Fm27AiAssistant.Core.Orchestration;
@@ -21,6 +24,8 @@ public sealed class AssistantSession
     private readonly ActionExecutionEngine _actionEngine;
     private readonly ReleaseUpdater _updater;
     private readonly SemaphoreSlim _compactionGate = new(1, 1);
+    private readonly SemaphoreSlim _confirmationGate = new(1, 1);
+    private readonly ConcurrentDictionary<(string Url, string Model), byte> _unsupportedTools = new();
     private UpdateCheckResult? _lastUpdateCheck;
     private Task? _lastCompactionTask;
 
@@ -28,6 +33,7 @@ public sealed class AssistantSession
 
     public string CurrentVersion { get; }
     public string? PluginInstallDirectory { get; }
+    public SkillCatalog Skills { get; }
 
     public AssistantSession(
         ConfigStore configStore,
@@ -36,7 +42,8 @@ public sealed class AssistantSession
         IGameGateway gateway,
         string currentVersion = "0.1.1",
         string? pluginInstallDirectory = null,
-        ReleaseUpdater? updater = null)
+        ReleaseUpdater? updater = null,
+        SkillCatalog? skills = null)
     {
         _configStore = configStore;
         _memoryStore = memoryStore;
@@ -46,6 +53,7 @@ public sealed class AssistantSession
         PluginInstallDirectory = pluginInstallDirectory;
         _actionEngine = new ActionExecutionEngine(gateway);
         _updater = updater ?? new ReleaseUpdater();
+        Skills = skills ?? new SkillCatalog();
         _config = _configStore.Load();
     }
 
@@ -106,6 +114,11 @@ public sealed class AssistantSession
         CancellationToken cancellationToken = default)
     {
         var snapshot = await _gateway.CaptureSnapshotAsync(cancellationToken);
+        return (snapshot, SyncObservedMemory(snapshot));
+    }
+
+    private SaveMemoryDocument SyncObservedMemory(GameSnapshot snapshot)
+    {
         var memory = _memoryStore.Load(snapshot.Save);
 
         // Automatically sync observed youth/loan/contract development watch items into this save branch.
@@ -120,7 +133,7 @@ public sealed class AssistantSession
                         w.PlayerId == item.PlayerId && string.Equals(w.Category, item.Category, StringComparison.OrdinalIgnoreCase));
                     if (idx >= 0)
                     {
-                        doc.DevelopmentWatchlist[idx] = item;
+                        if (!doc.DevelopmentWatchlist[idx].IsUserManaged) doc.DevelopmentWatchlist[idx] = item;
                     }
                     else
                     {
@@ -130,7 +143,7 @@ public sealed class AssistantSession
             });
         }
 
-        return (snapshot, memory);
+        return memory;
     }
 
     public bool ResolveIsEnglish(GameSnapshot? snapshot = null) =>
@@ -150,16 +163,25 @@ public sealed class AssistantSession
         CancellationToken cancellationToken = default) =>
         AskAsync(request, onStreamProgress: null, cancellationToken);
 
-    public async Task<AssistantTurnResponse> AskAsync(
+    public Task<AssistantTurnResponse> AskAsync(
         AssistantTurnRequest request,
         Action<string, string>? onStreamProgress,
+        CancellationToken cancellationToken = default) =>
+        AskAsync(request, onStreamProgress is null ? null : update =>
+            onStreamProgress(update.ReasoningSoFar, update.ContentSoFar), cancellationToken);
+
+    public async Task<AssistantTurnResponse> AskAsync(
+        AssistantTurnRequest request,
+        Action<AgentStreamUpdate>? onAgentProgress,
         CancellationToken cancellationToken = default)
     {
-        var (snapshot, memory) = await RefreshContextAsync(cancellationToken);
-        var (preEvidence, preMissing, preWarnings) = PreMatchAnalyzer.Analyze(snapshot);
-        var isEnglish = ResolveIsEnglish(snapshot);
-
         var effectiveConfig = _config.Clone();
+        var usedTools = CanUseTools(effectiveConfig);
+        var snapshot = usedTools
+            ? await _gateway.CaptureLightHeaderAsync(cancellationToken)
+            : await _gateway.CaptureSnapshotAsync(cancellationToken);
+        var isEnglish = AssistantLanguage.IsEnglish(effectiveConfig.PreferredLanguage, snapshot.Save.Language);
+        var memory = SyncObservedMemory(snapshot);
         effectiveConfig.PreferredLanguage = isEnglish ? AssistantLanguage.English : AssistantLanguage.Chinese;
         if (!string.IsNullOrWhiteSpace(request.ThinkingMode))
         {
@@ -169,12 +191,37 @@ public sealed class AssistantSession
         }
 
         var usedThinkingMode = effectiveConfig.EffectiveThinkingMode;
-        var built = PromptBuilder.BuildPrompt(snapshot, memory, request, isEnglish);
-        var messages = built.Messages;
-        var llm = onStreamProgress is not null
-            ? await _llmClient.CompleteStreamingAsync(effectiveConfig, messages, onStreamProgress, cancellationToken)
-            : await _llmClient.CompleteAsync(effectiveConfig, messages, cancellationToken);
+        var trace = new List<AgentToolCallRecord>();
+        var staged = new List<ActionProposal>();
+        AgentToolExecutor? executor = null;
+        var built = BuildTurnPrompt(snapshot, memory, request, isEnglish, usedTools);
+        LlmCompletionResult llm;
+        if (usedTools)
+        {
+            executor = new AgentToolExecutor(_gateway, snapshot, _memoryStore, Skills, isEnglish, cancellationToken);
+            llm = await RunAgentLoopAsync(built.Messages, snapshot, effectiveConfig, executor, trace, staged,
+                onAgentProgress, isEnglish, cancellationToken);
+            if (llm.ToolsUnsupportedError && effectiveConfig.AgentMode == "auto" && trace.Count == 0)
+            {
+                _unsupportedTools.TryAdd(CapabilityKey(effectiveConfig), 0);
+                usedTools = false;
+                (snapshot, memory) = await RefreshContextAsync(cancellationToken);
+                built = BuildTurnPrompt(snapshot, memory, request, isEnglish, false);
+                onAgentProgress?.Invoke(new AgentStreamUpdate());
+                llm = await CompleteLegacyAsync(effectiveConfig, built.Messages, onAgentProgress, cancellationToken);
+            }
+        }
+        else
+        {
+            llm = await CompleteLegacyAsync(effectiveConfig, built.Messages, onAgentProgress, cancellationToken);
+        }
 
+        if (executor?.CapturedSnapshot is { } observed)
+        {
+            snapshot = observed;
+            SyncObservedMemory(snapshot);
+        }
+        var (preEvidence, preMissing, preWarnings) = PreMatchAnalyzer.Analyze(snapshot);
         if (!llm.Success)
         {
             var fallback = BuildOfflineFallbackAdvice(snapshot, preEvidence, preMissing, preWarnings, llm.ErrorMessage, isEnglish);
@@ -190,11 +237,44 @@ public sealed class AssistantSession
                 EvidenceSummary = preEvidence,
                 MissingDataNotes = preMissing,
                 LlmUnavailableFallbackUsed = true,
-                ContextMetrics = built.Metrics
+                ContextMetrics = built.Metrics,
+                ToolTrace = trace,
+                UsedAgentToolLoop = usedTools
             };
         }
 
         var (cleanText, proposals) = ProposalParser.Extract(llm.Content, snapshot);
+        if (usedTools)
+        {
+            foreach (var proposal in proposals)
+            {
+                if (executor is null) break;
+                try
+                {
+                    var live = await executor.SnapshotAsync();
+                    var bound = proposal with
+                    {
+                        ExpectedMatchFingerprint = live.Match.IsDuringMatch ? live.Match.StateFingerprint : null,
+                        ProposedAtMatchMinute = live.Match.IsDuringMatch ? live.Match.Minute : null,
+                        ProposedAtScore = live.Match.IsDuringMatch ? $"{live.Match.HomeScore}-{live.Match.AwayScore}" : null,
+                        Steps = proposal.Steps.Select(s => s with
+                        {
+                            RequiresDuringMatch = s.Kind == AssistantActionKind.ToggleTeamTacticalTweak,
+                            RequiresOutsideMatch = s.Kind != AssistantActionKind.ToggleTeamTacticalTweak
+                        }).ToList()
+                    };
+                    AgentToolExecutor.ValidateProposal(bound, live);
+                    staged.Add(bound);
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+                {
+                    // A rejected fallback block remains a text-only recommendation.
+                }
+            }
+            proposals = staged.DistinctBy(ProposalKey).TakeLast(10).ToList();
+        }
+        if (string.IsNullOrWhiteSpace(cleanText))
+            cleanText = ActionSummary(proposals.Count, isEnglish);
         var stageTag = PromptBuilder.ResolveStageTag(snapshot);
         SaveMemoryDocument? updatedMemory = null;
 
@@ -251,19 +331,140 @@ public sealed class AssistantSession
             EvidenceSummary = preEvidence,
             MissingDataNotes = preMissing,
             LlmUnavailableFallbackUsed = false,
-            ContextMetrics = built.Metrics
+            ContextMetrics = built.Metrics,
+            ToolTrace = trace,
+            UsedAgentToolLoop = usedTools
         };
     }
+
+    private bool CanUseTools(AssistantConfig config) => config.AgentMode == "tools" ||
+        (config.AgentMode == "auto" && !_unsupportedTools.ContainsKey(CapabilityKey(config)));
+
+    private static (string, string) CapabilityKey(AssistantConfig config) =>
+        (config.BaseUrl.Trim().TrimEnd('/'), config.Model.Trim());
+
+    private PromptBuildResult BuildTurnPrompt(GameSnapshot snapshot, SaveMemoryDocument memory,
+        AssistantTurnRequest request, bool english, bool agent) =>
+        agent ? PromptBuilder.BuildAgentInitialPrompt(snapshot, memory, request, Skills.List(english), english)
+            : PromptBuilder.BuildPrompt(snapshot, memory, request, english);
+
+    private Task<LlmCompletionResult> CompleteLegacyAsync(AssistantConfig config, List<LlmMessage> messages,
+        Action<AgentStreamUpdate>? progress, CancellationToken ct) =>
+        progress is null ? _llmClient.CompleteAsync(config, messages, ct)
+            : _llmClient.CompleteStreamingAsync(config, messages,
+                (reasoning, content) => progress(new AgentStreamUpdate { ReasoningSoFar = reasoning, ContentSoFar = content }), ct);
+
+    private async Task<LlmCompletionResult> RunAgentLoopAsync(List<LlmMessage> messages, GameSnapshot header,
+        AssistantConfig config, AgentToolExecutor executor, List<AgentToolCallRecord> trace,
+        List<ActionProposal> staged, Action<AgentStreamUpdate>? progress, bool english, CancellationToken ct)
+    {
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var maximum = header.Match.IsDuringMatch ? Math.Min(config.MaxAgentToolRounds, 4) : config.MaxAgentToolRounds;
+        var reasoningHistory = new List<string>();
+        var earlierText = string.Empty;
+        var active = Array.Empty<string>();
+        void Emit(string reasoning, string text) => progress?.Invoke(new AgentStreamUpdate
+        {
+            ReasoningSoFar = string.Join("\n\n", reasoningHistory.Append(reasoning).Where(s => !string.IsNullOrWhiteSpace(s))),
+            ContentSoFar = text,
+            ActiveToolName = active.FirstOrDefault(),
+            ActiveToolNames = active,
+            CompletedTools = trace.ToArray()
+        });
+
+        for (var round = 0; round < maximum; round++)
+        {
+            var llm = await _llmClient.CompleteWithToolsStreamingAsync(config, messages, AgentToolRegistry.Tools, Emit, ct);
+            if (llm.FinishReason == "length" && (llm.ToolCalls.Count > 0 || string.IsNullOrWhiteSpace(llm.Content)))
+                break;
+            if (!llm.Success || llm.ToolCalls.Count == 0)
+                return Finish(llm);
+
+            if (!string.IsNullOrWhiteSpace(llm.ReasoningContent)) reasoningHistory.Add(llm.ReasoningContent);
+            if (!string.IsNullOrWhiteSpace(llm.Content)) earlierText = llm.Content;
+            messages.Add(new LlmMessage("assistant", string.IsNullOrWhiteSpace(llm.Content) ? null : llm.Content)
+                { ToolCalls = llm.ToolCalls, ReasoningContent = llm.ReasoningContent });
+
+            var results = new AgentToolResult[llm.ToolCalls.Count];
+            var reads = llm.ToolCalls.Select((call, index) => (call, index))
+                .Where(item => !AgentToolRegistry.IsProposal(item.call.Name) && item.call.Name != "update_save_memory").ToArray();
+            active = reads.Select(item => item.call.Name).ToArray();
+            if (reads.Length > 0) Emit(string.Empty, earlierText);
+            var tasks = reads.ToDictionary(item => item.index, item => executor.ExecuteAsync(item.call, ct));
+            while (tasks.Count > 0)
+            {
+                await Task.WhenAny(tasks.Values);
+                foreach (var (index, task) in tasks.Where(pair => pair.Value.IsCompleted).ToArray())
+                {
+                    var result = await task;
+                    results[index] = result;
+                    trace.Add(result.Trace);
+                    tasks.Remove(index);
+                }
+                active = tasks.Keys.Select(index => llm.ToolCalls[index].Name).ToArray();
+                Emit(string.Empty, earlierText);
+            }
+
+            for (var index = 0; index < results.Length; index++)
+            {
+                var call = llm.ToolCalls[index];
+                var result = results[index];
+                if (result is null)
+                {
+                    active = new[] { call.Name };
+                    Emit(string.Empty, earlierText);
+                    result = await executor.ExecuteAsync(call, ct);
+                    trace.Add(result.Trace);
+                    if (result.Proposal is { } proposal) staged.Add(proposal);
+                    active = Array.Empty<string>();
+                    Emit(string.Empty, earlierText);
+                }
+                messages.Add(new LlmMessage("tool", result.Json) { ToolCallId = call.Id, ToolName = call.Name });
+            }
+        }
+
+        messages.Add(new LlmMessage("user", english
+            ? "Answer now from the tool results. Say which requested details are unavailable."
+            : "请根据已经取得的工具结果直接作答，并列出还缺哪些数据。"));
+        var closing = await _llmClient.CompleteWithToolsStreamingAsync(config, messages, null, Emit, ct);
+        return Finish(closing);
+
+        LlmCompletionResult Finish(LlmCompletionResult result)
+        {
+            var canSummarize = trace.Count > 0 && !result.ToolsUnsupportedError;
+            var answer = !string.IsNullOrWhiteSpace(result.Content) ? result.Content
+                : !string.IsNullOrWhiteSpace(earlierText) ? earlierText : ActionSummary(staged.Count, english);
+            return result with
+            {
+                Success = result.Success || canSummarize,
+                Content = result.Success || canSummarize ? answer : result.Content,
+                LatencyMs = timer.ElapsedMilliseconds,
+                ReasoningContent = string.Join("\n\n", reasoningHistory.Append(result.ReasoningContent)
+                    .Where(s => !string.IsNullOrWhiteSpace(s)))
+            };
+        }
+    }
+
+    private static string ProposalKey(ActionProposal proposal) =>
+        string.Join("|", proposal.Steps.Select(s => $"{s.Kind}:{s.TargetPlayerId}:" + string.Join(",",
+            s.Parameters.Where(p => !p.Key.Equals("displayName", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(p => $"{p.Key.ToLowerInvariant()}={p.Value.ToLowerInvariant()}"))));
+
+    private static string ActionSummary(int count, bool english) => count > 0
+        ? (english ? "Review the staged changes below, then confirm any you want to apply." : "请核对下方已暂存的修改，确认后才会应用。")
+        : (english ? "The model did not finish its answer. Expand the tool trace to review what was retrieved."
+            : "模型未完成答复，可展开工具轨迹查看本轮查询结果。");
 
     public ContextMetrics EstimateCurrentContextMetrics(
         GameSnapshot snapshot,
         SaveMemoryDocument memory,
         bool? isEnglish = null) =>
-        PromptBuilder.BuildPrompt(
+        BuildTurnPrompt(
             snapshot,
             memory,
             new AssistantTurnRequest { UserMessage = string.Empty, TopicHint = "auto" },
-            isEnglish ?? ResolveIsEnglish(snapshot)).Metrics;
+            isEnglish ?? ResolveIsEnglish(snapshot), CanUseTools(_config)).Metrics;
 
     /// <summary>
     /// Starts a fresh dialogue context window for the current save branch while preserving all
@@ -458,6 +659,19 @@ public sealed class AssistantSession
         string proposalId,
         CancellationToken cancellationToken = default)
     {
+        await _confirmationGate.WaitAsync(cancellationToken);
+        try
+        {
+            return await ConfirmCurrentProposalAsync(proposalId, cancellationToken);
+        }
+        finally
+        {
+            _confirmationGate.Release();
+        }
+    }
+
+    private async Task<ActionExecutionResult> ConfirmCurrentProposalAsync(string proposalId, CancellationToken cancellationToken)
+    {
         var snapshot = await _gateway.CaptureSnapshotAsync(cancellationToken);
         var memory = _memoryStore.Load(snapshot.Save);
         var proposal = memory.PendingProposals.FirstOrDefault(p => string.Equals(p.ProposalId, proposalId, StringComparison.OrdinalIgnoreCase));
@@ -473,15 +687,35 @@ public sealed class AssistantSession
             };
         }
 
-        var result = await _actionEngine.ConfirmAndApplyAsync(proposal, cancellationToken);
-
-        if (snapshot.Save.IsLoaded)
+        if (proposal.Status == VerificationStatus.Stale)
         {
-            _memoryStore.Update(snapshot.Save, doc =>
+            return new ActionExecutionResult
             {
-                if (result.OverallStatus is VerificationStatus.Applied or VerificationStatus.PendingInGame)
+                ProposalId = proposal.ProposalId, OverallStatus = VerificationStatus.Stale,
+                Summary = "原提案已过期，请根据当前比赛状态重新生成。",
+                RequiresRefreshAndRegenerate = true, ReadbackSnapshot = snapshot
+            };
+        }
+
+        var result = proposal.Status is VerificationStatus.PendingInGame or VerificationStatus.Unverified
+            ? await _actionEngine.RecheckUnverifiedAsync(proposal, cancellationToken)
+            : await _actionEngine.ConfirmAndApplyAsync(proposal, cancellationToken);
+        RecordProposalResult(snapshot, proposal, result);
+        return result;
+    }
+
+    private void RecordProposalResult(GameSnapshot snapshot, ActionProposal proposal, ActionExecutionResult result)
+    {
+        if (!snapshot.Save.IsLoaded) return;
+        _memoryStore.Update(snapshot.Save, doc =>
+        {
+            var pendingIndex = doc.PendingProposals.FindIndex(p => p.ProposalId == proposal.ProposalId);
+            if (pendingIndex < 0) return;
+            if (result.OverallStatus is VerificationStatus.Applied or VerificationStatus.PendingInGame)
+            {
+                var index = doc.AppliedActions.FindIndex(a => a.ProposalId == proposal.ProposalId);
+                if (index < 0)
                 {
-                    doc.PendingProposals.RemoveAll(p => p.ProposalId == proposal.ProposalId);
                     doc.ConfirmedPlans.Add(new ConfirmedPlanRecord
                     {
                         Category = proposal.Category,
@@ -493,7 +727,7 @@ public sealed class AssistantSession
                     {
                         ProposalId = proposal.ProposalId,
                         MatchId = snapshot.Match.IsDuringMatch ? snapshot.Match.MatchId : string.Empty,
-                        MatchMinute = snapshot.Match.IsDuringMatch ? snapshot.Match.Minute : null,
+                        MatchMinute = proposal.ProposedAtMatchMinute ?? (snapshot.Match.IsDuringMatch ? snapshot.Match.Minute : null),
                         GameDate = snapshot.CurrentDate,
                         Title = proposal.Title,
                         PrimaryKind = proposal.Steps.FirstOrDefault()?.Kind ?? AssistantActionKind.ToggleTeamTacticalTweak,
@@ -501,23 +735,44 @@ public sealed class AssistantSession
                         ReadbackSummary = result.Summary
                     });
                 }
-                else if (result.OverallStatus == VerificationStatus.Stale)
+                else
                 {
-                    var idx = doc.PendingProposals.FindIndex(p => p.ProposalId == proposal.ProposalId);
-                    if (idx >= 0)
+                    doc.AppliedActions[index] = doc.AppliedActions[index] with
                     {
-                        doc.PendingProposals[idx] = doc.PendingProposals[idx] with { Status = VerificationStatus.Stale };
-                    }
+                        Status = result.OverallStatus, ReadbackSummary = result.Summary
+                    };
                 }
-            });
-        }
 
-        return result;
+                if (result.OverallStatus == VerificationStatus.Applied) doc.PendingProposals.RemoveAt(pendingIndex);
+                else doc.PendingProposals[pendingIndex] = proposal with { Status = VerificationStatus.PendingInGame };
+            }
+            else if (result.OverallStatus == VerificationStatus.Stale)
+            {
+                doc.PendingProposals[pendingIndex] = proposal with { Status = VerificationStatus.Stale };
+            }
+            else if (result.OverallStatus == VerificationStatus.Unverified && result.StepOutcomes.Any(s => s.SubmittedToGame))
+            {
+                doc.PendingProposals[pendingIndex] = proposal with { Status = VerificationStatus.Unverified };
+            }
+        });
     }
 
     public async Task<ActionExecutionResult> RecheckProposalAsync(
         string proposalId,
         CancellationToken cancellationToken = default)
+    {
+        await _confirmationGate.WaitAsync(cancellationToken);
+        try
+        {
+            return await RecheckCurrentProposalAsync(proposalId, cancellationToken);
+        }
+        finally
+        {
+            _confirmationGate.Release();
+        }
+    }
+
+    private async Task<ActionExecutionResult> RecheckCurrentProposalAsync(string proposalId, CancellationToken cancellationToken)
     {
         var snapshot = await _gateway.CaptureSnapshotAsync(cancellationToken);
         var memory = _memoryStore.Load(snapshot.Save);
@@ -533,7 +788,10 @@ public sealed class AssistantSession
             };
         }
 
-        return await _actionEngine.RecheckUnverifiedAsync(proposal, cancellationToken);
+        var result = await _actionEngine.RecheckUnverifiedAsync(proposal, cancellationToken);
+        if (proposal.Status is VerificationStatus.PendingInGame or VerificationStatus.Unverified)
+            RecordProposalResult(snapshot, proposal, result);
+        return result;
     }
 
     public async Task<bool> CancelProposalAsync(string proposalId, CancellationToken cancellationToken = default)
@@ -574,7 +832,7 @@ public sealed class AssistantSession
         {
             doc.DevelopmentWatchlist.RemoveAll(w =>
                 w.PlayerId == item.PlayerId && string.Equals(w.Category, item.Category, StringComparison.OrdinalIgnoreCase));
-            doc.DevelopmentWatchlist.Add(item);
+            doc.DevelopmentWatchlist.Add(item with { IsUserManaged = true });
         });
     }
 

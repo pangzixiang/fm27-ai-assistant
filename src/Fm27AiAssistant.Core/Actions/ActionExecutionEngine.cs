@@ -242,6 +242,18 @@ public sealed class ActionExecutionEngine
         CancellationToken cancellationToken = default)
     {
         var current = await _gateway.CaptureSnapshotAsync(cancellationToken);
+        var matchId = proposal.ExpectedMatchFingerprint?.Split('|', 2)[0];
+        if ((proposal.SaveBranchKey.Length > 0 && proposal.SaveBranchKey != current.Save.SaveBranchKey) ||
+            (proposal.Steps.Any(s => s.RequiresDuringMatch) && (!current.Match.IsDuringMatch ||
+                (!string.IsNullOrEmpty(matchId) && !current.Match.MatchId.Equals(matchId, StringComparison.OrdinalIgnoreCase)))))
+        {
+            return new ActionExecutionResult
+            {
+                ProposalId = proposal.ProposalId, OverallStatus = VerificationStatus.Stale,
+                Summary = "存档或比赛已变化，无法回读原提案。", ReadbackSnapshot = current,
+                RequiresRefreshAndRegenerate = true
+            };
+        }
         var outcomes = new List<StepExecutionOutcome>();
 
         foreach (var step in proposal.Steps)
@@ -281,7 +293,7 @@ public sealed class ActionExecutionEngine
         };
     }
 
-    private static string? ValidateStepsAgainstLiveState(IReadOnlyList<ActionStep> steps, GameSnapshot live)
+    internal static string? ValidateStepsAgainstLiveState(IReadOnlyList<ActionStep> steps, GameSnapshot live)
     {
         var trainingSteps = steps.Where(s => s.Kind == AssistantActionKind.ApplyTeamTrainingSession).ToList();
         if (trainingSteps.Count > 0)

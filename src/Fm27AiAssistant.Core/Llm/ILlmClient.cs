@@ -2,13 +2,28 @@ using Fm27AiAssistant.Core.Config;
 
 namespace Fm27AiAssistant.Core.Llm;
 
-public sealed record LlmMessage(string Role, string Content);
+public sealed record LlmToolDefinition(string Name, string Description, string ParametersJsonSchema);
+
+public sealed record LlmToolCall(string Id, string Name, string ArgumentsJson);
+
+public sealed record LlmMessage(string Role, string? Content)
+{
+    public LlmMessage() : this(string.Empty, null) { }
+
+    public string? ToolCallId { get; init; }
+    public string? ToolName { get; init; }
+    public List<LlmToolCall>? ToolCalls { get; init; }
+    public string? ReasoningContent { get; init; }
+}
 
 public sealed record LlmCompletionResult
 {
     public bool Success { get; init; }
     public string Content { get; init; } = string.Empty;
     public string? ReasoningContent { get; init; }
+    public List<LlmToolCall> ToolCalls { get; init; } = new();
+    public string FinishReason { get; init; } = string.Empty;
+    public bool ToolsUnsupportedError { get; init; }
     public string? ErrorMessage { get; init; }
     public int? StatusCode { get; init; }
     public long LatencyMs { get; init; }
@@ -40,4 +55,12 @@ public interface ILlmClient
     Task<LlmHealthCheckResult> CheckConnectionAsync(
         AssistantConfig config,
         CancellationToken cancellationToken = default);
+
+    Task<LlmCompletionResult> CompleteWithToolsStreamingAsync(
+        AssistantConfig config,
+        IReadOnlyList<LlmMessage> messages,
+        IReadOnlyList<LlmToolDefinition>? tools,
+        Action<string, string>? onProgress,
+        CancellationToken cancellationToken = default) =>
+        CompleteStreamingAsync(config, messages, onProgress, cancellationToken);
 }

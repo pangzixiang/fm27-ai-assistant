@@ -309,7 +309,7 @@ internal static class BindingAccess
             }
 
             var rowPath = $"{targetRoot}.{i}";
-            if (TryGetValue(rowPath) is null)
+            if (TryGetValue(rowPath)?.Pointer != entry.Pointer)
             {
                 if (TrySetNode(rowPath, entry))
                 {

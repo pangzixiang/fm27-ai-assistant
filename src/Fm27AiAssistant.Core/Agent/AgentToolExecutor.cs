@@ -1,0 +1,334 @@
+using System.Diagnostics;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Unicode;
+using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Domain;
+using Fm27AiAssistant.Core.Llm;
+using Fm27AiAssistant.Core.Memory;
+using Fm27AiAssistant.Core.Models;
+using Fm27AiAssistant.Core.Skills;
+
+namespace Fm27AiAssistant.Core.Agent;
+
+internal sealed partial class AgentToolExecutor
+{
+    internal const int ResultLimit = 2500;
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+        Encoder = JavaScriptEncoder.Create(UnicodeRanges.All)
+    };
+
+    private readonly IGameGateway _gateway;
+    private readonly GameSnapshot _header;
+    private readonly SaveMemoryStore _memory;
+    private readonly SkillCatalog _skills;
+    private readonly bool _english;
+    private readonly Lazy<Task<GameSnapshot>> _snapshot;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<Task<ToolValue>>> _reads = new();
+
+    internal AgentToolExecutor(IGameGateway gateway, GameSnapshot header, SaveMemoryStore memory,
+        SkillCatalog skills, bool english, CancellationToken cancellationToken)
+    {
+        _gateway = gateway;
+        _header = header;
+        _memory = memory;
+        _skills = skills;
+        _english = english;
+        _snapshot = new Lazy<Task<GameSnapshot>>(() => CaptureTurnSnapshotAsync(cancellationToken));
+    }
+
+    internal Task<GameSnapshot> SnapshotAsync() => _snapshot.Value;
+
+    internal GameSnapshot? CapturedSnapshot => _snapshot.IsValueCreated && _snapshot.Value.IsCompletedSuccessfully
+        ? _snapshot.Value.Result : null;
+
+    private async Task<GameSnapshot> CaptureTurnSnapshotAsync(CancellationToken ct)
+    {
+        var snapshot = await _gateway.CaptureSnapshotAsync(ct);
+        VerifyBranch(snapshot);
+        return snapshot;
+    }
+
+    private void VerifyBranch(GameSnapshot snapshot)
+    {
+        if (snapshot.Save.SaveBranchKey != _header.Save.SaveBranchKey)
+        {
+            throw new InvalidOperationException(_english ? "The active save changed during this turn." : "本轮对话期间已切换存档。");
+        }
+    }
+
+    internal async Task<AgentToolResult> ExecuteAsync(LlmToolCall call, CancellationToken ct)
+    {
+        var timer = Stopwatch.StartNew();
+        var isProposal = AgentToolRegistry.IsProposal(call.Name);
+        var cached = false;
+        string argumentsSummary = Compact(call.ArgumentsJson, 130);
+        ToolValue value;
+        try
+        {
+            using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
+            var args = document.RootElement;
+            if (args.ValueKind != JsonValueKind.Object)
+            {
+                throw new ArgumentException("Tool arguments must be a JSON object.");
+            }
+            if (isProposal)
+            {
+                var live = await _gateway.CaptureSnapshotAsync(ct);
+                VerifyBranch(live);
+                var proposal = BuildProposal(call.Name, args, live);
+                ValidateProposal(proposal, live);
+                value = new ToolValue(new { ok = true, staged = true, proposal.ProposalId, warnings = proposal.PreApplyWarnings },
+                    _english ? "Awaiting player confirmation" : "已暂存，等待玩家确认", proposal);
+            }
+            else if (call.Name == "update_save_memory")
+            {
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                value = UpdateMemory(args);
+            }
+            else
+            {
+                var canonical = JsonSerializer.Serialize(Canonicalize(args));
+                var read = new Lazy<Task<ToolValue>>(() => ReadAsync(call.Name, args, ct));
+                var entry = _reads.GetOrAdd(call.Name + ":" + canonical, read);
+                cached = !ReferenceEquals(entry, read);
+                value = await entry.Value;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            value = new ToolValue(new { ok = false, error = Compact(ex.Message, 400) }, Compact(ex.Message, 150), Success: false);
+        }
+
+        var payload = JsonSerializer.SerializeToNode(value.Payload, Json)!.AsObject();
+        if (cached) payload["cached"] = true;
+        return new AgentToolResult(Limit(payload), new AgentToolCallRecord
+        {
+            CallId = call.Id,
+            ToolName = call.Name,
+            ArgumentsSummary = argumentsSummary,
+            IsWriteProposalTool = isProposal,
+            Success = value.Success,
+            ResultSummary = Compact(value.Summary, 150),
+            DurationMs = timer.ElapsedMilliseconds
+        }, value.Proposal);
+    }
+
+    private async Task<ToolValue> ReadAsync(string name, JsonElement args, CancellationToken ct)
+    {
+        switch (name)
+        {
+            case "load_skill":
+                var skill = Required(args, "skill_name");
+                var body = _skills.Load(skill, _english);
+                return body is null
+                    ? new ToolValue(new { ok = false, error = "Skill not found", available = _skills.List(_english) }, "Skill not found", Success: false)
+                    : Data(new { name = skill, body }, skill);
+            case "get_save_memory":
+                return ReadMemory();
+            case "get_player_detail":
+                return await PlayerAsync(Required(args, "query"), ct);
+            case "get_schedule_and_standings":
+                var schedule = await _gateway.QueryScheduleAndStandingsAsync(Number(args, "future_count", 8, 20), ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                var includeLast = Flag(args, "include_last_match", true);
+                var last = includeLast ? schedule.LastMatch ?? (await SnapshotAsync()).LastMatchReport : null;
+                var timeline = last is null ? null : PostMatchDevelopmentAnalyzer.BuildUnifiedTimeline(last, _memory.Load(_header.Save).AppliedActions);
+                return Data(new { upcomingFixtures = schedule.UpcomingFixtures, leagueStandingSummary = schedule.LeagueStandingSummary,
+                    lastMatch = last is null ? null : new { last.MatchId, last.MatchDate, last.OpponentName, last.FinalScore,
+                        last.DataHubSummary, last.OfficialAnalysisNotes, timeline = timeline?.Timeline } },
+                    $"{schedule.UpcomingFixtures.Count} fixtures · {last?.FinalScore}");
+        }
+
+        var s = await SnapshotAsync();
+        return name switch
+        {
+            "get_tactics" => Tactics(s, Flag(args, "include_bench", true)),
+            "get_squad" => Squad(s, args),
+            "get_opponent_intel" => Data(s.NextOpponent, s.NextOpponent?.OpponentName ?? "Opponent unavailable"),
+            "get_live_match_state" => Data(new { s.Match.IsDuringMatch, s.Match.MatchId, s.Match.Period, s.Match.Minute,
+                s.Match.HomeTeam, s.Match.AwayTeam, s.Match.HomeScore, s.Match.AwayScore, s.Match.IsPaused,
+                playerFields = "id,name,position,condition,yellow,red,rating",
+                lineup = s.Match.KickoffLineup.Select(MatchPlayer).ToList(), bench = s.Match.Bench.Select(MatchPlayer).ToList(),
+                tweakFields = "id,name,conflicting ids",
+                available = s.Match.AvailableTeamTweaks.Select(t => new object[] { t.TweakId, t.DisplayName, t.ConflictsWith }).ToList(),
+                active = s.Match.ActiveTeamTweaks, pending = s.Match.PendingTeamTweaks,
+                s.Match.DugoutHint, s.Match.OpponentShapeNote, events = s.Match.RecentEvents.TakeLast(8).ToList() },
+                s.Match.IsDuringMatch ? $"{s.Match.HomeScore}-{s.Match.AwayScore} · {s.Match.Minute}'" : "No live match"),
+            "get_training_overview" => Data(new { s.Training.WeekLabel, s.Training.MatchesThisWeek, s.Training.IsDelegatedToStaff,
+                weeklySchedule = s.Training.WeeklySchedule.Select(t => new { t.Date, t.DayOfWeek, slot = t.SlotIndex, name = t.SessionName,
+                    locked = t.IsLocked, match = t.IsMatchSlot, recovery = t.IsRecoverySlot }).ToList(),
+                individualPlans = Flag(args, "include_individual", true) ? s.Training.IndividualPlans.Select(p =>
+                    new object[] { p.PlayerId, p.PlayerName, p.PositionRoleFocus, p.AdditionalFocus, p.Intensity }).ToList() : null,
+                individualFields = "id,name,role,focus,intensity" },
+                $"{s.Training.MatchesThisWeek} matches · {s.Training.WeeklySchedule.Count} slots"),
+            "get_staff_and_finances" => Data(new { s.Scouting.TransferBudgetText, s.Scouting.WageBudgetRemainingText, s.Scouting.ScoutingBudgetText,
+                s.Staff.StaffBudgetSummary, s.Staff.CategoryCoverage, departments = s.Staff.CurrentStaff.GroupBy(p => p.Department)
+                    .ToDictionary(g => g.Key, g => g.Count()), staff = s.Staff.CurrentStaff.Select(p => new[] { p.Name, p.Role, p.Department }).ToList() },
+                $"{s.Staff.CurrentStaff.Count} staff"),
+            "get_scouting_and_registration" => Data(new { s.Scouting.RegistrationRules, candidates = PersonnelAnalyzer.RankScoutingCandidates(s.Scouting)
+                .Select(rank => new { rank, attributes = s.Scouting.Candidates.First(p => p.PlayerId == rank.Id).Attributes
+                    .ToDictionary(a => a.Key, a => a.Value.FormatDisplay()) }).ToList() }, $"{s.Scouting.Candidates.Count} candidates"),
+            _ => new ToolValue(new { ok = false, error = "Unknown tool" }, "Unknown tool", Success: false)
+        };
+    }
+
+    private ToolValue ReadMemory()
+    {
+        var memory = _memory.Load(_header.Save);
+        return Data(new { memory.SaveBranchKey, memory.Preferences, confirmedPlans = memory.ConfirmedPlans.TakeLast(3).ToList(),
+            appliedActions = memory.AppliedActions.AsEnumerable().Reverse().Take(8).Select(a => new { a.MatchId, a.MatchMinute, a.Title, a.Status, a.ReadbackSummary }).ToList(),
+            watchlist = memory.DevelopmentWatchlist.AsEnumerable().Reverse().Take(12).ToList(),
+            pending = memory.PendingProposals.Select(p => new { p.ProposalId, p.Title, p.Status }).ToList() }, memory.SaveBranchKey);
+    }
+
+    private async Task<ToolValue> PlayerAsync(string query, CancellationToken ct)
+    {
+        var player = await _gateway.QueryPlayerDetailAsync(query, ct);
+        VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+        if (player is null)
+        {
+            var snapshot = await SnapshotAsync();
+            player = snapshot.Squad.Concat(snapshot.Scouting.Candidates).FirstOrDefault(p =>
+                int.TryParse(query, out var id) ? p.PlayerId == id : p.Name.Equals(query, StringComparison.OrdinalIgnoreCase));
+            if (player is not null)
+            {
+                player = player with { IndividualTraining = snapshot.Training.IndividualPlans.FirstOrDefault(t => t.PlayerId == player.PlayerId) };
+            }
+        }
+        if (player is null)
+        {
+            return new ToolValue(new { ok = false, error = "Player not found. Use a squad name or ID." }, "Player not found", Success: false);
+        }
+        return Data(new { id = player.PlayerId, player.Name, player.Age, player.Position, player.Condition,
+            player.Sharpness, player.ContractExpiry, player.WageText, player.AgreedPlayingTime, player.InjuryDescription,
+            player.IsInjured, player.IsSuspended, player.IsIneligible, player.EligibilityNote, player.IndividualTraining,
+            player.BestRole, player.MinutesPlayed, player.AverageRating,
+            attributes = player.Attributes.ToDictionary(a => a.Key, a => a.Value.FormatDisplay()),
+            player.UnknownScoutFields }, player.Name);
+    }
+
+    private ToolValue Tactics(GameSnapshot s, bool includeBench)
+    {
+        var tactic = s.Tactic;
+        var players = s.Squad.GroupBy(p => p.PlayerId).ToDictionary(group => group.Key, group => group.First());
+        return Data(new { tactic.ActiveSlot, tactic.TacticName, style = tactic.TacticalStyle, tactic.Mentality,
+            ip = tactic.InPossessionFormation, oop = tactic.OutOfPossessionFormation, effectiveness = tactic.OverallEffectiveness,
+            tactic.NeedsSetPieceSetup, starterFields = "slot,position,id,name,IP role,OOP role",
+            starters = tactic.Starters.Select(p => new object?[] { p.SlotIndex, p.PositionLabel, p.PlayerId, p.PlayerName,
+                p.InPossessionRole, p.OutOfPossessionRole }).ToList(),
+            benchFields = "slot,id,name,condition,sharpness", bench = includeBench ? tactic.Bench.Select(p =>
+            {
+                var player = p.PlayerId is { } id ? players.GetValueOrDefault(id) : null;
+                return new object?[] { p.SlotIndex, p.PlayerId, p.PlayerName, player?.Condition, player?.Sharpness };
+            }).ToList() : null },
+            _english ? $"{tactic.InPossessionFormation} · {tactic.Starters.Count} starters/{tactic.Bench.Count} bench"
+                : $"{tactic.InPossessionFormation} · {tactic.Starters.Count}首发/{tactic.Bench.Count}替补");
+    }
+
+    private static ToolValue Squad(GameSnapshot s, JsonElement args)
+    {
+        var filter = Read(args, "filter") ?? "all";
+        var position = Read(args, "position");
+        var squad = s.Squad.Where(p => filter switch
+        {
+            "all" => true,
+            "starters" => p.SelectionSlotIndex is >= 0 and < 11 || s.Tactic.Starters.Any(x => x.PlayerId == p.PlayerId),
+            "bench" => p.SelectionSlotIndex is >= 11 || s.Tactic.Bench.Any(x => x.PlayerId == p.PlayerId),
+            "injured" => p.IsInjured,
+            "expiring" => DateTime.TryParse(s.CurrentDate, out var date) && DateTime.TryParse(p.ContractExpiry, out var expiry)
+                && expiry >= date && expiry <= date.AddMonths(12),
+            "youth" => p.IsYouthProspect,
+            "loan" => p.IsOnLoan,
+            _ => throw new ArgumentException("Invalid squad filter.")
+        }).Where(p => string.IsNullOrEmpty(position) || p.Position.Contains(position, StringComparison.OrdinalIgnoreCase)).ToList();
+        return Data(new { total = squad.Count, fields = "id,name,age,position,condition,sharpness,contract,wage,status,slot",
+            players = squad.Take(Number(args, "limit", 28, 28)).Select(p => new object?[] { p.PlayerId, p.Name, p.Age, p.Position,
+                p.Condition, p.Sharpness, p.ContractExpiry, p.WageText, string.Join(",", new[] { p.IsInjured ? "injured" : null,
+                    p.IsSuspended ? "suspended" : null, p.IsIneligible ? "ineligible" : null, p.IsOnLoan ? "loan" : null,
+                    p.IsYouthProspect ? "youth" : null }.OfType<string>()), p.SelectionSlotIndex }).ToList() }, $"{squad.Count} players");
+    }
+
+    private static object?[] MatchPlayer(PlayerSnapshot p) =>
+        new object?[] { p.PlayerId, p.Name, p.Position, p.Condition, p.HasYellowCard, p.HasRedCard, p.AverageRating };
+
+    private static ToolValue Data(object? data, string summary) => new(new { ok = true, data }, summary);
+
+    private static string Limit(JsonObject payload)
+    {
+        var result = payload.ToJsonString(Json);
+        if (result.Length <= ResultLimit) return result;
+        payload["truncated"] = true;
+        while ((result = payload.ToJsonString(Json)).Length > ResultLimit)
+        {
+            var candidates = new List<(int Size, Action Trim)>();
+            CollectTrims(payload, candidates);
+            var largest = candidates.OrderByDescending(candidate => candidate.Size).FirstOrDefault();
+            if (largest.Trim is null)
+            {
+                return """{"ok":false,"error":"Tool result exceeds the size limit.","truncated":true}""";
+            }
+            largest.Trim();
+        }
+        return result;
+    }
+
+    private static void CollectTrims(JsonNode node, List<(int Size, Action Trim)> candidates)
+    {
+        if (node is JsonArray array)
+        {
+            // Treat positional rows as indivisible. Drop trailing rows, not their columns.
+            if (array.Count > 0)
+            {
+                candidates.Add((array.ToJsonString(Json).Length, () => array.RemoveAt(array.Count - 1)));
+            }
+            return;
+        }
+        if (node is not JsonObject obj) return;
+        foreach (var (key, child) in obj)
+        {
+            if (child is JsonValue value && value.TryGetValue<string>(out var str) && str.Length > 30)
+            {
+                candidates.Add((str.Length, () => obj[key] = Compact(str, Math.Max(30, str.Length / 2))));
+            }
+            else if (child is JsonArray or JsonObject)
+            {
+                CollectTrims(child, candidates);
+            }
+        }
+        if (obj.Count > 12 && !obj.ContainsKey("ok"))
+        {
+            var lastKey = obj.Last().Key;
+            candidates.Add((obj.ToJsonString(Json).Length, () => obj.Remove(lastKey)));
+        }
+    }
+
+    private static object? Canonicalize(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.Object => value.EnumerateObject().OrderBy(p => p.Name, StringComparer.Ordinal)
+            .ToDictionary(p => p.Name, p => Canonicalize(p.Value)),
+        JsonValueKind.Array => value.EnumerateArray().Select(Canonicalize).ToArray(),
+        _ => value
+    };
+
+    private static string Compact(string value, int limit) =>
+        value.Length <= limit ? value : value[..(char.IsHighSurrogate(value[limit - 2]) ? limit - 2 : limit - 1)] + "…";
+
+    private static string? Read(JsonElement args, string key) =>
+        args.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString()?.Trim() : null;
+
+    private static string Required(JsonElement args, string key) =>
+        Read(args, key) is { Length: > 0 } value ? value : throw new ArgumentException($"Missing {key}.");
+
+    private static bool Flag(JsonElement args, string key, bool fallback) =>
+        args.TryGetProperty(key, out var value) ? value.GetBoolean() : fallback;
+
+    private static int Number(JsonElement args, string key, int fallback, int maximum) =>
+        args.TryGetProperty(key, out var value) ? Math.Clamp(value.GetInt32(), 1, maximum) : fallback;
+
+    private sealed record ToolValue(object Payload, string Summary, ActionProposal? Proposal = null, bool Success = true);
+}

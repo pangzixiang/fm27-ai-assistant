@@ -1,5 +1,17 @@
 # 开发交接
 
+## 2026-11-28 – 2026-11-29 游戏内 Agent（WP1–WP5）与完整实机验收
+
+- 以 `1766544` 为基线。Core 与 Plugin 保持 `net6.0`，测试运行于 WSL 的 `net10.0`。Agent 默认使用 OpenAI SSE 流式并行工具调用，最多执行 6 轮，比赛中最多 4 轮；支持 `legacy` 兼容模式，并在 `auto` 下按 URL 与模型缓存不支持 `tools` 的接口。
+- 15 个工具与 6 个双语内置技能已接入会话，玩家可在 `%LOCALAPPDATA%\FM27AiAssistant\skills` 下通过 Markdown 扩展；抽屉顶栏精简为「对话」「存档记忆」「模型设置」三页签，提案工具只暂存动作，训练与比赛写入由玩家在对话内联确认卡片确认后执行；存档记忆按 FM27 实际加载的文件识别。
+- 在 `27.1.1.2511875` 与 `t t-北京国安.fm` 实机核对三页签、并行工具胶囊、轻量头（冷读 `9.11 ms` / 预热约 `0.35 ms`）与逐项答复：战术页读回 11 名首发位置与两套角色、9 名替补、下场对手富川及 8 场日程；张玉宁 ID `23221070`，合同到期 `2028-12-31`，约定出场时间常规先发，训练附加重点「无」。
+- 使用同俱乐部两个独立测试副本 `t t-北京国安-agent-A.fm` 与 `t t-北京国安-agent-B.fm` 完成首版全部验收项实机验证（详见 [docs/ACCEPTANCE_CHECKLIST.md](docs/ACCEPTANCE_CHECKLIST.md)）：
+  - **分支 A**：比分 0–0 漂移到 1–0 后旧临场提案返回 `Stale`（0 步提交）；赛后读回富川 5–1 北京国安、6 粒进球、换人与 xG `2.17–1.46`；张玉宁个人训练附加重点「无 → 把握机会」返回 `Applied` 且原生页一致；保存重启后分支记忆完整恢复。
+  - **分支 B**：与分支 A 切换确认记忆与状态完全隔离；团队训练将 `2026-02-10` 第 2 课次（`slotIndex=1`）从「进攻组织 → 传球风格」返回 `Applied` 且原生训练日历回读一致；比赛第 3 分钟启用 `PressLessAggressively` 返回 `PendingInGame`、第 4 分钟生效转入 `Active`，随后确认取消并在第 7 分钟停用、`/proposals/recheck` 回读确认 `Applied`（`Active=[] Pending=[]`）。
+- 实机联调顺带修复两处 FM27 `27.1.1` 运行时绑定问题：`GameStateReader.NormalizeTweakId` 按 `byte` 与泛型 `Enum.IsDefined` 解析 `FM.UI.TacticalTweak`（避免激活微调后 `/snapshot` 抛出 `ArgumentException`），以及 `TacticPendingTweakOps` 优先读取原生字段 `TacticTweakPendingOpKind`（`0=None / 1=Apply / 2=Remove`）。
+- WSL 验证命令：`dotnet build Fm27AiAssistant.slnx -c Release` 与 `dotnet test tests/Fm27AiAssistant.Core.Tests/Fm27AiAssistant.Core.Tests.csproj -c Release --no-build`，0 警告 0 错误，**22/22 测试通过**（含 2 项真实 DGX 调用）。
+- **本机后续提示**：最后一次 `TacticTweakPendingOpKind` 修复已编入 `src/Fm27AiAssistant.Plugin/bin/Release/net6.0/Fm27AiAssistant.Plugin.dll`，因实机验收结束后未强关玩家当前运行中的 FM27，下次关闭 FM27 后执行 `scripts/deploy-plugin.ps1` 即可同步最新 DLL。
+
 ## 2026-11-28 基线增强（全局绑定、向导自动化、四层上下文、对话内联确认卡）与 Agent 重构交接
 
 - **当前定位与交接入口**：本轮已将所有核心读回、向导自动化、流式 UI、四层上下文管理与对话内联确认卡全部落地并通过编译与 15/15 自动化测试；下一阶段的 **游戏内原生 Agent（15 工具 Tool Calling + 6 内置/本地可扩展 Skills + 移除「预览与确认」页签精简为 3 页签）** 完整重构规范已落盘至 **[docs/AGENT_ARCHITECTURE_PLAN.md](docs/AGENT_ARCHITECTURE_PLAN.md)**，新接手 Agent 可直接按文档中的 **WP1–WP5** 开展重构。

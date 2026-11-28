@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Fm27AiAssistant.Core.Llm;
 using Fm27AiAssistant.Core.Models;
+using Fm27AiAssistant.Core.Skills;
 
 namespace Fm27AiAssistant.Core.Domain;
 
@@ -45,7 +46,58 @@ public static class PromptBuilder
         var contextMessage = isEnglish
             ? $"[LIVE FM27 CONTEXT]\n{contextText}"
             : $"【当前 FM27 实机上下文】\n{contextText}";
+        return BuildWithHistory(snapshot, memory, request, isEnglish, focusScope, systemText, contextMessage);
+    }
 
+    public static PromptBuildResult BuildAgentInitialPrompt(GameSnapshot headerSnapshot, SaveMemoryDocument memory,
+        AssistantTurnRequest request, IReadOnlyList<SkillMetadata> skills, bool isEnglish)
+    {
+        var index = string.Join(" · ", skills.Take(24).Select(s => $"{s.Name} ({s.Description})"));
+        var system = isEnglish
+            ? "You are the FM27 in-game assistant. Reply in English. Use tools for current facts and cite the in-game evidence. Batch independent reads and load relevant skills on demand. Write out the requested rows from current tool results. Never copy omitted-table markers from compressed dialogue. Use propose_* for game changes and report that staged actions await confirmation. Only update memory for requested preferences or watch items. Identify missing data."
+            : "你是 FM27 游戏内助教。用中文答复，用工具获取实机证据并引用。并行查询独立数据，按需加载相关技能。用本轮工具结果逐项列出玩家要求的资料，勿复用历史摘要中的「表格略」占位符。改游戏用 propose_*，暂存后明确等待玩家确认。仅在玩家要求时更新偏好或跟踪事项。明确缺失数据。";
+        system += $"\n{(isEnglish ? "Available skills" : "可用技能")} · {index}";
+        return BuildWithHistory(headerSnapshot, memory, request, isEnglish,
+            DetermineFocusScope(headerSnapshot, request.TopicHint, request.UserMessage), system,
+            BuildWorldHeader(headerSnapshot, memory, isEnglish));
+    }
+
+    private static string BuildWorldHeader(GameSnapshot s, SaveMemoryDocument memory, bool english)
+    {
+        var text = new StringBuilder();
+        text.AppendLine(english
+            ? $"[FM27] {s.Save.ClubName} / {s.Save.ManagerName} · {s.CurrentDate} · {s.ContinueFlowState}/{s.ActiveScreen} · During match: {s.Match.IsDuringMatch}"
+            : $"【FM27】{s.Save.ClubName} / {s.Save.ManagerName} · {s.CurrentDate} · {s.ContinueFlowState}/{s.ActiveScreen} · 比赛中 {s.Match.IsDuringMatch}");
+        if (s.Match.IsDuringMatch)
+            text.AppendLine($"{s.Match.HomeTeam} {s.Match.HomeScore}-{s.Match.AwayScore} {s.Match.AwayTeam} · {s.Match.Minute}' · {s.Match.Period}");
+        else if (s.NextOpponent?.OpponentName is { Length: > 0 } team)
+            text.AppendLine(english ? $"Next: {team}" : $"下场对手 {team}");
+
+        var tactic = s.Tactic;
+        if (s.Save.IsLoaded)
+        {
+            text.AppendLine(string.IsNullOrWhiteSpace(tactic.InPossessionFormation) && string.IsNullOrWhiteSpace(tactic.TacticName)
+                ? (english ? "Tactic: no initialized tactic observed." : "战术：未读到已初始化战术。")
+                : $"#{tactic.ActiveSlot} {tactic.TacticName} · IP {tactic.InPossessionFormation} / OOP {tactic.OutOfPossessionFormation}");
+            if (tactic.NeedsSetPieceSetup)
+                text.AppendLine(english ? "Set pieces require setup." : "定位球待初始化。");
+        }
+
+        var preferences = string.Join(" · ", memory.Preferences.TakeLast(5).Select(p => $"{p.Key}={p.Value}"));
+        if (preferences.Length > 0) text.AppendLine($"{(english ? "Preferences" : "执教偏好")} · {TrimHeader(preferences, 115)}");
+        var plans = string.Join(" · ", memory.ConfirmedPlans.TakeLast(3).Select(p => TrimHeader(p.Title, 36)));
+        if (plans.Length > 0) text.AppendLine($"{(english ? "Confirmed plans" : "已确认方案")} · {plans}");
+        if (!string.IsNullOrWhiteSpace(memory.RollingSummary))
+            text.AppendLine($"{(english ? "Recent summary" : "早期摘要")} · {TrimHeader(memory.RollingSummary, 150)}");
+        return text.ToString().TrimEnd();
+    }
+
+    private static string TrimHeader(string text, int length) =>
+        text.Length <= length ? text : text[..length] + "…";
+
+    private static PromptBuildResult BuildWithHistory(GameSnapshot snapshot, SaveMemoryDocument memory, AssistantTurnRequest request,
+        bool isEnglish, ContextFocusScope focusScope, string systemText, string contextMessage)
+    {
         var messages = new List<LlmMessage>
         {
             new("system", systemText),
@@ -63,7 +115,7 @@ public static class PromptBuilder
         for (var i = activeTurns.Count - 1; i >= 0 && selectedReversed.Count < MaxActiveHistoryMessages; i--)
         {
             var turn = activeTurns[i];
-            if (string.IsNullOrWhiteSpace(turn.Role) || string.IsNullOrWhiteSpace(turn.Content))
+            if (turn.Role is not ("user" or "assistant") || string.IsNullOrWhiteSpace(turn.Content))
             {
                 continue;
             }

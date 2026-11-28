@@ -7,6 +7,7 @@ using SI.Bindable.Events;
 using SI.Core;
 using UnityEngine;
 using UnityEngine.UIElements;
+using DateTime = System.DateTime;
 
 namespace Fm27AiAssistant.Plugin.Runtime;
 
@@ -34,6 +35,8 @@ internal static class GameActionExecutor
                 await ExecuteInitializeSetPiecesAsync(step, cancellationToken),
             AssistantActionKind.ApplyIndividualTraining =>
                 await ExecuteIndividualTrainingAsync(step, cancellationToken),
+            AssistantActionKind.ApplyTeamTrainingSession when !step.Parameters.ContainsKey("bindingPath") =>
+                await ExecuteTeamTrainingAsync(step, currentSnapshot, cancellationToken),
             AssistantActionKind.ApplyPreMatchTacticSlot or
             AssistantActionKind.ApplyPreMatchRole or
             AssistantActionKind.ApplyPreMatchTeamInstruction or
@@ -95,6 +98,16 @@ internal static class GameActionExecutor
                     ReadbackAfter = found is null ? "空" : $"{found.PlayerName} (#{found.PlayerId})"
                 };
             }, cancellationToken);
+        }
+
+        if (step.Kind == AssistantActionKind.ApplyTeamTrainingSession && !step.Parameters.ContainsKey("bindingPath"))
+            return await MainThreadDispatcher.RunAsync(() => ReadTeamTraining(step, before: null, submitted: false), cancellationToken);
+
+        if (step.Kind == AssistantActionKind.ApplyIndividualTraining && step.TargetPlayerId is { } id &&
+            !step.Parameters.ContainsKey("bindingPath"))
+        {
+            var plan = currentSnapshot.Training.IndividualPlans.FirstOrDefault(p => p.PlayerId == id);
+            return VerifyIndividualTraining(step, plan, before: null, submitted: false);
         }
 
         return new GameActionApplyResult
@@ -1137,6 +1150,9 @@ internal static class GameActionExecutor
     }
 
     private static string? ReadEventContextId(EventContextBase ctx)
+        => ReadEventProperty(ctx, "m_id")?.ToString() is { Length: > 0 } value && value != "None" ? value : null;
+
+    private static object? ReadEventProperty(EventContextBase ctx, string property)
     {
         try
         {
@@ -1156,14 +1172,294 @@ internal static class GameActionExecutor
 
             if (wrapperType is null) return null;
             var wrapped = Activator.CreateInstance(wrapperType, ctx.Pointer);
-            var idProp = wrapperType.GetProperty("m_id", BindingFlags.Public | BindingFlags.Instance);
-            var val = idProp?.GetValue(wrapped)?.ToString();
-            return string.IsNullOrEmpty(val) || val == "None" ? null : val;
+            return wrapperType.GetProperty(property, BindingFlags.Public | BindingFlags.Instance)?.GetValue(wrapped);
         }
         catch
         {
             return null;
         }
+    }
+
+    private sealed record TrainingControl(TrainingSessionSlot Slot, SI.Bindable.EventList Events);
+
+    internal static List<TrainingSessionSlot> ReadNativeTrainingCalendar(string currentDate)
+    {
+        var entries = TrainingCalendarControls();
+        var firstDay = DateTime.TryParse(currentDate, out var today) ? today : DateTime.MinValue;
+        return entries.Select(e => e.Slot).DistinctBy(s => (s.Date, s.SlotIndex))
+            .Where(s => DateTime.TryParse(s.Date, out var date) && date >= firstDay &&
+                (firstDay == DateTime.MinValue || date <= firstDay.AddDays(7)))
+            .OrderBy(s => s.Date, StringComparer.Ordinal).ThenBy(s => s.SlotIndex).ToList();
+    }
+
+    private static List<TrainingControl> TrainingCalendarControls()
+    {
+        var result = new List<TrainingControl>();
+        var bindings = BindingAccess.Bindings;
+        if (bindings is null) return result;
+        var bound = false;
+        foreach (var button in VisibleElements<VisualElement>())
+        {
+            foreach (var events in GetCalendarEventLists(button))
+            {
+                for (var index = 0; index < events.Events.Length; index++)
+                {
+                    var context = events.Events[index];
+                    if (context is null || ReadEventContextId(context) != "EventFmxBeginTrainingWeekEditFromCard" ||
+                        ReadEventProperty(context, "m_dataToSendBinding") is not BindingPath sent) continue;
+                    var variable = sent.Path?.Split('.', 2)[0];
+                    if (string.IsNullOrWhiteSpace(variable)) continue;
+                    var sourceKey = context.SourceKey;
+                    for (var node = bindings.GetNode(ref sourceKey); node is not null; node = node.Parent)
+                    {
+                        var record = FindChild(node, variable);
+                        if (record?.Value is not { IsNull: false } value) continue;
+                        var rootKey = record.Key;
+                        var root = bindings.GetPathDebug(ref rootKey)?.TrimStart('.');
+                        var managed = value.Get()?.TryCast<DynamicReference>();
+                        var dateField = managed is null ? null : BindingAccess.FormatTypedValue(BindingAccess.TryGetDynamicProperty(managed, "Date"));
+                        var slotField = managed is null ? null : BindingAccess.FormatTypedValue(BindingAccess.TryGetDynamicProperty(managed, "SessionIndex"));
+                        if (!string.IsNullOrWhiteSpace(root))
+                        {
+                            if (string.IsNullOrWhiteSpace(dateField)) dateField = BindingAccess.TryReadOrBindString($"{root}.Date", ref bound);
+                            if (string.IsNullOrWhiteSpace(slotField)) slotField = BindingAccess.TryReadOrBindString($"{root}.SessionIndex", ref bound);
+                        }
+                        var day = BindingAccess.ParsePackedDate(dateField)?.Day;
+                        if (day is null && DateTime.TryParse(dateField, out var parsed)) day = parsed.Date;
+                        if (day is not null && int.TryParse(slotField, out var slot) && slot is >= 0 and < 3)
+                        {
+                            var label = ReadVisualElementLabel(button);
+                            if (string.IsNullOrWhiteSpace(label) && button.TryCast<SIButton>() is { } siButton)
+                                label = BindingAccess.CleanRichText(siButton.text ?? string.Empty);
+                            if (!string.IsNullOrWhiteSpace(label))
+                                result.Add(new TrainingControl(new TrainingSessionSlot
+                                {
+                                    Date = day.Value.ToString("yyyy-MM-dd"), DayOfWeek = day.Value.DayOfWeek.ToString(),
+                                    SlotIndex = slot, SessionName = label, IsLocked = !button.enabledInHierarchy,
+                                    IsMatchSlot = label.Contains("Match", StringComparison.OrdinalIgnoreCase) || label.Contains("比赛"),
+                                    IsRecoverySlot = label.Contains("Recovery", StringComparison.OrdinalIgnoreCase) ||
+                                        label.Contains("Rest", StringComparison.OrdinalIgnoreCase) || label.Contains("恢复") || label.Contains("休息")
+                                }, events));
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    private static readonly Dictionary<string, (Type? Type, PropertyInfo[] Events)> CalendarControlTypes = new(StringComparer.Ordinal);
+
+    private static IEnumerable<SI.Bindable.EventList> GetCalendarEventLists(VisualElement element)
+    {
+        var name = element.GetIl2CppType().FullName;
+        if (string.IsNullOrEmpty(name)) yield break;
+        if (!CalendarControlTypes.TryGetValue(name, out var shape))
+        {
+            var type = AppDomain.CurrentDomain.GetAssemblies().Select(assembly => assembly.GetType(name))
+                .FirstOrDefault(candidate => candidate is not null && typeof(VisualElement).IsAssignableFrom(candidate));
+            var properties = type?.GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                .Where(p => p.PropertyType == typeof(SI.Bindable.EventList) && !p.Name.Contains("k__BackingField"))
+                .ToArray() ?? Array.Empty<PropertyInfo>();
+            shape = (type, properties);
+            CalendarControlTypes[name] = shape;
+        }
+        if (shape.Type is null || shape.Events.Length == 0) yield break;
+        object? typed;
+        try { typed = Activator.CreateInstance(shape.Type, element.Pointer); }
+        catch { yield break; }
+        foreach (var property in shape.Events)
+        {
+            SI.Bindable.EventList? events;
+            try { events = property.GetValue(typed) as SI.Bindable.EventList; }
+            catch { continue; }
+            if (events is { Count: > 0 }) yield return events;
+        }
+    }
+
+    private static IReadOnlyNode? FindChild(IReadOnlyNode node, string name)
+    {
+        for (var child = node.FirstChild; child is not null; child = child.NextSibling)
+            if (name.Equals(child.Name, StringComparison.OrdinalIgnoreCase)) return child;
+        return null;
+    }
+
+    private static IEnumerable<T> VisibleElements<T>() where T : VisualElement
+    {
+        foreach (var doc in Resources.FindObjectsOfTypeAll<UIDocument>())
+        {
+            if (doc?.rootVisualElement is not { } root) continue;
+            foreach (var element in FindElementsOfType<T>(root))
+            {
+                if (element.panel is null || element.worldBound.width <= 1 || element.worldBound.height <= 1) continue;
+                var shown = true;
+                for (var parent = (VisualElement)element; parent is not null; parent = parent.parent)
+                {
+                    if (parent.resolvedStyle.display == DisplayStyle.None || parent.resolvedStyle.visibility == Visibility.Hidden)
+                    {
+                        shown = false;
+                        break;
+                    }
+                }
+                if (shown) yield return element;
+            }
+        }
+    }
+
+    private static bool IsTrainingSlot(ActionStep step, TrainingSessionSlot slot) =>
+        slot.Date == step.Parameters.GetValueOrDefault("date") &&
+        int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var index) && index == slot.SlotIndex;
+
+    private static async Task<GameActionApplyResult> ExecuteTeamTrainingAsync(
+        ActionStep step, GameSnapshot snapshot, CancellationToken ct)
+    {
+        GameActionApplyResult Failed(string message) => new() { ObservedStatus = VerificationStatus.Failed, Message = message };
+        var desired = step.Parameters.GetValueOrDefault("sessionName", string.Empty);
+        if (string.IsNullOrWhiteSpace(desired)) return Failed("缺少训练课程名称。");
+        var calendar = await MainThreadDispatcher.RunAsync(() =>
+        {
+            var control = TrainingCalendarControls().FirstOrDefault(entry => IsTrainingSlot(step, entry.Slot));
+            if (control is null || control.Slot.IsLocked || control.Slot.IsMatchSlot || control.Slot.IsRecoverySlot)
+                return null;
+            if (!control.Slot.SessionName.Equals(desired, StringComparison.OrdinalIgnoreCase))
+                BindingAccess.UiEvents?.QueueEvents(control.Events);
+            return control.Slot.SessionName;
+        }, ct);
+        if (calendar is null) return Failed("请打开训练总览，核对日期和可编辑课次后重试。");
+        if (calendar.Equals(desired, StringComparison.OrdinalIgnoreCase))
+            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Applied, ReadbackAfter = calendar, Message = "课表已是该课程。" };
+
+        await Task.Delay(SettleDelayMs, ct);
+        const string categoryList = "TrainingSessionCategoryOnlyDropdown";
+        const string sessionList = "TrainingSessionsForCategoryDropdown";
+        var categories = await MainThreadDispatcher.RunAsync(() => FindRadioGroup(categoryList)?.m_radioButtons?.Count
+            ?? FindTrainingDropdown(categoryList)?.m_choices?.Count ?? 0, ct);
+        for (var index = -1; index < categories; index++)
+        {
+            if (index >= 0)
+            {
+                var category = index;
+                await MainThreadDispatcher.RunAsync(() =>
+                {
+                    if (ClickRadio(FindRadioGroup(categoryList), category)) return;
+                    if (FindTrainingDropdown(categoryList) is { } dropdown) SelectDropdown(dropdown, category);
+                }, ct);
+                await Task.Delay(180, ct);
+            }
+            var picked = await MainThreadDispatcher.RunAsync(() =>
+            {
+                if (FindTrainingEditorEvents("EventFmxCommitTrainingWeekFromCard") is null) return false;
+                var group = FindRadioGroup(sessionList);
+                var groups = group is null ? VisibleElements<SIRadioGroup>() : new[] { group };
+                var matches = new List<(SIRadioGroup Group, int Index)>();
+                foreach (var candidate in groups)
+                {
+                    if (!candidate.enabledInHierarchy || candidate.m_radioButtons is not { } buttons) continue;
+                    for (var row = 0; row < buttons.Count; row++)
+                    {
+                        if (ReadVisualElementLabel(buttons[row]).Trim().Equals(desired, StringComparison.OrdinalIgnoreCase))
+                            matches.Add((candidate, row));
+                    }
+                }
+                if (matches.Count == 1) return ClickRadio(matches[0].Group, matches[0].Index);
+                var dropdown = FindTrainingDropdown(sessionList);
+                if (dropdown?.m_choices is not { } choices) return false;
+                for (var row = 0; row < choices.Count; row++)
+                    if (ExtractChoiceText(choices[row]).Trim().Equals(desired, StringComparison.OrdinalIgnoreCase))
+                        return SelectDropdown(dropdown, row);
+                return false;
+            }, ct);
+            if (!picked) continue;
+            await Task.Delay(180, ct);
+            var submitted = await MainThreadDispatcher.RunAsync(() =>
+            {
+                var current = GameStateReader.CaptureLightHeaderOnMainThread();
+                return current.Save.SaveBranchKey == snapshot.Save.SaveBranchKey && !current.Match.IsDuringMatch &&
+                    current.CanApplyWrites && QueueTrainingEditorButton("EventFmxCommitTrainingWeekFromCard");
+            }, ct);
+            if (!submitted) return Failed("训练课表确认按钮不可用或存档状态已变化。");
+            await Task.Delay(SettleDelayMs, ct);
+            return await MainThreadDispatcher.RunAsync(() => ReadTeamTraining(step, calendar, submitted: true), ct);
+        }
+        await MainThreadDispatcher.RunAsync(() => QueueTrainingEditorButton("EventFmxCancelTrainingWeekEditFromCard"), ct);
+        return Failed($"原生训练编辑器未找到课程「{desired}」。");
+    }
+
+    private static SIRadioGroup? FindRadioGroup(string items) =>
+        VisibleElements<SIRadioGroup>().FirstOrDefault(g => g.enabledInHierarchy &&
+            g.ItemsBinding?.Path?.EndsWith(items, StringComparison.Ordinal) == true);
+
+    private static SIDropdown? FindTrainingDropdown(string items)
+    {
+        var commit = TrainingEditorControls("EventFmxCommitTrainingWeekFromCard").FirstOrDefault();
+        if (commit.Element is null) return null;
+        var category = items == "TrainingSessionCategoryOnlyDropdown";
+        var identifier = category ? "TrainingSessionCategory" : "TrainingSessionsForCategory";
+        for (var root = commit.Element.parent; root is not null; root = root.parent)
+        {
+            var dropdowns = FindElementsOfType<SIDropdown>(root).Where(d => d.enabledInHierarchy && d.m_choices is { Count: > 0 }).ToList();
+            var known = dropdowns.FirstOrDefault(d =>
+                d.SelectionValueBinding?.Path?.Contains(identifier, StringComparison.OrdinalIgnoreCase) == true);
+            if (known is not null) return known;
+            if (dropdowns.Count == 1 && category) return dropdowns[0];
+            if (dropdowns.Count > 1) break;
+        }
+        return null;
+    }
+
+    private static SI.Bindable.EventList? FindTrainingEditorEvents(string id) =>
+        TrainingEditorControls(id).FirstOrDefault().Events;
+
+    private static IEnumerable<(VisualElement Element, SI.Bindable.EventList Events)> TrainingEditorControls(string id)
+    {
+        foreach (var element in VisibleElements<VisualElement>().Where(element => element.enabledInHierarchy))
+        {
+            foreach (var events in GetCalendarEventLists(element))
+            {
+                for (var index = 0; index < events.Events.Length; index++)
+                    if (events.Events[index] is { } context && ReadEventContextId(context) == id)
+                    {
+                        yield return (element, events);
+                        break;
+                    }
+            }
+        }
+    }
+
+    private static bool QueueTrainingEditorButton(string id)
+    {
+        if (BindingAccess.UiEvents is not { } queue || FindTrainingEditorEvents(id) is not { } events) return false;
+        queue.QueueEvents(events);
+        return true;
+    }
+
+    private static bool SelectDropdown(SIDropdown dropdown, int index)
+    {
+        if (dropdown.m_choices is not { } choices || index < 0 || index >= choices.Count) return false;
+        dropdown.OnSelectionChangedInternal(index);
+        if (dropdown.SelectionEvents is { Count: > 0 } events) BindingAccess.UiEvents?.QueueEvents(events);
+        return true;
+    }
+
+    private static bool ClickRadio(SIRadioGroup? group, int index)
+    {
+        if (group?.m_radioButtons is not { } buttons || index < 0 || index >= buttons.Count ||
+            buttons[index]?.TryCast<SIRadioButton>() is not { enabledInHierarchy: true } button) return false;
+        button.OnClickedOrSubmitted();
+        return true;
+    }
+
+    private static GameActionApplyResult ReadTeamTraining(ActionStep step, string? before, bool submitted)
+    {
+        var actual = TrainingCalendarControls().FirstOrDefault(entry => IsTrainingSlot(step, entry.Slot))?.Slot.SessionName;
+        var matched = string.Equals(actual, step.Parameters.GetValueOrDefault("sessionName"), StringComparison.OrdinalIgnoreCase) && actual is not null;
+        return new GameActionApplyResult
+        {
+            Submitted = submitted, ObservedStatus = matched ? VerificationStatus.Applied : VerificationStatus.Unverified,
+            Message = matched ? $"训练日历回读确认：{actual}" : $"训练日历尚未确认该课次：{actual ?? "未读到"}。",
+            ReadbackBefore = before, ReadbackAfter = actual
+        };
     }
 
     private static async Task<GameActionApplyResult> ExecuteIndividualTrainingAsync(
@@ -1175,9 +1471,7 @@ internal static class GameActionExecutor
             return await ExecuteBoundPropertyOrDropdownAsync(step, cancellationToken);
         }
 
-        var wantedFocus = step.Parameters.GetValueOrDefault("additionalFocus",
-            step.Parameters.GetValueOrDefault("focus",
-                step.Parameters.GetValueOrDefault("value", string.Empty))).Trim();
+        var wantedFocus = IndividualTrainingValue(step);
         var part = step.Parameters.GetValueOrDefault("part", "focus").Trim().ToLowerInvariant();
         var targetEvent = part switch
         {
@@ -1252,7 +1546,8 @@ internal static class GameActionExecutor
                     }
                     catch { }
 
-                    if (!matchesEvent || dropdown.m_choices is null)
+                    if (!matchesEvent || dropdown.m_choices is null ||
+                        playerId is { } expected && ReadTrainingPlayerId(dropdown, events) != expected)
                     {
                         continue;
                     }
@@ -1261,11 +1556,9 @@ internal static class GameActionExecutor
                     {
                         var choice = dropdown.m_choices[i];
                         var label = ExtractChoiceText(choice);
-                        if (!string.IsNullOrWhiteSpace(label) &&
-                            (string.Equals(label, wantedFocus, StringComparison.OrdinalIgnoreCase) ||
-                             label.Contains(wantedFocus, StringComparison.OrdinalIgnoreCase)))
+                        if (string.Equals(label.Trim(), wantedFocus, StringComparison.OrdinalIgnoreCase))
                         {
-                            dropdown.UpdateDropdownSelectionBinding(choice);
+                            dropdown.OnSelectionChangedInternal(i);
                             queue.QueueEvents(events);
                             return (true, label, null);
                         }
@@ -1297,27 +1590,69 @@ internal static class GameActionExecutor
                 : snap.Training.IndividualPlans.FirstOrDefault(p =>
                     p.AdditionalFocus.Contains(wantedFocus, StringComparison.OrdinalIgnoreCase) ||
                     p.PositionRoleFocus.Contains(wantedFocus, StringComparison.OrdinalIgnoreCase));
-            var afterText = rec is null ? "<未匹配>" : $"{rec.PositionRoleFocus} | {rec.AdditionalFocus}";
-            var matched = rec is not null &&
-                          (rec.AdditionalFocus.Contains(wantedFocus, StringComparison.OrdinalIgnoreCase) ||
-                           rec.PositionRoleFocus.Contains(wantedFocus, StringComparison.OrdinalIgnoreCase) ||
-                           (!string.IsNullOrWhiteSpace(beforeText) && !string.Equals(beforeText, afterText, StringComparison.OrdinalIgnoreCase)));
-            return new GameActionApplyResult
-            {
-                Submitted = true,
-                ObservedStatus = matched ? VerificationStatus.Applied : VerificationStatus.Unverified,
-                Message = matched
-                    ? $"已应用个人训练「{submit.Chosen}」并从球员训练数据回读确认：{afterText}"
-                    : $"已提交个人训练「{submit.Chosen}」，当前回读：{afterText}，请在 FM27 个人训练页核对。",
-                ReadbackBefore = beforeText,
-                ReadbackAfter = afterText
-            };
+            return VerifyIndividualTraining(step, rec, beforeText, submitted: true);
         }, cancellationToken);
     }
 
-    private static string ExtractChoiceText(TypedValue? row)
+    private static int? ReadTrainingPlayerId(SIDropdown dropdown, SI.Bindable.EventList events)
     {
-        if (row is null || row.IsNull)
+        var bindings = BindingAccess.Bindings;
+        if (bindings is null) return null;
+        var key = dropdown.m_selectionValueBindingKey;
+        var bound = false;
+        var written = bindings.GetNode(ref key);
+        var sources = new List<IReadOnlyNode>();
+        if (written is not null) sources.Add(written);
+        for (var i = 0; i < events.Events.Length; i++)
+        {
+            if (events.Events[i] is not { } context) continue;
+            var source = context.SourceKey;
+            if (bindings.GetNode(ref source) is { } node) sources.Add(node);
+        }
+        foreach (var source in sources)
+        {
+            for (var ancestor = source; ancestor is not null; ancestor = ancestor.Parent)
+            {
+                var person = FindChild(ancestor, "person") ?? FindChild(ancestor, "player");
+                if (person is not { Value: { IsNull: false } }) continue;
+                var personKey = person.Key;
+                var prefix = bindings.GetPathDebug(ref personKey)?.TrimStart('.');
+                if (!string.IsNullOrWhiteSpace(prefix))
+                {
+                    var id = BindingAccess.TryReadOrBindString($"{prefix}.UniqueId", ref bound);
+                    if (int.TryParse(id, out var playerId) && playerId > 0) return playerId;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static string IndividualTrainingValue(ActionStep step) =>
+        (step.Parameters.GetValueOrDefault("additionalFocus") ?? step.Parameters.GetValueOrDefault("focus") ??
+         step.Parameters.GetValueOrDefault("value") ?? string.Empty).Trim();
+
+    private static GameActionApplyResult VerifyIndividualTraining(
+        ActionStep step, IndividualTrainingRecord? plan, string? before, bool submitted)
+    {
+        var wanted = IndividualTrainingValue(step);
+        var actual = step.Parameters.GetValueOrDefault("part", "focus").ToLowerInvariant() switch
+        {
+            "oop" => plan?.PositionRoleFocus.Split(" / OOP: ", StringSplitOptions.None).Last(),
+            "position" or "role" => plan?.PositionRoleFocus.Split(" / OOP: ", StringSplitOptions.None).First(),
+            _ => plan?.AdditionalFocus
+        };
+        var matched = wanted.Length > 0 && actual?.Contains(wanted, StringComparison.OrdinalIgnoreCase) == true;
+        return new GameActionApplyResult
+        {
+            Submitted = submitted, ObservedStatus = matched ? VerificationStatus.Applied : VerificationStatus.Unverified,
+            Message = matched ? $"已从目标球员的训练数据回读确认：{actual}。" : $"目标球员训练尚未回读到「{wanted}」，当前：{actual ?? "未读到"}。",
+            ReadbackBefore = before, ReadbackAfter = actual
+        };
+    }
+
+    private static string ExtractChoiceText(TypedValue? row, int depth = 0)
+    {
+        if (row is null || row.IsNull || depth > 5)
         {
             return string.Empty;
         }
@@ -1326,16 +1661,13 @@ internal static class GameActionExecutor
         {
             if (row.Get()?.TryCast<DynamicReference>() is { } rec)
             {
-                var fields = BindingAccess.ReadDynamicRecordFields(rec);
-                if (fields.TryGetValue("DisplayValue", out var dv) && !string.IsNullOrWhiteSpace(dv))
+                foreach (var key in new[] { "RowData", "DisplayValue", "TacticsRoleName", "Name", "Text", "Title" })
                 {
-                    return dv;
+                    if (BindingAccess.TryGetDynamicProperty(rec, key) is not { } field) continue;
+                    var value = ExtractChoiceText(field, depth + 1);
+                    if (!string.IsNullOrWhiteSpace(value)) return value;
                 }
-
-                if (fields.TryGetValue("Name", out var nm) && !string.IsNullOrWhiteSpace(nm))
-                {
-                    return nm;
-                }
+                return string.Empty;
             }
         }
         catch { }

@@ -40,6 +40,7 @@ public sealed record DevelopmentWatchItem
     public string StatusSummary { get; init; } = string.Empty;
     public string RecommendedAction { get; init; } = string.Empty;
     public string ReviewDate { get; init; } = string.Empty;
+    public bool IsUserManaged { get; init; }
     public DateTimeOffset UpdatedAtUtc { get; init; } = DateTimeOffset.UtcNow;
 }
 

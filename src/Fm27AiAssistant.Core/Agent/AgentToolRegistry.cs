@@ -1,0 +1,38 @@
+using System.Text.Json;
+using Fm27AiAssistant.Core.Llm;
+
+namespace Fm27AiAssistant.Core.Agent;
+
+public static class AgentToolRegistry
+{
+    public static IReadOnlyList<LlmToolDefinition> Tools { get; } = Array.AsReadOnly(new[]
+    {
+        Tool("get_tactics", "Current IP/OOP formations, tactical style, starters, roles and bench.", """{"include_bench":{"type":"boolean","default":true}}"""),
+        Tool("get_squad", "Filter first-team players. Returns game IDs for proposals and detail queries.", """{"filter":{"enum":["all","starters","bench","injured","expiring","youth","loan"],"type":"string","default":"all"},"position":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":28,"default":28}}"""),
+        Tool("get_player_detail", "Player profile by name or ID, including contract, injury and individual training. Attributes require an open player card.", """{"query":{"type":"string"}}""", "query"),
+        Tool("get_opponent_intel", "Next opponent, venue, competition, typical shape, recent form, and gaps."),
+        Tool("get_schedule_and_standings", "Upcoming fixtures, division and standing, plus previous match statistics and timeline.", """{"future_count":{"type":"integer","minimum":1,"maximum":20,"default":8},"include_last_match":{"type":"boolean","default":true}}"""),
+        Tool("get_live_match_state", "Live score and minute, starters, bench, tweak IDs and states, and recent events."),
+        Tool("get_training_overview", "Weekly training slots and match/recovery locks, match load and individual training.", """{"include_individual":{"type":"boolean","default":true}}"""),
+        Tool("get_staff_and_finances", "Transfer, wage and scouting budgets, staff and category coverage."),
+        Tool("get_scouting_and_registration", "Registration rules and ranked scout targets with visible attribute ranges and data gaps."),
+        Tool("get_save_memory", "Coaching preferences, confirmed plans, verified actions, watchlist and pending proposals in this save."),
+        Tool("load_skill", "Load coaching instructions by name. See the system skill index.", """{"skill_name":{"type":"string"}}""", "skill_name"),
+        Tool("propose_live_tweak", "Stage an available team tweak for player confirmation. Get the real tweak ID from get_live_match_state.", """{"tweak_id":{"type":"string"},"turn_off":{"type":"boolean","default":false},"rationale":{"type":"string"}}""", "tweak_id", "rationale"),
+        Tool("propose_setup_wizard", "Stage initialization of a new tactic or set pieces for player confirmation.", """{"target":{"type":"string","enum":["tactics","set_pieces"]},"style":{"type":"string"},"ip_formation":{"type":"string"},"oop_formation":{"type":"string"},"quick_pick":{"type":"boolean","default":true}}""", "target"),
+        Tool("propose_squad_or_training_action", "Stage a single change for confirmation. Lineup: slotIndex (0-based) and target_player_id. Role: slotIndex, role, phase (ip/oop). Tactic slot: tacticSlot. Team training: date (yyyy-MM-dd), slotIndex, sessionName. Individual training: target_player_id and additionalFocus or positionRoleFocus (phase ip/oop).", """{"action_kind":{"type":"string","enum":["ApplyPreMatchLineupSlot","ApplyPreMatchRole","ApplyPreMatchTacticSlot","ApplyPreMatchTeamInstruction","ApplyTeamTrainingSession","ApplyIndividualTraining"]},"title":{"type":"string"},"rationale":{"type":"string"},"parameters":{"type":"object","additionalProperties":{"type":["string","number","boolean"]}},"target_player_id":{"type":"integer"},"before":{"type":"string"},"after":{"type":"string"}}""", "action_kind", "title", "rationale"),
+        Tool("update_save_memory", "Save an explicitly requested preference or a player watch item in this save's assistant memory.", """{"operation":{"type":"string","enum":["set_preference","upsert_watch"]},"key":{"type":"string"},"value":{"type":"string"},"player_id":{"type":"integer"},"player_name":{"type":"string"},"category":{"type":"string","enum":["Youth","Loan","Contract"]},"summary":{"type":"string"},"action":{"type":"string"},"review_date":{"type":"string"}}""", "operation")
+    });
+
+    internal static bool IsProposal(string name) =>
+        name is "propose_live_tweak" or "propose_setup_wizard" or "propose_squad_or_training_action";
+
+    private static LlmToolDefinition Tool(string name, string description, string properties = "{}", params string[] required) =>
+        new(name, description, JsonSerializer.Serialize(new
+        {
+            type = "object",
+            properties = JsonSerializer.Deserialize<JsonElement>(properties),
+            required,
+            additionalProperties = false
+        }));
+}

@@ -1,3 +1,5 @@
+using Fm27AiAssistant.Core.Agent;
+
 namespace Fm27AiAssistant.Core.Models;
 
 public enum ContextFocusScope
@@ -49,6 +51,8 @@ public sealed record AssistantTurnResponse
     public List<string> MissingDataNotes { get; init; } = new();
     public bool LlmUnavailableFallbackUsed { get; init; }
     public ContextMetrics? ContextMetrics { get; init; }
+    public List<AgentToolCallRecord> ToolTrace { get; init; } = new();
+    public bool UsedAgentToolLoop { get; init; }
 }
 
 public sealed record PostMatchTimelineEntry

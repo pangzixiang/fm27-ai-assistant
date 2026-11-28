@@ -132,18 +132,29 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
         AssistantConfig config,
         IReadOnlyList<LlmMessage> messages,
         CancellationToken cancellationToken = default) =>
-        CompleteInternalAsync(config, messages, onProgress: null, cancellationToken);
+        CompleteInternalAsync(config, messages, null, false, true, null, cancellationToken);
 
     public Task<LlmCompletionResult> CompleteStreamingAsync(
         AssistantConfig config,
         IReadOnlyList<LlmMessage> messages,
         Action<string, string>? onProgress,
         CancellationToken cancellationToken = default) =>
-        CompleteInternalAsync(config, messages, onProgress, cancellationToken);
+        CompleteInternalAsync(config, messages, null, onProgress is not null, true, onProgress, cancellationToken);
+
+    public Task<LlmCompletionResult> CompleteWithToolsStreamingAsync(
+        AssistantConfig config,
+        IReadOnlyList<LlmMessage> messages,
+        IReadOnlyList<LlmToolDefinition>? tools,
+        Action<string, string>? onProgress,
+        CancellationToken cancellationToken = default) =>
+        CompleteInternalAsync(config, messages, tools, true, false, onProgress, cancellationToken);
 
     private async Task<LlmCompletionResult> CompleteInternalAsync(
         AssistantConfig config,
         IReadOnlyList<LlmMessage> messages,
+        IReadOnlyList<LlmToolDefinition>? tools,
+        bool useStream,
+        bool allowReasoningFallback,
         Action<string, string>? onProgress,
         CancellationToken cancellationToken)
     {
@@ -170,15 +181,29 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
                 ? config.MaxTokens
                 : Math.Max(config.MaxTokens, 2048);
 
-            var useStream = onProgress is not null;
             var payload = new Dictionary<string, object?>
             {
                 ["model"] = config.Model,
-                ["messages"] = messages.Select(m => new { role = m.Role, content = m.Content }).ToArray(),
+                ["messages"] = messages.Select(SerializeMessage).ToArray(),
                 ["temperature"] = config.Temperature,
                 ["max_tokens"] = effectiveMaxTokens,
                 ["stream"] = useStream
             };
+
+            if (tools is { Count: > 0 })
+            {
+                payload["tools"] = tools.Select(tool => new
+                {
+                    type = "function",
+                    function = new
+                    {
+                        name = tool.Name,
+                        description = tool.Description,
+                        parameters = JsonSerializer.Deserialize<JsonElement>(tool.ParametersJsonSchema)
+                    }
+                }).ToArray();
+                payload["tool_choice"] = "auto";
+            }
 
             if (thinkingMode == "off")
             {
@@ -214,6 +239,10 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
                 {
                     Success = false,
                     StatusCode = (int)resp.StatusCode,
+                    ToolsUnsupportedError = tools is { Count: > 0 } &&
+                        (int)resp.StatusCode is 400 or 422 &&
+                        new[] { "tool", "function", "unsupported", "not support" }
+                            .Any(term => errBody.Contains(term, StringComparison.OrdinalIgnoreCase)),
                     ErrorMessage = $"模型接口返回 HTTP {(int)resp.StatusCode}: {Truncate(errBody, 280)}",
                     LatencyMs = sw.ElapsedMilliseconds,
                     Model = config.Model
@@ -221,18 +250,20 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
             }
 
             var contentType = resp.Content.Headers.ContentType?.MediaType ?? string.Empty;
-            if (useStream && contentType.Contains("event-stream", StringComparison.OrdinalIgnoreCase))
+            if (contentType.Contains("event-stream", StringComparison.OrdinalIgnoreCase))
             {
                 var contentSb = new StringBuilder();
                 var reasoningSb = new StringBuilder();
                 var resolvedModel = config.Model;
+                var calls = new SortedDictionary<int, (StringBuilder Id, StringBuilder Name, StringBuilder Args)>();
+                var finishReason = string.Empty;
                 long lastEmitMs = 0;
 
                 await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token);
                 using var reader = new StreamReader(stream, Encoding.UTF8);
-                while (!reader.EndOfStream && !cts.IsCancellationRequested)
+                while (true)
                 {
-                    var line = await reader.ReadLineAsync();
+                    var line = await reader.ReadLineAsync().WaitAsync(cts.Token);
                     if (line is null) break;
                     var trimmed = line.Trim();
                     if (!trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
@@ -241,9 +272,13 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
                     }
 
                     var data = trimmed[5..].Trim();
-                    if (string.IsNullOrEmpty(data) || data == "[DONE]")
+                    if (data == "[DONE]")
                     {
                         break;
+                    }
+                    if (string.IsNullOrEmpty(data))
+                    {
+                        continue;
                     }
 
                     try
@@ -258,8 +293,31 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
                         if (cRoot.TryGetProperty("choices", out var ch) && ch.ValueKind == JsonValueKind.Array && ch.GetArrayLength() > 0)
                         {
                             var first = ch[0];
+                            finishReason = ReadString(first, "finish_reason") ?? finishReason;
                             if (first.TryGetProperty("delta", out var delta))
                             {
+                                if (delta.TryGetProperty("tool_calls", out var toolDeltas) && toolDeltas.ValueKind == JsonValueKind.Array)
+                                {
+                                    foreach (var toolDelta in toolDeltas.EnumerateArray())
+                                    {
+                                        if (!toolDelta.TryGetProperty("index", out var index) || !index.TryGetInt32(out var i))
+                                        {
+                                            continue;
+                                        }
+                                        if (!calls.TryGetValue(i, out var call))
+                                        {
+                                            call = (new StringBuilder(), new StringBuilder(), new StringBuilder());
+                                            calls.Add(i, call);
+                                        }
+                                        call.Id.Append(ReadString(toolDelta, "id"));
+                                        if (toolDelta.TryGetProperty("function", out var function))
+                                        {
+                                            call.Name.Append(ReadString(function, "name"));
+                                            call.Args.Append(ReadString(function, "arguments"));
+                                        }
+                                    }
+                                }
+
                                 var updated = false;
                                 if (delta.TryGetProperty("reasoning_content", out var rcEl) && rcEl.ValueKind == JsonValueKind.String)
                                 {
@@ -286,7 +344,7 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
                             }
                         }
                     }
-                    catch
+                    catch (JsonException)
                     {
                         // Ignore malformed keepalive SSE chunks.
                     }
@@ -295,7 +353,11 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
                 sw.Stop();
                 var finalReasoning = reasoningSb.ToString().Trim();
                 var finalContent = contentSb.ToString().Trim();
-                if (string.IsNullOrWhiteSpace(finalContent) && !string.IsNullOrWhiteSpace(finalReasoning))
+                var toolCalls = calls.Values
+                    .Where(call => call.Id.Length > 0 && call.Name.Length > 0)
+                    .Select(call => new LlmToolCall(call.Id.ToString(), call.Name.ToString(), call.Args.ToString()))
+                    .ToList();
+                if (allowReasoningFallback && string.IsNullOrWhiteSpace(finalContent) && toolCalls.Count == 0 && !string.IsNullOrWhiteSpace(finalReasoning))
                 {
                     finalContent = finalReasoning;
                 }
@@ -305,10 +367,12 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
                 var isEnStream = AssistantLanguage.IsEnglish(config.PreferredLanguage, null);
                 return new LlmCompletionResult
                 {
-                    Success = !string.IsNullOrWhiteSpace(finalContent),
+                    Success = toolCalls.Count > 0 || !string.IsNullOrWhiteSpace(finalContent),
                     Content = finalContent,
+                    ToolCalls = toolCalls,
+                    FinishReason = finishReason,
                     ReasoningContent = string.IsNullOrWhiteSpace(finalReasoning) ? null : finalReasoning,
-                    ErrorMessage = string.IsNullOrWhiteSpace(finalContent)
+                    ErrorMessage = toolCalls.Count == 0 && string.IsNullOrWhiteSpace(finalContent)
                         ? (isEnStream ? "Model returned empty content." : "模型返回空内容。")
                         : null,
                     StatusCode = (int)resp.StatusCode,
@@ -324,14 +388,30 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
             var root = doc.RootElement;
             string content = string.Empty;
             string? reasoning = null;
+            var parsedCalls = new List<LlmToolCall>();
+            var parsedFinishReason = string.Empty;
 
             if (root.TryGetProperty("choices", out var choices) &&
                 choices.ValueKind == JsonValueKind.Array &&
                 choices.GetArrayLength() > 0)
             {
                 var first = choices[0];
+                parsedFinishReason = ReadString(first, "finish_reason") ?? string.Empty;
                 if (first.TryGetProperty("message", out var msg))
                 {
+                    if (msg.TryGetProperty("tool_calls", out var parsed) && parsed.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var call in parsed.EnumerateArray())
+                        {
+                            if (ReadString(call, "id") is { Length: > 0 } id &&
+                                call.TryGetProperty("function", out var function) &&
+                                ReadString(function, "name") is { Length: > 0 } name)
+                            {
+                                parsedCalls.Add(new LlmToolCall(id, name, ReadString(function, "arguments") ?? string.Empty));
+                            }
+                        }
+                    }
+
                     if (msg.TryGetProperty("content", out var contentEl) && contentEl.ValueKind == JsonValueKind.String)
                     {
                         content = contentEl.GetString() ?? string.Empty;
@@ -348,7 +428,7 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
                 }
             }
 
-            if (string.IsNullOrWhiteSpace(content) && !string.IsNullOrWhiteSpace(reasoning))
+            if (allowReasoningFallback && parsedCalls.Count == 0 && string.IsNullOrWhiteSpace(content) && !string.IsNullOrWhiteSpace(reasoning))
             {
                 content = reasoning;
             }
@@ -356,10 +436,12 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
             var isEn = AssistantLanguage.IsEnglish(config.PreferredLanguage, null);
             return new LlmCompletionResult
             {
-                Success = !string.IsNullOrWhiteSpace(content),
+                Success = parsedCalls.Count > 0 || !string.IsNullOrWhiteSpace(content),
                 Content = content.Trim(),
+                ToolCalls = parsedCalls,
+                FinishReason = parsedFinishReason,
                 ReasoningContent = string.IsNullOrWhiteSpace(reasoning) ? null : reasoning.Trim(),
-                ErrorMessage = string.IsNullOrWhiteSpace(content)
+                ErrorMessage = parsedCalls.Count == 0 && string.IsNullOrWhiteSpace(content)
                     ? (isEn ? "Model returned empty content." : "模型返回空内容。")
                     : null,
                 StatusCode = (int)resp.StatusCode,
@@ -369,7 +451,7 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
                     : config.Model
             };
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             sw.Stop();
             var isEn = AssistantLanguage.IsEnglish(config.PreferredLanguage, null);
@@ -383,7 +465,7 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
                 Model = config.Model
             };
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             sw.Stop();
             var isEn = AssistantLanguage.IsEnglish(config.PreferredLanguage, null);
@@ -397,6 +479,37 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
                 Model = config.Model
             };
         }
+    }
+
+    private static string? ReadString(JsonElement element, string key) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(key, out var value) &&
+        value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static Dictionary<string, object?> SerializeMessage(LlmMessage message)
+    {
+        var result = new Dictionary<string, object?> { ["role"] = message.Role, ["content"] = message.Content };
+        if (message.ToolCalls is { Count: > 0 })
+        {
+            result["tool_calls"] = message.ToolCalls.Select(call => new
+            {
+                id = call.Id,
+                type = "function",
+                function = new { name = call.Name, arguments = call.ArgumentsJson }
+            }).ToArray();
+            if (!string.IsNullOrEmpty(message.ReasoningContent))
+            {
+                result["reasoning_content"] = message.ReasoningContent;
+            }
+        }
+        if (message.Role == "tool")
+        {
+            result["tool_call_id"] = message.ToolCallId;
+            if (!string.IsNullOrEmpty(message.ToolName))
+            {
+                result["name"] = message.ToolName;
+            }
+        }
+        return result;
     }
 
     private static string BuildEndpoint(string baseUrl, string suffix)

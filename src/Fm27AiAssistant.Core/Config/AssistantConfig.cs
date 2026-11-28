@@ -18,6 +18,8 @@ public sealed class AssistantConfig
     public bool AutoRefreshContextOnOpen { get; set; } = true;
     public float HandleTopPx { get; set; } = -1f; // < 0 means auto-center along right edge
     public int RecommendedPromptCount { get; set; } = 3; // 0..8 stage-based recommended conversation starters
+    public string AgentMode { get; set; } = "auto";
+    public int MaxAgentToolRounds { get; set; } = 6;
 
     public static readonly string[] ValidThinkingModes = { "off", "low", "medium", "high", "max" };
 
@@ -108,7 +110,9 @@ public sealed class AssistantConfig
         PreferredLanguage = PreferredLanguage,
         AutoRefreshContextOnOpen = AutoRefreshContextOnOpen,
         HandleTopPx = HandleTopPx,
-        RecommendedPromptCount = RecommendedPromptCount
+        RecommendedPromptCount = RecommendedPromptCount,
+        AgentMode = AgentMode,
+        MaxAgentToolRounds = MaxAgentToolRounds
     };
 
     public AssistantConfig Redacted()
@@ -145,6 +149,16 @@ public sealed class AssistantConfig
         if (RecommendedPromptCount is < 0 or > 8)
         {
             errors.Add("推荐对话数量需在 0 到 8 之间。");
+        }
+
+        if (AgentMode is not ("auto" or "tools" or "legacy"))
+        {
+            errors.Add("AgentMode must be auto, tools, or legacy.");
+        }
+
+        if (MaxAgentToolRounds is < 1 or > 10)
+        {
+            errors.Add("MaxAgentToolRounds must be between 1 and 10.");
         }
 
         return errors;
