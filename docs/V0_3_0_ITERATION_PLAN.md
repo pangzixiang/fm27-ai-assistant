@@ -18,7 +18,7 @@
 3. **主动推送建议并支持一键确认应用（默认全阶段开启，重点打磨比赛日事件）**：
    - 默认配置 **`ProactiveAdviceMode = "all"`（全阶段开启：比赛日 + 赛前伤停/阵容风险 + 双赛周训练提醒 + 赛后复盘入口）**，玩家可在「模型设置」切换为 `仅比赛中 (match)` 或 `关闭 (off)`；
    - 抽屉收起时在右侧贴边拉手显示未读红点并弹出半透明轻量浮条（12 秒自动收起，保留拉手红点与对话流卡片），支持直接点击 **「✓ 确认并应用 / 展开详情 / 忽略」**；
-   - 严格防刷屏（事件指纹去重 + 冷却护栏）与异步无阻塞执行（强制 `thinkingMode = "off"`，模型离线时退化为本地确定性规则卡片）。
+   - 严格防刷屏（事件指纹去重 + 冷却护栏）与异步无阻塞执行（主动推送独立的 `ProactiveThinkingMode` 可在设置中自由选择 `关闭 / 低 / 高 / 极高`，默认 `off` 保证秒级响应，模型离线时退化为本地确定性规则卡片）。
 4. **原生写入与招募读回扩展（WP4）**：
    - 在 FM27 `27.1.1` 实机核对绑定与事件结构后，逐步开放球员个人临场微调、赛中换人、赛前单名球员有球/无球角色写入，以及球探/职员招募页候选列表深度读回。
 
@@ -46,7 +46,7 @@ flowchart TB
         Prompt["PromptBuilder<br/>注入全局+本档双层偏好（本档优先）"]
         Tools["AgentToolRegistry &amp; Executor<br/>get_save_memory / update_save_memory(scope)"]
         Trigger["ProactiveTriggerEngine<br/>事件差分 + 指纹去重 + 冷却护栏"]
-        Advisor["ProactiveAdvisorService<br/>异步轻量推理(off) / 离线规则兜底"]
+        Advisor["ProactiveAdvisorService<br/>异步推理(思考模式可配) / 离线规则兜底"]
         Engine["ActionExecutionEngine<br/>确认后写入 + Stale 校验 + 回读"]
     end
 
@@ -179,13 +179,14 @@ flowchart TB
 #### `[NEW]` `src/Fm27AiAssistant.Core/Proactive/ProactiveAdvisorService.cs`
 - 异步后台生成建议，不阻塞主线程与玩家手动对话：
   1. 拉取完整快照并核对 `SaveBranchKey` 未切换；
-  2. **快速 LLM 生成**：强制 `thinkingMode = "off"`、超时上限 `10s`，注入触发事件摘要 + 当前比赛/赛前快照 + 全局/本档偏好，开放对应提案工具（比赛中仅开放 `propose_live_tweak`，最多 1 轮工具调用），产出 1–2 句精炼建议与最多 1 条经 `ValidateProposal` 校验的 `ActionProposal`；
+  2. **异步 LLM 生成**：读取配置项 `config.ProactiveThinkingMode`（默认 `"off"`，允许玩家设为 `"off" | "low" | "high" | "max"`；`off` 时超时上限 `10s`，开启思考时使用 `Math.Min(config.TimeoutSeconds, 35)` 秒），注入触发事件摘要 + 当前比赛/赛前快照 + 全局/本档偏好，开放对应提案工具（比赛中仅开放 `propose_live_tweak`，最多 1 轮工具调用），产出 1–2 句精炼建议与最多 1 条经 `ValidateProposal` 校验的 `ActionProposal`；
   3. **离线 / 超时确定性兜底**：若 LLM 不可用或超时，由 `LiveMatchAnalyzer` / `PreMatchAnalyzer` 按规则生成确定性建议卡（例如 60'+ 领先且体能下降 → 暂存 `PressLessAggressively`；70'+ 落后 → 暂存 `PlayWithMoreUrgency`；赛前伤停 → 提示替换目标并附依据）；
   4. 若包含 `Proposal`，同步落盘至当前档 `PendingProposals`，回调 UI 展示。
 
 #### `[MODIFY]` `src/Fm27AiAssistant.Core/Config/AssistantConfig.cs`
 新增配置项（同步维护 `Clone()` 与 `Validate()`）：
 - `public string ProactiveAdviceMode { get; set; } = "all";`（有效值：`"off" | "match" | "all"`，**默认 `"all"`**）
+- `public string ProactiveThinkingMode { get; set; } = "off";`（有效值：`"off" | "low" | "high" | "max"`，经 `NormalizeThinkingMode` 规范化，**默认 `"off"`**）
 - `public int ProactiveCooldownSeconds { get; set; } = 90;`（范围 `15..600`）
 - `public int ProactiveFatigueThreshold { get; set; } = 70;`（范围 `50..85`）
 - `public bool ProactiveToastEnabled { get; set; } = true;`
@@ -201,7 +202,7 @@ flowchart TB
   - 当 `ProactiveToastEnabled == true` 且抽屉收起时，在拉手左侧渲染宽度 `340px` 的半透明卡片，含触发标题（如 `⚡ 67' 领先 1-0 · 体能偏低`）、1–2 句建议、前后对比（若有 `Proposal`）及 3 个按钮：**`[✓ 确认并应用]`** / **`[打开对话]`** / **`[忽略]`**；
   - 鼠标未悬停时 `12s` 自动隐藏浮条（仍保留拉手红点及对话流内的完整建议卡片）；点击「✓ 确认并应用」直接在浮条原地显示执行与回读状态（`PendingInGame` / `Applied` / `Stale`）。
 - **抽屉打开时**：作为带 `⚡ 主动建议` 标识的特殊气泡插入对话流，复用既有 `BuildInlineProposalCard`（不清空、不抢占玩家输入框焦点）。
-- **模型设置页**：新增「主动推送模式」（`全阶段 / 仅比赛中 / 关闭`）与「抽屉收起时浮条提醒」开关。
+- **模型设置页**：新增「主动推送模式」（`全阶段 / 仅比赛中 / 关闭`）、「主动推送思考模式」（复用 `BuildThinkingModeSelector`，`关闭 / 低 / 高 / 极高`，默认 `关闭`）与「抽屉收起时浮条提醒」开关。
 - **HTTP 诊断接口**：新增 `GET /proactive/status`、`POST /proactive/trigger`（支持脚本注入事件验证 UI 与应用链路）、`POST /proactive/dismiss`。
 
 ---
@@ -255,7 +256,7 @@ dotnet test tests/Fm27AiAssistant.Core.Tests/Fm27AiAssistant.Core.Tests.csproj -
 6. `ProactiveTrigger_AllMode_DetectsPreMatchDoubleGameweekAndPostMatch`
 7. `ProactiveAdvisor_LlmOffline_FallsBackToDeterministicProposalCard`
 8. `ProactiveSuggestion_StaleScoreDrift_BlocksConfirmAndRequiresRefresh`
-9. `ProactiveConfig_ValidationAndCloning_DefaultsToAllAndClampsBounds`
+9. `ProactiveConfig_ValidationAndCloning_DefaultsToAllNormalizesThinkingModeAndClampsBounds`
 10. `LiveDgxIntegration_ProactiveMatchSuggestion_GeneratesValidTweakProposal`（本机存在 DGX 密钥时执行）
 
 ### 5.2 FM27 `27.1.1` 实机验收要点
