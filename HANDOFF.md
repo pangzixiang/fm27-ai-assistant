@@ -1,5 +1,15 @@
 # 开发交接
 
+## 2026-11-29 v0.3.0 迭代规划落盘（待接手执行）
+
+- 已完成 `v0.3.0` 需求确认、代码根因调研与多 Agent 交接方案落盘：[docs/V0_3_0_ITERATION_PLAN.md](docs/V0_3_0_ITERATION_PLAN.md)（基线 `v0.2.0` / `382f66e`）。
+- 涵盖 4 大核心任务与 **WP1–WP5** 分包边界：
+  1. **WP1**：全局偏好 `%LOCALAPPDATA%\FM27AiAssistant\AGENTS.md` + 当前档偏好双层读写与 Agent 工具（冲突时本档优先）；
+  2. **WP2**：彻底修复第 2 个 Tab（「存档记忆 / Memory」）横向挤压、空白屏与视觉层级问题，升级为全局/本档双卡片管理 + `AGENTS.md` 原文编辑；
+  3. **WP3**：主动建议推送引擎（**默认全阶段 `all`**：比赛日事件 + 赛前伤停/双赛周/赛后复盘）与拉手红点 + 轻量浮条一键确认应用；
+  4. **WP4–WP5**：赛中个人微调/换人/赛前角色写入与招募页读回扩展、≥ 10 项新增单元测试、FM27 `27.1.1` 实机验收与 `v0.3.0` 发布。
+- 接手 Agent 可直接按 [docs/V0_3_0_ITERATION_PLAN.md](docs/V0_3_0_ITERATION_PLAN.md) 启动 **WP1–WP5**。
+
 ## 2026-11-29 v0.2.0 发行：游戏内 ReAct Agent、15 工具、6 双语技能、3 页签内联确认卡与全量实机验收
 
 - 版本号统一升级至 `0.2.0`（[Directory.Build.props](Directory.Build.props)、[Plugin.cs](src/Fm27AiAssistant.Plugin/Plugin.cs)、[AssistantSession.cs](src/Fm27AiAssistant.Core/Orchestration/AssistantSession.cs)、[ReleaseUpdater.cs](src/Fm27AiAssistant.Core/Updates/ReleaseUpdater.cs)），更新 [CHANGELOG.md](CHANGELOG.md)、[README.md](README.md) 与 [README.en.md](README.en.md)。
