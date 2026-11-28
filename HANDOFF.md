@@ -1,5 +1,14 @@
 # 开发交接
 
+## 2026-11-28 开源仓库发布、版本管理与 v0.1.0 Release 打包
+
+- **GitHub 公开仓库**：`https://github.com/pangzixiang/fm27-ai-assistant`（分支 `main`，标签 `v0.1.0`）。
+- **新增文件**：[LICENSE](LICENSE)（MIT）、[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)（BepInEx LGPL-2.1、`fm-cli` MIT、`FootballManagerMCP` MIT 致谢）、[CHANGELOG.md](CHANGELOG.md)、[.github/workflows/ci.yml](.github/workflows/ci.yml)、[scripts/install.ps1](scripts/install.ps1)、[scripts/package-release.sh](scripts/package-release.sh)，并完善 [README.md](README.md) 与 [Directory.Build.props](Directory.Build.props) 统一版本号。
+- **发行产物（GitHub Release `v0.1.0`）**：
+  - `FM27AiAssistant-v0.1.0-win-x64-full.zip`（内置 BepInEx `6.0.0-be.791` + 插件 + 一键 `install.ps1` / `disable-mod.ps1` / `enable-mod.ps1`，普通玩家免编译安装）
+  - `FM27AiAssistant-v0.1.0-plugin-only.zip`（仅插件升级包）
+  - `SHA256SUMS.txt`
+
 ## 2026-11-28 按阶段动态推荐对话（数量可配、点击即聊）
 
 - **改动文件**：[StagePromptRecommender.cs](src/Fm27AiAssistant.Core/Domain/StagePromptRecommender.cs)、[AssistantConfig.cs](src/Fm27AiAssistant.Core/Config/AssistantConfig.cs)、[AssistantSession.cs](src/Fm27AiAssistant.Core/Orchestration/AssistantSession.cs)、[InGameAssistantUi.cs](src/Fm27AiAssistant.Plugin/UI/InGameAssistantUi.cs)、[LocalHttpBridge.cs](src/Fm27AiAssistant.Plugin/Bridge/LocalHttpBridge.cs)、[AcceptanceSuiteTests.cs](tests/Fm27AiAssistant.Core.Tests/AcceptanceSuiteTests.cs)。

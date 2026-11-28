@@ -5,6 +5,7 @@
 *.fm
 bin/
 obj/
+dist/
 TestResults/
 *.user
 .vs/
