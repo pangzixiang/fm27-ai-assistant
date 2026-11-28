@@ -1,0 +1,67 @@
+# 开发交接
+
+## 2026-11-28 首版架构实现、单元测试、DGX 实连与 FM27 实机启动验收
+
+- **分支与提交**：`main` 分支（首次完整提交见本轮交接后 `git log -n 1`；当前仓库未配置 Git `origin` 远端，待用户指定远端后再推送并核对远端 SHA）。
+- **目标环境核对**：
+  - 本机 Steam 版 FM27 安装于 `D:\SteamLibrary\steamapps\common\Football Manager 27`（AppID `4530370`，Steam Build `26797085`，实机运行版本 `27.1.1.2511875`，Unity `6000.3.18f1-custom`，界面语言 `schinese` / `chinese`）。
+  - 本机 WSL Ubuntu 24.04 已安装 `.NET SDK 10.0.115`；FM27 目录已安装 BepInEx `6.0.0-be.791`（IL2CPP win-x64）并首次启动生成 182 个 `27.1.1` IL2CPP 互操作程序集。
+  - 局域网 DGX OpenAI 兼容接口：`http://192.168.1.123:18002/v1`，实测可用模型 `DeepSeek-V4.1-Flash-1017`；本机 Windows 受保护配置文件已生成在 `C:\Users\pangzixiang\AppData\Local\FM27AiAssistant\config.json`（不入库、密钥不回显）。
+
+### 本轮改动与涉及文件
+
+1. **核心领域库 `src/Fm27AiAssistant.Core`（`.NET 6.0`，零 Unity 依赖）**：
+   - `Config/AssistantConfig.cs`：可配置 DGX/OpenAI 兼容 API 地址、模型、密钥（脱敏）、超时、思考开关及环境变量覆盖，原子落盘至 `%LOCALAPPDATA%\FM27AiAssistant\config.json`。
+   - `Models/GameContextModels.cs`、`ActionModels.cs`、`DomainAnalysisModels.cs`、`MemoryModels.cs`：完整建模存档分支指纹（`SaveBranchKey`）、赛前/临场/训练/球探/职员/青训外租续约/赛后报告上下文及提案回读契约。
+   - `Llm/ILlmClient.cs`、`OpenAiCompatibleLlmClient.cs`：对接 DGX 与兼容模型，测量端到端延迟；接口离线或超时返回结构化错误，不阻塞 FM27。
+   - `Memory/SaveMemoryStore.cs`：按 `SaveBranchKey` 独立落盘各存档分支的执教偏好、已确认方案、已应用操作、待确认提案和青训/外租/续约跟踪。
+   - `Domain/DomainAnalyzers.cs`、`PromptBuilder.cs`、`ProposalParser.cs`：覆盖全部 8 项首版能力（赛前对手缺失数据标注与健康/资格预警、临场微调冲突检查与取消提案构建、双赛周比赛/恢复/锁定时段冲突拦截、球探遮蔽属性区间与职员文字粒度保留、赛后统一时间线与并发事件标记、青训/外租/合同自动提取、结构化 `fm27-proposals` 解析）。
+   - `Actions/IGameGateway.cs`、`ActionExecutionEngine.cs`：执行前校验存档分支、比赛状态指纹（比分/阵容/页面漂移返回 `Stale` 并提示重生成）、球员资格、训练时段冲突；多步失败立即停止余项并回读（`PartialStopped`）；切换类动作返回 `Unverified` 时下次重试先回读防重复翻转。
+   - `Orchestration/AssistantSession.cs`：串联上下文刷新、DGX 问答、离线降级、提案暂存/确认/回读/取消和分存档记忆持久化。
+2. **BepInEx 6 IL2CPP 插件 `src/Fm27AiAssistant.Plugin`（`.NET 6.0`）**：
+   - `Plugin.cs`、`Runtime/MainThreadDispatcher.cs`、`BindingAccess.cs`、`GameStateReader.cs`、`GameActionExecutor.cs`、`Fm27GameGateway.cs`：基于 `SI.Bindable`、FNV-1a `PathKey`、`EventSubsystem`、`UIEventQueue` 与 `FM.Match` 读取实时状态并执行 `FM.UI.ToggleTacticalTweakEvent`（启停）、`TacticTeamSelectionDropdown` 选人及绑定属性写入+延迟回读。
+   - `UI/InGameAssistantUi.cs`：FM27 原生 Unity UI Toolkit 面板，自动择优挂载全屏 `MainUIDocument` 并继承 FM27 实时中文字体，提供顶栏入口按钮 `AI 助教 (F8)`、`F8` 快捷键、`KeyDownEvent` 防穿透保护及「对话」「预览与确认」「存档记忆」「模型设置」四页签。
+   - `Bridge/LocalHttpBridge.cs`：仅监听 `http://127.0.0.1:5727/` 的本机核验与诊断 API（`/health`、`/snapshot`、`/config`、`/llm/test`、`/chat`、`/proposals/*`、`/memory`、`/ui/*`）。
+3. **测试、脚本与文档**：
+   - `tests/Fm27AiAssistant.Core.Tests/AcceptanceSuiteTests.cs`：覆盖 PLAN.md 全部 7 项验收条件的 7 组单元测试 + 1 组局域网 DGX 实连集成测试。
+   - `scripts/deploy-plugin.ps1`、`disable-mod.ps1`、`enable-mod.ps1`、`verify-live.py`。
+   - `docs/ACTIONS_AND_DATA.md`、`docs/ACCEPTANCE_CHECKLIST.md`、`README.md`、`.env.example`、`Directory.Build.props`、`Fm27AiAssistant.slnx`。
+
+### 已运行的检查与实机结果
+
+- **编译**：`dotnet build Fm27AiAssistant.slnx -c Release` — **0 警告、0 错误**。
+- **自动化测试**：`dotnet test tests/Fm27AiAssistant.Core.Tests/Fm27AiAssistant.Core.Tests.csproj -c Release` — **8/8 通过**（含 `LiveDgxIntegrationSmokeTest_WhenLocalKeyAvailable` 实连 DGX 通过）。
+- **FM27 实机加载与原生入口（已验证）**：
+  - 部署 `Fm27AiAssistant.Plugin.dll` 与 `Fm27AiAssistant.Core.dll` 至 `D:\SteamLibrary\steamapps\common\Football Manager 27\BepInEx\plugins\Fm27AiAssistant\`。
+  - Steam 启动 FM27，`BepInEx/LogOutput.log` 零报错加载 `FM27 AI Assistant 0.1.0`。
+  - 原生 UI Toolkit 面板成功挂载到全屏 `MainUIDocument` / `UIHighlighting`，自动识别并绑定 FM27 原生中文字体 `FM27-Asset:NotoSansSC-Regular SDF`（三层字形回退：实机中文 `TextElement` -> FM27 已加载 CJK `FontAsset` -> Windows 微软雅黑动态 SDF），截屏实测全部中文显示清晰无方块，顶栏按钮定位 `right: 14` 不与 FM27 原生按钮重叠，输入框为暗色主题。
+- **游戏进程内 DGX 实连问答（已验证）**：
+  - `GET http://127.0.0.1:5727/llm/test` 返回 `reachable: true`，耗时 **`26 ms`**，模型 `DeepSeek-V4.1-Flash-1017`。
+  - `POST http://127.0.0.1:5727/chat` 返回 `success: true`，端到端耗时 **`2769 ms`**，模型准确引用了实机读回的 `27.1.1.2511875`、`chinese`、`MainMenu` 状态。
+- **禁用模组与恢复（已验证）**：
+  - 将 `winhttp.dll` 与 `doorstop_config.ini` 改名为 `.disabled` 后重启 FM27，`fm.exe`（PID `35100`）纯净启动正常、`127.0.0.1:5727` 未运行；随后已恢复启用模组文件供下次测试直接启动。
+
+### 技术阻塞与待完成实机项
+
+- **单机测试存档缺失**：目前 `C:\Users\pangzixiang\Documents\Sports Interactive\Football Manager 27\games\` 中仅有 `config.xml`，尚未创建任何 `.fm` 单机测试存档，因此以下需在**载入存档/进入比赛后**才能触发的实机验收项尚未在真实存档中跑完：
+  1. 验收项 2：赛前战术页有球/无球阵型、职责、首发/替补写入与回读，以及开球后真实首发一致性核对。
+  2. 验收项 3：进入比赛日画面（例如第 65 分钟领先且体能下降），实测 `ToggleTacticalTweakEvent`（如 `EaseOffPressing`）返回 `PendingInGame` / `Applied` / `Unverified`、比分或阵容变化触发 `Stale` 重生成、以及取消微调实际停用。
+  3. 验收项 4：一周双赛训练页核对比赛/恢复时段保留、写入至少 1 项团队课表与 1 项个人训练并在原生日历和球员训练页回读。
+  4. 验收项 5：在真实存档的球探与职员页面核对未充分侦察候选的属性区间字段和文字粒度职员字段绑定（若 `GameStateReader.ReadScouting` / `ReadStaff` / `ReadTraining` 在真实界面节点名与 `27.1.1` 存在差异，需用实机绑定树按 `docs/ACTIONS_AND_DATA.md` 补齐精确路径）。
+  5. 验收项 6 & 7（存档分支隔离）：同一俱乐部另存为两个 `.fm` 分支存档，实测赛后报告时间线关联、青训/外租/续约跨重启带回，以及双分支偏好与待确认动作隔离。
+
+### 下一步
+
+1. 在 Windows 上打开 FM27 创建一个单机测试存档（建议选一家顶级联赛俱乐部并另存一份分支存档 `branch-A.fm` / `branch-B.fm`）。
+2. 启动 FM27 载入测试存档后，用游戏内 `AI 助教 (F8)` 面板及 `python3 scripts/verify-live.py --open-ui --test-llm` 核对 `/snapshot` 中真实存档的 `club`、`tactic`、`squad`、`training`、`scouting`、`staff` 绑定字段，按实机节点补强 `GameStateReader.cs` 与 `GameActionExecutor.cs` 的赛前角色/训练写入路径。
+3. 逐项跑通验收项 2–7 并将实机证据（含延迟、读写前后状态、回读结果）补记至 `docs/ACCEPTANCE_CHECKLIST.md` 与 `HANDOFF.md`。
+4. 待用户指定 Git 远端仓库后，配置 `origin` 并推送核对远端 SHA。
+
+## 2026-11-28 项目初始化
+
+已建立独立工作目录，导入完整首版方案和社区集成调研。实现与实机验收待接手。
+
+- 开发目录 `/home/pangzixiang/projects/fm27-ai-assistant`
+- 本机此前确认 Steam 版 FM27 已安装，观察到的 Build ID 为 `26797085`。接手时核对当前版本和语言。
+- 交付范围见 [PLAN.md](PLAN.md)。第一步是在一个单机测试存档上，验证游戏内入口、DGX 对话、用户确认、一次原生战术微调以及游戏回读。全部首版功能按方案验收。
+- 选型证据见 [RESEARCH.md](RESEARCH.md)。本地 Git 以 `main` 为初始分支，远端使用用户指定的仓库。

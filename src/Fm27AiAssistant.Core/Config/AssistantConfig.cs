@@ -1,0 +1,179 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Fm27AiAssistant.Core.Config;
+
+public sealed class AssistantConfig
+{
+    public string BaseUrl { get; set; } = "http://192.168.1.123:18002/v1";
+    public string Model { get; set; } = "DeepSeek-V4.1-Flash-1017";
+    public string ApiKey { get; set; } = string.Empty;
+    public int TimeoutSeconds { get; set; } = 45;
+    public int MaxTokens { get; set; } = 2048;
+    public double Temperature { get; set; } = 0.25;
+    public bool EnableThinking { get; set; } = false;
+    public int BridgePort { get; set; } = 5727;
+    public string PreferredLanguage { get; set; } = "zh-CN";
+    public bool AutoRefreshContextOnOpen { get; set; } = true;
+
+    [JsonIgnore]
+    public bool HasApiKey => !string.IsNullOrWhiteSpace(ApiKey);
+
+    public string MaskedApiKey()
+    {
+        if (string.IsNullOrWhiteSpace(ApiKey))
+        {
+            return string.Empty;
+        }
+
+        if (ApiKey.Length <= 8)
+        {
+            return new string('*', ApiKey.Length);
+        }
+
+        return $"{ApiKey[..4]}...{ApiKey[^4..]}";
+    }
+
+    public AssistantConfig Clone() => new()
+    {
+        BaseUrl = BaseUrl,
+        Model = Model,
+        ApiKey = ApiKey,
+        TimeoutSeconds = TimeoutSeconds,
+        MaxTokens = MaxTokens,
+        Temperature = Temperature,
+        EnableThinking = EnableThinking,
+        BridgePort = BridgePort,
+        PreferredLanguage = PreferredLanguage,
+        AutoRefreshContextOnOpen = AutoRefreshContextOnOpen
+    };
+
+    public AssistantConfig Redacted()
+    {
+        var copy = Clone();
+        copy.ApiKey = MaskedApiKey();
+        return copy;
+    }
+
+    public List<string> Validate()
+    {
+        var errors = new List<string>();
+        if (string.IsNullOrWhiteSpace(BaseUrl) || !Uri.TryCreate(BaseUrl, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            errors.Add("API Base URL must be a valid http:// or https:// URL.");
+        }
+
+        if (string.IsNullOrWhiteSpace(Model))
+        {
+            errors.Add("Model name must not be empty.");
+        }
+
+        if (TimeoutSeconds is < 3 or > 300)
+        {
+            errors.Add("TimeoutSeconds must be between 3 and 300.");
+        }
+
+        if (BridgePort is < 1024 or > 65535)
+        {
+            errors.Add("BridgePort must be between 1024 and 65535.");
+        }
+
+        return errors;
+    }
+}
+
+public sealed class ConfigStore
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        ReadCommentHandling = JsonCommentHandling.Skip
+    };
+
+    public string ConfigPath { get; }
+
+    public ConfigStore(string? configPath = null)
+    {
+        ConfigPath = string.IsNullOrWhiteSpace(configPath) ? DefaultConfigPath() : configPath;
+    }
+
+    public static string DefaultDataDirectory()
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrWhiteSpace(localAppData))
+        {
+            localAppData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
+        }
+
+        return Path.Combine(localAppData, "FM27AiAssistant");
+    }
+
+    public static string DefaultConfigPath() => Path.Combine(DefaultDataDirectory(), "config.json");
+
+    public AssistantConfig Load()
+    {
+        var config = new AssistantConfig();
+        if (File.Exists(ConfigPath))
+        {
+            try
+            {
+                var json = File.ReadAllText(ConfigPath);
+                var parsed = JsonSerializer.Deserialize<AssistantConfig>(json, JsonOptions);
+                if (parsed is not null)
+                {
+                    config = parsed;
+                }
+            }
+            catch
+            {
+                // Corrupt local config falls back to safe defaults without crashing FM27.
+            }
+        }
+
+        ApplyEnvOverrides(config);
+        return config;
+    }
+
+    public void Save(AssistantConfig config)
+    {
+        var dir = Path.GetDirectoryName(ConfigPath);
+        if (!string.IsNullOrWhiteSpace(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        var tmp = ConfigPath + ".tmp";
+        var json = JsonSerializer.Serialize(config, JsonOptions);
+        File.WriteAllText(tmp, json);
+        File.Move(tmp, ConfigPath, overwrite: true);
+    }
+
+    private static void ApplyEnvOverrides(AssistantConfig config)
+    {
+        var envUrl = Environment.GetEnvironmentVariable("FM27_AI_BASE_URL");
+        if (!string.IsNullOrWhiteSpace(envUrl))
+        {
+            config.BaseUrl = envUrl.Trim();
+        }
+
+        var envModel = Environment.GetEnvironmentVariable("FM27_AI_MODEL");
+        if (!string.IsNullOrWhiteSpace(envModel))
+        {
+            config.Model = envModel.Trim();
+        }
+
+        var envKey = Environment.GetEnvironmentVariable("FM27_AI_API_KEY");
+        if (!string.IsNullOrWhiteSpace(envKey))
+        {
+            config.ApiKey = envKey.Trim();
+        }
+
+        if (int.TryParse(Environment.GetEnvironmentVariable("FM27_AI_BRIDGE_PORT"), out var port) &&
+            port is >= 1024 and <= 65535)
+        {
+            config.BridgePort = port;
+        }
+    }
+}

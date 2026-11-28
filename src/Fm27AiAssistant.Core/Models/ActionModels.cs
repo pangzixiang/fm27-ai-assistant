@@ -1,0 +1,92 @@
+namespace Fm27AiAssistant.Core.Models;
+
+public enum AssistantActionKind
+{
+    ToggleTeamTacticalTweak,
+    TogglePlayerTacticalTweak,
+    ApplyPreMatchLineupSlot,
+    ApplyPreMatchRole,
+    ApplyPreMatchTacticSlot,
+    ApplyPreMatchTeamInstruction,
+    ApplyTeamTrainingSession,
+    ApplyIndividualTraining,
+    MakeMatchSubstitution
+}
+
+public enum VerificationStatus
+{
+    PendingConfirmation,
+    PendingInGame,
+    Applied,
+    Unverified,
+    Stale,
+    Rejected,
+    PartialStopped,
+    Failed,
+    Cancelled
+}
+
+public sealed record ActionDiffItem
+{
+    public string Target { get; init; } = string.Empty;
+    public string Field { get; init; } = string.Empty;
+    public string Before { get; init; } = string.Empty;
+    public string After { get; init; } = string.Empty;
+    public string? InPossessionRole { get; init; }
+    public string? OutOfPossessionRole { get; init; }
+    public string Reason { get; init; } = string.Empty;
+}
+
+public sealed record ActionStep
+{
+    public string StepId { get; init; } = Guid.NewGuid().ToString("N")[..8];
+    public AssistantActionKind Kind { get; init; }
+    public string Title { get; init; } = string.Empty;
+    public Dictionary<string, string> Parameters { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public ActionDiffItem Diff { get; init; } = new();
+    public bool RequiresDuringMatch { get; init; }
+    public bool RequiresOutsideMatch { get; init; }
+    public int? TargetPlayerId { get; init; }
+    public bool IsToggleAction => Kind is AssistantActionKind.ToggleTeamTacticalTweak or AssistantActionKind.TogglePlayerTacticalTweak;
+}
+
+public sealed record ActionProposal
+{
+    public string ProposalId { get; init; } = Guid.NewGuid().ToString("N")[..10];
+    public DateTimeOffset CreatedAtUtc { get; init; } = DateTimeOffset.UtcNow;
+    public string SaveBranchKey { get; init; } = string.Empty;
+    public string Category { get; init; } = string.Empty; // PreMatch, LiveMatch, Training, Personnel
+    public string Title { get; init; } = string.Empty;
+    public string Rationale { get; init; } = string.Empty;
+    public string? ExpectedMatchFingerprint { get; init; }
+    public int? ProposedAtMatchMinute { get; init; }
+    public string? ProposedAtScore { get; init; }
+    public List<ActionStep> Steps { get; init; } = new();
+    public List<string> EvidenceNotes { get; init; } = new();
+    public List<string> MissingDataNotes { get; init; } = new();
+    public List<string> PreApplyWarnings { get; init; } = new();
+    public VerificationStatus Status { get; init; } = VerificationStatus.PendingConfirmation;
+}
+
+public sealed record StepExecutionOutcome
+{
+    public string StepId { get; init; } = string.Empty;
+    public string Title { get; init; } = string.Empty;
+    public VerificationStatus Status { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public string? ReadbackBefore { get; init; }
+    public string? ReadbackAfter { get; init; }
+    public bool SubmittedToGame { get; init; }
+}
+
+public sealed record ActionExecutionResult
+{
+    public string ProposalId { get; init; } = string.Empty;
+    public DateTimeOffset ExecutedAtUtc { get; init; } = DateTimeOffset.UtcNow;
+    public VerificationStatus OverallStatus { get; init; }
+    public string Summary { get; init; } = string.Empty;
+    public bool RequiresRefreshAndRegenerate { get; init; }
+    public string? StaleReason { get; init; }
+    public List<StepExecutionOutcome> StepOutcomes { get; init; } = new();
+    public GameSnapshot? ReadbackSnapshot { get; init; }
+}

@@ -1,0 +1,380 @@
+using Fm27AiAssistant.Core.Domain;
+using Fm27AiAssistant.Core.Models;
+
+namespace Fm27AiAssistant.Core.Actions;
+
+/// <summary>
+/// Enforces player confirmation, save-branch checks, live match staleness checks,
+/// conflict/eligibility guards, partial-apply stopping, and unverified readback protection.
+/// </summary>
+public sealed class ActionExecutionEngine
+{
+    private readonly IGameGateway _gateway;
+    private readonly Dictionary<string, ActionStep> _unverifiedToggleSteps = new(StringComparer.OrdinalIgnoreCase);
+
+    public ActionExecutionEngine(IGameGateway gateway)
+    {
+        _gateway = gateway;
+    }
+
+    public async Task<ActionExecutionResult> ConfirmAndApplyAsync(
+        ActionProposal proposal,
+        CancellationToken cancellationToken = default)
+    {
+        var live = await _gateway.CaptureSnapshotAsync(cancellationToken);
+
+        // 1. Save-branch isolation check.
+        if (!live.Save.IsLoaded)
+        {
+            return new ActionExecutionResult
+            {
+                ProposalId = proposal.ProposalId,
+                OverallStatus = VerificationStatus.Rejected,
+                Summary = "当前未加载存档，已拒绝应用任何修改。",
+                ReadbackSnapshot = live
+            };
+        }
+
+        if (!string.IsNullOrWhiteSpace(proposal.SaveBranchKey) &&
+            !string.Equals(proposal.SaveBranchKey, live.Save.SaveBranchKey, StringComparison.OrdinalIgnoreCase))
+        {
+            return new ActionExecutionResult
+            {
+                ProposalId = proposal.ProposalId,
+                OverallStatus = VerificationStatus.Stale,
+                RequiresRefreshAndRegenerate = true,
+                StaleReason = $"提案属于存档分支 {proposal.SaveBranchKey}，当前存档为 {live.Save.SaveBranchKey}。",
+                Summary = "检测到已切换存档分支，请刷新上下文后重新生成建议。",
+                ReadbackSnapshot = live
+            };
+        }
+
+        // 2. Live match stale-state guard (score, period, lineup, or screen changed).
+        var requiresMatch = proposal.Steps.Any(s => s.RequiresDuringMatch);
+        var requiresOutsideMatch = proposal.Steps.Any(s => s.RequiresOutsideMatch);
+
+        if (requiresMatch && !live.Match.IsDuringMatch)
+        {
+            return new ActionExecutionResult
+            {
+                ProposalId = proposal.ProposalId,
+                OverallStatus = VerificationStatus.Stale,
+                RequiresRefreshAndRegenerate = true,
+                StaleReason = "比赛已结束或已离开比赛界面。",
+                Summary = "当前不在进行中的比赛，原临场建议已失效，请重新生成。",
+                ReadbackSnapshot = live
+            };
+        }
+
+        if (requiresOutsideMatch && live.Match.IsDuringMatch)
+        {
+            return new ActionExecutionResult
+            {
+                ProposalId = proposal.ProposalId,
+                OverallStatus = VerificationStatus.Rejected,
+                Summary = "比赛进行中不支持直接应用赛前或周训练修改，请在赛前/赛后页面操作。",
+                ReadbackSnapshot = live
+            };
+        }
+
+        if (requiresMatch && !string.IsNullOrWhiteSpace(proposal.ExpectedMatchFingerprint) &&
+            !string.Equals(proposal.ExpectedMatchFingerprint, live.Match.StateFingerprint, StringComparison.Ordinal))
+        {
+            var reason = DescribeMatchDrift(proposal, live.Match);
+            return new ActionExecutionResult
+            {
+                ProposalId = proposal.ProposalId,
+                OverallStatus = VerificationStatus.Stale,
+                RequiresRefreshAndRegenerate = true,
+                StaleReason = reason,
+                Summary = $"比赛状态已变化（{reason}），未执行原操作，请先刷新并重新生成建议。",
+                ReadbackSnapshot = live
+            };
+        }
+
+        if (!live.CanApplyWrites)
+        {
+            return new ActionExecutionResult
+            {
+                ProposalId = proposal.ProposalId,
+                OverallStatus = VerificationStatus.Rejected,
+                Summary = "游戏当前处于处理/保存或只读状态，暂不可写入，请稍后重试。",
+                ReadbackSnapshot = live
+            };
+        }
+
+        // 3. Domain pre-apply checks (player eligibility, training double-gameweek conflicts, tweak availability).
+        var preCheckError = ValidateStepsAgainstLiveState(proposal.Steps, live);
+        if (preCheckError is not null)
+        {
+            return new ActionExecutionResult
+            {
+                ProposalId = proposal.ProposalId,
+                OverallStatus = VerificationStatus.Rejected,
+                Summary = preCheckError,
+                ReadbackSnapshot = live
+            };
+        }
+
+        // 4. Execute sequentially; on failure or unverified status, STOP remaining steps and read back.
+        var outcomes = new List<StepExecutionOutcome>();
+        var current = live;
+        var hadAnySuccess = false;
+
+        foreach (var step in proposal.Steps)
+        {
+            var stepKey = $"{proposal.ProposalId}:{step.StepId}";
+
+            // Prevent blind double-submit on an unverified toggle action: read back first!
+            if (step.IsToggleAction && _unverifiedToggleSteps.ContainsKey(stepKey))
+            {
+                var recheck = await _gateway.ReadbackStepAsync(step, current, cancellationToken);
+                outcomes.Add(new StepExecutionOutcome
+                {
+                    StepId = step.StepId,
+                    Title = step.Title,
+                    Status = recheck.ObservedStatus,
+                    Message = $"先回读原动作状态以避免重复翻转开关：{recheck.Message}",
+                    ReadbackBefore = recheck.ReadbackBefore,
+                    ReadbackAfter = recheck.ReadbackAfter,
+                    SubmittedToGame = false
+                });
+
+                if (recheck.ObservedStatus is VerificationStatus.Applied or VerificationStatus.PendingInGame)
+                {
+                    _unverifiedToggleSteps.Remove(stepKey);
+                    hadAnySuccess = true;
+                    current = await _gateway.CaptureSnapshotAsync(cancellationToken);
+                    continue;
+                }
+
+                var afterRecheck = await _gateway.CaptureSnapshotAsync(cancellationToken);
+                return new ActionExecutionResult
+                {
+                    ProposalId = proposal.ProposalId,
+                    OverallStatus = VerificationStatus.Unverified,
+                    Summary = $"原切换动作仍无法确认（{recheck.Message}），已阻止重复提交，请在游戏中核对后再操作。",
+                    StepOutcomes = outcomes,
+                    ReadbackSnapshot = afterRecheck
+                };
+            }
+
+            var applyResult = await _gateway.ExecuteStepAsync(step, current, cancellationToken);
+            var outcome = new StepExecutionOutcome
+            {
+                StepId = step.StepId,
+                Title = step.Title,
+                Status = applyResult.ObservedStatus,
+                Message = applyResult.Message,
+                ReadbackBefore = applyResult.ReadbackBefore,
+                ReadbackAfter = applyResult.ReadbackAfter,
+                SubmittedToGame = applyResult.Submitted
+            };
+            outcomes.Add(outcome);
+
+            if (applyResult.ObservedStatus is VerificationStatus.Applied or VerificationStatus.PendingInGame)
+            {
+                hadAnySuccess = true;
+                _unverifiedToggleSteps.Remove(stepKey);
+                current = await _gateway.CaptureSnapshotAsync(cancellationToken);
+                continue;
+            }
+
+            if (applyResult.ObservedStatus == VerificationStatus.Unverified && step.IsToggleAction && applyResult.Submitted)
+            {
+                _unverifiedToggleSteps[stepKey] = step;
+            }
+
+            // Partial-apply halt: stop remaining steps immediately, read back actual state, and report!
+            var readbackOnStop = await _gateway.CaptureSnapshotAsync(cancellationToken);
+            var overall = hadAnySuccess
+                ? VerificationStatus.PartialStopped
+                : applyResult.ObservedStatus == VerificationStatus.Unverified
+                    ? VerificationStatus.Unverified
+                    : VerificationStatus.Failed;
+
+            var summary = overall switch
+            {
+                VerificationStatus.PartialStopped =>
+                    $"已应用 {outcomes.Count(o => o.Status is VerificationStatus.Applied or VerificationStatus.PendingInGame)}/{proposal.Steps.Count} 项后在「{step.Title}」停止余项，已回读当前实际状态：{applyResult.Message}",
+                VerificationStatus.Unverified =>
+                    $"「{step.Title}」已提交但暂无法确认生效状态（{applyResult.Message}），已停止后续操作并在重试前优先回读。",
+                _ =>
+                    $"应用「{step.Title}」失败：{applyResult.Message}"
+            };
+
+            return new ActionExecutionResult
+            {
+                ProposalId = proposal.ProposalId,
+                OverallStatus = overall,
+                Summary = summary,
+                StepOutcomes = outcomes,
+                ReadbackSnapshot = readbackOnStop
+            };
+        }
+
+        var finalSnapshot = await _gateway.CaptureSnapshotAsync(cancellationToken);
+        var finalStatus = outcomes.All(o => o.Status == VerificationStatus.Applied)
+            ? VerificationStatus.Applied
+            : outcomes.Any(o => o.Status == VerificationStatus.PendingInGame)
+                ? VerificationStatus.PendingInGame
+                : VerificationStatus.Unverified;
+
+        var finalSummary = finalStatus switch
+        {
+            VerificationStatus.Applied => $"已全部应用并回读确认（共 {outcomes.Count} 项）。",
+            VerificationStatus.PendingInGame => $"已提交并回读为游戏内「待生效」（共 {outcomes.Count} 项，将在下一次比赛中断或确认后生效）。",
+            _ => $"动作已处理，但部分结果暂无法确认，请核对游戏界面。"
+        };
+
+        return new ActionExecutionResult
+        {
+            ProposalId = proposal.ProposalId,
+            OverallStatus = finalStatus,
+            Summary = finalSummary,
+            StepOutcomes = outcomes,
+            ReadbackSnapshot = finalSnapshot
+        };
+    }
+
+    public async Task<ActionExecutionResult> RecheckUnverifiedAsync(
+        ActionProposal proposal,
+        CancellationToken cancellationToken = default)
+    {
+        var current = await _gateway.CaptureSnapshotAsync(cancellationToken);
+        var outcomes = new List<StepExecutionOutcome>();
+
+        foreach (var step in proposal.Steps)
+        {
+            var rb = await _gateway.ReadbackStepAsync(step, current, cancellationToken);
+            var stepKey = $"{proposal.ProposalId}:{step.StepId}";
+            if (rb.ObservedStatus is VerificationStatus.Applied or VerificationStatus.PendingInGame)
+            {
+                _unverifiedToggleSteps.Remove(stepKey);
+            }
+
+            outcomes.Add(new StepExecutionOutcome
+            {
+                StepId = step.StepId,
+                Title = step.Title,
+                Status = rb.ObservedStatus,
+                Message = rb.Message,
+                ReadbackBefore = rb.ReadbackBefore,
+                ReadbackAfter = rb.ReadbackAfter,
+                SubmittedToGame = false
+            });
+        }
+
+        var status = outcomes.All(o => o.Status == VerificationStatus.Applied)
+            ? VerificationStatus.Applied
+            : outcomes.Any(o => o.Status == VerificationStatus.PendingInGame)
+                ? VerificationStatus.PendingInGame
+                : VerificationStatus.Unverified;
+
+        return new ActionExecutionResult
+        {
+            ProposalId = proposal.ProposalId,
+            OverallStatus = status,
+            Summary = $"回读完成，当前状态：{status}。",
+            StepOutcomes = outcomes,
+            ReadbackSnapshot = current
+        };
+    }
+
+    private static string? ValidateStepsAgainstLiveState(IReadOnlyList<ActionStep> steps, GameSnapshot live)
+    {
+        var trainingSteps = steps.Where(s => s.Kind == AssistantActionKind.ApplyTeamTrainingSession).ToList();
+        if (trainingSteps.Count > 0)
+        {
+            var conflict = TrainingRotationAnalyzer.CheckScheduleConflicts(live.Training, trainingSteps);
+            if (conflict.HasConflict)
+            {
+                return $"训练课表冲突，已阻止写入：{string.Join("；", conflict.Conflicts)}";
+            }
+        }
+
+        foreach (var step in steps)
+        {
+            if (step.Kind is AssistantActionKind.ApplyPreMatchLineupSlot or AssistantActionKind.MakeMatchSubstitution
+                && step.TargetPlayerId is { } pid)
+            {
+                var player = live.Squad.FirstOrDefault(p => p.PlayerId == pid)
+                    ?? live.Match.Bench.FirstOrDefault(p => p.PlayerId == pid);
+
+                if (player is not null)
+                {
+                    if (player.IsInjured)
+                    {
+                        return $"球员 {player.Name} 当前受伤，无法设为首发或替补登场。";
+                    }
+
+                    if (player.IsSuspended || player.IsIneligible)
+                    {
+                        return $"球员 {player.Name} 停赛或无参赛资格（{player.EligibilityNote ?? "不可出场"}），已阻止排阵。";
+                    }
+                }
+            }
+
+            if (step.Kind == AssistantActionKind.ToggleTeamTacticalTweak)
+            {
+                var tweakId = step.Parameters.GetValueOrDefault("tweakId", string.Empty);
+                var turnOff = string.Equals(step.Parameters.GetValueOrDefault("turnOff", "false"), "true", StringComparison.OrdinalIgnoreCase);
+                if (string.IsNullOrWhiteSpace(tweakId))
+                {
+                    return "缺少 TacticalTweak 标识（tweakId）。";
+                }
+
+                if (live.Match.AvailableTeamTweaks.Count > 0 &&
+                    !live.Match.AvailableTeamTweaks.Any(t => string.Equals(t.TweakId, tweakId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return $"当前比赛界面未提供微调项 {tweakId}。";
+                }
+
+                var isCurrentlyActive = live.Match.ActiveTeamTweaks.Any(a => string.Equals(a, tweakId, StringComparison.OrdinalIgnoreCase));
+                var isPendingRemove = live.Match.PendingTeamTweaks.Any(p =>
+                    string.Equals(p.TweakId, tweakId, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(p.Operation, "Remove", StringComparison.OrdinalIgnoreCase));
+
+                if (turnOff && !isCurrentlyActive && !live.Match.PendingTeamTweaks.Any(p =>
+                        string.Equals(p.TweakId, tweakId, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(p.Operation, "Apply", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return $"微调项 {tweakId} 当前并未启用，无需取消。";
+                }
+
+                if (turnOff && isPendingRemove)
+                {
+                    return $"微调项 {tweakId} 已处于待取消状态，无需重复提交。";
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static string DescribeMatchDrift(ActionProposal proposal, MatchSnapshot liveMatch)
+    {
+        var reasons = new List<string>();
+        var currentScore = $"{liveMatch.HomeScore}-{liveMatch.AwayScore}";
+        if (!string.IsNullOrWhiteSpace(proposal.ProposedAtScore) && proposal.ProposedAtScore != currentScore)
+        {
+            reasons.Add($"比分已由 {proposal.ProposedAtScore} 变为 {currentScore}");
+        }
+
+        if (proposal.ExpectedMatchFingerprint is { } expected)
+        {
+            if (!expected.Contains($"Screen:{liveMatch.ActiveMatchScreen}", StringComparison.Ordinal))
+            {
+                reasons.Add($"比赛操作页面已切换至 {liveMatch.ActiveMatchScreen}");
+            }
+
+            var currentLineupToken = $"Lineup:{string.Join(",", liveMatch.KickoffLineup.Select(p => p.PlayerId))}";
+            if (!expected.Contains(currentLineupToken, StringComparison.Ordinal))
+            {
+                reasons.Add("场上阵容已发生变化");
+            }
+        }
+
+        return reasons.Count > 0 ? string.Join("，", reasons) : "比赛关键状态已更新";
+    }
+}

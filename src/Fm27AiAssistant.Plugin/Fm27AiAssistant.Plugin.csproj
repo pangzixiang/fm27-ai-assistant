@@ -1,0 +1,119 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <AssemblyName>Fm27AiAssistant.Plugin</AssemblyName>
+    <RootNamespace>Fm27AiAssistant.Plugin</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+
+    <!-- Auto-detect FM27 install directory on both WSL and Windows hosts -->
+    <FM27Dir Condition="'$(FM27Dir)' == '' and Exists('/mnt/d/SteamLibrary/steamapps/common/Football Manager 27/BepInEx/core/BepInEx.Core.dll')">/mnt/d/SteamLibrary/steamapps/common/Football Manager 27</FM27Dir>
+    <FM27Dir Condition="'$(FM27Dir)' == '' and Exists('D:\SteamLibrary\steamapps\common\Football Manager 27\BepInEx\core\BepInEx.Core.dll')">D:\SteamLibrary\steamapps\common\Football Manager 27</FM27Dir>
+    <FM27Dir Condition="'$(FM27Dir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Football Manager 27</FM27Dir>
+    <BepInExDir>$(FM27Dir)/BepInEx</BepInExDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Fm27AiAssistant.Core\Fm27AiAssistant.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="BepInEx.Core">
+      <HintPath>$(BepInExDir)/core/BepInEx.Core.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="BepInEx.Unity.IL2CPP">
+      <HintPath>$(BepInExDir)/core/BepInEx.Unity.IL2CPP.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Il2CppInterop.Runtime">
+      <HintPath>$(BepInExDir)/core/Il2CppInterop.Runtime.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Il2CppInterop.Common">
+      <HintPath>$(BepInExDir)/core/Il2CppInterop.Common.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Il2Cppmscorlib">
+      <HintPath>$(BepInExDir)/interop/Il2Cppmscorlib.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Il2CppSystem">
+      <HintPath>$(BepInExDir)/interop/Il2CppSystem.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Il2CppSystem.Core">
+      <HintPath>$(BepInExDir)/interop/Il2CppSystem.Core.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(BepInExDir)/interop/UnityEngine.CoreModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.UIElementsModule">
+      <HintPath>$(BepInExDir)/interop/UnityEngine.UIElementsModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.InputLegacyModule">
+      <HintPath>$(BepInExDir)/interop/UnityEngine.InputLegacyModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.TextCoreFontEngineModule">
+      <HintPath>$(BepInExDir)/interop/UnityEngine.TextCoreFontEngineModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.TextCoreTextEngineModule">
+      <HintPath>$(BepInExDir)/interop/UnityEngine.TextCoreTextEngineModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.TextRenderingModule">
+      <HintPath>$(BepInExDir)/interop/UnityEngine.TextRenderingModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="SI.Core">
+      <HintPath>$(BepInExDir)/interop/SI.Core.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="SI.Bindable">
+      <HintPath>$(BepInExDir)/interop/SI.Bindable.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="SI.Bindable.Reference.Core">
+      <HintPath>$(BepInExDir)/interop/SI.Bindable.Reference.Core.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="SI.Interop">
+      <HintPath>$(BepInExDir)/interop/SI.Interop.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="SI.UI">
+      <HintPath>$(BepInExDir)/interop/SI.UI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="SI.Match">
+      <HintPath>$(BepInExDir)/interop/SI.Match.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="SI.MatchTypes">
+      <HintPath>$(BepInExDir)/interop/SI.MatchTypes.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="FM.UI">
+      <HintPath>$(BepInExDir)/interop/FM.UI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="FM.Match">
+      <HintPath>$(BepInExDir)/interop/FM.Match.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="FM.GamePlugin">
+      <HintPath>$(BepInExDir)/interop/FM.GamePlugin.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="RequireBepInExInterop" BeforeTargets="ResolveAssemblyReferences"
+          Condition="!Exists('$(BepInExDir)/core/BepInEx.Core.dll') Or !Exists('$(BepInExDir)/interop/FM.UI.dll')">
+    <Error Text="FM27 BepInEx 6 interop assemblies were not found under '$(BepInExDir)'. Install BepInEx 6 IL2CPP into FM27 and launch FM27 once, or pass -p:FM27Dir=&lt;game_folder&gt;." />
+  </Target>
+</Project>

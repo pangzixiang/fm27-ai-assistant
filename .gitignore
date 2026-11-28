@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+/.local/
+*.fm
+bin/
+obj/
+TestResults/
+*.user
+.vs/

@@ -1,0 +1,338 @@
+using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Config;
+using Fm27AiAssistant.Core.Domain;
+using Fm27AiAssistant.Core.Llm;
+using Fm27AiAssistant.Core.Memory;
+using Fm27AiAssistant.Core.Models;
+
+namespace Fm27AiAssistant.Core.Orchestration;
+
+public sealed class AssistantSession
+{
+    private readonly ConfigStore _configStore;
+    private readonly SaveMemoryStore _memoryStore;
+    private readonly ILlmClient _llmClient;
+    private readonly IGameGateway _gateway;
+    private readonly ActionExecutionEngine _actionEngine;
+
+    private AssistantConfig _config;
+
+    public AssistantSession(
+        ConfigStore configStore,
+        SaveMemoryStore memoryStore,
+        ILlmClient llmClient,
+        IGameGateway gateway)
+    {
+        _configStore = configStore;
+        _memoryStore = memoryStore;
+        _llmClient = llmClient;
+        _gateway = gateway;
+        _actionEngine = new ActionExecutionEngine(gateway);
+        _config = _configStore.Load();
+    }
+
+    public AssistantConfig GetConfig(bool redacted = false) =>
+        redacted ? _config.Redacted() : _config.Clone();
+
+    public List<string> UpdateConfig(AssistantConfig updated)
+    {
+        var errors = updated.Validate();
+        if (errors.Count > 0)
+        {
+            return errors;
+        }
+
+        _config = updated.Clone();
+        _configStore.Save(_config);
+        return errors;
+    }
+
+    public Task<LlmHealthCheckResult> TestConnectionAsync(CancellationToken cancellationToken = default) =>
+        _llmClient.CheckConnectionAsync(_config, cancellationToken);
+
+    public async Task<(GameSnapshot Snapshot, SaveMemoryDocument Memory)> RefreshContextAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var snapshot = await _gateway.CaptureSnapshotAsync(cancellationToken);
+        var memory = _memoryStore.Load(snapshot.Save);
+
+        // Automatically sync observed youth/loan/contract development watch items into this save branch.
+        var extractedWatch = PostMatchDevelopmentAnalyzer.ExtractDevelopmentWatchlist(snapshot);
+        if (extractedWatch.Count > 0 && snapshot.Save.IsLoaded)
+        {
+            memory = _memoryStore.Update(snapshot.Save, doc =>
+            {
+                foreach (var item in extractedWatch)
+                {
+                    var idx = doc.DevelopmentWatchlist.FindIndex(w =>
+                        w.PlayerId == item.PlayerId && string.Equals(w.Category, item.Category, StringComparison.OrdinalIgnoreCase));
+                    if (idx >= 0)
+                    {
+                        doc.DevelopmentWatchlist[idx] = item;
+                    }
+                    else
+                    {
+                        doc.DevelopmentWatchlist.Add(item);
+                    }
+                }
+            });
+        }
+
+        return (snapshot, memory);
+    }
+
+    public async Task<AssistantTurnResponse> AskAsync(
+        AssistantTurnRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var (snapshot, memory) = await RefreshContextAsync(cancellationToken);
+        var (preEvidence, preMissing, preWarnings) = PreMatchAnalyzer.Analyze(snapshot);
+
+        var messages = PromptBuilder.BuildMessages(snapshot, memory, request);
+        var llm = await _llmClient.CompleteAsync(_config, messages, cancellationToken);
+
+        if (!llm.Success)
+        {
+            var fallback = BuildOfflineFallbackAdvice(snapshot, preEvidence, preMissing, preWarnings, llm.ErrorMessage);
+            return new AssistantTurnResponse
+            {
+                Success = false,
+                AssistantText = fallback,
+                ErrorMessage = llm.ErrorMessage,
+                LatencyMs = llm.LatencyMs,
+                ModelUsed = llm.Model,
+                SaveBranchKey = snapshot.Save.SaveBranchKey,
+                EvidenceSummary = preEvidence,
+                MissingDataNotes = preMissing,
+                LlmUnavailableFallbackUsed = true
+            };
+        }
+
+        var (cleanText, proposals) = ProposalParser.Extract(llm.Content, snapshot);
+
+        if (snapshot.Save.IsLoaded)
+        {
+            _memoryStore.Update(snapshot.Save, doc =>
+            {
+                doc.RecentConversation.Add(new ConversationTurnRecord
+                {
+                    Role = "user",
+                    Content = request.UserMessage
+                });
+                doc.RecentConversation.Add(new ConversationTurnRecord
+                {
+                    Role = "assistant",
+                    Content = cleanText,
+                    LatencyMs = llm.LatencyMs
+                });
+
+                foreach (var proposal in proposals)
+                {
+                    doc.PendingProposals.RemoveAll(p => p.ProposalId == proposal.ProposalId);
+                    doc.PendingProposals.Add(proposal);
+                }
+
+                // Keep pending proposals trimmed to latest 10.
+                if (doc.PendingProposals.Count > 10)
+                {
+                    doc.PendingProposals = doc.PendingProposals.Skip(doc.PendingProposals.Count - 10).ToList();
+                }
+            });
+        }
+
+        return new AssistantTurnResponse
+        {
+            Success = true,
+            AssistantText = cleanText,
+            LatencyMs = llm.LatencyMs,
+            ModelUsed = llm.Model,
+            SaveBranchKey = snapshot.Save.SaveBranchKey,
+            Proposals = proposals,
+            EvidenceSummary = preEvidence,
+            MissingDataNotes = preMissing,
+            LlmUnavailableFallbackUsed = false
+        };
+    }
+
+    public async Task<ActionProposal> StageProposalAsync(
+        ActionProposal proposal,
+        CancellationToken cancellationToken = default)
+    {
+        var snapshot = await _gateway.CaptureSnapshotAsync(cancellationToken);
+        var boundProposal = proposal with
+        {
+            SaveBranchKey = string.IsNullOrWhiteSpace(proposal.SaveBranchKey) ? snapshot.Save.SaveBranchKey : proposal.SaveBranchKey
+        };
+
+        if (snapshot.Save.IsLoaded)
+        {
+            _memoryStore.Update(snapshot.Save, doc =>
+            {
+                doc.PendingProposals.RemoveAll(p => p.ProposalId == boundProposal.ProposalId);
+                doc.PendingProposals.Add(boundProposal);
+            });
+        }
+
+        return boundProposal;
+    }
+
+    public async Task<ActionExecutionResult> ConfirmProposalAsync(
+        string proposalId,
+        CancellationToken cancellationToken = default)
+    {
+        var snapshot = await _gateway.CaptureSnapshotAsync(cancellationToken);
+        var memory = _memoryStore.Load(snapshot.Save);
+        var proposal = memory.PendingProposals.FirstOrDefault(p => string.Equals(p.ProposalId, proposalId, StringComparison.OrdinalIgnoreCase));
+
+        if (proposal is null)
+        {
+            return new ActionExecutionResult
+            {
+                ProposalId = proposalId,
+                OverallStatus = VerificationStatus.Rejected,
+                Summary = $"当前存档分支（{snapshot.Save.SaveBranchKey}）中未找到待确认提案 {proposalId}。",
+                ReadbackSnapshot = snapshot
+            };
+        }
+
+        var result = await _actionEngine.ConfirmAndApplyAsync(proposal, cancellationToken);
+
+        if (snapshot.Save.IsLoaded)
+        {
+            _memoryStore.Update(snapshot.Save, doc =>
+            {
+                if (result.OverallStatus is VerificationStatus.Applied or VerificationStatus.PendingInGame)
+                {
+                    doc.PendingProposals.RemoveAll(p => p.ProposalId == proposal.ProposalId);
+                    doc.ConfirmedPlans.Add(new ConfirmedPlanRecord
+                    {
+                        Category = proposal.Category,
+                        Title = proposal.Title,
+                        Summary = proposal.Rationale,
+                        GameDate = snapshot.CurrentDate
+                    });
+                    doc.AppliedActions.Add(new AppliedActionRecord
+                    {
+                        ProposalId = proposal.ProposalId,
+                        MatchId = snapshot.Match.IsDuringMatch ? snapshot.Match.MatchId : string.Empty,
+                        MatchMinute = snapshot.Match.IsDuringMatch ? snapshot.Match.Minute : null,
+                        GameDate = snapshot.CurrentDate,
+                        Title = proposal.Title,
+                        PrimaryKind = proposal.Steps.FirstOrDefault()?.Kind ?? AssistantActionKind.ToggleTeamTacticalTweak,
+                        Status = result.OverallStatus,
+                        ReadbackSummary = result.Summary
+                    });
+                }
+                else if (result.OverallStatus == VerificationStatus.Stale)
+                {
+                    var idx = doc.PendingProposals.FindIndex(p => p.ProposalId == proposal.ProposalId);
+                    if (idx >= 0)
+                    {
+                        doc.PendingProposals[idx] = doc.PendingProposals[idx] with { Status = VerificationStatus.Stale };
+                    }
+                }
+            });
+        }
+
+        return result;
+    }
+
+    public async Task<ActionExecutionResult> RecheckProposalAsync(
+        string proposalId,
+        CancellationToken cancellationToken = default)
+    {
+        var snapshot = await _gateway.CaptureSnapshotAsync(cancellationToken);
+        var memory = _memoryStore.Load(snapshot.Save);
+        var proposal = memory.PendingProposals.FirstOrDefault(p => string.Equals(p.ProposalId, proposalId, StringComparison.OrdinalIgnoreCase));
+        if (proposal is null)
+        {
+            return new ActionExecutionResult
+            {
+                ProposalId = proposalId,
+                OverallStatus = VerificationStatus.Rejected,
+                Summary = $"未找到提案 {proposalId}。",
+                ReadbackSnapshot = snapshot
+            };
+        }
+
+        return await _actionEngine.RecheckUnverifiedAsync(proposal, cancellationToken);
+    }
+
+    public async Task<bool> CancelProposalAsync(string proposalId, CancellationToken cancellationToken = default)
+    {
+        var snapshot = await _gateway.CaptureSnapshotAsync(cancellationToken);
+        if (!snapshot.Save.IsLoaded)
+        {
+            return false;
+        }
+
+        var removed = false;
+        _memoryStore.Update(snapshot.Save, doc =>
+        {
+            removed = doc.PendingProposals.RemoveAll(p => string.Equals(p.ProposalId, proposalId, StringComparison.OrdinalIgnoreCase)) > 0;
+        });
+        return removed;
+    }
+
+    public async Task<SaveMemoryDocument> SetPreferenceAsync(
+        string key,
+        string value,
+        CancellationToken cancellationToken = default)
+    {
+        var snapshot = await _gateway.CaptureSnapshotAsync(cancellationToken);
+        return _memoryStore.Update(snapshot.Save, doc =>
+        {
+            doc.Preferences.RemoveAll(p => string.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase));
+            doc.Preferences.Add(new CoachingPreference { Key = key, Value = value });
+        });
+    }
+
+    public async Task<SaveMemoryDocument> UpsertWatchItemAsync(
+        DevelopmentWatchItem item,
+        CancellationToken cancellationToken = default)
+    {
+        var snapshot = await _gateway.CaptureSnapshotAsync(cancellationToken);
+        return _memoryStore.Update(snapshot.Save, doc =>
+        {
+            doc.DevelopmentWatchlist.RemoveAll(w =>
+                w.PlayerId == item.PlayerId && string.Equals(w.Category, item.Category, StringComparison.OrdinalIgnoreCase));
+            doc.DevelopmentWatchlist.Add(item);
+        });
+    }
+
+    private static string BuildOfflineFallbackAdvice(
+        GameSnapshot snapshot,
+        List<string> evidence,
+        List<string> missing,
+        List<string> warnings,
+        string? error)
+    {
+        var lines = new List<string>
+        {
+            $"【离线保护模式】模型接口暂不可用：{error ?? "连接失败"}。FM27 比赛与界面操作不受影响。",
+            $"当前读回存档：{snapshot.Save.ClubName}（{snapshot.CurrentDate}，状态 {snapshot.ContinueFlowState}）。"
+        };
+
+        if (snapshot.Match.IsDuringMatch)
+        {
+            lines.Add($"当前比赛：{snapshot.Match.HomeTeam} {snapshot.Match.HomeScore}-{snapshot.Match.AwayScore} {snapshot.Match.AwayTeam}（第 {snapshot.Match.Minute}'）。");
+        }
+
+        if (warnings.Count > 0)
+        {
+            lines.Add("本地规则即时提醒：" + string.Join("；", warnings));
+        }
+
+        if (evidence.Count > 0)
+        {
+            lines.Add("已读回摘要：" + string.Join(" ", evidence.Take(2)));
+        }
+
+        if (missing.Count > 0)
+        {
+            lines.Add("缺失数据：" + string.Join("；", missing.Take(2)));
+        }
+
+        return string.Join("\n", lines);
+    }
+}

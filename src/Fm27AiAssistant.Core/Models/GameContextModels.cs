@@ -1,0 +1,320 @@
+using System.Security.Cryptography;
+using System.Text;
+
+namespace Fm27AiAssistant.Core.Models;
+
+public sealed record SaveIdentity
+{
+    public string ClubId { get; init; } = string.Empty;
+    public string ClubName { get; init; } = string.Empty;
+    public string ManagerName { get; init; } = string.Empty;
+    public string SaveFileName { get; init; } = string.Empty;
+    public string SaveBranchFingerprint { get; init; } = string.Empty;
+    public string GameVersion { get; init; } = string.Empty;
+    public string Language { get; init; } = "schinese";
+
+    public bool IsLoaded => !string.IsNullOrWhiteSpace(ClubName) || !string.IsNullOrWhiteSpace(SaveFileName) || !string.IsNullOrWhiteSpace(SaveBranchFingerprint);
+
+    /// <summary>
+    /// Stable per-save-branch key that isolates even two save branches of the exact same club.
+    /// </summary>
+    public string SaveBranchKey
+    {
+        get
+        {
+            var raw = $"{ClubId}|{ClubName}|{SaveFileName}|{SaveBranchFingerprint}";
+            if (string.IsNullOrWhiteSpace(raw.Replace("|", string.Empty)))
+            {
+                return "no-save";
+            }
+
+            var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(raw.Trim().ToLowerInvariant()));
+            var hash = Convert.ToHexString(bytes)[..12].ToLowerInvariant();
+            var slug = Sanitize(string.IsNullOrWhiteSpace(SaveFileName) ? ClubName : SaveFileName);
+            return $"{slug}-{hash}";
+        }
+    }
+
+    private static string Sanitize(string input)
+    {
+        var sb = new StringBuilder();
+        foreach (var ch in input)
+        {
+            if (char.IsLetterOrDigit(ch) || ch is '-' or '_')
+            {
+                sb.Append(char.ToLowerInvariant(ch));
+            }
+            else if (sb.Length > 0 && sb[^1] != '-')
+            {
+                sb.Append('-');
+            }
+
+            if (sb.Length >= 28)
+            {
+                break;
+            }
+        }
+
+        var res = sb.ToString().Trim('-');
+        return string.IsNullOrEmpty(res) ? "save" : res;
+    }
+}
+
+public sealed record AttributeValue
+{
+    public string Name { get; init; } = string.Empty;
+    public int? Exact { get; init; }
+    public int? Min { get; init; }
+    public int? Max { get; init; }
+    public string? TextDescription { get; init; }
+
+    public bool IsMaskedRange => Exact is null && (Min is not null || Max is not null);
+    public bool IsTextOnly => Exact is null && Min is null && Max is null && !string.IsNullOrWhiteSpace(TextDescription);
+
+    public string FormatDisplay()
+    {
+        if (Exact is not null)
+        {
+            return Exact.Value.ToString();
+        }
+
+        if (Min is not null && Max is not null)
+        {
+            return $"{Min}-{Max}";
+        }
+
+        if (Min is not null)
+        {
+            return $"{Min}+";
+        }
+
+        if (Max is not null)
+        {
+            return $"<={Max}";
+        }
+
+        return string.IsNullOrWhiteSpace(TextDescription) ? "未知" : TextDescription;
+    }
+}
+
+public sealed record PlayerSnapshot
+{
+    public int PlayerId { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public int Age { get; init; }
+    public string Position { get; init; } = string.Empty;
+    public int? Condition { get; init; }
+    public int? Sharpness { get; init; }
+    public string? Morale { get; init; }
+    public bool IsInjured { get; init; }
+    public bool IsSuspended { get; init; }
+    public bool IsIneligible { get; init; }
+    public string? EligibilityNote { get; init; }
+    public bool HasYellowCard { get; init; }
+    public bool HasRedCard { get; init; }
+    public int? SelectionSlotIndex { get; init; }
+    public string? BestRole { get; init; }
+    public string? InPossessionRoleFit { get; init; }
+    public string? OutOfPossessionRoleFit { get; init; }
+    public string? TacticalEffectiveness { get; init; }
+    public double? AverageRating { get; init; }
+    public int? MinutesPlayed { get; init; }
+    public string? ContractExpiry { get; init; }
+    public string? WageText { get; init; }
+    public string? EstimatedCostText { get; init; }
+    public string? ScoutKnowledgePercent { get; init; }
+    public string? ScoutGrade { get; init; }
+    public bool IsYouthProspect { get; init; }
+    public bool IsOnLoan { get; init; }
+    public string? LoanClub { get; init; }
+    public string? LoanReportSummary { get; init; }
+    public Dictionary<string, AttributeValue> Attributes { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<string> UnknownScoutFields { get; init; } = new();
+}
+
+public sealed record TacticSlotSnapshot
+{
+    public int SlotIndex { get; init; }
+    public string PositionLabel { get; init; } = string.Empty;
+    public string InPossessionRole { get; init; } = string.Empty;
+    public string OutOfPossessionRole { get; init; } = string.Empty;
+    public int? PlayerId { get; init; }
+    public string? PlayerName { get; init; }
+    public string? Effectiveness { get; init; }
+}
+
+public sealed record TacticSnapshot
+{
+    public int ActiveSlot { get; init; } = 1;
+    public string TacticName { get; init; } = string.Empty;
+    public string TacticalStyle { get; init; } = string.Empty;
+    public string Mentality { get; init; } = string.Empty;
+    public string InPossessionFormation { get; init; } = string.Empty;
+    public string OutOfPossessionFormation { get; init; } = string.Empty;
+    public string? OverallEffectiveness { get; init; }
+    public Dictionary<int, string> AvailableSlots { get; init; } = new();
+    public List<TacticSlotSnapshot> Starters { get; init; } = new();
+    public List<TacticSlotSnapshot> Bench { get; init; } = new();
+    public List<string> TeamInstructions { get; init; } = new();
+}
+
+public sealed record MatchTweakOption
+{
+    public string TweakId { get; init; } = string.Empty;
+    public int NumericId { get; init; }
+    public string DisplayName { get; init; } = string.Empty;
+    public string Description { get; init; } = string.Empty;
+    public List<string> ConflictsWith { get; init; } = new();
+    public List<string> AffectedInstructions { get; init; } = new();
+}
+
+public sealed record PendingTweakOperation
+{
+    public string TweakId { get; init; } = string.Empty;
+    public string Operation { get; init; } = string.Empty; // Apply / Remove
+    public int? TargetPlayerIndex { get; init; }
+}
+
+public sealed record MatchEventEntry
+{
+    public int Minute { get; init; }
+    public string EventType { get; init; } = string.Empty; // Goal, Chance, Sub, YellowCard, RedCard, OpponentShapeChange, TweakApplied
+    public string Team { get; init; } = string.Empty;
+    public string Summary { get; init; } = string.Empty;
+}
+
+public sealed record MatchSnapshot
+{
+    public bool IsDuringMatch { get; init; }
+    public string MatchId { get; init; } = string.Empty;
+    public string Period { get; init; } = string.Empty;
+    public int Minute { get; init; }
+    public string MatchTimeText { get; init; } = string.Empty;
+    public string HomeTeam { get; init; } = string.Empty;
+    public string AwayTeam { get; init; } = string.Empty;
+    public bool HumanIsHome { get; init; } = true;
+    public int HomeScore { get; init; }
+    public int AwayScore { get; init; }
+    public bool IsPlaying { get; init; }
+    public bool IsPaused { get; init; }
+    public string ActiveMatchScreen { get; init; } = string.Empty;
+    public string Commentary { get; init; } = string.Empty;
+    public string? OpponentShapeNote { get; init; }
+    public string? DugoutHint { get; init; }
+    public List<PlayerSnapshot> KickoffLineup { get; init; } = new();
+    public List<PlayerSnapshot> Bench { get; init; } = new();
+    public List<MatchTweakOption> AvailableTeamTweaks { get; init; } = new();
+    public List<string> ActiveTeamTweaks { get; init; } = new();
+    public List<PendingTweakOperation> PendingTeamTweaks { get; init; } = new();
+    public List<MatchEventEntry> RecentEvents { get; init; } = new();
+    public Dictionary<string, string> Stats { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public string StateFingerprint =>
+        $"{MatchId}|{Period}|{HomeScore}-{AwayScore}|Lineup:{string.Join(",", KickoffLineup.Select(p => p.PlayerId))}|Screen:{ActiveMatchScreen}";
+}
+
+public sealed record OpponentIntelSnapshot
+{
+    public string OpponentName { get; init; } = string.Empty;
+    public bool IsHomeMatch { get; init; }
+    public string Competition { get; init; } = string.Empty;
+    public string MatchDate { get; init; } = string.Empty;
+    public string? InPossessionFormation { get; init; }
+    public string? OutOfPossessionFormation { get; init; }
+    public string? TacticalStyle { get; init; }
+    public string? PressingTendency { get; init; }
+    public List<string> RecentFormEvidence { get; init; } = new();
+    public List<string> ExploitableAreas { get; init; } = new();
+    public List<string> MissingDataNotes { get; init; } = new();
+    public bool IsComplete => MissingDataNotes.Count == 0 && !string.IsNullOrWhiteSpace(InPossessionFormation) && !string.IsNullOrWhiteSpace(OutOfPossessionFormation);
+}
+
+public sealed record TrainingSessionSlot
+{
+    public string DayOfWeek { get; init; } = string.Empty;
+    public string Date { get; init; } = string.Empty;
+    public int SlotIndex { get; init; } // 0 = Session 1, 1 = Session 2, 2 = Extra
+    public string SessionName { get; init; } = string.Empty;
+    public bool IsMatchSlot { get; init; }
+    public bool IsRecoverySlot { get; init; }
+    public bool IsLocked { get; init; }
+}
+
+public sealed record IndividualTrainingRecord
+{
+    public int PlayerId { get; init; }
+    public string PlayerName { get; init; } = string.Empty;
+    public string PositionRoleFocus { get; init; } = string.Empty;
+    public string AdditionalFocus { get; init; } = string.Empty;
+    public string Intensity { get; init; } = string.Empty;
+    public double? TrainingRating { get; init; }
+}
+
+public sealed record TrainingSnapshot
+{
+    public string WeekLabel { get; init; } = string.Empty;
+    public bool IsDelegatedToStaff { get; init; }
+    public int MatchesThisWeek { get; init; }
+    public List<TrainingSessionSlot> WeeklySchedule { get; init; } = new();
+    public List<IndividualTrainingRecord> IndividualPlans { get; init; } = new();
+}
+
+public sealed record StaffMemberSnapshot
+{
+    public int StaffId { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public string Role { get; init; } = string.Empty;
+    public string Department { get; init; } = string.Empty; // Coaching, Scouting, Analysis, Medical
+    public bool IsCurrentClubStaff { get; init; }
+    public string? WageText { get; init; }
+    public string? CompensationText { get; init; }
+    public List<string> AssignedCategories { get; init; } = new();
+    public Dictionary<string, AttributeValue> Attributes { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+public sealed record StaffOverviewSnapshot
+{
+    public List<StaffMemberSnapshot> CurrentStaff { get; init; } = new();
+    public List<StaffMemberSnapshot> CandidateStaff { get; init; } = new();
+    public Dictionary<string, string> CategoryCoverage { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public string? StaffBudgetSummary { get; init; }
+}
+
+public sealed record ScoutingOverviewSnapshot
+{
+    public string? TransferBudgetText { get; init; }
+    public string? WageBudgetRemainingText { get; init; }
+    public string? ScoutingBudgetText { get; init; }
+    public List<string> RegistrationRules { get; init; } = new();
+    public List<PlayerSnapshot> Candidates { get; init; } = new();
+}
+
+public sealed record PostMatchReportSnapshot
+{
+    public string MatchId { get; init; } = string.Empty;
+    public string MatchDate { get; init; } = string.Empty;
+    public string OpponentName { get; init; } = string.Empty;
+    public string FinalScore { get; init; } = string.Empty;
+    public Dictionary<string, string> DataHubSummary { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<MatchEventEntry> Events { get; init; } = new();
+    public List<string> OfficialAnalysisNotes { get; init; } = new();
+}
+
+public sealed record GameSnapshot
+{
+    public DateTimeOffset CapturedAtUtc { get; init; } = DateTimeOffset.UtcNow;
+    public SaveIdentity Save { get; init; } = new();
+    public string CurrentDate { get; init; } = string.Empty;
+    public string ContinueFlowState { get; init; } = string.Empty;
+    public string ActiveScreen { get; init; } = string.Empty;
+    public bool CanApplyWrites { get; init; } = true;
+    public MatchSnapshot Match { get; init; } = new();
+    public OpponentIntelSnapshot? NextOpponent { get; init; }
+    public TacticSnapshot Tactic { get; init; } = new();
+    public List<PlayerSnapshot> Squad { get; init; } = new();
+    public TrainingSnapshot Training { get; init; } = new();
+    public ScoutingOverviewSnapshot Scouting { get; init; } = new();
+    public StaffOverviewSnapshot Staff { get; init; } = new();
+    public PostMatchReportSnapshot? LastMatchReport { get; init; }
+    public List<string> Warnings { get; init; } = new();
+}
