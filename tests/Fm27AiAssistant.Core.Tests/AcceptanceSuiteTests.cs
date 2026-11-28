@@ -654,6 +654,49 @@ public sealed class AcceptanceSuiteTests : IDisposable
     }
 
     [Fact]
+    public void StagePromptRecommender_AdaptsToStageAndRespectsConfigurableCount()
+    {
+        // 1. Main menu stage
+        var menuSnap = new GameSnapshot();
+        var menuRecs = StagePromptRecommender.Recommend(menuSnap, null, requestedCount: 2);
+        Assert.Equal(GameStage.MainMenu, menuRecs.Stage);
+        Assert.Equal(2, menuRecs.Prompts.Count);
+
+        // 2. Live match stage (leading 1-0 at 65')
+        var liveSnap = CreateBaseSnapshot("branch-A", duringMatch: true, homeScore: 1, awayScore: 0);
+        var liveRecs = StagePromptRecommender.Recommend(liveSnap, null, requestedCount: 4);
+        Assert.Equal(GameStage.LiveMatch, liveRecs.Stage);
+        Assert.Equal(4, liveRecs.Prompts.Count);
+        Assert.Contains(liveRecs.Prompts, p => p.Title.Contains("领先稳守") && p.Prompt.Contains("65"));
+
+        // 3. Pre-match stage (NextOpponent present)
+        var preSnap = CreateBaseSnapshot("branch-A", duringMatch: false);
+        var preRecs = StagePromptRecommender.Recommend(preSnap, null, requestedCount: 3);
+        Assert.Equal(GameStage.PreMatch, preRecs.Stage);
+        Assert.Equal(3, preRecs.Prompts.Count);
+        Assert.Contains(preRecs.Prompts, p => p.Title.Contains("Liverpool"));
+
+        // 4. Double-gameweek training stage (when NextOpponent is null)
+        var trainSnap = preSnap with { NextOpponent = null };
+        var trainRecs = StagePromptRecommender.Recommend(trainSnap, null, requestedCount: 3);
+        Assert.Equal(GameStage.DoubleGameweekTraining, trainRecs.Stage);
+        Assert.Equal(3, trainRecs.Prompts.Count);
+
+        // 5. Squad management daily stage (in-save, single/0 match week, no immediate next opponent)
+        var dailySnap = trainSnap with { Training = new TrainingSnapshot { MatchesThisWeek = 0 } };
+        var dailyRecs = StagePromptRecommender.Recommend(dailySnap, null, requestedCount: 5);
+        Assert.Equal(GameStage.SquadManagement, dailyRecs.Stage);
+        Assert.Equal(5, dailyRecs.Prompts.Count);
+        Assert.Contains(dailyRecs.Prompts, p => p.Title.Contains("Arsenal"));
+
+        // 6. Count = 0 hides recommendations cleanly, and config validates bounds (0..8)
+        var zeroRecs = StagePromptRecommender.Recommend(dailySnap, null, requestedCount: 0);
+        Assert.Empty(zeroRecs.Prompts);
+        Assert.NotEmpty(new AssistantConfig { RecommendedPromptCount = 9 }.Validate());
+        Assert.Empty(new AssistantConfig { RecommendedPromptCount = 5 }.Validate());
+    }
+
+    [Fact]
     public async Task LiveDgxIntegrationSmokeTest_WhenLocalKeyAvailable()
     {
         var keyFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share", "opencode", "credentials", "dgx.key");

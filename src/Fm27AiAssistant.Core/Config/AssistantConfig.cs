@@ -17,6 +17,7 @@ public sealed class AssistantConfig
     public string PreferredLanguage { get; set; } = "zh-CN";
     public bool AutoRefreshContextOnOpen { get; set; } = true;
     public float HandleTopPx { get; set; } = -1f; // < 0 means auto-center along right edge
+    public int RecommendedPromptCount { get; set; } = 3; // 0..8 stage-based recommended conversation starters
 
     public static readonly string[] ValidThinkingModes = { "off", "low", "medium", "high", "max" };
 
@@ -95,7 +96,8 @@ public sealed class AssistantConfig
         BridgePort = BridgePort,
         PreferredLanguage = PreferredLanguage,
         AutoRefreshContextOnOpen = AutoRefreshContextOnOpen,
-        HandleTopPx = HandleTopPx
+        HandleTopPx = HandleTopPx,
+        RecommendedPromptCount = RecommendedPromptCount
     };
 
     public AssistantConfig Redacted()
@@ -127,6 +129,11 @@ public sealed class AssistantConfig
         if (BridgePort is < 1024 or > 65535)
         {
             errors.Add("BridgePort must be between 1024 and 65535.");
+        }
+
+        if (RecommendedPromptCount is < 0 or > 8)
+        {
+            errors.Add("推荐对话数量需在 0 到 8 之间。");
         }
 
         return errors;

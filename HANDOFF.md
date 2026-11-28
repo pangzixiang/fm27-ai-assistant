@@ -1,5 +1,14 @@
 # 开发交接
 
+## 2026-11-28 按阶段动态推荐对话（数量可配、点击即聊）
+
+- **改动文件**：[StagePromptRecommender.cs](src/Fm27AiAssistant.Core/Domain/StagePromptRecommender.cs)、[AssistantConfig.cs](src/Fm27AiAssistant.Core/Config/AssistantConfig.cs)、[AssistantSession.cs](src/Fm27AiAssistant.Core/Orchestration/AssistantSession.cs)、[InGameAssistantUi.cs](src/Fm27AiAssistant.Plugin/UI/InGameAssistantUi.cs)、[LocalHttpBridge.cs](src/Fm27AiAssistant.Plugin/Bridge/LocalHttpBridge.cs)、[AcceptanceSuiteTests.cs](tests/Fm27AiAssistant.Core.Tests/AcceptanceSuiteTests.cs)。
+- **完成内容**：
+  - 新增 `StagePromptRecommender`，依据实时 `GameSnapshot` 与分存档记忆自动识别 6 类游戏阶段（主菜单、赛前备战、临场指挥、赛后复盘、双赛周训练、日常管理与备战），结合真实俱乐部名、对手、比分/分钟、已启用微调与跟踪事项生成推荐对话。
+  - 在「模型设置」新增 `推荐对话数量 (0-8)`（`AssistantConfig.RecommendedPromptCount`，默认 `3`，设为 `0` 隐藏推荐区），保存后即时生效。
+  - 「对话」页顶部改为动态推荐区，显示当前阶段名称与对应数量的可点击按钮，点击任意推荐立即发送并开始对话；新增 `GET /recommendations` 核验接口。
+- **验证**：`dotnet build Fm27AiAssistant.slnx -c Release` 0 警告 0 错误，`dotnet test -c Release` **9/9 通过**；FM27 实机部署并核验 `GET http://127.0.0.1:5727/recommendations` 与游戏内「对话」页挂载正常。
+
 ## 2026-11-28 右侧贴边可拖拽拉手与 FM27 实体链接文本清洗
 
 - **改动文件**：[AssistantConfig.cs](src/Fm27AiAssistant.Core/Config/AssistantConfig.cs)、[BindingAccess.cs](src/Fm27AiAssistant.Plugin/Runtime/BindingAccess.cs)、[InGameAssistantUi.cs](src/Fm27AiAssistant.Plugin/UI/InGameAssistantUi.cs)。

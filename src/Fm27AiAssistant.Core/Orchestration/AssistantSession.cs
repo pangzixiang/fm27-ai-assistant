@@ -81,6 +81,15 @@ public sealed class AssistantSession
         return (snapshot, memory);
     }
 
+    public async Task<StageRecommendationSet> GetRecommendationsAsync(CancellationToken cancellationToken = default)
+    {
+        var (snapshot, memory) = await RefreshContextAsync(cancellationToken);
+        return StagePromptRecommender.Recommend(snapshot, memory, _config.RecommendedPromptCount);
+    }
+
+    public StageRecommendationSet GetRecommendationsFromCached(GameSnapshot snapshot, SaveMemoryDocument? memory) =>
+        StagePromptRecommender.Recommend(snapshot, memory, _config.RecommendedPromptCount);
+
     public async Task<AssistantTurnResponse> AskAsync(
         AssistantTurnRequest request,
         CancellationToken cancellationToken = default)

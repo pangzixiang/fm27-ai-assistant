@@ -87,6 +87,7 @@ internal sealed class LocalHttpBridge : IDisposable
             {
                 ("GET", "/") or ("GET", "/health") => await BuildHealthAsync(ct),
                 ("GET", "/snapshot") => (await _session.RefreshContextAsync(ct)).Snapshot,
+                ("GET", "/recommendations") => await _session.GetRecommendationsAsync(ct),
                 ("GET", "/config") => _session.GetConfig(redacted: true),
                 ("POST", "/config") => await UpdateConfigAsync(ctx.Request, ct),
                 ("GET", "/llm/test") => await _session.TestConnectionAsync(ct),

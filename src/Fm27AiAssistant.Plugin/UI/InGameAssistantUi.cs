@@ -42,6 +42,9 @@ internal sealed class InGameAssistantUi
     private VisualElement? _settingsTabView;
 
     private ScrollView? _chatScroll;
+    private VisualElement? _recommendationsContainer;
+    private Label? _recommendationsHeader;
+    private VisualElement? _recommendationsButtons;
     private TextField? _chatInput;
     private Button? _sendButton;
 
@@ -54,6 +57,7 @@ internal sealed class InGameAssistantUi
     private TextField? _modelField;
     private TextField? _apiKeyField;
     private TextField? _timeoutField;
+    private TextField? _recommendedCountField;
     private Label? _settingsStatusLabel;
 
     private string _settingsThinkingMode = "off";
@@ -466,18 +470,25 @@ internal sealed class InGameAssistantUi
         panel.style.flexGrow = 1;
         panel.style.flexDirection = FlexDirection.Column;
 
-        var chips = new VisualElement();
-        chips.style.flexDirection = FlexDirection.Row;
-        chips.style.flexWrap = Wrap.Wrap;
-        chips.style.marginBottom = 6;
-        chips.Add(CreateChip("赛前排阵", "prematch", "请基于当前战术/预设和下场对手情报，给出有球和无球阵型职责、首发替补和1条临场变阵预案。"));
-        chips.Add(CreateChip("临场调整", "live", "结合当前比分、分钟、场上体能和对手变化，评估是否需要启用或取消原生临场微调，给出预览方案。"));
-        chips.Add(CreateChip("训练轮换", "training", "按本周赛程（尤其双赛周恢复与比赛时段）给出轮换、团队周课表和个人训练建议。"));
-        chips.Add(CreateChip("球员引援", "personnel", "对比有球/无球角色适配和引援候选，保留未知球探区间并列出待补查项。"));
-        chips.Add(CreateChip("职员分工", "staff", "分析教练、球探、数据分析和医疗岗位缺口并给出分工与预算取舍。"));
-        chips.Add(CreateChip("赛后复盘", "postmatch", "将已应用的临场调整与赛后事件放到同一时间线复盘，并给出下场训练与复查目标。"));
-        chips.Add(CreateChip("青训外租续约", "development", "梳理青训出场/角色训练、外租表现与即将到期合同，给出复查/回收/续租/续约建议。"));
-        panel.Add(chips);
+        _recommendationsContainer = new VisualElement();
+        _recommendationsContainer.style.flexDirection = FlexDirection.Column;
+        _recommendationsContainer.style.marginBottom = 6;
+        _recommendationsContainer.style.paddingBottom = 4;
+        _recommendationsContainer.style.borderBottomWidth = 1;
+        _recommendationsContainer.style.borderBottomColor = new Color(0.18f, 0.24f, 0.34f, 0.9f);
+
+        _recommendationsHeader = new Label("当前阶段推荐对话（点击直接开始）：");
+        _recommendationsHeader.style.color = new Color(0.68f, 0.88f, 0.78f, 1f);
+        _recommendationsHeader.style.fontSize = 11;
+        _recommendationsHeader.style.marginBottom = 4;
+        _recommendationsContainer.Add(_recommendationsHeader);
+
+        _recommendationsButtons = new VisualElement();
+        _recommendationsButtons.style.flexDirection = FlexDirection.Row;
+        _recommendationsButtons.style.flexWrap = Wrap.Wrap;
+        _recommendationsContainer.Add(_recommendationsButtons);
+        panel.Add(_recommendationsContainer);
+        RenderRecommendations();
 
         _chatScroll = new ScrollView();
         _chatScroll.style.flexGrow = 1;
@@ -591,16 +602,19 @@ internal sealed class InGameAssistantUi
         _modelField = new TextField("模型 ID");
         _apiKeyField = new TextField("API Key") { isPasswordField = true, maskChar = '*' };
         _timeoutField = new TextField("超时秒数");
+        _recommendedCountField = new TextField("推荐对话数量 (0-8)");
 
         GuardTextFieldInput(_baseUrlField, null);
         GuardTextFieldInput(_modelField, null);
         GuardTextFieldInput(_apiKeyField, null);
         GuardTextFieldInput(_timeoutField, null);
+        GuardTextFieldInput(_recommendedCountField, null);
 
         panel.Add(_baseUrlField);
         panel.Add(_modelField);
         panel.Add(_apiKeyField);
         panel.Add(_timeoutField);
+        panel.Add(_recommendedCountField);
 
         var thinkingRow = BuildThinkingModeSelector("默认思考模式：", _settingsThinkingButtons, _settingsThinkingMode, mode =>
         {
@@ -691,6 +705,7 @@ internal sealed class InGameAssistantUi
         if (_modelField is not null) _modelField.value = cfg.Model;
         if (_apiKeyField is not null) _apiKeyField.value = cfg.ApiKey ?? string.Empty;
         if (_timeoutField is not null) _timeoutField.value = cfg.TimeoutSeconds.ToString();
+        if (_recommendedCountField is not null) _recommendedCountField.value = cfg.RecommendedPromptCount.ToString();
         _settingsThinkingMode = cfg.EffectiveThinkingMode;
         UpdateThinkingButtonStyles(_settingsThinkingButtons, _settingsThinkingMode);
     }
@@ -708,6 +723,11 @@ internal sealed class InGameAssistantUi
             updated.TimeoutSeconds = timeout;
         }
 
+        if (int.TryParse(_recommendedCountField?.value?.Trim(), out var recCount))
+        {
+            updated.RecommendedPromptCount = recCount;
+        }
+
         updated.ThinkingMode = AssistantConfig.NormalizeThinkingMode(_settingsThinkingMode);
         updated.EnableThinking = updated.ThinkingMode != "off";
 
@@ -716,13 +736,14 @@ internal sealed class InGameAssistantUi
         {
             _chatThinkingMode = updated.EffectiveThinkingMode;
             UpdateThinkingButtonStyles(_chatThinkingButtons, _chatThinkingMode);
+            RenderRecommendations();
         }
 
         if (_settingsStatusLabel is not null)
         {
             var keyStatus = updated.HasApiKey ? $"已设置（{updated.MaskedApiKey()}）" : "未设置";
             _settingsStatusLabel.text = errs.Count == 0
-                ? $"已保存配置（API Key：{keyStatus}，默认思考：{AssistantConfig.FormatThinkingModeLabel(updated.EffectiveThinkingMode)}）。"
+                ? $"已保存配置（API Key：{keyStatus}，默认思考：{AssistantConfig.FormatThinkingModeLabel(updated.EffectiveThinkingMode)}，推荐对话：{updated.RecommendedPromptCount} 条）。"
                 : "配置无效：" + string.Join(" ", errs);
         }
     }
@@ -835,6 +856,7 @@ internal sealed class InGameAssistantUi
                         $"{(snap.Save.IsLoaded ? snap.Save.ClubName : "未加载存档")} | {snap.CurrentDate} | {matchStr} | 待确认:{mem.PendingProposals.Count}{latStr}";
                 }
 
+                RenderRecommendations();
                 RenderProposals();
                 RenderMemory();
             });
@@ -843,6 +865,46 @@ internal sealed class InGameAssistantUi
         {
             MainThreadDispatcher.Post(() => SetBanner($"刷新上下文失败：{ex.Message}"));
         }
+    }
+
+    private void RenderRecommendations()
+    {
+        if (_recommendationsContainer is null || _recommendationsHeader is null || _recommendationsButtons is null)
+        {
+            return;
+        }
+
+        var snapshot = _lastSnapshot ?? new GameSnapshot();
+        var recSet = _session.GetRecommendationsFromCached(snapshot, _lastMemory);
+        if (recSet.Prompts.Count == 0)
+        {
+            _recommendationsContainer.style.display = DisplayStyle.None;
+            return;
+        }
+
+        _recommendationsContainer.style.display = DisplayStyle.Flex;
+        _recommendationsHeader.text = $"推荐对话 · {recSet.StageLabel}（点击直接开始）";
+        _recommendationsButtons.Clear();
+
+        foreach (var rec in recSet.Prompts)
+        {
+            var captured = rec;
+            var btn = CreateSmallButton(captured.Title, () => TriggerChatPrompt(captured.TopicHint, captured.Prompt), new Color(0.13f, 0.24f, 0.32f, 1f));
+            btn.style.fontSize = 11;
+            btn.style.marginBottom = 4;
+            btn.style.borderTopWidth = 1;
+            btn.style.borderBottomWidth = 1;
+            btn.style.borderLeftWidth = 1;
+            btn.style.borderRightWidth = 1;
+            var bColor = new Color(0.24f, 0.42f, 0.54f, 0.9f);
+            btn.style.borderTopColor = bColor;
+            btn.style.borderBottomColor = bColor;
+            btn.style.borderLeftColor = bColor;
+            btn.style.borderRightColor = bColor;
+            _recommendationsButtons.Add(btn);
+        }
+
+        ApplyFontRecursive(_recommendationsContainer);
     }
 
     private void RenderProposals()
