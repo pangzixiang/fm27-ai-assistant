@@ -94,9 +94,14 @@ internal sealed class LocalHttpBridge : IDisposable
                 ("GET", "/update/check") => await _session.CheckForUpdatesAsync(null, ct),
                 ("POST", "/update/apply") => await _session.ApplyLatestUpdateAsync(null, ct),
                 ("POST", "/chat") => await HandleChatAsync(ctx.Request, ct),
+                ("POST", "/chat/reset") => await HandleResetChatAsync(ct),
+                ("GET", "/context/stats") => await HandleContextStatsAsync(ct),
                 ("GET", "/memory") => (await _session.RefreshContextAsync(ct)).Memory,
                 ("POST", "/memory/preference") => await HandleSetPreferenceAsync(ctx.Request, ct),
                 ("GET", "/proposals") => (await _session.RefreshContextAsync(ct)).Memory.PendingProposals,
+                ("POST", "/proposals/stage") => await HandleStageProposalAsync(ctx.Request, ct),
+                ("POST", "/proposals/stage-init-tactic") => await HandleStageInitTacticAsync(ctx.Request, ct),
+                ("POST", "/proposals/stage-init-setpieces") => await HandleStageInitSetPiecesAsync(ct),
                 ("POST", "/proposals/stage-tweak") => await HandleStageTweakAsync(ctx.Request, ct),
                 ("POST", "/proposals/confirm") => await HandleProposalActionAsync(ctx.Request, "confirm", ct),
                 ("POST", "/proposals/recheck") => await HandleProposalActionAsync(ctx.Request, "recheck", ct),
@@ -136,6 +141,7 @@ internal sealed class LocalHttpBridge : IDisposable
         }, ct);
 
         var cfg = _session.GetConfig(redacted: true);
+        var contextMetrics = _session.EstimateCurrentContextMetrics(snap, mem);
         return new
         {
             plugin = Plugin.Name,
@@ -149,6 +155,7 @@ internal sealed class LocalHttpBridge : IDisposable
             flowState = snap.ContinueFlowState,
             duringMatch = snap.Match.IsDuringMatch,
             pendingProposals = mem.PendingProposals.Count,
+            context = contextMetrics,
             llm = new { cfg.BaseUrl, cfg.Model, hasApiKey = cfg.HasApiKey }
         };
     }
@@ -181,6 +188,37 @@ internal sealed class LocalHttpBridge : IDisposable
         return response;
     }
 
+    private async Task<object> HandleResetChatAsync(CancellationToken ct)
+    {
+        var mem = await _session.StartNewConversationAsync(ct);
+        _ui.ResetChatDisplayFromExternal();
+        return new
+        {
+            reset = true,
+            saveBranchKey = mem.SaveBranchKey,
+            activeConversationStartIndex = mem.ActiveConversationStartIndex,
+            preservedPreferences = mem.Preferences.Count,
+            preservedConfirmedPlans = mem.ConfirmedPlans.Count,
+            preservedWatchlist = mem.DevelopmentWatchlist.Count
+        };
+    }
+
+    private async Task<object> HandleContextStatsAsync(CancellationToken ct)
+    {
+        var (snap, mem) = await _session.RefreshContextAsync(ct);
+        var metrics = _session.EstimateCurrentContextMetrics(snap, mem);
+        return new
+        {
+            saveBranchKey = snap.Save.SaveBranchKey,
+            metrics,
+            rollingSummary = mem.RollingSummary,
+            rollingSummaryTurnCount = mem.RollingSummaryTurnCount,
+            rollingSummaryLastGameDate = mem.RollingSummaryLastGameDate,
+            activeConversationStartIndex = mem.ActiveConversationStartIndex,
+            totalStoredMessages = mem.RecentConversation.Count
+        };
+    }
+
     private async Task<object> HandleSetPreferenceAsync(HttpListenerRequest req, CancellationToken ct)
     {
         var body = await ReadBodyAsync(req, ct);
@@ -188,6 +226,99 @@ internal sealed class LocalHttpBridge : IDisposable
         var key = doc.RootElement.GetProperty("key").GetString() ?? string.Empty;
         var val = doc.RootElement.GetProperty("value").GetString() ?? string.Empty;
         return await _session.SetPreferenceAsync(key, val, ct);
+    }
+
+    private async Task<object> HandleStageProposalAsync(HttpListenerRequest req, CancellationToken ct)
+    {
+        var body = await ReadBodyAsync(req, ct);
+        var proposal = JsonSerializer.Deserialize<ActionProposal>(body, JsonOptions);
+        if (proposal is null)
+        {
+            return new { error = "Invalid ActionProposal JSON." };
+        }
+
+        return await _session.StageProposalAsync(proposal, ct);
+    }
+
+    private async Task<object> HandleStageInitTacticAsync(HttpListenerRequest req, CancellationToken ct)
+    {
+        var body = await ReadBodyAsync(req, ct);
+        var style = string.Empty;
+        var ipFormation = string.Empty;
+        var oopFormation = string.Empty;
+        var quickPick = "true";
+        if (!string.IsNullOrWhiteSpace(body))
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty("style", out var s)) style = s.GetString() ?? string.Empty;
+            if (doc.RootElement.TryGetProperty("ipFormation", out var ip)) ipFormation = ip.GetString() ?? string.Empty;
+            if (doc.RootElement.TryGetProperty("oopFormation", out var oop)) oopFormation = oop.GetString() ?? string.Empty;
+            if (doc.RootElement.TryGetProperty("quickPick", out var qp)) quickPick = qp.GetString() ?? "true";
+        }
+
+        var (snap, _) = await _session.RefreshContextAsync(ct);
+        var proposal = new ActionProposal
+        {
+            SaveBranchKey = snap.Save.SaveBranchKey,
+            Category = "PreMatch",
+            Title = "初始化预设战术并自动排阵",
+            Rationale = "由助教通过 FM27 原生战术向导完成建战术与快捷选人，随后回读有球/无球阵型和首发阵容。",
+            Steps = new List<ActionStep>
+            {
+                new()
+                {
+                    Kind = AssistantActionKind.InitializeTacticAndLineup,
+                    Title = "创建预设战术并执行快捷选人",
+                    RequiresOutsideMatch = true,
+                    Parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["style"] = style,
+                        ["ipFormation"] = ipFormation,
+                        ["oopFormation"] = oopFormation,
+                        ["quickPick"] = quickPick
+                    },
+                    Diff = new ActionDiffItem
+                    {
+                        Target = "战术槽 1",
+                        Field = "预设战术与首发",
+                        Before = snap.Tactic.ActiveSlot < 0 ? "未初始化" : snap.Tactic.TacticName,
+                        After = string.IsNullOrWhiteSpace(style) ? "FM27 推荐预设 + 快捷选人" : $"{style} ({ipFormation}/{oopFormation}) + 快捷选人",
+                        Reason = "自动初始化新存档首套战术与 11 人首发"
+                    }
+                }
+            }
+        };
+        return await _session.StageProposalAsync(proposal, ct);
+    }
+
+    private async Task<object> HandleStageInitSetPiecesAsync(CancellationToken ct)
+    {
+        var (snap, _) = await _session.RefreshContextAsync(ct);
+        var proposal = new ActionProposal
+        {
+            SaveBranchKey = snap.Save.SaveBranchKey,
+            Category = "PreMatch",
+            Title = "自动初始化定位球战术",
+            Rationale = "由助教通过 FM27 原生定位球向导采用助教推荐方案自动完成定位球初始化并回读确认。",
+            Steps = new List<ActionStep>
+            {
+                new()
+                {
+                    Kind = AssistantActionKind.InitializeSetPieces,
+                    Title = "完成定位球向导默认配置",
+                    RequiresOutsideMatch = true,
+                    Diff = new ActionDiffItem
+                    {
+                        Target = "定位球战术",
+                        Field = "定位球向导",
+                        Before = "待初始化",
+                        After = "FM27 推荐默认定位球方案",
+                        Reason = "自动完成新档定位球初始化"
+                    }
+                }
+            }
+        };
+        return await _session.StageProposalAsync(proposal, ct);
     }
 
     private async Task<object> HandleStageTweakAsync(HttpListenerRequest req, CancellationToken ct)

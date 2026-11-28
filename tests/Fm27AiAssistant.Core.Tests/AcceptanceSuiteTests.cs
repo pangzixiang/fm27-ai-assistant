@@ -747,6 +747,220 @@ public sealed class AcceptanceSuiteTests : IDisposable
     }
 
     [Fact]
+    public void ContextManagement_Layer1_DynamicPruningRoutesLiveMatchVsPersonnel()
+    {
+        var liveSnap = CreateBaseSnapshot("branch-ctx", duringMatch: true, homeScore: 1, awayScore: 0);
+        var memory = new SaveMemoryDocument
+        {
+            SaveBranchKey = liveSnap.Save.SaveBranchKey,
+            Identity = liveSnap.Save,
+            DevelopmentWatchlist = new List<DevelopmentWatchItem>
+            {
+                new() { PlayerId = 105, PlayerName = "Ethan Nwaneri", Category = "Youth", StatusSummary = "出场偏少", RecommendedAction = "杯赛轮换" }
+            }
+        };
+
+        var liveBuilt = PromptBuilder.BuildPrompt(liveSnap, memory, new AssistantTurnRequest
+        {
+            UserMessage = "第65分钟我们领先1-0，要不要降低逼抢？"
+        });
+        var liveContext = liveBuilt.Messages[1].Content;
+
+        Assert.Equal(ContextFocusScope.LiveMatch, liveBuilt.Metrics.FocusScope);
+        Assert.Contains("[临场状态]", liveContext);
+        Assert.Contains("EaseOffPressing", liveContext);
+        Assert.DoesNotContain("[引援与球探]", liveContext);
+        Assert.DoesNotContain("[职员]", liveContext);
+        Assert.DoesNotContain("Partially Scouted LB", liveContext);
+        Assert.DoesNotContain("Text-Rated Coach", liveContext);
+        Assert.DoesNotContain("[本存档青训/外租/续约跟踪]", liveContext);
+
+        // Off-pitch personnel question routes to Personnel and includes full scouting, staff & watchlist.
+        var offPitchSnap = CreateBaseSnapshot("branch-ctx", duringMatch: false);
+        var personnelBuilt = PromptBuilder.BuildPrompt(offPitchSnap, memory, new AssistantTurnRequest
+        {
+            UserMessage = "帮我盘点球探候选、职员短板和合同续约跟踪"
+        });
+        var personnelContext = personnelBuilt.Messages[1].Content;
+
+        Assert.Equal(ContextFocusScope.Personnel, personnelBuilt.Metrics.FocusScope);
+        Assert.Contains("[引援与球探]", personnelContext);
+        Assert.Contains("Partially Scouted LB", personnelContext);
+        Assert.Contains("[职员]", personnelContext);
+        Assert.Contains("Text-Rated Coach", personnelContext);
+        Assert.Contains("[本存档青训/外租/续约跟踪]", personnelContext);
+        Assert.True(liveBuilt.Metrics.SnapshotContextChars < personnelBuilt.Metrics.SnapshotContextChars);
+    }
+
+    [Fact]
+    public void ContextManagement_Layer2_HistoryCompressionBudgetAndStageDateTransition()
+    {
+        var snap = CreateBaseSnapshot("branch-ctx2", duringMatch: true, homeScore: 1, awayScore: 0);
+        var longTableReply = "### 赛前分析\n| 位置 | 球员 | 角色 |\n| --- | --- | --- |\n| GK | Raya | SK |\n| DR | White | IWB |\n| ST | Havertz | AF |\n"
+            + new string('详', 800)
+            + "\n结论：保持稳守反击。\n```fm27-proposals\n[{\"title\":\"dummy\"}]\n```";
+
+        var memory = new SaveMemoryDocument
+        {
+            SaveBranchKey = snap.Save.SaveBranchKey,
+            Identity = snap.Save,
+            RecentConversation = new List<ConversationTurnRecord>
+            {
+                new() { Role = "user", Content = "三天前的赛前备战问题", GameDate = "2026-10-12", StageTag = "PreMatch" },
+                new() { Role = "assistant", Content = longTableReply, GameDate = "2026-10-12", StageTag = "PreMatch" },
+                new() { Role = "user", Content = "半场休息怎么调整？", GameDate = "2026-10-15", StageTag = "LiveMatch" },
+                new() { Role = "assistant", Content = "半场保持阵型紧凑，注意黄牌风险。", GameDate = "2026-10-15", StageTag = "LiveMatch" }
+            }
+        };
+
+        var built = PromptBuilder.BuildPrompt(snap, memory, new AssistantTurnRequest { UserMessage = "第65分钟继续问" });
+
+        // Messages: [0]=system, [1]=context, [2..5]=4 historical turns, [6]=current user message.
+        Assert.Equal(7, built.Messages.Count);
+        var earlierUser = built.Messages[2].Content;
+        var earlierAssistant = built.Messages[3].Content;
+        var sameStageAssistant = built.Messages[5].Content;
+
+        // Date/Stage changed -> transition marker prepended.
+        Assert.Contains("[历史节点: 2026-10-12 · PreMatch]", earlierUser);
+        Assert.Contains("[历史节点: 2026-10-12 · PreMatch]", earlierAssistant);
+        // Table & proposal JSON stripped + length capped.
+        Assert.Contains("[表格略：3 行]", earlierAssistant);
+        Assert.DoesNotContain("fm27-proposals", earlierAssistant);
+        Assert.True(earlierAssistant.Length <= PromptBuilder.MaxHistoryAssistantTurnChars + 60);
+        // Same date & stage -> no redundant transition prefix.
+        Assert.DoesNotContain("[历史节点:", sameStageAssistant);
+        Assert.True(built.Metrics.HistoryChars <= PromptBuilder.MaxTotalHistoryChars);
+    }
+
+    [Fact]
+    public async Task ContextManagement_Layer3_StartNewConversationClearsWindowPreservesLongTermMemory()
+    {
+        var cfgStore = new ConfigStore(Path.Combine(_tempDir, "config.json"));
+        var memStore = new SaveMemoryStore(Path.Combine(_tempDir, "saves"));
+        var llm = new FakeLlmClient();
+        var gateway = new FakeGameGateway { Snapshot = CreateBaseSnapshot("branch-reset") };
+        var session = new AssistantSession(cfgStore, memStore, llm, gateway);
+
+        await session.SetPreferenceAsync("Pressing", "High intensity first half");
+        await session.AskAsync(new AssistantTurnRequest { UserMessage = "第一句：讨论右后卫人选 UNIQUE_TOKEN_OLD_CHAT" });
+        await session.AskAsync(new AssistantTurnRequest { UserMessage = "第二句：继续追问" });
+
+        // Before reset: old chat token appears in prompt history.
+        Assert.Contains("UNIQUE_TOKEN_OLD_CHAT", string.Join("\n", llm.SeenMessages.Last().Select(m => m.Content)));
+
+        // Reset conversation -> clears active chat window while preserving long-term save memory!
+        var resetDoc = await session.StartNewConversationAsync();
+        Assert.Equal(resetDoc.RecentConversation.Count, resetDoc.ActiveConversationStartIndex);
+        Assert.NotEmpty(resetDoc.Preferences);
+        Assert.NotEmpty(resetDoc.DevelopmentWatchlist);
+
+        await session.AskAsync(new AssistantTurnRequest { UserMessage = "开启新话题：看看职员和偏好" });
+        var freshPrompt = string.Join("\n", llm.SeenMessages.Last().Select(m => m.Content));
+        Assert.DoesNotContain("UNIQUE_TOKEN_OLD_CHAT", freshPrompt);
+        Assert.Contains("High intensity first half", freshPrompt);
+        Assert.Contains("Ethan Nwaneri", freshPrompt);
+    }
+
+    [Fact]
+    public async Task ContextManagement_Layer4_AutoRollingSummaryCompactsAfterSixTurns()
+    {
+        var cfgStore = new ConfigStore(Path.Combine(_tempDir, "config.json"));
+        var memStore = new SaveMemoryStore(Path.Combine(_tempDir, "saves"));
+        AssistantConfig? compactionConfigSeen = null;
+        var llm = new FakeLlmClient
+        {
+            OnComplete = (cfg, msgs) =>
+            {
+                if (msgs[0].Content.Contains("压缩为精简记忆摘要"))
+                {
+                    compactionConfigSeen = cfg;
+                    return new LlmCompletionResult
+                    {
+                        Success = true,
+                        Content = "- 已决定首发使用 4-3-3 控制高位。\n- 注意 Ben White 体能偏低，65分钟后考虑降低逼抢。",
+                        LatencyMs = 25,
+                        Model = cfg.Model
+                    };
+                }
+
+                return new LlmCompletionResult
+                {
+                    Success = true,
+                    Content = "收到，已基于当前数据给出建议。",
+                    LatencyMs = 30,
+                    Model = cfg.Model
+                };
+            }
+        };
+        var gateway = new FakeGameGateway { Snapshot = CreateBaseSnapshot("branch-compact") };
+        var session = new AssistantSession(cfgStore, memStore, llm, gateway);
+
+        // Send 6 turns (12 messages) -> hits AutoCompactThresholdMessages (12) and triggers background compaction.
+        for (var i = 1; i <= 6; i++)
+        {
+            var resp = await session.AskAsync(new AssistantTurnRequest { UserMessage = $"第 {i} 轮战术讨论" });
+            Assert.True(resp.Success);
+            Assert.NotNull(resp.ContextMetrics);
+        }
+
+        await session.WaitForPendingCompactionAsync();
+
+        Assert.NotNull(compactionConfigSeen);
+        Assert.Equal("off", compactionConfigSeen!.EffectiveThinkingMode);
+        Assert.Equal(360, compactionConfigSeen.MaxTokens);
+
+        var memAfterCompact = memStore.Load(gateway.Snapshot.Save);
+        Assert.False(string.IsNullOrWhiteSpace(memAfterCompact.RollingSummary));
+        Assert.Equal(4, memAfterCompact.RollingSummaryTurnCount); // 8 oldest messages compacted = 4 turns
+        Assert.Equal(8, memAfterCompact.ActiveConversationStartIndex); // Latest 4 messages (2 turns) kept verbatim!
+
+        // 7th turn must inject the rolling summary into the context and keep only the latest 2 turns verbatim.
+        var turn7 = await session.AskAsync(new AssistantTurnRequest { UserMessage = "第 7 轮继续聊战术" });
+        Assert.NotNull(turn7.ContextMetrics);
+        Assert.True(turn7.ContextMetrics!.HasRollingSummary);
+        Assert.Equal(4, turn7.ContextMetrics.RollingSummaryTurnCount);
+        Assert.Equal(4, turn7.ContextMetrics.IncludedHistoryMessageCount);
+
+        var turn7Context = llm.SeenMessages.Last()[1].Content;
+        Assert.Contains("[本段早期对话压缩摘要（已压缩 4 轮）]", turn7Context);
+        Assert.Contains("已决定首发使用 4-3-3 控制高位", turn7Context);
+    }
+
+    [Fact]
+    public void PreMatchContext_IncludesSelectedBenchAndOpponentEvidence()
+    {
+        var snap = CreateBaseSnapshot("branch-bench", duringMatch: false);
+        snap = snap with
+        {
+            Tactic = snap.Tactic with
+            {
+                Bench = new List<TacticSlotSnapshot>
+                {
+                    new() { SlotIndex = 11, PositionLabel = "S1", PlayerId = 103, PlayerName = "Jurrien Timber" },
+                    new() { SlotIndex = 12, PositionLabel = "S2", PlayerId = 105, PlayerName = "Ethan Nwaneri" }
+                }
+            },
+            NextOpponent = snap.NextOpponent! with
+            {
+                TacticalStyle = "Gegenpress",
+                RecentFormEvidence = new List<string> { "主教练：Arne Slot", "近期状态：W W D W W" }
+            }
+        };
+
+        var built = PromptBuilder.BuildPrompt(snap, new SaveMemoryDocument(), new AssistantTurnRequest
+        {
+            UserMessage = "分析下一场赛前首发、替补和对手"
+        });
+        var ctx = built.Messages[1].Content;
+        Assert.Contains("[已选替补席] 共 2 人", ctx);
+        Assert.Contains("S1: Jurrien Timber", ctx);
+        Assert.Contains("S2: Ethan Nwaneri", ctx);
+        Assert.Contains("风格:Gegenpress", ctx);
+        Assert.Contains("主教练：Arne Slot", ctx);
+    }
+
+    [Fact]
     public async Task LiveDgxIntegrationSmokeTest_WhenLocalKeyAvailable()
     {
         var keyFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share", "opencode", "credentials", "dgx.key");

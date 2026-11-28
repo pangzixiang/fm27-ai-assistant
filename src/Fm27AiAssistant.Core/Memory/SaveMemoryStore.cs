@@ -82,11 +82,15 @@ public sealed class SaveMemoryStore
             Directory.CreateDirectory(RootDirectory);
             document.LastUpdatedUtc = DateTimeOffset.UtcNow;
 
-            // Keep conversation history bounded so prompts stay fast and focused.
+            // Keep conversation history bounded while preserving the ActiveConversationStartIndex cursor.
             if (document.RecentConversation.Count > 40)
             {
-                document.RecentConversation = document.RecentConversation.Skip(document.RecentConversation.Count - 40).ToList();
+                var trimmed = document.RecentConversation.Count - 40;
+                document.RecentConversation = document.RecentConversation.Skip(trimmed).ToList();
+                document.ActiveConversationStartIndex = Math.Max(0, document.ActiveConversationStartIndex - trimmed);
             }
+
+            document.ActiveConversationStartIndex = Math.Clamp(document.ActiveConversationStartIndex, 0, document.RecentConversation.Count);
 
             var path = GetSaveFilePath(document.SaveBranchKey);
             var tmp = path + ".tmp";

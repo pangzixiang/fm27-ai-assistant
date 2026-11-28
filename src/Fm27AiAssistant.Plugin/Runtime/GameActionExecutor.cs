@@ -1,6 +1,9 @@
+using System.Reflection;
 using Fm27AiAssistant.Core.Actions;
 using Fm27AiAssistant.Core.Models;
+using Il2CppInterop.Runtime.InteropTypes;
 using SI.Bindable;
+using SI.Bindable.Events;
 using SI.Core;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -25,11 +28,16 @@ internal static class GameActionExecutor
                 await ExecuteTeamTweakAsync(step, cancellationToken),
             AssistantActionKind.ApplyPreMatchLineupSlot =>
                 await ExecutePreMatchLineupPickAsync(step, cancellationToken),
+            AssistantActionKind.InitializeTacticAndLineup =>
+                await ExecuteInitializeTacticAndLineupAsync(step, cancellationToken),
+            AssistantActionKind.InitializeSetPieces =>
+                await ExecuteInitializeSetPiecesAsync(step, cancellationToken),
+            AssistantActionKind.ApplyIndividualTraining =>
+                await ExecuteIndividualTrainingAsync(step, cancellationToken),
             AssistantActionKind.ApplyPreMatchTacticSlot or
             AssistantActionKind.ApplyPreMatchRole or
             AssistantActionKind.ApplyPreMatchTeamInstruction or
-            AssistantActionKind.ApplyTeamTrainingSession or
-            AssistantActionKind.ApplyIndividualTraining =>
+            AssistantActionKind.ApplyTeamTrainingSession =>
                 await ExecuteBoundPropertyOrDropdownAsync(step, cancellationToken),
             _ => new GameActionApplyResult
             {
@@ -350,6 +358,991 @@ internal static class GameActionExecutor
         return await ReadbackAsync(step, new GameSnapshot(), cancellationToken);
     }
 
+    internal static bool IsSetPieceCreatorVisible() =>
+        HasVisibleButtonByPluginEvent("EventFmxSetPieceCreatorStart", "EventFmxSetPieceCreatorNextStep");
+
+    private static async Task<GameActionApplyResult> ExecuteInitializeSetPiecesAsync(
+        ActionStep step,
+        CancellationToken cancellationToken)
+    {
+        const string startEvent = "EventFmxSetPieceCreatorStart";
+        const string nextEvent = "EventFmxSetPieceCreatorNextStep";
+
+        var started = false;
+        var hasStart = await MainThreadDispatcher.RunAsync(() => HasVisibleButtonByPluginEvent(startEvent), cancellationToken);
+        var hasNext = await MainThreadDispatcher.RunAsync(() => HasVisibleButtonByPluginEvent(nextEvent), cancellationToken);
+
+        // If neither button is on screen yet, try opening the Set Pieces page via NavTabDropdown (GUID f222c8c1e9d78bd4e88e70cc14affc4d).
+        if (!hasStart && !hasNext)
+        {
+            var navigated = await MainThreadDispatcher.RunAsync(() => TryOpenNavPageByGuid("f222c8c1e9d78bd4e88e70cc14affc4d"), cancellationToken);
+            if (navigated)
+            {
+                for (var wait = 0; wait < 20; wait++)
+                {
+                    await Task.Delay(250, cancellationToken);
+                    hasStart = await MainThreadDispatcher.RunAsync(() => HasVisibleButtonByPluginEvent(startEvent), cancellationToken);
+                    hasNext = await MainThreadDispatcher.RunAsync(() => HasVisibleButtonByPluginEvent(nextEvent), cancellationToken);
+                    if (hasStart || hasNext) break;
+                }
+            }
+        }
+
+        if (hasStart)
+        {
+            started = await MainThreadDispatcher.RunAsync(() => TryPressButtonByPluginEvent(startEvent), cancellationToken);
+            if (started)
+            {
+                for (var wait = 0; wait < 24; wait++)
+                {
+                    await Task.Delay(250, cancellationToken);
+                    hasNext = await MainThreadDispatcher.RunAsync(() => HasVisibleButtonByPluginEvent(nextEvent), cancellationToken);
+                    if (hasNext) break;
+                }
+            }
+        }
+
+        if (!hasNext)
+        {
+            return new GameActionApplyResult
+            {
+                Submitted = started,
+                ObservedStatus = VerificationStatus.Failed,
+                Message = "当前页面未检测到定位球战术向导（EventFmxSetPieceCreatorStart / NextStep）。请先进入定位球初始化提示或定位球页面后重试。"
+            };
+        }
+
+        var stepsCompleted = 0;
+        var lastOptionSignature = string.Empty;
+
+        for (var q = 0; q < 12; q++)
+        {
+            // Wait briefly for the current question's Option list to populate (FM27 pre-selects its recommended default).
+            var currentSig = string.Empty;
+            for (var wait = 0; wait < 16; wait++)
+            {
+                currentSig = await MainThreadDispatcher.RunAsync(ReadSetPieceQuestionSignature, cancellationToken);
+                if (!string.IsNullOrWhiteSpace(currentSig) && !string.Equals(currentSig, lastOptionSignature, StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                await Task.Delay(200, cancellationToken);
+            }
+
+            if (!string.IsNullOrWhiteSpace(currentSig))
+            {
+                lastOptionSignature = currentSig;
+            }
+
+            var pressedNext = await MainThreadDispatcher.RunAsync(() => TryPressButtonByPluginEvent(nextEvent), cancellationToken);
+            if (!pressedNext)
+            {
+                break;
+            }
+
+            stepsCompleted++;
+
+            // Wait for either the next question to load or the wizard to finish (NextStep disappears).
+            var stillActive = true;
+            for (var wait = 0; wait < 20; wait++)
+            {
+                await Task.Delay(250, cancellationToken);
+                stillActive = await MainThreadDispatcher.RunAsync(() => HasVisibleButtonByPluginEvent(nextEvent), cancellationToken);
+                if (!stillActive)
+                {
+                    break;
+                }
+
+                var nextSig = await MainThreadDispatcher.RunAsync(ReadSetPieceQuestionSignature, cancellationToken);
+                if (!string.IsNullOrWhiteSpace(nextSig) && !string.Equals(nextSig, lastOptionSignature, StringComparison.Ordinal))
+                {
+                    break;
+                }
+            }
+
+            if (!stillActive)
+            {
+                return new GameActionApplyResult
+                {
+                    Submitted = true,
+                    ObservedStatus = VerificationStatus.Applied,
+                    Message = $"已自动完成 FM27 定位球战术向导（共推进 {stepsCompleted} 步，采用助教推荐默认方案）并回读确认向导已结束。",
+                    ReadbackBefore = "待初始化定位球战术",
+                    ReadbackAfter = $"定位球战术已初始化（完成 {stepsCompleted} 步）"
+                };
+            }
+        }
+
+        var remaining = await MainThreadDispatcher.RunAsync(() => HasVisibleButtonByPluginEvent(nextEvent), cancellationToken);
+        return new GameActionApplyResult
+        {
+            Submitted = stepsCompleted > 0,
+            ObservedStatus = remaining ? VerificationStatus.Unverified : VerificationStatus.Applied,
+            Message = remaining
+                ? $"已推进定位球向导 {stepsCompleted} 步，但向导仍在等待进一步确认，请在 FM27 中核对。"
+                : $"定位球战术向导已完成（推进 {stepsCompleted} 步）。",
+            ReadbackBefore = "待初始化定位球战术",
+            ReadbackAfter = remaining ? "向导未完全关闭" : "定位球战术已初始化"
+        };
+    }
+
+    private static string ReadSetPieceQuestionSignature()
+    {
+        foreach (var doc in Resources.FindObjectsOfTypeAll<UIDocument>())
+        {
+            if (doc?.rootVisualElement is null) continue;
+            foreach (var dd in FindElementsOfType<SIDropdown>(doc.rootVisualElement))
+            {
+                try
+                {
+                    if (dd.panel is null || dd.worldBound.width <= 0 || dd.name != "Option" || dd.m_choices is not { Count: > 0 })
+                    {
+                        continue;
+                    }
+
+                    var labels = new List<string>();
+                    for (var i = 0; i < dd.m_choices.Count; i++)
+                    {
+                        labels.Add(ExtractChoiceText(dd.m_choices[i]));
+                    }
+
+                    if (labels.All(l => !string.IsNullOrWhiteSpace(l)))
+                    {
+                        return string.Join("|", labels);
+                    }
+                }
+                catch { }
+            }
+
+            foreach (var group in FindElementsOfType<SIRadioGroup>(doc.rootVisualElement))
+            {
+                try
+                {
+                    if (group.panel is null || group.worldBound.width <= 0 || group.name != "Option" || group.m_radioButtons is not { Count: > 0 })
+                    {
+                        continue;
+                    }
+
+                    var labels = new List<string>();
+                    for (var i = 0; i < group.m_radioButtons.Count; i++)
+                    {
+                        labels.Add(ReadVisualElementLabel(group.m_radioButtons[i]));
+                    }
+
+                    if (labels.Any(l => !string.IsNullOrWhiteSpace(l)))
+                    {
+                        return string.Join("|", labels);
+                    }
+                }
+                catch { }
+            }
+        }
+
+        return string.Empty;
+    }
+
+    private static bool TryOpenNavPageByGuid(string targetGuid)
+    {
+        var queue = BindingAccess.UiEvents;
+        if (queue is null || string.IsNullOrWhiteSpace(targetGuid))
+        {
+            return false;
+        }
+
+        foreach (var doc in Resources.FindObjectsOfTypeAll<UIDocument>())
+        {
+            if (doc?.rootVisualElement is null) continue;
+            foreach (var dd in FindElementsOfType<SIDropdown>(doc.rootVisualElement))
+            {
+                try
+                {
+                    if (dd.name != "NavTabDropdown" || dd.m_choices is null) continue;
+                    for (var i = 0; i < dd.m_choices.Count; i++)
+                    {
+                        var text = BindingAccess.FormatTypedValue(dd.m_choices[i]);
+                        if (dd.m_choices[i]?.Get()?.TryCast<DynamicReference>() is { } rec)
+                        {
+                            var fields = BindingAccess.ReadDynamicRecordFields(rec);
+                            if (fields.Values.Any(v => v.Contains(targetGuid, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                dd.OnSelectionChangedInternal(i);
+                                if (dd.SelectionEvents is { Count: > 0 } evs)
+                                {
+                                    queue.QueueEvents(evs);
+                                }
+
+                                return true;
+                            }
+                        }
+                        else if (text.Contains(targetGuid, StringComparison.OrdinalIgnoreCase))
+                        {
+                            dd.OnSelectionChangedInternal(i);
+                            return true;
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasVisibleButtonByPluginEvent(params string[] wantedEventIds)
+    {
+        if (wantedEventIds.Length == 0) return false;
+
+        foreach (var doc in Resources.FindObjectsOfTypeAll<UIDocument>())
+        {
+            if (doc?.rootVisualElement is null) continue;
+            foreach (var btn in FindElementsOfType<SIButton>(doc.rootVisualElement))
+            {
+                try
+                {
+                    if (btn.panel is null || !btn.enabledInHierarchy || btn.worldBound.width <= 0)
+                    {
+                        continue;
+                    }
+
+                    foreach (var list in GetEventLists(btn))
+                    {
+                        var events = list.Events;
+                        if (events is null) continue;
+                        for (var i = 0; i < events.Length; i++)
+                        {
+                            var ctx = events[i];
+                            if (ctx is null) continue;
+                            var id = ReadEventContextId(ctx);
+                            if (id is not null && wantedEventIds.Any(w => string.Equals(w, id, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        return false;
+    }
+
+    private static async Task<GameActionApplyResult> ExecuteInitializeTacticAndLineupAsync(
+        ActionStep step,
+        CancellationToken cancellationToken)
+    {
+        var picks = new[]
+        {
+            step.Parameters.GetValueOrDefault("style", string.Empty).Trim(),
+            step.Parameters.GetValueOrDefault("ipFormation", string.Empty).Trim(),
+            step.Parameters.GetValueOrDefault("oopFormation", string.Empty).Trim()
+        };
+        var runQuickPick = !string.Equals(step.Parameters.GetValueOrDefault("quickPick", "true"), "false", StringComparison.OrdinalIgnoreCase);
+
+        var chosenSummary = new List<string>();
+        var beforeSnap = await MainThreadDispatcher.RunAsync(GameStateReader.CaptureOnMainThread, cancellationToken);
+        var beforeSummary = beforeSnap.Tactic.ActiveSlot < 0
+            ? "未初始化战术槽"
+            : $"{beforeSnap.Tactic.TacticName} ({beforeSnap.Tactic.InPossessionFormation}/{beforeSnap.Tactic.OutOfPossessionFormation}) 首发={beforeSnap.Tactic.Starters.Count(s => !string.IsNullOrWhiteSpace(s.PlayerName))}";
+
+        // 1. Check if the Tactic Creator wizard is already open; if no tactic exists yet, try opening it.
+        var stage = await MainThreadDispatcher.RunAsync(ReadTacticCreatorStage, cancellationToken);
+        if (stage is null && beforeSnap.Tactic.ActiveSlot < 0)
+        {
+            var opened = await MainThreadDispatcher.RunAsync(TryOpenTacticCreatorWizard, cancellationToken);
+            if (opened)
+            {
+                for (var wait = 0; wait < 20 && stage is null; wait++)
+                {
+                    await Task.Delay(250, cancellationToken);
+                    stage = await MainThreadDispatcher.RunAsync(ReadTacticCreatorStage, cancellationToken);
+                }
+            }
+        }
+
+        // 2. Drive the 3 wizard stages (0 = Style, 1 = IP Formation, 2 = OOP Formation).
+        if (stage is not null)
+        {
+            for (var s = stage.Value; s < 3; s++)
+            {
+                var wanted = s < picks.Length ? picks[s] : string.Empty;
+                string? pickedLabel = null;
+                for (var attempt = 0; attempt < 16 && pickedLabel is null; attempt++)
+                {
+                    pickedLabel = await MainThreadDispatcher.RunAsync(() => TrySelectTacticCreatorOption(wanted), cancellationToken);
+                    if (pickedLabel is null)
+                    {
+                        await Task.Delay(250, cancellationToken);
+                    }
+                }
+
+                if (pickedLabel is null)
+                {
+                    return new GameActionApplyResult
+                    {
+                        Submitted = chosenSummary.Count > 0,
+                        ObservedStatus = VerificationStatus.Failed,
+                        Message = $"战术向导第 {s + 1} 步未能找到可选项（请确认处于 FM27 战术创建向导页面）。",
+                        ReadbackBefore = beforeSummary
+                    };
+                }
+
+                chosenSummary.Add(pickedLabel);
+
+                // Wait for onward button (IncrementStage or ConfirmedCreateNewTactic) to become enabled and press it.
+                var pressed = false;
+                for (var wait = 0; wait < 20 && !pressed; wait++)
+                {
+                    await Task.Delay(200, cancellationToken);
+                    pressed = await MainThreadDispatcher.RunAsync(() =>
+                        TryPressButtonByPluginEvent("EventFmxTacticCreatorIncrementStage", "EventFmxConfirmedCreateNewTactic"),
+                        cancellationToken);
+                }
+
+                if (!pressed)
+                {
+                    return new GameActionApplyResult
+                    {
+                        Submitted = true,
+                        ObservedStatus = VerificationStatus.Failed,
+                        Message = $"已选择「{pickedLabel}」，但未能触发战术向导下一步/确认按钮。",
+                        ReadbackBefore = beforeSummary
+                    };
+                }
+
+                // Wait for stage to advance (or exit wizard at stage 2).
+                var expectedNext = s + 1 < 3 ? s + 1 : (int?)null;
+                var advanced = false;
+                for (var wait = 0; wait < 24; wait++)
+                {
+                    await Task.Delay(250, cancellationToken);
+                    var cur = await MainThreadDispatcher.RunAsync(ReadTacticCreatorStage, cancellationToken);
+                    if (cur == expectedNext)
+                    {
+                        advanced = true;
+                        break;
+                    }
+
+                    // Retry once if the first click was swallowed by FM27 tour/wizard transition.
+                    if (wait == 8)
+                    {
+                        await MainThreadDispatcher.RunAsync(() =>
+                            TryPressButtonByPluginEvent("EventFmxTacticCreatorIncrementStage", "EventFmxConfirmedCreateNewTactic"),
+                            cancellationToken);
+                    }
+                }
+
+                if (!advanced)
+                {
+                    return new GameActionApplyResult
+                    {
+                        Submitted = true,
+                        ObservedStatus = VerificationStatus.Unverified,
+                        Message = $"战术向导第 {s + 1} 步（{pickedLabel}）已点击确认，但页面未在预期时间内推进，请在 FM27 中核对。",
+                        ReadbackBefore = beforeSummary
+                    };
+                }
+            }
+
+            await Task.Delay(600, cancellationToken);
+        }
+
+        // 3. Run Quick Pick if requested.
+        var quickPicked = false;
+        if (runQuickPick)
+        {
+            for (var wait = 0; wait < 16 && !quickPicked; wait++)
+            {
+                quickPicked = await MainThreadDispatcher.RunAsync(() =>
+                    TryPressButtonByPluginEvent("EventFmxQuickPick"),
+                    cancellationToken);
+                if (!quickPicked)
+                {
+                    await Task.Delay(250, cancellationToken);
+                }
+            }
+
+            if (quickPicked)
+            {
+                await Task.Delay(800, cancellationToken);
+            }
+        }
+
+        // 4. Read back live tactic + starters after binding refresh.
+        var afterSnap = await MainThreadDispatcher.RunAsync(() =>
+        {
+            BindingAccess.ResetBoundTracking();
+            return GameStateReader.CaptureOnMainThread(out _);
+        }, cancellationToken);
+        await Task.Delay(300, cancellationToken);
+        afterSnap = await MainThreadDispatcher.RunAsync(GameStateReader.CaptureOnMainThread, cancellationToken);
+
+        var namedStarters = afterSnap.Tactic.Starters.Count(s => !string.IsNullOrWhiteSpace(s.PlayerName));
+        var hasTacticNow = afterSnap.Tactic.ActiveSlot >= 0 || !string.IsNullOrWhiteSpace(afterSnap.Tactic.InPossessionFormation);
+        var afterSummary = $"{afterSnap.Tactic.TacticName} | 风格:{afterSnap.Tactic.TacticalStyle} | 阵型:{afterSnap.Tactic.InPossessionFormation}/{afterSnap.Tactic.OutOfPossessionFormation} | 首发:{namedStarters}/11 替补:{afterSnap.Tactic.Bench.Count}";
+
+        if (hasTacticNow && (!runQuickPick || namedStarters >= 11))
+        {
+            var detail = chosenSummary.Count > 0 ? $"向导已选：{string.Join(" → ", chosenSummary)}；" : string.Empty;
+            return new GameActionApplyResult
+            {
+                Submitted = true,
+                ObservedStatus = VerificationStatus.Applied,
+                Message = $"{detail}{(quickPicked ? "已执行快捷选人；" : string.Empty)}回读确认：{afterSummary}",
+                ReadbackBefore = beforeSummary,
+                ReadbackAfter = afterSummary
+            };
+        }
+
+        if (hasTacticNow || chosenSummary.Count > 0 || quickPicked)
+        {
+            return new GameActionApplyResult
+            {
+                Submitted = true,
+                ObservedStatus = VerificationStatus.Unverified,
+                Message = $"已执行初始化动作（{(chosenSummary.Count > 0 ? string.Join(" → ", chosenSummary) : "快捷选人")}），当前回读：{afterSummary}。",
+                ReadbackBefore = beforeSummary,
+                ReadbackAfter = afterSummary
+            };
+        }
+
+        return new GameActionApplyResult
+        {
+            Submitted = false,
+            ObservedStatus = VerificationStatus.Failed,
+            Message = "当前页面未检测到战术创建向导或快捷选人按钮（请先切到 FM27 战术页后重试）。",
+            ReadbackBefore = beforeSummary,
+            ReadbackAfter = afterSummary
+        };
+    }
+
+    private static int? ReadTacticCreatorStage()
+    {
+        var isCreating = false;
+        int? stage = null;
+        foreach (var (_, node) in BindingAccess.WalkTree(50000))
+        {
+            if (node.Name == "IsCreatingTactic" && node.Value is { IsNull: false } v1)
+            {
+                if (string.Equals(BindingAccess.FormatTypedValue(v1), "True", StringComparison.OrdinalIgnoreCase))
+                {
+                    isCreating = true;
+                }
+            }
+            else if (node.Name == "TacticCreatorCurrentStage" && node.Value is { IsNull: false } v2)
+            {
+                if (int.TryParse(BindingAccess.FormatTypedValue(v2), out var s))
+                {
+                    stage = s;
+                }
+            }
+        }
+
+        return isCreating ? stage : null;
+    }
+
+    private static bool TryOpenTacticCreatorWizard()
+    {
+        var queue = BindingAccess.UiEvents;
+        if (queue is null)
+        {
+            return false;
+        }
+
+        // First look for a visible "Create Tactic" tile button (layout-tile-interaction-button) or add-data dropdown.
+        foreach (var doc in Resources.FindObjectsOfTypeAll<UIDocument>())
+        {
+            if (doc?.rootVisualElement is null)
+            {
+                continue;
+            }
+
+            foreach (var btn in FindElementsOfType<SIButton>(doc.rootVisualElement))
+            {
+                try
+                {
+                    if (btn.panel is null || !btn.enabledInHierarchy || btn.worldBound.width <= 0)
+                    {
+                        continue;
+                    }
+
+                    if (string.Equals(btn.name, "layout-tile-interaction-button", StringComparison.OrdinalIgnoreCase))
+                    {
+                        foreach (var list in GetEventLists(btn))
+                        {
+                            if (list.Count > 0)
+                            {
+                                queue.QueueEvents(list);
+                                return true;
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            foreach (var dd in FindElementsOfType<SIDropdown>(doc.rootVisualElement))
+            {
+                try
+                {
+                    if (dd.panel is null || !dd.enabledInHierarchy)
+                    {
+                        continue;
+                    }
+
+                    var binds = dd.SelectionValueBinding?.Path ?? string.Empty;
+                    if (!string.Equals(binds, "add-data", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (dd.m_choices is { Count: > 0 })
+                    {
+                        dd.OnSelectionChangedInternal(0);
+                        if (dd.SelectionEvents is { Count: > 0 } evs)
+                        {
+                            queue.QueueEvents(evs);
+                        }
+
+                        return true;
+                    }
+                }
+                catch { }
+            }
+        }
+
+        return false;
+    }
+
+    private static string? TrySelectTacticCreatorOption(string wanted)
+    {
+        // Prefer SIRadioGroup bound to tactic.TacticCreator... with Selected == -1 and the most choices.
+        var radioCandidates = new List<(SIRadioGroup Group, List<string> Labels, int Selected)>();
+        var dropdownCandidates = new List<(SIDropdown Dropdown, List<string> Labels, int Selected)>();
+
+        foreach (var doc in Resources.FindObjectsOfTypeAll<UIDocument>())
+        {
+            if (doc?.rootVisualElement is null)
+            {
+                continue;
+            }
+
+            foreach (var group in FindElementsOfType<SIRadioGroup>(doc.rootVisualElement))
+            {
+                try
+                {
+                    if (group.panel is null || !group.enabledInHierarchy)
+                    {
+                        continue;
+                    }
+
+                    var binds = group.SelectionBinding?.Path ?? string.Empty;
+                    if (string.IsNullOrEmpty(binds)) binds = group.IndexBinding?.Path ?? string.Empty;
+                    if (string.IsNullOrEmpty(binds)) binds = group.ItemsBinding?.Path ?? string.Empty;
+                    if (!binds.StartsWith("tactic.TacticCreator", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    var buttons = group.m_radioButtons;
+                    if (buttons is null || buttons.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    var labels = new List<string>();
+                    for (var i = 0; i < buttons.Count; i++)
+                    {
+                        labels.Add(ReadVisualElementLabel(buttons[i]));
+                    }
+
+                    if (labels.All(string.IsNullOrWhiteSpace))
+                    {
+                        continue;
+                    }
+
+                    radioCandidates.Add((group, labels, group.m_selectionIndex));
+                }
+                catch { }
+            }
+
+            foreach (var dd in FindElementsOfType<SIDropdown>(doc.rootVisualElement))
+            {
+                try
+                {
+                    if (dd.panel is null || !dd.enabledInHierarchy)
+                    {
+                        continue;
+                    }
+
+                    var binds = dd.SelectionValueBinding?.Path ?? string.Empty;
+                    if (!binds.StartsWith("tactic.TacticCreator", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    var choices = dd.m_choices;
+                    if (choices is null || choices.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    var labels = new List<string>();
+                    for (var i = 0; i < choices.Count; i++)
+                    {
+                        labels.Add(ExtractChoiceText(choices[i]));
+                    }
+
+                    dropdownCandidates.Add((dd, labels, dd.SelectedIndex));
+                }
+                catch { }
+            }
+        }
+
+        if (radioCandidates.Count > 0)
+        {
+            var open = radioCandidates.Where(c => c.Selected < 0).OrderByDescending(c => c.Labels.Count).ToList();
+            var chosenGroup = open.Count > 0 ? open[0] : radioCandidates.OrderByDescending(c => c.Labels.Count).First();
+            var idx = MatchOptionIndex(chosenGroup.Labels, wanted);
+            var rb = chosenGroup.Group.m_radioButtons[idx]?.TryCast<SIRadioButton>();
+            if (rb is not null)
+            {
+                rb.OnClickedOrSubmitted();
+                return string.IsNullOrWhiteSpace(chosenGroup.Labels[idx]) ? $"Option#{idx + 1}" : chosenGroup.Labels[idx];
+            }
+        }
+
+        if (dropdownCandidates.Count > 0)
+        {
+            var open = dropdownCandidates.Where(c => c.Selected < 0).OrderByDescending(c => c.Labels.Count).ToList();
+            var chosenDd = open.Count > 0 ? open[0] : dropdownCandidates.OrderByDescending(c => c.Labels.Count).First();
+            var idx = MatchOptionIndex(chosenDd.Labels, wanted);
+            chosenDd.Dropdown.OnSelectionChangedInternal(idx);
+            return string.IsNullOrWhiteSpace(chosenDd.Labels[idx]) ? $"Option#{idx + 1}" : chosenDd.Labels[idx];
+        }
+
+        return null;
+    }
+
+    private static int MatchOptionIndex(List<string> labels, string wanted)
+    {
+        if (string.IsNullOrWhiteSpace(wanted) || labels.Count == 0)
+        {
+            return 0;
+        }
+
+        var exact = labels.FindIndex(l => string.Equals(l.Trim(), wanted, StringComparison.OrdinalIgnoreCase));
+        if (exact >= 0) return exact;
+
+        var contains = labels.FindIndex(l => l.Contains(wanted, StringComparison.OrdinalIgnoreCase));
+        if (contains >= 0) return contains;
+
+        return 0;
+    }
+
+    private static string ReadVisualElementLabel(VisualElement? root)
+    {
+        if (root is null)
+        {
+            return string.Empty;
+        }
+
+        var parts = new List<string>();
+        foreach (var te in FindElementsOfType<UnityEngine.UIElements.TextElement>(root))
+        {
+            try
+            {
+                var txt = BindingAccess.CleanRichText(te.text ?? string.Empty);
+                if (!string.IsNullOrWhiteSpace(txt))
+                {
+                    parts.Add(txt);
+                }
+            }
+            catch { }
+        }
+
+        return parts.Count > 0 ? parts[0] : string.Empty;
+    }
+
+    private static bool TryPressButtonByPluginEvent(params string[] wantedEventIds)
+    {
+        var queue = BindingAccess.UiEvents;
+        if (queue is null || wantedEventIds.Length == 0)
+        {
+            return false;
+        }
+
+        foreach (var doc in Resources.FindObjectsOfTypeAll<UIDocument>())
+        {
+            if (doc?.rootVisualElement is null)
+            {
+                continue;
+            }
+
+            foreach (var btn in FindElementsOfType<SIButton>(doc.rootVisualElement))
+            {
+                try
+                {
+                    if (btn.panel is null || !btn.enabledInHierarchy || btn.worldBound.width <= 0)
+                    {
+                        continue;
+                    }
+
+                    foreach (var list in GetEventLists(btn))
+                    {
+                        var events = list.Events;
+                        if (events is null || events.Length == 0)
+                        {
+                            continue;
+                        }
+
+                        for (var i = 0; i < events.Length; i++)
+                        {
+                            var ctx = events[i];
+                            if (ctx is null) continue;
+                            var id = ReadEventContextId(ctx);
+                            if (id is not null && wantedEventIds.Any(w => string.Equals(w, id, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                queue.QueueEvents(list);
+                                return true;
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        return false;
+    }
+
+    private static readonly Dictionary<string, Type?> ContextWrapperCache = new(StringComparer.Ordinal);
+    private static readonly PropertyInfo[] ButtonEventListProps = typeof(SIButton)
+        .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+        .Where(p => p.PropertyType == typeof(SI.Bindable.EventList) && !p.Name.Contains("k__BackingField"))
+        .ToArray();
+
+    private static IEnumerable<SI.Bindable.EventList> GetEventLists(SIButton btn)
+    {
+        foreach (var prop in ButtonEventListProps)
+        {
+            SI.Bindable.EventList? list = null;
+            try { list = prop.GetValue(btn) as SI.Bindable.EventList; } catch { }
+            if (list is not null && list.Count > 0)
+            {
+                yield return list;
+            }
+        }
+    }
+
+    private static string? ReadEventContextId(EventContextBase ctx)
+    {
+        try
+        {
+            var fullName = ctx.GetIl2CppType().FullName;
+            if (string.IsNullOrEmpty(fullName)) return null;
+
+            if (!ContextWrapperCache.TryGetValue(fullName, out var wrapperType))
+            {
+                wrapperType = AppDomain.CurrentDomain.GetAssemblies()
+                    .Select(a =>
+                    {
+                        try { return a.GetType(fullName); } catch { return null; }
+                    })
+                    .FirstOrDefault(t => t is not null && typeof(Il2CppObjectBase).IsAssignableFrom(t));
+                ContextWrapperCache[fullName] = wrapperType;
+            }
+
+            if (wrapperType is null) return null;
+            var wrapped = Activator.CreateInstance(wrapperType, ctx.Pointer);
+            var idProp = wrapperType.GetProperty("m_id", BindingFlags.Public | BindingFlags.Instance);
+            var val = idProp?.GetValue(wrapped)?.ToString();
+            return string.IsNullOrEmpty(val) || val == "None" ? null : val;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static async Task<GameActionApplyResult> ExecuteIndividualTrainingAsync(
+        ActionStep step,
+        CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrWhiteSpace(step.Parameters.GetValueOrDefault("bindingPath")))
+        {
+            return await ExecuteBoundPropertyOrDropdownAsync(step, cancellationToken);
+        }
+
+        var wantedFocus = step.Parameters.GetValueOrDefault("additionalFocus",
+            step.Parameters.GetValueOrDefault("focus",
+                step.Parameters.GetValueOrDefault("value", string.Empty))).Trim();
+        var part = step.Parameters.GetValueOrDefault("part", "focus").Trim().ToLowerInvariant();
+        var targetEvent = part switch
+        {
+            "position" or "role" => "EventFmxPlayerTrainingPositionChanged",
+            "oop" => "EventFmxPlayerOOPTrainingRoleChanged",
+            _ => "EventFmxPlayerTrainingFocusChanged"
+        };
+
+        if (string.IsNullOrWhiteSpace(wantedFocus))
+        {
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Failed,
+                Message = "缺少个人训练目标值（additionalFocus / value）。"
+            };
+        }
+
+        var playerId = step.TargetPlayerId;
+        var beforeText = await MainThreadDispatcher.RunAsync(() =>
+        {
+            var snap = GameStateReader.CaptureOnMainThread();
+            var rec = playerId.HasValue
+                ? snap.Training.IndividualPlans.FirstOrDefault(p => p.PlayerId == playerId.Value)
+                : null;
+            return rec is null ? string.Empty : $"{rec.PositionRoleFocus} | {rec.AdditionalFocus}";
+        }, cancellationToken);
+
+        var submit = await MainThreadDispatcher.RunAsync<(bool Submitted, string? Chosen, string? Error)>(() =>
+        {
+            var queue = BindingAccess.UiEvents;
+            if (queue is null)
+            {
+                return (false, null, "UIEventQueue 不可用。");
+            }
+
+            foreach (var doc in Resources.FindObjectsOfTypeAll<UIDocument>())
+            {
+                if (doc?.rootVisualElement is null)
+                {
+                    continue;
+                }
+
+                foreach (var dropdown in FindElementsOfType<SIDropdown>(doc.rootVisualElement))
+                {
+                    if (dropdown.panel is null || !dropdown.enabledInHierarchy)
+                    {
+                        continue;
+                    }
+
+                    SI.Bindable.EventList? events;
+                    try { events = dropdown.SelectionEvents; } catch { continue; }
+                    if (events is null || events.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    var matchesEvent = false;
+                    try
+                    {
+                        for (var i = 0; i < events.Events.Length; i++)
+                        {
+                            var ctx = events.Events[i];
+                            if (ctx is null) continue;
+                            var evId = ReadEventContextId(ctx) ?? ctx.ToString() ?? string.Empty;
+                            if (evId.Contains(targetEvent, StringComparison.OrdinalIgnoreCase))
+                            {
+                                matchesEvent = true;
+                                break;
+                            }
+                        }
+                    }
+                    catch { }
+
+                    if (!matchesEvent || dropdown.m_choices is null)
+                    {
+                        continue;
+                    }
+
+                    for (var i = 0; i < dropdown.m_choices.Count; i++)
+                    {
+                        var choice = dropdown.m_choices[i];
+                        var label = ExtractChoiceText(choice);
+                        if (!string.IsNullOrWhiteSpace(label) &&
+                            (string.Equals(label, wantedFocus, StringComparison.OrdinalIgnoreCase) ||
+                             label.Contains(wantedFocus, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            dropdown.UpdateDropdownSelectionBinding(choice);
+                            queue.QueueEvents(events);
+                            return (true, label, null);
+                        }
+                    }
+                }
+            }
+
+            return (false, null, $"当前个人训练页未找到可选择的「{wantedFocus}」（请打开 FM27 训练 → 个人训练并选中目标球员后重试）。");
+        }, cancellationToken);
+
+        if (!submit.Submitted)
+        {
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Failed,
+                Message = submit.Error ?? "个人训练写入失败。",
+                ReadbackBefore = beforeText
+            };
+        }
+
+        await Task.Delay(SettleDelayMs, cancellationToken);
+
+        return await MainThreadDispatcher.RunAsync(() =>
+        {
+            var snap = GameStateReader.CaptureOnMainThread();
+            var rec = playerId.HasValue
+                ? snap.Training.IndividualPlans.FirstOrDefault(p => p.PlayerId == playerId.Value)
+                : snap.Training.IndividualPlans.FirstOrDefault(p =>
+                    p.AdditionalFocus.Contains(wantedFocus, StringComparison.OrdinalIgnoreCase) ||
+                    p.PositionRoleFocus.Contains(wantedFocus, StringComparison.OrdinalIgnoreCase));
+            var afterText = rec is null ? "<未匹配>" : $"{rec.PositionRoleFocus} | {rec.AdditionalFocus}";
+            var matched = rec is not null &&
+                          (rec.AdditionalFocus.Contains(wantedFocus, StringComparison.OrdinalIgnoreCase) ||
+                           rec.PositionRoleFocus.Contains(wantedFocus, StringComparison.OrdinalIgnoreCase) ||
+                           (!string.IsNullOrWhiteSpace(beforeText) && !string.Equals(beforeText, afterText, StringComparison.OrdinalIgnoreCase)));
+            return new GameActionApplyResult
+            {
+                Submitted = true,
+                ObservedStatus = matched ? VerificationStatus.Applied : VerificationStatus.Unverified,
+                Message = matched
+                    ? $"已应用个人训练「{submit.Chosen}」并从球员训练数据回读确认：{afterText}"
+                    : $"已提交个人训练「{submit.Chosen}」，当前回读：{afterText}，请在 FM27 个人训练页核对。",
+                ReadbackBefore = beforeText,
+                ReadbackAfter = afterText
+            };
+        }, cancellationToken);
+    }
+
+    private static string ExtractChoiceText(TypedValue? row)
+    {
+        if (row is null || row.IsNull)
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            if (row.Get()?.TryCast<DynamicReference>() is { } rec)
+            {
+                var fields = BindingAccess.ReadDynamicRecordFields(rec);
+                if (fields.TryGetValue("DisplayValue", out var dv) && !string.IsNullOrWhiteSpace(dv))
+                {
+                    return dv;
+                }
+
+                if (fields.TryGetValue("Name", out var nm) && !string.IsNullOrWhiteSpace(nm))
+                {
+                    return nm;
+                }
+            }
+        }
+        catch { }
+
+        return BindingAccess.FormatTypedValue(row);
+    }
+
     private static async Task<GameActionApplyResult> ExecuteBoundPropertyOrDropdownAsync(
         ActionStep step,
         CancellationToken cancellationToken)
@@ -469,6 +1462,13 @@ internal static class GameActionExecutor
             if (rec is null)
             {
                 return false;
+            }
+
+            // FM27 27.1 wraps selection rows under RowData -> DisplayValue.
+            var rowDataId = BindingAccess.TryGetIdentifierId("RowData");
+            if (rowDataId.HasValue && rec[rowDataId.Value] is { IsNull: false } wrapped)
+            {
+                return RowMatchesSelection(wrapped, slot, player);
             }
 
             var fields = BindingAccess.ReadDynamicRecordFields(rec);

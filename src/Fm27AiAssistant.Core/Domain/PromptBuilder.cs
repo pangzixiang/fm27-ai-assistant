@@ -1,190 +1,412 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using Fm27AiAssistant.Core.Llm;
 using Fm27AiAssistant.Core.Models;
 
 namespace Fm27AiAssistant.Core.Domain;
 
+public sealed record PromptBuildResult(List<LlmMessage> Messages, ContextMetrics Metrics);
+
 public static class PromptBuilder
 {
+    public const int MaxHistoryAssistantTurnChars = 500;
+    public const int MaxHistoryUserTurnChars = 400;
+    public const int MaxTotalHistoryChars = 2400;
+    public const int MaxActiveHistoryMessages = 8;
+
+    private static readonly Regex ProposalFenceRegex = new(
+        @"```fm27-proposals[\s\S]*?```",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex TableSeparatorRegex = new(
+        @"^\|?[\s:]*-{2,}[\s:]*(\|[\s:]*-{2,}[\s:]*)+\|?$",
+        RegexOptions.Compiled);
+
+    private static readonly Regex MultiBlankLinesRegex = new(
+        @"\n{3,}",
+        RegexOptions.Compiled);
+
     public static List<LlmMessage> BuildMessages(
+        GameSnapshot snapshot,
+        SaveMemoryDocument memory,
+        AssistantTurnRequest request,
+        bool isEnglish = false) =>
+        BuildPrompt(snapshot, memory, request, isEnglish).Messages;
+
+    public static PromptBuildResult BuildPrompt(
         GameSnapshot snapshot,
         SaveMemoryDocument memory,
         AssistantTurnRequest request,
         bool isEnglish = false)
     {
-        var system = new StringBuilder();
-        if (isEnglish)
-        {
-            system.AppendLine("You are the native in-game AI Assistant Manager for Football Manager 27.");
-            system.AppendLine("Follow these strict rules:");
-            system.AppendLine("1. Ground every recommendation in the live FM27 data provided below. Never fabricate unread attributes, injuries, scores, or contract figures.");
-            system.AppendLine("2. When scouted player attributes are masked ranges (e.g., 11-14) or staff ratings are text descriptions, preserve that exact granularity and list missing scouting items.");
-            system.AppendLine("3. Pre-match plans must separate In Possession (IP) and Out of Possession (OOP) roles and include at least 1 live tactical contingency.");
-            system.AppendLine("4. You cannot directly edit the game; whenever recommending actionable in-game changes, append a fenced ```fm27-proposals JSON block for player preview & confirmation.");
-            system.AppendLine("5. Supported step kinds: ToggleTeamTacticalTweak, TogglePlayerTacticalTweak, ApplyPreMatchLineupSlot, ApplyPreMatchRole, ApplyPreMatchTacticSlot, ApplyPreMatchTeamInstruction, ApplyTeamTrainingSession, ApplyIndividualTraining, MakeMatchSubstitution.");
-            system.AppendLine("6. Respond clearly and concisely in English.");
-            system.AppendLine("JSON example:");
-            system.AppendLine("```fm27-proposals");
-            system.AppendLine("[{\"category\":\"LiveMatch\",\"title\":\"Enable Ease Off Pressing\",\"rationale\":\"Protecting a lead with tired forwards\",\"steps\":[{\"kind\":\"ToggleTeamTacticalTweak\",\"title\":\"Enable Ease Off Pressing\",\"requiresDuringMatch\":true,\"parameters\":{\"tweakId\":\"EaseOffPressing\",\"turnOff\":\"false\"},\"diff\":{\"target\":\"Team Tweaks\",\"field\":\"Ease Off Pressing\",\"before\":\"Off\",\"after\":\"On\",\"reason\":\"Protect lead\"}}]}]");
-            system.AppendLine("```");
-        }
-        else
-        {
-            system.AppendLine("你是《Football Manager 27》游戏内原生 AI 助教。");
-            system.AppendLine("严格遵守以下规则：");
-            system.AppendLine("1. 所有结论必须以提供的 FM27 实际读回数据为依据，严禁编造未读回的属性、伤情、比分或合同数字。");
-            system.AppendLine("2. 若球探属性为区间（如 11-14）或职员属性为文字描述，必须原样保留粒度并标出待补查项。");
-            system.AppendLine("3. 赛前排阵必须区分有球（In Possession）与无球（Out of Possession）职责，并给出至少 1 条临场变阵预案。");
-            system.AppendLine("4. 你不能直接改写游戏；如需建议具体游戏内修改，请在回答末尾附加一个 ```fm27-proposals JSON 代码块，由游戏内预览面板给玩家确认后再执行。");
-            system.AppendLine("5. 支持的 proposal step kind 值：ToggleTeamTacticalTweak, TogglePlayerTacticalTweak, ApplyPreMatchLineupSlot, ApplyPreMatchRole, ApplyPreMatchTacticSlot, ApplyPreMatchTeamInstruction, ApplyTeamTrainingSession, ApplyIndividualTraining, MakeMatchSubstitution。");
-            system.AppendLine("JSON 格式示例：");
-            system.AppendLine("```fm27-proposals");
-            system.AppendLine("[{\"category\":\"LiveMatch\",\"title\":\"启用降低逼抢\",\"rationale\":\"领先且前场体能下降\",\"steps\":[{\"kind\":\"ToggleTeamTacticalTweak\",\"title\":\"启用降低逼抢\",\"requiresDuringMatch\":true,\"parameters\":{\"tweakId\":\"EaseOffPressing\",\"turnOff\":\"false\"},\"diff\":{\"target\":\"团队微调\",\"field\":\"降低逼抢\",\"before\":\"未启用\",\"after\":\"启用\",\"reason\":\"稳守领先优势\"}}]}]");
-            system.AppendLine("```");
-        }
-
-        var context = BuildGroundedContext(snapshot, memory, request.TopicHint);
+        var focusScope = DetermineFocusScope(snapshot, request.TopicHint, request.UserMessage);
+        var systemText = BuildSystemPrompt(isEnglish);
+        var contextText = BuildGroundedContext(snapshot, memory, request.TopicHint, request.UserMessage, focusScope, isEnglish);
+        var contextMessage = isEnglish
+            ? $"[LIVE FM27 CONTEXT]\n{contextText}"
+            : $"【当前 FM27 实机上下文】\n{contextText}";
 
         var messages = new List<LlmMessage>
         {
-            new("system", system.ToString()),
-            new("user", isEnglish
-                ? $"[LIVE FM27 CONTEXT]\n{context}"
-                : $"【当前 FM27 实机上下文】\n{context}")
+            new("system", systemText),
+            new("user", contextMessage)
         };
 
-        // Include recent turns from THIS save branch only.
-        foreach (var turn in memory.RecentConversation.TakeLast(6))
+        var startIndex = Math.Clamp(memory.ActiveConversationStartIndex, 0, memory.RecentConversation.Count);
+        var activeTurns = memory.RecentConversation.Skip(startIndex).ToList();
+        var currentStageTag = ResolveStageTag(snapshot);
+
+        // Select recent turns from the active window within MaxActiveHistoryMessages & MaxTotalHistoryChars.
+        var selectedReversed = new List<LlmMessage>();
+        var historyChars = 0;
+
+        for (var i = activeTurns.Count - 1; i >= 0 && selectedReversed.Count < MaxActiveHistoryMessages; i--)
         {
-            messages.Add(new LlmMessage(turn.Role, turn.Content));
+            var turn = activeTurns[i];
+            if (string.IsNullOrWhiteSpace(turn.Role) || string.IsNullOrWhiteSpace(turn.Content))
+            {
+                continue;
+            }
+
+            var compressed = CompressHistoricalTurnContent(turn.Role, turn.Content, isEnglish);
+            var transitionPrefix = BuildTransitionPrefix(turn, snapshot.CurrentDate, currentStageTag, isEnglish);
+            var finalContent = string.IsNullOrEmpty(transitionPrefix)
+                ? compressed
+                : $"{transitionPrefix}\n{compressed}";
+
+            // Always allow at least the last 2 messages (1 full turn) so immediate follow-ups stay coherent.
+            if (selectedReversed.Count >= 2 && historyChars + finalContent.Length > MaxTotalHistoryChars)
+            {
+                break;
+            }
+
+            selectedReversed.Add(new LlmMessage(turn.Role, finalContent));
+            historyChars += finalContent.Length;
         }
 
-        messages.Add(new LlmMessage("user", request.UserMessage));
-        return messages;
+        selectedReversed.Reverse();
+        messages.AddRange(selectedReversed);
+
+        var userMessage = request.UserMessage ?? string.Empty;
+        messages.Add(new LlmMessage("user", userMessage));
+
+        var totalChars = systemText.Length + contextMessage.Length + historyChars + userMessage.Length;
+        var estimatedTokens = EstimateTokenCount(systemText)
+            + EstimateTokenCount(contextMessage)
+            + selectedReversed.Sum(m => EstimateTokenCount(m.Content))
+            + EstimateTokenCount(userMessage);
+
+        var hasRollingSummary = !string.IsNullOrWhiteSpace(memory.RollingSummary);
+        var metrics = new ContextMetrics
+        {
+            FocusScope = focusScope,
+            SystemChars = systemText.Length,
+            SnapshotContextChars = contextMessage.Length,
+            HistoryChars = historyChars,
+            TotalChars = totalChars,
+            EstimatedTokens = estimatedTokens,
+            ActiveHistoryMessageCount = activeTurns.Count,
+            IncludedHistoryMessageCount = selectedReversed.Count,
+            HasRollingSummary = hasRollingSummary,
+            RollingSummaryTurnCount = hasRollingSummary ? memory.RollingSummaryTurnCount : 0,
+            RollingSummaryChars = hasRollingSummary ? memory.RollingSummary.Length : 0,
+            IsContextLarge = estimatedTokens >= 3200 || activeTurns.Count >= 10
+        };
+
+        return new PromptBuildResult(messages, metrics);
     }
 
-    public static string BuildGroundedContext(GameSnapshot snapshot, SaveMemoryDocument memory, string topicHint)
+    public static ContextFocusScope DetermineFocusScope(GameSnapshot snapshot, string? topicHint, string? userMessage)
     {
-        var sb = new StringBuilder();
-        sb.AppendLine($"存档分支Key: {snapshot.Save.SaveBranchKey} | 俱乐部: {snapshot.Save.ClubName} | 教练: {snapshot.Save.ManagerName} | 游戏日期: {snapshot.CurrentDate} | 版本: {snapshot.Save.GameVersion} | 语言: {snapshot.Save.Language}");
-        sb.AppendLine($"流程状态: {snapshot.ContinueFlowState} | 当前页面: {snapshot.ActiveScreen} | 比赛中: {snapshot.Match.IsDuringMatch}");
+        var hint = (topicHint ?? string.Empty).Trim().ToLowerInvariant();
+        if (!string.IsNullOrEmpty(hint) && hint != "auto")
+        {
+            if (hint.Contains("live")) return ContextFocusScope.LiveMatch;
+            if (hint.Contains("post")) return ContextFocusScope.PostMatch;
+            if (hint.Contains("train")) return ContextFocusScope.Training;
+            if (hint.Contains("person") || hint.Contains("scout") || hint.Contains("staff") || hint.Contains("dev") || hint.Contains("squad"))
+                return ContextFocusScope.Personnel;
+            if (hint.Contains("pre") || hint.Contains("tactic") || hint.Contains("setpiece") || hint.Contains("lineup"))
+                return ContextFocusScope.PreMatch;
+        }
 
+        var msg = (userMessage ?? string.Empty).Trim().ToLowerInvariant();
+
+        var asksPostMatch = ContainsAny(msg, "复盘", "赛后", "上一场", "上场", "上轮", "post-match", "postmatch", "last match", "match review");
+        var asksTraining = ContainsAny(msg, "训练", "个人训练", "双赛", "赛程负荷", "恢复日", "training", "schedule", "intensity", "individual focus", "double gameweek");
+        var asksPersonnel = ContainsAny(msg, "球探", "引援", "转会", "买人", "签人", "职员", "教练组", "教练团队", "续约", "合同", "青训", "外租", "预算", "工资", "薪资", "复查", "名单", "人员", "财务",
+            "scout", "transfer", "signing", "staff", "coach", "contract", "renew", "youth", "loan", "budget", "wage", "watchlist", "review next month", "squad audit");
+        var asksPreMatch = ContainsAny(msg, "战术", "阵型", "首发", "排阵", "定位球", "对手", "轮换", "赛前", "初始化", "有球", "无球", "角色",
+            "tactic", "formation", "lineup", "starter", "set piece", "opponent", "rotation", "pre-match", "prematch", "in possession", "out of possession");
+        var asksLive = ContainsAny(msg, "临场", "微调", "换人", "逼抢", "拖延", "稳守", "半场", "比分", "红牌", "黄牌", "领先", "落后",
+            "live", "tweak", "substitution", "pressing", "time wasting", "protect lead", "halftime", "score");
+
+        // During a live match, stay locked to LiveMatch unless the player explicitly asks about off-pitch topics.
         if (snapshot.Match.IsDuringMatch)
         {
-            sb.AppendLine($"[临场状态] {snapshot.Match.HomeTeam} {snapshot.Match.HomeScore}-{snapshot.Match.AwayScore} {snapshot.Match.AwayTeam} | 第 {snapshot.Match.Minute}' ({snapshot.Match.Period}) | 播放中: {snapshot.Match.IsPlaying} | 暂停: {snapshot.Match.IsPaused}");
-            if (!string.IsNullOrWhiteSpace(snapshot.Match.OpponentShapeNote))
+            if (asksPersonnel && !asksLive) return ContextFocusScope.Personnel;
+            if (asksTraining && !asksLive) return ContextFocusScope.Training;
+            return ContextFocusScope.LiveMatch;
+        }
+
+        if (asksPostMatch) return ContextFocusScope.PostMatch;
+        if (asksTraining && !asksPreMatch) return ContextFocusScope.Training;
+        if (asksPersonnel && !asksPreMatch) return ContextFocusScope.Personnel;
+        if (asksPreMatch) return ContextFocusScope.PreMatch;
+        if (asksLive) return ContextFocusScope.LiveMatch;
+
+        // Fallback to active FM27 screen / game stage.
+        var screen = (snapshot.ActiveScreen ?? string.Empty).ToLowerInvariant();
+        if (screen.Contains("train")) return ContextFocusScope.Training;
+        if (screen.Contains("scout") || screen.Contains("staff") || screen.Contains("transfer") || screen.Contains("squad"))
+            return ContextFocusScope.Personnel;
+        if (screen.Contains("tactic") || screen.Contains("setpiece"))
+            return ContextFocusScope.PreMatch;
+
+        if (snapshot.NextOpponent is not null) return ContextFocusScope.PreMatch;
+        if (snapshot.LastMatchReport is not null) return ContextFocusScope.PostMatch;
+        return ContextFocusScope.General;
+    }
+
+    public static string ResolveStageTag(GameSnapshot snapshot)
+    {
+        if (!snapshot.Save.IsLoaded) return "MainMenu";
+        if (snapshot.Match.IsDuringMatch) return "LiveMatch";
+        if (snapshot.LastMatchReport is not null && snapshot.NextOpponent is null) return "PostMatch";
+        var screen = (snapshot.ActiveScreen ?? string.Empty).ToLowerInvariant();
+        if (screen.Contains("train")) return "Training";
+        if (snapshot.NextOpponent is not null) return "PreMatch";
+        return "SquadManagement";
+    }
+
+    public static string FormatFocusScopeLabel(ContextFocusScope scope, bool isEnglish) =>
+        scope switch
+        {
+            ContextFocusScope.LiveMatch => isEnglish ? "LiveMatch" : "临场",
+            ContextFocusScope.PreMatch => isEnglish ? "PreMatch" : "赛前",
+            ContextFocusScope.Training => isEnglish ? "Training" : "训练",
+            ContextFocusScope.Personnel => isEnglish ? "Personnel" : "人事/球探",
+            ContextFocusScope.PostMatch => isEnglish ? "PostMatch" : "赛后",
+            _ => isEnglish ? "General" : "综合"
+        };
+
+    public static string CompressHistoricalTurnContent(string role, string content, bool isEnglish = false)
+    {
+        if (string.IsNullOrWhiteSpace(content))
+        {
+            return string.Empty;
+        }
+
+        var cleaned = ProposalFenceRegex.Replace(content, isEnglish ? "[action proposal omitted]" : "[提案JSON略]");
+        var isAssistant = string.Equals(role, "assistant", StringComparison.OrdinalIgnoreCase);
+
+        if (isAssistant)
+        {
+            cleaned = CollapseMarkdownTables(cleaned, isEnglish);
+        }
+
+        cleaned = MultiBlankLinesRegex.Replace(cleaned.Replace("\r\n", "\n"), "\n\n").Trim();
+
+        var maxChars = isAssistant ? MaxHistoryAssistantTurnChars : MaxHistoryUserTurnChars;
+        if (cleaned.Length <= maxChars)
+        {
+            return cleaned;
+        }
+
+        if (isAssistant)
+        {
+            var headLen = Math.Min(340, maxChars - 140);
+            var tailLen = Math.Max(80, maxChars - headLen - 20);
+            return $"{cleaned[..headLen].TrimEnd()}\n…({(isEnglish ? "earlier reply condensed" : "历史回复已精简")})…\n{cleaned[^tailLen..].TrimStart()}";
+        }
+
+        return cleaned[..(maxChars - 1)].TrimEnd() + "…";
+    }
+
+    public static int EstimateTokenCount(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return 0;
+        }
+
+        var cjk = 0;
+        var other = 0;
+        foreach (var ch in text)
+        {
+            if (ch is (>= '\u4E00' and <= '\u9FFF') or (>= '\u3000' and <= '\u303F') or (>= '\uFF00' and <= '\uFFEF'))
             {
-                sb.AppendLine($"对手变阵提示: {snapshot.Match.OpponentShapeNote}");
+                cjk++;
             }
-
-            if (!string.IsNullOrWhiteSpace(snapshot.Match.DugoutHint))
+            else
             {
-                sb.AppendLine($"教练席提示: {snapshot.Match.DugoutHint}");
-            }
-
-            if (snapshot.Match.AvailableTeamTweaks.Count > 0)
-            {
-                sb.AppendLine("可用团队微调: " + string.Join(", ", snapshot.Match.AvailableTeamTweaks.Select(t => $"{t.TweakId}({t.DisplayName})")));
-            }
-
-            sb.AppendLine("已启用微调: " + (snapshot.Match.ActiveTeamTweaks.Count > 0 ? string.Join(", ", snapshot.Match.ActiveTeamTweaks) : "无"));
-            sb.AppendLine("待生效微调: " + (snapshot.Match.PendingTeamTweaks.Count > 0 ? string.Join(", ", snapshot.Match.PendingTeamTweaks.Select(p => $"{p.Operation}:{p.TweakId}")) : "无"));
-
-            if (snapshot.Match.KickoffLineup.Count > 0)
-            {
-                sb.AppendLine("场上实际阵容:");
-                foreach (var p in snapshot.Match.KickoffLineup.Take(11))
-                {
-                    sb.AppendLine($"  - #{p.PlayerId} {p.Name} ({p.Position}) 体能:{p.Condition?.ToString() ?? "?"}% 黄牌:{p.HasYellowCard} 评分:{p.AverageRating?.ToString("0.0") ?? "?"}");
-                }
-            }
-
-            if (snapshot.Match.RecentEvents.Count > 0)
-            {
-                sb.AppendLine("近期比赛事件:");
-                foreach (var ev in snapshot.Match.RecentEvents.TakeLast(8))
-                {
-                    sb.AppendLine($"  - {ev.Minute}' [{ev.EventType}/{ev.Team}] {ev.Summary}");
-                }
+                other++;
             }
         }
 
+        return (int)Math.Ceiling(cjk * 0.72 + other * 0.28);
+    }
+
+    public static string BuildGroundedContext(
+        GameSnapshot snapshot,
+        SaveMemoryDocument memory,
+        string topicHint,
+        string userMessage = "",
+        ContextFocusScope? scopeOverride = null,
+        bool isEnglish = false)
+    {
+        var scope = scopeOverride ?? DetermineFocusScope(snapshot, topicHint, userMessage);
+        var sb = new StringBuilder();
+        sb.AppendLine($"存档分支Key: {snapshot.Save.SaveBranchKey} | 俱乐部: {snapshot.Save.ClubName} | 教练: {snapshot.Save.ManagerName} | 游戏日期: {snapshot.CurrentDate} | 版本: {snapshot.Save.GameVersion} | 语言: {snapshot.Save.Language}");
+        sb.AppendLine($"流程状态: {snapshot.ContinueFlowState} | 当前页面: {snapshot.ActiveScreen} | 比赛中: {snapshot.Match.IsDuringMatch} | 上下文聚焦: {FormatFocusScopeLabel(scope, false)}");
+
+        // 1. Live Match section (always included when during match)
+        if (snapshot.Match.IsDuringMatch)
+        {
+            AppendLiveMatchSection(sb, snapshot);
+        }
+
+        // 2. Tactics section
         if (!string.IsNullOrWhiteSpace(snapshot.Tactic.TacticName))
         {
-            sb.AppendLine($"[战术] 槽位{snapshot.Tactic.ActiveSlot} {snapshot.Tactic.TacticName} | 有球:{snapshot.Tactic.InPossessionFormation} 无球:{snapshot.Tactic.OutOfPossessionFormation} | 风格:{snapshot.Tactic.TacticalStyle} | 心态:{snapshot.Tactic.Mentality} | 效能:{snapshot.Tactic.OverallEffectiveness ?? "?"}");
-            foreach (var s in snapshot.Tactic.Starters.Take(11))
+            if (scope is ContextFocusScope.PreMatch or ContextFocusScope.General ||
+                (scope == ContextFocusScope.LiveMatch && snapshot.Match.KickoffLineup.Count == 0))
             {
-                sb.AppendLine($"  - 槽位{s.SlotIndex} {s.PositionLabel}: {s.PlayerName ?? "空"} (有球:{s.InPossessionRole} / 无球:{s.OutOfPossessionRole} / 效能:{s.Effectiveness ?? "?"})");
+                AppendFullTacticSection(sb, snapshot);
+            }
+            else
+            {
+                sb.AppendLine($"[战术摘要] 槽位{snapshot.Tactic.ActiveSlot} {snapshot.Tactic.TacticName} | 有球:{snapshot.Tactic.InPossessionFormation} 无球:{snapshot.Tactic.OutOfPossessionFormation} | 风格:{snapshot.Tactic.TacticalStyle} | 心态:{snapshot.Tactic.Mentality}");
             }
         }
 
-        if (snapshot.NextOpponent is { } opp)
+        // 3. Next Opponent section
+        if (snapshot.NextOpponent is { } opp && scope != ContextFocusScope.LiveMatch)
         {
-            sb.AppendLine($"[下场对手] {opp.OpponentName} ({(opp.IsHomeMatch ? "主" : "客")}) {opp.Competition} {opp.MatchDate} | 有球:{opp.InPossessionFormation ?? "未知"} 无球:{opp.OutOfPossessionFormation ?? "未知"} 逼抢:{opp.PressingTendency ?? "未知"}");
-            if (opp.MissingDataNotes.Count > 0)
+            if (scope is ContextFocusScope.PreMatch or ContextFocusScope.General)
             {
-                sb.AppendLine("对手情报缺失项: " + string.Join("；", opp.MissingDataNotes));
+                var styleNote = string.IsNullOrWhiteSpace(opp.TacticalStyle) ? string.Empty : $" 风格:{opp.TacticalStyle}";
+                sb.AppendLine($"[下场对手] {opp.OpponentName} ({(opp.IsHomeMatch ? "主" : "客")}) {opp.Competition} {opp.MatchDate} | 有球/常用阵型:{opp.InPossessionFormation ?? "未知"} 无球:{opp.OutOfPossessionFormation ?? "未知"}{styleNote} 逼抢:{opp.PressingTendency ?? "未知"}");
+                if (opp.RecentFormEvidence.Count > 0)
+                {
+                    sb.AppendLine("对手基础情报: " + string.Join(" | ", opp.RecentFormEvidence));
+                }
+
+                if (opp.MissingDataNotes.Count > 0)
+                {
+                    sb.AppendLine("对手情报缺失项: " + string.Join("；", opp.MissingDataNotes));
+                }
+            }
+            else
+            {
+                sb.AppendLine($"[下场对手摘要] {opp.OpponentName} ({(opp.IsHomeMatch ? "主" : "客")}) {opp.Competition} {opp.MatchDate}");
             }
         }
 
+        // 4. Squad section (pruned during LiveMatch when kickoff lineup is present)
         if (snapshot.Squad.Count > 0)
         {
-            sb.AppendLine($"[一线队阵容概览] 共 {snapshot.Squad.Count} 人（展示前 18 人）：");
-            foreach (var p in snapshot.Squad.Take(18))
+            if (scope == ContextFocusScope.LiveMatch)
             {
-                var flags = new List<string>();
-                if (p.IsInjured) flags.Add("伤");
-                if (p.IsSuspended) flags.Add("停");
-                if (p.IsIneligible) flags.Add("无资格");
-                if (p.IsYouthProspect) flags.Add("青训");
-                if (p.IsOnLoan) flags.Add($"外租:{p.LoanClub}");
-                sb.AppendLine($"  - #{p.PlayerId} {p.Name} {p.Age}岁 {p.Position} 体能:{p.Condition?.ToString() ?? "?"} 锐度:{p.Sharpness?.ToString() ?? "?"} 有球:{p.InPossessionRoleFit ?? p.BestRole ?? "?"} 无球:{p.OutOfPossessionRoleFit ?? "?"} 合同:{p.ContractExpiry ?? "?"} {(flags.Count > 0 ? "[" + string.Join(",", flags) + "]" : "")}");
+                if (snapshot.Match.KickoffLineup.Count == 0)
+                {
+                    AppendSquadSection(sb, snapshot, maxPlayers: 14, personnelDetail: false);
+                }
+            }
+            else if (scope == ContextFocusScope.Training)
+            {
+                AppendTrainingFitnessSquadSection(sb, snapshot, maxPlayers: 22);
+            }
+            else if (scope == ContextFocusScope.Personnel)
+            {
+                AppendSquadSection(sb, snapshot, maxPlayers: 28, personnelDetail: true);
+            }
+            else if (scope == ContextFocusScope.PreMatch)
+            {
+                AppendSquadSection(sb, snapshot, maxPlayers: 24, personnelDetail: false);
+            }
+            else if (scope == ContextFocusScope.General)
+            {
+                AppendSquadSection(sb, snapshot, maxPlayers: 18, personnelDetail: false);
+            }
+            else if (scope == ContextFocusScope.PostMatch)
+            {
+                var injuredCount = snapshot.Squad.Count(p => p.IsInjured);
+                var lowFitCount = snapshot.Squad.Count(p => p.Condition is > 0 and < 80);
+                sb.AppendLine($"[阵容摘要] 一线队共 {snapshot.Squad.Count} 人（伤病 {injuredCount} 人，体能<80% 共 {lowFitCount} 人）");
             }
         }
 
+        // 5. Training section
         if (snapshot.Training.WeeklySchedule.Count > 0 || snapshot.Training.IndividualPlans.Count > 0)
         {
-            sb.AppendLine($"[训练] {snapshot.Training.WeekLabel} | 本周比赛数:{snapshot.Training.MatchesThisWeek} | 职员委托:{snapshot.Training.IsDelegatedToStaff}");
-            foreach (var slot in snapshot.Training.WeeklySchedule.Take(21))
+            if (scope == ContextFocusScope.Training)
             {
-                sb.AppendLine($"  - {slot.DayOfWeek} 时段{slot.SlotIndex + 1}: {slot.SessionName} {(slot.IsMatchSlot ? "[比赛]" : slot.IsRecoverySlot ? "[恢复]" : "")}");
+                AppendFullTrainingSection(sb, snapshot, maxIndividualPlans: 16);
             }
-
-            foreach (var ind in snapshot.Training.IndividualPlans.Take(10))
+            else if (scope == ContextFocusScope.General)
             {
-                sb.AppendLine($"  - 个人训练 #{ind.PlayerId} {ind.PlayerName}: 角色={ind.PositionRoleFocus} 额外={ind.AdditionalFocus} 强度={ind.Intensity}");
+                AppendFullTrainingSection(sb, snapshot, maxIndividualPlans: 8);
+            }
+            else if (scope is ContextFocusScope.PreMatch or ContextFocusScope.PostMatch)
+            {
+                sb.AppendLine($"[训练摘要] {snapshot.Training.WeekLabel} | 本周比赛数:{snapshot.Training.MatchesThisWeek} | 个人训练计划:{snapshot.Training.IndividualPlans.Count} 项");
             }
         }
 
+        // 6. Scouting & Budgets section
         if (snapshot.Scouting.Candidates.Count > 0 || !string.IsNullOrWhiteSpace(snapshot.Scouting.TransferBudgetText))
         {
-            sb.AppendLine($"[引援与球探] 转会预算:{snapshot.Scouting.TransferBudgetText ?? "未知"} | 工资余量:{snapshot.Scouting.WageBudgetRemainingText ?? "未知"} | 球探预算:{snapshot.Scouting.ScoutingBudgetText ?? "未知"}");
-            foreach (var item in PersonnelAnalyzer.RankScoutingCandidates(snapshot.Scouting).Take(8))
+            if (scope == ContextFocusScope.Personnel)
             {
-                sb.AppendLine($"  - 候选 {item.Name} ({item.RoleSummary}, 评分:{item.TraceableScore}): {item.InPossessionEvidence} | {item.OutOfPossessionEvidence} | {item.BudgetAndEligibilityNote} | 缺失:{string.Join(";", item.MissingScoutOrDataItems)}");
+                AppendScoutingSection(sb, snapshot, maxCandidates: 10);
+            }
+            else if (scope == ContextFocusScope.General)
+            {
+                AppendScoutingSection(sb, snapshot, maxCandidates: 4);
+            }
+            else if (scope != ContextFocusScope.LiveMatch)
+            {
+                sb.AppendLine($"[预算摘要] 转会:{snapshot.Scouting.TransferBudgetText ?? "未知"} | 工资余量:{snapshot.Scouting.WageBudgetRemainingText ?? "未知"} | 球探:{snapshot.Scouting.ScoutingBudgetText ?? "未知"} | 候选:{snapshot.Scouting.Candidates.Count} 人");
             }
         }
 
-        if (snapshot.Staff.CurrentStaff.Count > 0 || snapshot.Staff.CandidateStaff.Count > 0)
+        // 7. Staff section
+        if (snapshot.Staff.CurrentStaff.Count > 0 || snapshot.Staff.CandidateStaff.Count > 0 || snapshot.Staff.CategoryCoverage.Count > 0)
         {
-            sb.AppendLine($"[职员] 预算:{snapshot.Staff.StaffBudgetSummary ?? "未知"}");
-            foreach (var note in PersonnelAnalyzer.SummarizeStaffGaps(snapshot.Staff).Take(10))
+            if (scope == ContextFocusScope.Personnel)
             {
-                sb.AppendLine($"  - {note}");
+                AppendStaffSection(sb, snapshot, maxNotes: 14);
+            }
+            else if (scope == ContextFocusScope.General)
+            {
+                AppendStaffSection(sb, snapshot, maxNotes: 6);
+            }
+            else if (scope == ContextFocusScope.Training)
+            {
+                sb.AppendLine($"[职员摘要] 现有 {snapshot.Staff.CurrentStaff.Count} 人 | 预算:{snapshot.Staff.StaffBudgetSummary ?? "未知"}");
             }
         }
 
-        if (snapshot.LastMatchReport is { } report)
+        // 8. Post-match unified timeline
+        if (snapshot.LastMatchReport is { } report && scope != ContextFocusScope.LiveMatch)
         {
-            var review = PostMatchDevelopmentAnalyzer.BuildUnifiedTimeline(report, memory.AppliedActions);
-            sb.AppendLine($"[赛后复盘时间线] 对阵 {review.OpponentName} ({review.FinalScore})");
-            foreach (var t in review.Timeline.Take(12))
+            if (scope is ContextFocusScope.PostMatch or ContextFocusScope.General)
             {
-                sb.AppendLine($"  - {t.Minute}' [{t.Source}] {t.Summary} {(t.ImpactNote is not null ? "(" + t.ImpactNote + ")" : "")}");
+                var review = PostMatchDevelopmentAnalyzer.BuildUnifiedTimeline(report, memory.AppliedActions);
+                sb.AppendLine($"[赛后复盘时间线] 对阵 {review.OpponentName} ({review.FinalScore})");
+                foreach (var t in review.Timeline.Take(scope == ContextFocusScope.PostMatch ? 16 : 10))
+                {
+                    sb.AppendLine($"  - {t.Minute}' [{t.Source}] {t.Summary} {(t.ImpactNote is not null ? "(" + t.ImpactNote + ")" : "")}");
+                }
+            }
+            else
+            {
+                sb.AppendLine($"[上场结果摘要] 对阵 {report.OpponentName} ({report.FinalScore})");
             }
         }
 
-        // Per-save memory injection
+        // 9. Per-save long-term memory (preferences & confirmed plans always preserved across New Chat!)
         if (memory.Preferences.Count > 0)
         {
             sb.AppendLine("[本存档执教偏好] " + string.Join("；", memory.Preferences.Select(p => $"{p.Key}={p.Value}")));
@@ -199,13 +421,31 @@ public static class PromptBuilder
             }
         }
 
-        if (memory.DevelopmentWatchlist.Count > 0)
+        if (memory.DevelopmentWatchlist.Count > 0 && scope is ContextFocusScope.Personnel or ContextFocusScope.PostMatch or ContextFocusScope.General)
         {
+            var limit = scope == ContextFocusScope.Personnel ? 12 : 6;
             sb.AppendLine("[本存档青训/外租/续约跟踪]");
-            foreach (var w in memory.DevelopmentWatchlist.TakeLast(6))
+            foreach (var w in memory.DevelopmentWatchlist.TakeLast(limit))
             {
                 sb.AppendLine($"  - [{w.Category}] {w.PlayerName}: {w.StatusSummary} -> {w.RecommendedAction} (复查:{w.ReviewDate})");
             }
+        }
+
+        // 10. Layer 4: Rolling summary of compacted earlier turns in this active conversation
+        if (!string.IsNullOrWhiteSpace(memory.RollingSummary))
+        {
+            var dateSuffix = string.IsNullOrWhiteSpace(memory.RollingSummaryLastGameDate)
+                ? string.Empty
+                : $" (截至游戏日期 {memory.RollingSummaryLastGameDate})";
+            sb.AppendLine(isEnglish
+                ? $"[Earlier Conversation Summary ({memory.RollingSummaryTurnCount} condensed turns)]{dateSuffix}"
+                : $"[本段早期对话压缩摘要（已压缩 {memory.RollingSummaryTurnCount} 轮）]{dateSuffix}");
+            sb.AppendLine(memory.RollingSummary.Trim());
+        }
+
+        if (scope == ContextFocusScope.LiveMatch)
+        {
+            sb.AppendLine("[上下文裁剪说明] 当前处于临场模式，已自动省略非临场的训练/球探/职员/青训明细以保持低延迟与高聚焦。");
         }
 
         if (!string.IsNullOrWhiteSpace(topicHint) && topicHint != "auto")
@@ -214,5 +454,256 @@ public static class PromptBuilder
         }
 
         return sb.ToString();
+    }
+
+    private static string BuildSystemPrompt(bool isEnglish)
+    {
+        var system = new StringBuilder();
+        if (isEnglish)
+        {
+            system.AppendLine("You are the native in-game AI Assistant Manager for Football Manager 27.");
+            system.AppendLine("Follow these strict rules:");
+            system.AppendLine("1. Ground every recommendation in the live FM27 data provided below. Never fabricate unread attributes, injuries, scores, or contract figures.");
+            system.AppendLine("2. When scouted player attributes are masked ranges (e.g., 11-14) or staff ratings are text descriptions, preserve that exact granularity and list missing scouting items.");
+            system.AppendLine("3. Pre-match plans must separate In Possession (IP) and Out of Possession (OOP) roles and include at least 1 live tactical contingency.");
+            system.AppendLine("4. You cannot directly edit the game; whenever recommending actionable in-game changes, append a fenced ```fm27-proposals JSON block so an interactive Confirm & Apply card renders directly under your reply in chat.");
+            system.AppendLine("5. Supported step kinds: ToggleTeamTacticalTweak, TogglePlayerTacticalTweak, ApplyPreMatchLineupSlot, ApplyPreMatchRole, ApplyPreMatchTacticSlot, ApplyPreMatchTeamInstruction, ApplyTeamTrainingSession, ApplyIndividualTraining, MakeMatchSubstitution, InitializeTacticAndLineup, InitializeSetPieces.");
+            system.AppendLine("6. Respond clearly and concisely in English, formatted for an in-game side drawer: use short headings, concise bullet points, and compact tables (max 3-4 short columns) rather than walls of text.");
+            system.AppendLine("7. Treat [LIVE FM27 CONTEXT] as the authoritative current state; if older conversation turns carry an earlier date/stage marker, do not confuse them with the live state.");
+            system.AppendLine("JSON example:");
+            system.AppendLine("```fm27-proposals");
+            system.AppendLine("[{\"category\":\"LiveMatch\",\"title\":\"Enable Ease Off Pressing\",\"rationale\":\"Protecting a lead with tired forwards\",\"steps\":[{\"kind\":\"ToggleTeamTacticalTweak\",\"title\":\"Enable Ease Off Pressing\",\"requiresDuringMatch\":true,\"parameters\":{\"tweakId\":\"EaseOffPressing\",\"turnOff\":\"false\"},\"diff\":{\"target\":\"Team Tweaks\",\"field\":\"Ease Off Pressing\",\"before\":\"Off\",\"after\":\"On\",\"reason\":\"Protect lead\"}}]}]");
+            system.AppendLine("```");
+        }
+        else
+        {
+            system.AppendLine("你是《Football Manager 27》游戏内原生 AI 助教。");
+            system.AppendLine("严格遵守以下规则：");
+            system.AppendLine("1. 所有结论必须以提供的 FM27 实际读回数据为依据，严禁编造未读回的属性、伤情、比分或合同数字。");
+            system.AppendLine("2. 若球探属性为区间（如 11-14）或职员属性为文字描述，必须原样保留粒度并标出待补查项。");
+            system.AppendLine("3. 赛前排阵必须区分有球（In Possession）与无球（Out of Possession）职责，并给出至少 1 条临场变阵预案。");
+            system.AppendLine("4. 你不能直接改写游戏；如需建议具体游戏内修改，请在回答末尾附加一个 ```fm27-proposals JSON 代码块，界面会在你的回复下方直接渲染可一键点击「确认并应用」的提案卡片（玩家无需切换标签页）。");
+            system.AppendLine("5. 支持的 proposal step kind 值：ToggleTeamTacticalTweak, TogglePlayerTacticalTweak, ApplyPreMatchLineupSlot, ApplyPreMatchRole, ApplyPreMatchTacticSlot, ApplyPreMatchTeamInstruction, ApplyTeamTrainingSession, ApplyIndividualTraining, MakeMatchSubstitution, InitializeTacticAndLineup（新档自动建战术与快捷选人）, InitializeSetPieces（自动走完定位球创建向导）。");
+            system.AppendLine("6. 输出面向游戏内侧边栏阅读：请保持简洁分点、小标题清晰，表格最多 3-4 个简短列，避免冗长铺陈。");
+            system.AppendLine("7. 以【当前 FM27 实机上下文】为最新权威状态；若历史对话带有更早日期/阶段标记，切勿与当前实机状态混淆。");
+            system.AppendLine("JSON 格式示例：");
+            system.AppendLine("```fm27-proposals");
+            system.AppendLine("[{\"category\":\"LiveMatch\",\"title\":\"启用降低逼抢\",\"rationale\":\"领先且前场体能下降\",\"steps\":[{\"kind\":\"ToggleTeamTacticalTweak\",\"title\":\"启用降低逼抢\",\"requiresDuringMatch\":true,\"parameters\":{\"tweakId\":\"EaseOffPressing\",\"turnOff\":\"false\"},\"diff\":{\"target\":\"团队微调\",\"field\":\"降低逼抢\",\"before\":\"未启用\",\"after\":\"启用\",\"reason\":\"稳守领先优势\"}}]}]");
+            system.AppendLine("```");
+        }
+
+        return system.ToString();
+    }
+
+    private static string BuildTransitionPrefix(
+        ConversationTurnRecord turn,
+        string currentDate,
+        string currentStageTag,
+        bool isEnglish)
+    {
+        var dateChanged = !string.IsNullOrWhiteSpace(turn.GameDate)
+            && !string.IsNullOrWhiteSpace(currentDate)
+            && !string.Equals(turn.GameDate, currentDate, StringComparison.OrdinalIgnoreCase);
+
+        var stageChanged = !string.IsNullOrWhiteSpace(turn.StageTag)
+            && !string.IsNullOrWhiteSpace(currentStageTag)
+            && !string.Equals(turn.StageTag, currentStageTag, StringComparison.OrdinalIgnoreCase);
+
+        if (!dateChanged && !stageChanged)
+        {
+            return string.Empty;
+        }
+
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(turn.GameDate)) parts.Add(turn.GameDate);
+        if (!string.IsNullOrWhiteSpace(turn.StageTag)) parts.Add(turn.StageTag);
+        var joined = string.Join(" · ", parts);
+        return isEnglish ? $"[Prior Context: {joined}]" : $"[历史节点: {joined}]";
+    }
+
+    private static string CollapseMarkdownTables(string text, bool isEnglish)
+    {
+        var lines = text.Replace("\r\n", "\n").Split('\n');
+        var sb = new StringBuilder();
+        var i = 0;
+        while (i < lines.Length)
+        {
+            var trimmed = lines[i].Trim();
+            if (trimmed.Contains('|') && i + 1 < lines.Length && TableSeparatorRegex.IsMatch(lines[i + 1].Trim()))
+            {
+                var rowCount = 0;
+                i += 2;
+                while (i < lines.Length && lines[i].Trim().Contains('|') && !string.IsNullOrWhiteSpace(lines[i]))
+                {
+                    rowCount++;
+                    i++;
+                }
+
+                sb.AppendLine(isEnglish ? $"[table omitted: {rowCount} rows]" : $"[表格略：{rowCount} 行]");
+                continue;
+            }
+
+            sb.AppendLine(lines[i]);
+            i++;
+        }
+
+        return sb.ToString();
+    }
+
+    private static bool ContainsAny(string haystack, params string[] needles)
+    {
+        if (string.IsNullOrEmpty(haystack)) return false;
+        foreach (var needle in needles)
+        {
+            if (haystack.Contains(needle, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void AppendLiveMatchSection(StringBuilder sb, GameSnapshot snapshot)
+    {
+        sb.AppendLine($"[临场状态] {snapshot.Match.HomeTeam} {snapshot.Match.HomeScore}-{snapshot.Match.AwayScore} {snapshot.Match.AwayTeam} | 第 {snapshot.Match.Minute}' ({snapshot.Match.Period}) | 播放中: {snapshot.Match.IsPlaying} | 暂停: {snapshot.Match.IsPaused}");
+        if (!string.IsNullOrWhiteSpace(snapshot.Match.OpponentShapeNote))
+        {
+            sb.AppendLine($"对手变阵提示: {snapshot.Match.OpponentShapeNote}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(snapshot.Match.DugoutHint))
+        {
+            sb.AppendLine($"教练席提示: {snapshot.Match.DugoutHint}");
+        }
+
+        if (snapshot.Match.AvailableTeamTweaks.Count > 0)
+        {
+            sb.AppendLine("可用团队微调: " + string.Join(", ", snapshot.Match.AvailableTeamTweaks.Select(t => $"{t.TweakId}({t.DisplayName})")));
+        }
+
+        sb.AppendLine("已启用微调: " + (snapshot.Match.ActiveTeamTweaks.Count > 0 ? string.Join(", ", snapshot.Match.ActiveTeamTweaks) : "无"));
+        sb.AppendLine("待生效微调: " + (snapshot.Match.PendingTeamTweaks.Count > 0 ? string.Join(", ", snapshot.Match.PendingTeamTweaks.Select(p => $"{p.Operation}:{p.TweakId}")) : "无"));
+
+        if (snapshot.Match.KickoffLineup.Count > 0)
+        {
+            sb.AppendLine("场上实际阵容:");
+            foreach (var p in snapshot.Match.KickoffLineup.Take(11))
+            {
+                sb.AppendLine($"  - #{p.PlayerId} {p.Name} ({p.Position}) 体能:{p.Condition?.ToString() ?? "?"}% 黄牌:{p.HasYellowCard} 评分:{p.AverageRating?.ToString("0.0") ?? "?"}");
+            }
+        }
+
+        if (snapshot.Match.Bench.Count > 0)
+        {
+            sb.AppendLine("替补席:");
+            foreach (var p in snapshot.Match.Bench.Take(9))
+            {
+                sb.AppendLine($"  - #{p.PlayerId} {p.Name} ({p.Position}) 体能:{p.Condition?.ToString() ?? "?"}%");
+            }
+        }
+
+        if (snapshot.Match.RecentEvents.Count > 0)
+        {
+            sb.AppendLine("近期比赛事件:");
+            foreach (var ev in snapshot.Match.RecentEvents.TakeLast(8))
+            {
+                sb.AppendLine($"  - {ev.Minute}' [{ev.EventType}/{ev.Team}] {ev.Summary}");
+            }
+        }
+    }
+
+    private static void AppendFullTacticSection(StringBuilder sb, GameSnapshot snapshot)
+    {
+        sb.AppendLine($"[战术] 槽位{snapshot.Tactic.ActiveSlot} {snapshot.Tactic.TacticName} | 有球:{snapshot.Tactic.InPossessionFormation} 无球:{snapshot.Tactic.OutOfPossessionFormation} | 风格:{snapshot.Tactic.TacticalStyle} | 心态:{snapshot.Tactic.Mentality} | 效能:{snapshot.Tactic.OverallEffectiveness ?? "?"}");
+        foreach (var s in snapshot.Tactic.Starters.Take(11))
+        {
+            sb.AppendLine($"  - 槽位{s.SlotIndex} {s.PositionLabel}: {s.PlayerName ?? "空"} (有球:{s.InPossessionRole} / 无球:{s.OutOfPossessionRole} / 效能:{s.Effectiveness ?? "?"})");
+        }
+
+        if (snapshot.Tactic.Bench.Count > 0)
+        {
+            sb.AppendLine($"[已选替补席] 共 {snapshot.Tactic.Bench.Count} 人：");
+            foreach (var b in snapshot.Tactic.Bench.Take(12))
+            {
+                var p = snapshot.Squad.FirstOrDefault(x =>
+                    (b.PlayerId.HasValue && x.PlayerId == b.PlayerId.Value) ||
+                    (!string.IsNullOrWhiteSpace(b.PlayerName) && string.Equals(x.Name, b.PlayerName, StringComparison.OrdinalIgnoreCase)));
+                var extra = p is not null
+                    ? $" ({p.Position}, 体能:{p.Condition?.ToString() ?? "?"}%, 锐度:{p.Sharpness?.ToString() ?? "?"}%)"
+                    : string.Empty;
+                sb.AppendLine($"  - {b.PositionLabel}: {b.PlayerName ?? "空"}{extra}");
+            }
+        }
+    }
+
+    private static void AppendSquadSection(StringBuilder sb, GameSnapshot snapshot, int maxPlayers, bool personnelDetail)
+    {
+        var shown = Math.Min(snapshot.Squad.Count, maxPlayers);
+        sb.AppendLine($"[一线队阵容概览] 共 {snapshot.Squad.Count} 人（展示 {shown} 人）：");
+        foreach (var p in snapshot.Squad.Take(maxPlayers))
+        {
+            var flags = new List<string>();
+            if (p.IsInjured) flags.Add("伤");
+            if (p.IsSuspended) flags.Add("停");
+            if (p.IsIneligible) flags.Add("无资格");
+            if (p.IsYouthProspect) flags.Add("青训");
+            if (p.IsOnLoan) flags.Add($"外租:{p.LoanClub}");
+            var flagStr = flags.Count > 0 ? " [" + string.Join(",", flags) + "]" : string.Empty;
+
+            if (personnelDetail)
+            {
+                var wage = string.IsNullOrWhiteSpace(p.WageText) ? string.Empty : $" 薪资:{p.WageText}";
+                var mins = p.MinutesPlayed.HasValue ? $" 出场:{p.MinutesPlayed}分" : string.Empty;
+                sb.AppendLine($"  - #{p.PlayerId} {p.Name} {p.Age}岁 {p.Position} 合同:{p.ContractExpiry ?? "?"}{wage}{mins} 体能:{p.Condition?.ToString() ?? "?"} 角色:{p.BestRole ?? p.InPossessionRoleFit ?? "?"}{flagStr}");
+            }
+            else
+            {
+                sb.AppendLine($"  - #{p.PlayerId} {p.Name} {p.Age}岁 {p.Position} 体能:{p.Condition?.ToString() ?? "?"} 锐度:{p.Sharpness?.ToString() ?? "?"} 有球:{p.InPossessionRoleFit ?? p.BestRole ?? "?"} 无球:{p.OutOfPossessionRoleFit ?? "?"}{flagStr}");
+            }
+        }
+    }
+
+    private static void AppendTrainingFitnessSquadSection(StringBuilder sb, GameSnapshot snapshot, int maxPlayers)
+    {
+        sb.AppendLine($"[一线队体能与伤停] 共 {snapshot.Squad.Count} 人（展示 {Math.Min(snapshot.Squad.Count, maxPlayers)} 人）：");
+        foreach (var p in snapshot.Squad.Take(maxPlayers))
+        {
+            var injury = p.IsInjured ? " [伤]" : string.Empty;
+            var youth = p.IsYouthProspect ? " [青训]" : string.Empty;
+            sb.AppendLine($"  - #{p.PlayerId} {p.Name} {p.Age}岁 {p.Position} 体能:{p.Condition?.ToString() ?? "?"}% 锐度:{p.Sharpness?.ToString() ?? "?"}%{injury}{youth}");
+        }
+    }
+
+    private static void AppendFullTrainingSection(StringBuilder sb, GameSnapshot snapshot, int maxIndividualPlans)
+    {
+        sb.AppendLine($"[训练] {snapshot.Training.WeekLabel} | 本周比赛数:{snapshot.Training.MatchesThisWeek} | 职员委托:{snapshot.Training.IsDelegatedToStaff}");
+        foreach (var slot in snapshot.Training.WeeklySchedule.Take(21))
+        {
+            sb.AppendLine($"  - {slot.DayOfWeek} 时段{slot.SlotIndex + 1}: {slot.SessionName} {(slot.IsMatchSlot ? "[比赛]" : slot.IsRecoverySlot ? "[恢复]" : "")}");
+        }
+
+        foreach (var ind in snapshot.Training.IndividualPlans.Take(maxIndividualPlans))
+        {
+            sb.AppendLine($"  - 个人训练 #{ind.PlayerId} {ind.PlayerName}: 角色={ind.PositionRoleFocus} 额外={ind.AdditionalFocus} 强度={ind.Intensity}");
+        }
+    }
+
+    private static void AppendScoutingSection(StringBuilder sb, GameSnapshot snapshot, int maxCandidates)
+    {
+        sb.AppendLine($"[引援与球探] 转会预算:{snapshot.Scouting.TransferBudgetText ?? "未知"} | 工资余量:{snapshot.Scouting.WageBudgetRemainingText ?? "未知"} | 球探预算:{snapshot.Scouting.ScoutingBudgetText ?? "未知"}");
+        foreach (var item in PersonnelAnalyzer.RankScoutingCandidates(snapshot.Scouting).Take(maxCandidates))
+        {
+            sb.AppendLine($"  - 候选 {item.Name} ({item.RoleSummary}, 评分:{item.TraceableScore}): {item.InPossessionEvidence} | {item.OutOfPossessionEvidence} | {item.BudgetAndEligibilityNote} | 缺失:{string.Join(";", item.MissingScoutOrDataItems)}");
+        }
+    }
+
+    private static void AppendStaffSection(StringBuilder sb, GameSnapshot snapshot, int maxNotes)
+    {
+        sb.AppendLine($"[职员] 预算:{snapshot.Staff.StaffBudgetSummary ?? "未知"}");
+        foreach (var note in PersonnelAnalyzer.SummarizeStaffGaps(snapshot.Staff).Take(maxNotes))
+        {
+            sb.AppendLine($"  - {note}");
+        }
     }
 }

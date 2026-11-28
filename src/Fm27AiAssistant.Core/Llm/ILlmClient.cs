@@ -30,6 +30,13 @@ public interface ILlmClient
         IReadOnlyList<LlmMessage> messages,
         CancellationToken cancellationToken = default);
 
+    Task<LlmCompletionResult> CompleteStreamingAsync(
+        AssistantConfig config,
+        IReadOnlyList<LlmMessage> messages,
+        Action<string, string>? onProgress,
+        CancellationToken cancellationToken = default) =>
+        CompleteAsync(config, messages, cancellationToken);
+
     Task<LlmHealthCheckResult> CheckConnectionAsync(
         AssistantConfig config,
         CancellationToken cancellationToken = default);

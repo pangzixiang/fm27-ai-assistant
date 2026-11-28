@@ -1,5 +1,27 @@
 # 开发交接
 
+## 2026-11-28 基线增强（全局绑定、向导自动化、四层上下文、对话内联确认卡）与 Agent 重构交接
+
+- **当前定位与交接入口**：本轮已将所有核心读回、向导自动化、流式 UI、四层上下文管理与对话内联确认卡全部落地并通过编译与 15/15 自动化测试；下一阶段的 **游戏内原生 Agent（15 工具 Tool Calling + 6 内置/本地可扩展 Skills + 移除「预览与确认」页签精简为 3 页签）** 完整重构规范已落盘至 **[docs/AGENT_ARCHITECTURE_PLAN.md](docs/AGENT_ARCHITECTURE_PLAN.md)**，新接手 Agent 可直接按文档中的 **WP1–WP5** 开展重构。
+- **DGX Tool Calling 实测确认**：已实测本机局域网 DGX（`http://192.168.1.123:18002/v1`，模型 `DeepSeek-V4.1-Flash-1017`）原生支持 OpenAI 流式并行 `tool_calls`（单轮 < 1s 并行返回 `get_tactics` + `get_next_opponent`）。
+- **本轮新增与修复（全部已编译 `0 Warning / 0 Error`，`dotnet test` 15/15 通过）**：
+  1. **FM27 `27.1.1` 全局绑定读取与字段补全**（[BindingAccess.cs](src/Fm27AiAssistant.Plugin/Runtime/BindingAccess.cs)、[GameStateReader.cs](src/Fm27AiAssistant.Plugin/Runtime/GameStateReader.cs)、[Fm27GameGateway.cs](src/Fm27AiAssistant.Plugin/Runtime/Fm27GameGateway.cs)）：
+     - 新增 `TrySetNode`、`TryCopyNode`、`TrySetIntNode`、`TryReadOrBindString`、`TryPullList`、`TryGetDynamicProperty`、50,000 节点 BFS 树遍历、CJK 零宽空格 `\u200b` 清洗、伤病负体能映射 `null` 及首次绑定 2 轮 220ms 预热。
+     - 跨界面全局读回 `Human.Team.Players`（27 名真实球员 + 27 份个人训练）、`Human.Team.Tactic`（11 首发 + 9 替补，自动将 FM27 位置位掩码解码为 `GK/DR/DCR/...`，并从战术页 `SIDropdown` 与 `Position` 节点抓回并缓存本地化有球/无球角色名）、`Human.Team.NextFixture.TeamOpponent`（常用阵型、预期风格、主帅、威胁评估、近况、头号射手/最高评分及友谊赛无球探报告说明）、`Human.Team.LastFixture`、`Human.Club` 预算与 `Human.Team.StaffAllList` + 三大部门编制缺口。
+  2. **玩家确认后的游戏内向导自动化**（[ActionModels.cs](src/Fm27AiAssistant.Core/Models/ActionModels.cs)、[GameActionExecutor.cs](src/Fm27AiAssistant.Plugin/Runtime/GameActionExecutor.cs)、[LocalHttpBridge.cs](src/Fm27AiAssistant.Plugin/Bridge/LocalHttpBridge.cs)）：
+     - 新增 `InitializeTacticAndLineup`（自动走完 3 步 FM27 战术创建向导 + `EventFmxQuickPick` + 回读；已在 `t t-北京国安.fm` 实机验收通过，建成 `积极进取4-3-3 后腰 拉边 - 控制球权` 11 首发 + 9 替补）与 `InitializeSetPieces`（自动走完 6 步定位球向导；实机验收通过）；新增 `ApplyIndividualTraining` 实机 `SIDropdown` 执行器。
+  3. **实时 SSE 流式思考、Markdown 排版与对话内联确认卡**（[OpenAiCompatibleLlmClient.cs](src/Fm27AiAssistant.Core/Llm/OpenAiCompatibleLlmClient.cs)、[InGameAssistantUi.cs](src/Fm27AiAssistant.Plugin/UI/InGameAssistantUi.cs)）：
+     - 支持 `stream: true` 实时展示 `reasoning_content` 思考流与答复流、完成态折叠思考块、原生 Markdown 表格/标题/引用渲染、宽屏/标准切换（`740px`/`540px`）、7px 细滚动条、自动滚底、防挤压 Flexbox 锁定、Enter 发送及修复 `TrickleDown` 拦截导致输入框无法打字的问题。
+     - 对话气泡底部直接渲染交互式 **「✓ 确认并应用 / 回读核对 / 取消」** 内联提案卡片（无需切标签页即可原地执行并展示实机回读）。
+  4. **四层上下文管理架构**（[MemoryModels.cs](src/Fm27AiAssistant.Core/Models/MemoryModels.cs)、[DomainAnalysisModels.cs](src/Fm27AiAssistant.Core/Models/DomainAnalysisModels.cs)、[PromptBuilder.cs](src/Fm27AiAssistant.Core/Domain/PromptBuilder.cs)、[SaveMemoryStore.cs](src/Fm27AiAssistant.Core/Memory/SaveMemoryStore.cs)、[AssistantSession.cs](src/Fm27AiAssistant.Core/Orchestration/AssistantSession.cs)）：
+     - Layer 1：按 `LiveMatch`/`PreMatch`/`Training`/`Personnel`/`PostMatch`/`General` 动态裁剪快照，且赛前上下文已补齐全部替补席与对手基础情报；
+     - Layer 2：单条历史压缩（去表格/提案块、500 字上限）、总预算 2400 字控制、跨日期/跨阶段 `[历史节点]` 标记；
+     - Layer 3：对话内「新对话 / New Chat」（`POST /chat/reset`，保留偏好/方案/跟踪）+ 实时上下文 token/聚焦预算条（`GET /context/stats`）；
+     - Layer 4：活跃对话达 6 轮（12 条消息）自动后台 `thinkingMode=off` 滚动压缩摘要（已在 `t t-北京国安.fm` 实机触发并验证 `hasRollingSummary: true`）。
+- **FM27 实机状态与剩余事项**：
+  - 本机测试存档 `t t-北京国安.fm` 当前已保存至 `2026-02-07` 赛前（客场友谊赛对阵 `富川`）。注：最新编译出的 DLL（含位置/角色解码、替补/对手补全与对话内联确认卡）已通过本机构建与 15/15 单测，尚未重启部署进正在运行的 `fm.exe`（部署前请先提醒玩家 `Ctrl+S`）。
+  - **接手 Agent 下一步**：直接按 [docs/AGENT_ARCHITECTURE_PLAN.md](docs/AGENT_ARCHITECTURE_PLAN.md) 的 **WP1–WP5** 实现游戏内 Agent（15 工具 + 6 内置/本地可扩展 Skills + 移除冗余的「预览与确认」标签页精简为 3 页签），完成后部署到 FM27 实机并一并收尾 `docs/ACCEPTANCE_CHECKLIST.md` 中的验收项 3、4、6（赛后时间线）与 7（双分支隔离）。
+
 ## 2026-11-28 v0.1.1：完整中英文支持、对话框内推荐卡片与游戏内检查/一键更新
 
 - **GitHub 公开仓库与发行**：`https://github.com/pangzixiang/fm27-ai-assistant`（`main` + Tag/Release `v0.1.1`）。

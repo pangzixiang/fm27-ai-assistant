@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Fm27AiAssistant.Core.Config;
 using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Localization;
@@ -19,7 +20,8 @@ namespace Fm27AiAssistant.Plugin.UI;
 internal sealed class InGameAssistantUi
 {
     private const string RootElementName = "fm27-ai-assistant-overlay";
-    private const float DrawerWidthPx = 460f;
+    private const float DrawerCompactWidthPx = 540f;
+    private const float DrawerWideWidthPx = 740f;
     private const float DrawerRightMarginPx = 8f;
     private const float TopSafeInsetPx = 54f;
 
@@ -46,10 +48,15 @@ internal sealed class InGameAssistantUi
     private VisualElement? _edgeHandle;
     private Label? _edgeHandleLabel;
     private Label? _titleLabel;
+    private Button? _wideToggleBtn;
     private Button? _refreshButton;
     private Button? _closeButton;
+    private Button? _newChatBtn;
     private Label? _contextBadge;
+    private Label? _contextStatsLabel;
     private Label? _statusBanner;
+    private bool _isWideDrawer;
+    private ContextMetrics? _lastContextMetrics;
 
     private Button? _chatTabBtn;
     private Button? _proposalsTabBtn;
@@ -201,6 +208,8 @@ internal sealed class InGameAssistantUi
         if (_memoryTabView is not null) _memoryTabView.style.display = tab == "memory" ? DisplayStyle.Flex : DisplayStyle.None;
         if (_settingsTabView is not null) _settingsTabView.style.display = tab == "settings" ? DisplayStyle.Flex : DisplayStyle.None;
 
+        UpdateTabButtonStyles();
+
         if (tab == "settings")
         {
             PopulateSettingsFields();
@@ -212,19 +221,64 @@ internal sealed class InGameAssistantUi
         }
     }
 
+    private void UpdateTabButtonStyles()
+    {
+        var activeBg = new Color(0.12f, 0.42f, 0.30f, 1f);
+        var inactiveBg = new Color(0.14f, 0.18f, 0.25f, 1f);
+        if (_chatTabBtn is not null) _chatTabBtn.style.backgroundColor = _activeTab == "chat" ? activeBg : inactiveBg;
+        if (_proposalsTabBtn is not null) _proposalsTabBtn.style.backgroundColor = _activeTab == "proposals" ? activeBg : inactiveBg;
+        if (_memoryTabBtn is not null) _memoryTabBtn.style.backgroundColor = _activeTab == "memory" ? activeBg : inactiveBg;
+        if (_settingsTabBtn is not null) _settingsTabBtn.style.backgroundColor = _activeTab == "settings" ? activeBg : inactiveBg;
+    }
+
+    private float CurrentDrawerWidthPx()
+    {
+        var hostWidth = _attachedDoc?.rootVisualElement?.worldBound.width ?? 1280f;
+        var target = _isWideDrawer ? DrawerWideWidthPx : DrawerCompactWidthPx;
+        var maxSafe = hostWidth >= 640f ? Mathf.Max(440f, hostWidth * 0.64f) : target;
+        return Mathf.Min(target, maxSafe);
+    }
+
+    private void ToggleDrawerWidth()
+    {
+        _isWideDrawer = !_isWideDrawer;
+        if (_drawer is not null)
+        {
+            _drawer.style.width = CurrentDrawerWidthPx();
+        }
+
+        if (_wideToggleBtn is not null)
+        {
+            _wideToggleBtn.text = _isWideDrawer ? T("标准", "Compact") : T("宽屏", "Wide");
+        }
+
+        UpdateEdgeHandlePlacement();
+    }
+
     public void NotifyExternalTurnCompleted(string userPrompt, AssistantTurnResponse response)
     {
         MainThreadDispatcher.Post(() =>
         {
             _hasUserSpoken = true;
             _lastLatencyMs = response.LatencyMs;
+            if (response.ContextMetrics is not null) _lastContextMetrics = response.ContextMetrics;
             AppendChatBubble(T("玩家", "You"), userPrompt, isUser: true);
             var thinkLabel = AssistantConfig.FormatThinkingModeLabel(response.ThinkingModeUsed, IsEn);
             var sender = response.Success
                 ? T($"AI 助教 ({response.ModelUsed} · 思考:{thinkLabel} · {response.LatencyMs}ms)",
                     $"AI Assistant ({response.ModelUsed} · Think:{thinkLabel} · {response.LatencyMs}ms)")
                 : T("AI 助教 (离线保护)", "AI Assistant (Offline Fallback)");
-            AppendChatBubble(sender, response.AssistantText, isUser: false);
+            AppendChatBubble(sender, response.AssistantText, isUser: false, reasoningText: response.ReasoningContent, proposals: response.Proposals);
+            UpdateContextStatsText();
+            _ = RefreshContextAsync();
+        });
+    }
+
+    public void ResetChatDisplayFromExternal()
+    {
+        MainThreadDispatcher.Post(() =>
+        {
+            ResetChatScrollVisuals();
             _ = RefreshContextAsync();
         });
     }
@@ -236,7 +290,7 @@ internal sealed class InGameAssistantUi
             return;
         }
 
-        _edgeHandle.style.right = _isOpen ? DrawerWidthPx + DrawerRightMarginPx : 0f;
+        _edgeHandle.style.right = _isOpen ? CurrentDrawerWidthPx() + DrawerRightMarginPx : 0f;
         if (_edgeHandleLabel is not null)
         {
             _edgeHandleLabel.text = _isOpen
@@ -324,7 +378,7 @@ internal sealed class InGameAssistantUi
         _edgeHandle = new VisualElement { name = "fm27-ai-edge-handle" };
         _edgeHandle.style.position = Position.Absolute;
         _edgeHandle.style.top = _handleTopPx;
-        _edgeHandle.style.right = _isOpen ? DrawerWidthPx + DrawerRightMarginPx : 0f;
+        _edgeHandle.style.right = _isOpen ? CurrentDrawerWidthPx() + DrawerRightMarginPx : 0f;
         _edgeHandle.style.width = 28;
         _edgeHandle.style.height = 96;
         _edgeHandle.style.backgroundColor = new Color(0.10f, 0.34f, 0.24f, 0.92f);
@@ -418,7 +472,7 @@ internal sealed class InGameAssistantUi
         _drawer.style.top = TopSafeInsetPx;
         _drawer.style.right = DrawerRightMarginPx;
         _drawer.style.height = drawerHeight;
-        _drawer.style.width = DrawerWidthPx;
+        _drawer.style.width = CurrentDrawerWidthPx();
         _drawer.style.backgroundColor = new Color(0.08f, 0.10f, 0.14f, 0.96f);
         _drawer.style.borderTopLeftRadius = 10;
         _drawer.style.borderTopRightRadius = 10;
@@ -445,6 +499,8 @@ internal sealed class InGameAssistantUi
         header.style.flexDirection = FlexDirection.Row;
         header.style.justifyContent = Justify.SpaceBetween;
         header.style.alignItems = Align.Center;
+        header.style.flexShrink = 0;
+        header.style.minHeight = 30;
         header.style.marginBottom = 6;
 
         _titleLabel = new Label();
@@ -455,8 +511,10 @@ internal sealed class InGameAssistantUi
 
         var headerActions = new VisualElement();
         headerActions.style.flexDirection = FlexDirection.Row;
+        _wideToggleBtn = CreateSmallButton(string.Empty, ToggleDrawerWidth, new Color(0.16f, 0.22f, 0.32f, 1f));
         _refreshButton = CreateSmallButton(string.Empty, () => _ = RefreshContextAsync(), new Color(0.18f, 0.24f, 0.34f, 1f));
         _closeButton = CreateSmallButton(string.Empty, () => SetDrawerOpen(false), new Color(0.32f, 0.16f, 0.18f, 1f));
+        headerActions.Add(_wideToggleBtn);
         headerActions.Add(_refreshButton);
         headerActions.Add(_closeButton);
         header.Add(headerActions);
@@ -467,6 +525,7 @@ internal sealed class InGameAssistantUi
         _contextBadge.style.color = new Color(0.72f, 0.87f, 0.80f, 1f);
         _contextBadge.style.fontSize = 11;
         _contextBadge.style.whiteSpace = WhiteSpace.Normal;
+        _contextBadge.style.flexShrink = 0;
         _contextBadge.style.marginBottom = 6;
         _drawer.Add(_contextBadge);
 
@@ -475,6 +534,7 @@ internal sealed class InGameAssistantUi
         _statusBanner.style.color = new Color(0.98f, 0.86f, 0.45f, 1f);
         _statusBanner.style.fontSize = 11;
         _statusBanner.style.whiteSpace = WhiteSpace.Normal;
+        _statusBanner.style.flexShrink = 0;
         _statusBanner.style.marginBottom = 6;
         _statusBanner.style.display = DisplayStyle.None;
         _drawer.Add(_statusBanner);
@@ -482,6 +542,8 @@ internal sealed class InGameAssistantUi
         // Tabs bar
         var tabs = new VisualElement();
         tabs.style.flexDirection = FlexDirection.Row;
+        tabs.style.flexShrink = 0;
+        tabs.style.minHeight = 30;
         tabs.style.marginBottom = 8;
         _chatTabBtn = CreateTabButton(string.Empty, () => SwitchTab("chat"));
         _proposalsTabBtn = CreateTabButton(string.Empty, () => SwitchTab("proposals"));
@@ -514,16 +576,23 @@ internal sealed class InGameAssistantUi
     {
         var panel = new VisualElement();
         panel.style.flexGrow = 1;
+        panel.style.flexShrink = 1;
+        panel.style.minHeight = 0;
+        panel.style.overflow = Overflow.Hidden;
         panel.style.flexDirection = FlexDirection.Column;
 
-        _chatScroll = new ScrollView();
+        _chatScroll = new ScrollView(ScrollViewMode.Vertical);
         _chatScroll.style.flexGrow = 1;
+        _chatScroll.style.flexShrink = 1;
+        _chatScroll.style.minHeight = 0;
+        _chatScroll.style.overflow = Overflow.Hidden;
         _chatScroll.style.backgroundColor = new Color(0.05f, 0.07f, 0.10f, 0.9f);
         _chatScroll.style.paddingLeft = 8;
-        _chatScroll.style.paddingRight = 8;
+        _chatScroll.style.paddingRight = 6;
         _chatScroll.style.paddingTop = 6;
         _chatScroll.style.paddingBottom = 6;
         _chatScroll.style.marginBottom = 6;
+        StyleSlimScrollView(_chatScroll);
         panel.Add(_chatScroll);
 
         // Stage-aware recommendations rendered INSIDE the dialogue area (_chatScroll)
@@ -561,6 +630,15 @@ internal sealed class InGameAssistantUi
         _recommendationsList.style.flexDirection = FlexDirection.Column;
         _recommendationsBlock.Add(_recommendationsList);
 
+        // Live context budget indicator strip
+        _contextStatsLabel = new Label();
+        _contextStatsLabel.style.color = new Color(0.64f, 0.78f, 0.86f, 1f);
+        _contextStatsLabel.style.fontSize = 10;
+        _contextStatsLabel.style.whiteSpace = WhiteSpace.Normal;
+        _contextStatsLabel.style.flexShrink = 0;
+        _contextStatsLabel.style.marginBottom = 4;
+        panel.Add(_contextStatsLabel);
+
         // Per-chat thinking mode selector
         _chatThinkingMode = _session.GetConfig(redacted: true).EffectiveThinkingMode;
         var (chatThinkingRow, chatThinkingLbl) = BuildThinkingModeSelector(
@@ -572,20 +650,36 @@ internal sealed class InGameAssistantUi
                 UpdateThinkingButtonStyles(_chatThinkingButtons, _chatThinkingMode);
             });
         _chatThinkingLabel = chatThinkingLbl;
+        chatThinkingRow.style.flexShrink = 0;
+        chatThinkingRow.style.minHeight = 28;
         chatThinkingRow.style.marginBottom = 6;
+        var thinkingSpacer = new VisualElement();
+        thinkingSpacer.style.flexGrow = 1;
+        chatThinkingRow.Add(thinkingSpacer);
+        _newChatBtn = CreateSmallButton(string.Empty, StartNewChatFromUi, new Color(0.18f, 0.26f, 0.34f, 1f));
+        _newChatBtn.style.fontSize = 11;
+        _newChatBtn.style.marginRight = 0;
+        chatThinkingRow.Add(_newChatBtn);
         panel.Add(chatThinkingRow);
 
         var inputRow = new VisualElement();
         inputRow.style.flexDirection = FlexDirection.Row;
         inputRow.style.alignItems = Align.Center;
+        inputRow.style.flexShrink = 0;
+        inputRow.style.minHeight = 34;
 
         _chatInput = new TextField { multiline = false };
         _chatInput.style.flexGrow = 1;
+        _chatInput.style.flexShrink = 1;
+        _chatInput.style.minHeight = 32;
         _chatInput.style.marginRight = 6;
         GuardTextFieldInput(_chatInput, onEnter: () => SendCurrentChat("auto"));
         inputRow.Add(_chatInput);
 
         _sendButton = CreateSmallButton(string.Empty, () => SendCurrentChat("auto"), new Color(0.13f, 0.45f, 0.30f, 1f));
+        _sendButton.style.minHeight = 30;
+        _sendButton.style.minWidth = 58;
+        _sendButton.style.marginRight = 0;
         inputRow.Add(_sendButton);
         panel.Add(inputRow);
 
@@ -602,17 +696,25 @@ internal sealed class InGameAssistantUi
     {
         var panel = new VisualElement();
         panel.style.flexGrow = 1;
+        panel.style.flexShrink = 1;
+        panel.style.minHeight = 0;
+        panel.style.overflow = Overflow.Hidden;
         panel.style.flexDirection = FlexDirection.Column;
 
         _proposalsHintLabel = new Label();
         _proposalsHintLabel.style.color = new Color(0.75f, 0.80f, 0.88f, 1f);
         _proposalsHintLabel.style.fontSize = 11;
         _proposalsHintLabel.style.whiteSpace = WhiteSpace.Normal;
+        _proposalsHintLabel.style.flexShrink = 0;
         _proposalsHintLabel.style.marginBottom = 6;
         panel.Add(_proposalsHintLabel);
 
-        _proposalsScroll = new ScrollView();
+        _proposalsScroll = new ScrollView(ScrollViewMode.Vertical);
         _proposalsScroll.style.flexGrow = 1;
+        _proposalsScroll.style.flexShrink = 1;
+        _proposalsScroll.style.minHeight = 0;
+        _proposalsScroll.style.overflow = Overflow.Hidden;
+        StyleSlimScrollView(_proposalsScroll);
         panel.Add(_proposalsScroll);
         return panel;
     }
@@ -621,10 +723,14 @@ internal sealed class InGameAssistantUi
     {
         var panel = new VisualElement();
         panel.style.flexGrow = 1;
+        panel.style.flexShrink = 1;
+        panel.style.minHeight = 0;
+        panel.style.overflow = Overflow.Hidden;
         panel.style.flexDirection = FlexDirection.Column;
 
         var prefRow = new VisualElement();
         prefRow.style.flexDirection = FlexDirection.Row;
+        prefRow.style.flexShrink = 0;
         prefRow.style.marginBottom = 6;
 
         _prefKeyField = new TextField(T("偏好项", "Key")) { value = T("战术偏好", "Tactical Preference") };
@@ -656,8 +762,12 @@ internal sealed class InGameAssistantUi
         prefRow.Add(_savePrefButton);
         panel.Add(prefRow);
 
-        _memoryScroll = new ScrollView();
+        _memoryScroll = new ScrollView(ScrollViewMode.Vertical);
         _memoryScroll.style.flexGrow = 1;
+        _memoryScroll.style.flexShrink = 1;
+        _memoryScroll.style.minHeight = 0;
+        _memoryScroll.style.overflow = Overflow.Hidden;
+        StyleSlimScrollView(_memoryScroll);
         panel.Add(_memoryScroll);
         return panel;
     }
@@ -666,6 +776,9 @@ internal sealed class InGameAssistantUi
     {
         var panel = new VisualElement();
         panel.style.flexGrow = 1;
+        panel.style.flexShrink = 1;
+        panel.style.minHeight = 0;
+        panel.style.overflow = Overflow.Hidden;
         panel.style.flexDirection = FlexDirection.Column;
 
         _baseUrlField = new TextField();
@@ -804,8 +917,10 @@ internal sealed class InGameAssistantUi
         UpdateEdgeHandlePlacement();
 
         if (_titleLabel is not null) _titleLabel.text = T("FM27 AI 助教", "FM27 AI Assistant");
+        if (_wideToggleBtn is not null) _wideToggleBtn.text = _isWideDrawer ? T("标准", "Compact") : T("宽屏", "Wide");
         if (_refreshButton is not null) _refreshButton.text = T("刷新状态", "Refresh");
         if (_closeButton is not null) _closeButton.text = T("关闭", "Close");
+        if (_newChatBtn is not null) _newChatBtn.text = T("新对话", "New Chat");
 
         if (_chatTabBtn is not null) _chatTabBtn.text = T("对话", "Chat");
         if (_proposalsTabBtn is not null) _proposalsTabBtn.text = T("预览与确认", "Confirm");
@@ -1072,33 +1187,88 @@ internal sealed class InGameAssistantUi
             $"正在请求模型建议（思考：{AssistantConfig.FormatThinkingModeLabel(selectedThinkingMode, false)}，比赛与界面保持可操作）...",
             $"Requesting advice (Thinking: {AssistantConfig.FormatThinkingModeLabel(selectedThinkingMode, true)}; FM27 stays responsive)..."));
 
+        // Insert a live streaming / thinking indicator card immediately so the user sees live progress & reasoning.
+        var (liveCard, liveHeader, liveReasonLbl, liveBodyLbl) = CreateLiveStreamingCard(selectedThinkingMode);
+        InsertIntoChatStream(liveCard);
+        ScrollChatToBottom();
+
+        var startTick = Environment.TickCount64;
+        var finished = false;
+        var hasStreamedText = false;
+        var thinkModeLabel = AssistantConfig.FormatThinkingModeLabel(selectedThinkingMode, IsEn);
+
+        IVisualElementScheduledItem? timerItem = null;
+        timerItem = _chatScroll?.schedule.Execute((Action)(() =>
+        {
+            if (finished)
+            {
+                timerItem?.Pause();
+                return;
+            }
+
+            var sec = (Environment.TickCount64 - startTick) / 1000.0;
+            liveHeader.text = hasStreamedText
+                ? T($"⏳ AI 助教输出中（思考:{thinkModeLabel} · {sec:0.0}s）", $"⏳ AI Assistant streaming (Think:{thinkModeLabel} · {sec:0.0}s)")
+                : T($"⏳ AI 助教思考中（思考:{thinkModeLabel} · {sec:0.0}s）...", $"⏳ AI Assistant thinking (Think:{thinkModeLabel} · {sec:0.0}s)...");
+        })).Every(300);
+
         _ = Task.Run(async () =>
         {
             try
             {
-                var response = await _session.AskAsync(new AssistantTurnRequest
-                {
-                    UserMessage = prompt,
-                    TopicHint = topicHint,
-                    ThinkingMode = selectedThinkingMode
-                });
+                var response = await _session.AskAsync(
+                    new AssistantTurnRequest
+                    {
+                        UserMessage = prompt,
+                        TopicHint = topicHint,
+                        ThinkingMode = selectedThinkingMode
+                    },
+                    onStreamProgress: (reasoningSoFar, contentSoFar) =>
+                    {
+                        MainThreadDispatcher.Post(() =>
+                        {
+                            if (finished) return;
+                            if (!string.IsNullOrEmpty(reasoningSoFar))
+                            {
+                                hasStreamedText = true;
+                                liveReasonLbl.style.display = DisplayStyle.Flex;
+                                var preview = reasoningSoFar.Length > 900 ? "…" + reasoningSoFar[^900..] : reasoningSoFar;
+                                liveReasonLbl.text = T($"💭 思考过程：\n{preview}", $"💭 Reasoning:\n{preview}");
+                            }
+
+                            if (!string.IsNullOrEmpty(contentSoFar))
+                            {
+                                hasStreamedText = true;
+                                liveBodyLbl.style.display = DisplayStyle.Flex;
+                                var cleanPreview = Regex.Replace(contentSoFar, @"```fm27-proposals[\s\S]*$", T("\n[正在整理可确认提案...]", "\n[Preparing action proposal...]"), RegexOptions.IgnoreCase);
+                                liveBodyLbl.text = cleanPreview;
+                            }
+
+                            ScrollChatToBottom();
+                        });
+                    });
 
                 MainThreadDispatcher.Post(() =>
                 {
+                    finished = true;
+                    timerItem?.Pause();
+                    liveCard.RemoveFromHierarchy();
                     _isBusy = false;
                     _lastLatencyMs = response.LatencyMs;
+                    if (response.ContextMetrics is not null) _lastContextMetrics = response.ContextMetrics;
                     var thinkLabel = AssistantConfig.FormatThinkingModeLabel(response.ThinkingModeUsed, IsEn);
                     var sender = response.Success
                         ? T($"AI 助教 ({response.ModelUsed} · 思考:{thinkLabel} · {response.LatencyMs}ms)",
                             $"AI Assistant ({response.ModelUsed} · Think:{thinkLabel} · {response.LatencyMs}ms)")
                         : T("AI 助教 (离线保护)", "AI Assistant (Offline Fallback)");
-                    AppendChatBubble(sender, response.AssistantText, isUser: false);
+                    AppendChatBubble(sender, response.AssistantText, isUser: false, reasoningText: response.ReasoningContent, proposals: response.Proposals);
+                    UpdateContextStatsText();
 
                     if (response.Proposals.Count > 0)
                     {
                         SetBanner(T(
-                            $"已生成 {response.Proposals.Count} 条待确认修改建议，请切换到「预览与确认」核对。",
-                            $"Generated {response.Proposals.Count} proposal(s). Switch to Confirm to review and apply."));
+                            $"已生成 {response.Proposals.Count} 条可执行提案，可直接在本条回复下方点「确认并应用」。",
+                            $"Generated {response.Proposals.Count} proposal(s). Click Confirm & Apply directly below the reply."));
                     }
                     else
                     {
@@ -1114,6 +1284,9 @@ internal sealed class InGameAssistantUi
             {
                 MainThreadDispatcher.Post(() =>
                 {
+                    finished = true;
+                    timerItem?.Pause();
+                    liveCard.RemoveFromHierarchy();
                     _isBusy = false;
                     SetBanner(T($"问答异常：{ex.Message}", $"Chat error: {ex.Message}"));
                 });
@@ -1176,6 +1349,47 @@ internal sealed class InGameAssistantUi
         _contextBadge.text = T(
             $"{clubLabel} | {snap.CurrentDate} | {matchStr} | 待确认:{pendingCount}{latStr}",
             $"{clubLabel} | {snap.CurrentDate} | {matchStr} | Pending:{pendingCount}{latStr}");
+
+        if (_lastMemory is not null)
+        {
+            _lastContextMetrics = _session.EstimateCurrentContextMetrics(snap, _lastMemory, IsEn);
+        }
+
+        UpdateContextStatsText();
+    }
+
+    private void UpdateContextStatsText()
+    {
+        if (_contextStatsLabel is null)
+        {
+            return;
+        }
+
+        if (_lastContextMetrics is null)
+        {
+            _contextStatsLabel.text = T("上下文：待采样", "Context: awaiting snapshot");
+            return;
+        }
+
+        var m = _lastContextMetrics;
+        var tokStr = m.EstimatedTokens >= 1000
+            ? $"{m.EstimatedTokens / 1000.0:0.0}k"
+            : m.EstimatedTokens.ToString();
+        var turns = m.ActiveHistoryMessageCount / 2;
+        var scopeLabel = PromptBuilder.FormatFocusScopeLabel(m.FocusScope, IsEn);
+        var summaryPart = m.HasRollingSummary
+            ? T($" · 摘要:已压缩({m.RollingSummaryTurnCount}轮)", $" · Summary:{m.RollingSummaryTurnCount}t")
+            : string.Empty;
+        var largeTip = m.IsContextLarge
+            ? T(" · 上下文较长，建议点「新对话」", " · Long context, consider New Chat")
+            : string.Empty;
+
+        _contextStatsLabel.text = T(
+            $"上下文: ~{tokStr} tokens · 聚焦:{scopeLabel} · 历史:{turns} 轮{summaryPart}{largeTip}",
+            $"Context: ~{tokStr} tokens · Scope:{scopeLabel} · History:{turns} turns{summaryPart}{largeTip}");
+        _contextStatsLabel.style.color = m.IsContextLarge
+            ? new Color(0.96f, 0.78f, 0.36f, 1f)
+            : new Color(0.64f, 0.78f, 0.86f, 1f);
     }
 
     /// <summary>
@@ -1439,6 +1653,12 @@ internal sealed class InGameAssistantUi
         {
             AddMemoryLine($"- [{w.Category}] {w.PlayerName}: {w.StatusSummary} | {w.RecommendedAction}");
         }
+
+        if (!string.IsNullOrWhiteSpace(_lastMemory.RollingSummary))
+        {
+            AddMemoryLine(T($"— 当前对话压缩摘要（已压缩 {_lastMemory.RollingSummaryTurnCount} 轮）—", $"-- Active Rolling Summary ({_lastMemory.RollingSummaryTurnCount} condensed turns) --"), bold: true);
+            AddMemoryLine(_lastMemory.RollingSummary.Trim());
+        }
     }
 
     private void AddMemoryLine(string text, bool bold = false)
@@ -1454,7 +1674,146 @@ internal sealed class InGameAssistantUi
         _memoryScroll.Add(lbl);
     }
 
-    private void AppendChatBubble(string sender, string text, bool isUser)
+    private void StartNewChatFromUi()
+    {
+        if (_isBusy)
+        {
+            return;
+        }
+
+        ResetChatScrollVisuals();
+        SetBanner(T(
+            "已开启新对话：当前对话上下文已重置，本存档执教偏好、已确认方案与跟踪清单已保留。",
+            "Started a new chat: active context cleared; save preferences, confirmed plans & watchlist preserved."));
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await _session.StartNewConversationAsync();
+                await RefreshContextAsync();
+            }
+            catch (Exception ex)
+            {
+                MainThreadDispatcher.Post(() => SetBanner(T($"重置对话失败：{ex.Message}", $"Reset chat failed: {ex.Message}")));
+            }
+        });
+    }
+
+    private void ResetChatScrollVisuals()
+    {
+        if (_chatScroll is null) return;
+        _chatScroll.Clear();
+        _hasUserSpoken = false;
+        AppendChatBubble(
+            T("系统", "System"),
+            T("已开启新对话窗口（本存档的执教偏好、已确认方案与青训/合同跟踪均已保留）。你可以直接点击下方推荐对话或输入新问题。",
+              "New conversation started (preferences, confirmed plans & watchlist are preserved). Click a suggested prompt or ask a new question."),
+            isUser: false);
+        RenderRecommendations();
+    }
+
+    private (VisualElement Card, Label Header, Label ReasonLabel, Label BodyLabel) CreateLiveStreamingCard(string thinkingMode)
+    {
+        var card = new VisualElement();
+        card.style.backgroundColor = new Color(0.08f, 0.12f, 0.17f, 0.94f);
+        card.style.paddingLeft = 12;
+        card.style.paddingRight = 12;
+        card.style.paddingTop = 9;
+        card.style.paddingBottom = 10;
+        card.style.marginBottom = 10;
+        card.style.borderTopLeftRadius = 8;
+        card.style.borderTopRightRadius = 8;
+        card.style.borderBottomLeftRadius = 8;
+        card.style.borderBottomRightRadius = 8;
+        card.style.borderLeftWidth = 3;
+        card.style.borderLeftColor = new Color(0.95f, 0.78f, 0.32f, 0.95f);
+
+        var thinkLabel = AssistantConfig.FormatThinkingModeLabel(thinkingMode, IsEn);
+        var header = new Label(T($"⏳ AI 助教思考中（思考:{thinkLabel} · 0.0s）...", $"⏳ AI Assistant thinking (Think:{thinkLabel} · 0.0s)..."));
+        header.style.color = new Color(0.98f, 0.86f, 0.45f, 1f);
+        header.style.fontSize = 11;
+        header.style.unityFontStyleAndWeight = FontStyle.Bold;
+        header.style.marginBottom = 5;
+        card.Add(header);
+
+        var reasonLbl = new Label(string.Empty);
+        reasonLbl.style.color = new Color(0.74f, 0.80f, 0.88f, 0.95f);
+        reasonLbl.style.backgroundColor = new Color(0.06f, 0.09f, 0.13f, 0.9f);
+        reasonLbl.style.paddingLeft = 8;
+        reasonLbl.style.paddingRight = 8;
+        reasonLbl.style.paddingTop = 5;
+        reasonLbl.style.paddingBottom = 5;
+        reasonLbl.style.marginBottom = 5;
+        reasonLbl.style.borderLeftWidth = 2;
+        reasonLbl.style.borderLeftColor = new Color(0.55f, 0.65f, 0.82f, 0.85f);
+        reasonLbl.style.fontSize = 11;
+        reasonLbl.style.whiteSpace = WhiteSpace.Normal;
+        reasonLbl.style.display = DisplayStyle.None;
+        card.Add(reasonLbl);
+
+        var bodyLbl = new Label(string.Empty);
+        bodyLbl.style.color = new Color(0.92f, 0.95f, 0.98f, 1f);
+        bodyLbl.style.fontSize = 12;
+        bodyLbl.style.whiteSpace = WhiteSpace.Normal;
+        bodyLbl.style.display = DisplayStyle.None;
+        card.Add(bodyLbl);
+
+        return (card, header, reasonLbl, bodyLbl);
+    }
+
+    private void InsertIntoChatStream(VisualElement element)
+    {
+        if (_chatScroll is null) return;
+        if (_recommendationsBlock is not null && _recommendationsBlock.parent == _chatScroll.contentContainer)
+        {
+            var recIndex = _chatScroll.contentContainer.IndexOf(_recommendationsBlock);
+            if (recIndex >= 0)
+            {
+                _chatScroll.Insert(recIndex, element);
+            }
+            else
+            {
+                _chatScroll.Add(element);
+            }
+        }
+        else
+        {
+            _chatScroll.Add(element);
+        }
+
+        ApplyFontRecursive(element);
+    }
+
+    private void ScrollChatToBottom()
+    {
+        if (_chatScroll is null) return;
+        void DoScroll()
+        {
+            try
+            {
+                var scroller = _chatScroll.verticalScroller;
+                if (scroller is not null)
+                {
+                    scroller.value = scroller.highValue;
+                }
+
+                _chatScroll.scrollOffset = new Vector2(0f, Math.Max(0f, _chatScroll.contentContainer.layout.height));
+            }
+            catch { }
+        }
+
+        DoScroll();
+        _chatScroll.schedule.Execute((Action)DoScroll).ExecuteLater(50);
+        _chatScroll.schedule.Execute((Action)DoScroll).ExecuteLater(160);
+    }
+
+    private void AppendChatBubble(
+        string sender,
+        string text,
+        bool isUser,
+        string? reasoningText = null,
+        IReadOnlyList<ActionProposal>? proposals = null)
     {
         if (_chatScroll is null)
         {
@@ -1463,49 +1822,652 @@ internal sealed class InGameAssistantUi
 
         var box = new VisualElement();
         box.style.backgroundColor = isUser
-            ? new Color(0.13f, 0.25f, 0.36f, 0.92f)
-            : new Color(0.11f, 0.15f, 0.20f, 0.92f);
-        box.style.paddingLeft = 8;
-        box.style.paddingRight = 8;
-        box.style.paddingTop = 5;
-        box.style.paddingBottom = 5;
-        box.style.marginBottom = 6;
-        box.style.borderTopLeftRadius = 6;
-        box.style.borderTopRightRadius = 6;
-        box.style.borderBottomLeftRadius = 6;
-        box.style.borderBottomRightRadius = 6;
+            ? new Color(0.11f, 0.20f, 0.30f, 0.94f)
+            : new Color(0.09f, 0.13f, 0.18f, 0.96f);
+        box.style.paddingLeft = 12;
+        box.style.paddingRight = 12;
+        box.style.paddingTop = 9;
+        box.style.paddingBottom = 10;
+        box.style.marginBottom = 10;
+        box.style.borderTopLeftRadius = 8;
+        box.style.borderTopRightRadius = 8;
+        box.style.borderBottomLeftRadius = 8;
+        box.style.borderBottomRightRadius = 8;
+        var outline = isUser ? new Color(0.22f, 0.42f, 0.62f, 0.65f) : new Color(0.20f, 0.27f, 0.36f, 0.75f);
+        var accent = isUser ? new Color(0.36f, 0.72f, 0.96f, 1f) : new Color(0.24f, 0.78f, 0.56f, 1f);
+        box.style.borderTopWidth = 1;
+        box.style.borderRightWidth = 1;
+        box.style.borderBottomWidth = 1;
+        box.style.borderLeftWidth = 3;
+        box.style.borderTopColor = outline;
+        box.style.borderRightColor = outline;
+        box.style.borderBottomColor = outline;
+        box.style.borderLeftColor = accent;
 
         var title = new Label(sender);
-        title.style.color = isUser ? new Color(0.68f, 0.88f, 1f, 1f) : new Color(0.55f, 0.92f, 0.72f, 1f);
+        title.style.color = isUser ? new Color(0.66f, 0.88f, 1f, 1f) : new Color(0.50f, 0.90f, 0.72f, 1f);
         title.style.fontSize = 11;
         title.style.unityFontStyleAndWeight = FontStyle.Bold;
+        title.style.marginBottom = 5;
         box.Add(title);
 
-        var body = new Label(text);
-        body.style.color = new Color(0.93f, 0.95f, 0.98f, 1f);
-        body.style.fontSize = 12;
-        body.style.whiteSpace = WhiteSpace.Normal;
-        box.Add(body);
-
-        // Insert new message BEFORE the recommendation card block so recommendations stay at the bottom of the stream.
-        if (_recommendationsBlock is not null && _recommendationsBlock.parent == _chatScroll.contentContainer)
+        if (!isUser && !string.IsNullOrWhiteSpace(reasoningText))
         {
-            var recIndex = _chatScroll.contentContainer.IndexOf(_recommendationsBlock);
-            if (recIndex >= 0)
-            {
-                _chatScroll.Insert(recIndex, box);
-            }
-            else
-            {
-                _chatScroll.Add(box);
-            }
+            var expanded = false;
+            var reasonWrap = new VisualElement();
+            reasonWrap.style.backgroundColor = new Color(0.06f, 0.09f, 0.13f, 0.92f);
+            reasonWrap.style.borderLeftWidth = 2;
+            reasonWrap.style.borderLeftColor = new Color(0.52f, 0.66f, 0.88f, 0.85f);
+            reasonWrap.style.paddingLeft = 8;
+            reasonWrap.style.paddingRight = 8;
+            reasonWrap.style.paddingTop = 4;
+            reasonWrap.style.paddingBottom = 4;
+            reasonWrap.style.marginBottom = 6;
+            reasonWrap.style.borderTopRightRadius = 5;
+            reasonWrap.style.borderBottomRightRadius = 5;
+
+            var reasonBody = new Label(reasoningText.Trim());
+            reasonBody.style.color = new Color(0.72f, 0.78f, 0.86f, 0.95f);
+            reasonBody.style.fontSize = 11;
+            reasonBody.style.whiteSpace = WhiteSpace.Normal;
+            reasonBody.style.marginTop = 4;
+            reasonBody.style.display = DisplayStyle.None;
+
+            Button? toggleBtn = null;
+            toggleBtn = CreateSmallButton(
+                T($"▸ 思考过程（{reasoningText.Length} 字，点击展开）", $"▸ Reasoning ({reasoningText.Length} chars, click to expand)"),
+                () =>
+                {
+                    expanded = !expanded;
+                    reasonBody.style.display = expanded ? DisplayStyle.Flex : DisplayStyle.None;
+                    if (toggleBtn is not null)
+                    {
+                        toggleBtn.text = expanded
+                            ? T($"▾ 思考过程（{reasoningText.Length} 字，点击收起）", $"▾ Reasoning ({reasoningText.Length} chars, click to collapse)")
+                            : T($"▸ 思考过程（{reasoningText.Length} 字，点击展开）", $"▸ Reasoning ({reasoningText.Length} chars, click to expand)");
+                    }
+                },
+                new Color(0.11f, 0.15f, 0.22f, 0.9f));
+            toggleBtn.style.fontSize = 11;
+            toggleBtn.style.minHeight = 22;
+            toggleBtn.style.marginRight = 0;
+            toggleBtn.style.unityTextAlign = TextAnchor.MiddleLeft;
+            reasonWrap.Add(toggleBtn);
+            reasonWrap.Add(reasonBody);
+            box.Add(reasonWrap);
+        }
+
+        if (isUser)
+        {
+            var body = new Label(text);
+            body.style.color = new Color(0.95f, 0.97f, 1f, 1f);
+            body.style.fontSize = 13;
+            body.style.whiteSpace = WhiteSpace.Normal;
+            box.Add(body);
         }
         else
         {
-            _chatScroll.Add(box);
+            RenderMarkdownInto(box, text);
+
+            // Render interactive Confirm/Apply cards directly inside chat so players never have to switch tabs!
+            if (proposals is { Count: > 0 })
+            {
+                foreach (var proposal in proposals)
+                {
+                    box.Add(BuildInlineProposalCard(proposal));
+                }
+            }
         }
 
-        ApplyFontRecursive(box);
+        InsertIntoChatStream(box);
+        ScrollChatToBottom();
+    }
+
+    private VisualElement BuildInlineProposalCard(ActionProposal proposal)
+    {
+        var card = new VisualElement();
+        card.style.backgroundColor = new Color(0.07f, 0.14f, 0.17f, 0.96f);
+        card.style.paddingLeft = 10;
+        card.style.paddingRight = 10;
+        card.style.paddingTop = 8;
+        card.style.paddingBottom = 8;
+        card.style.marginTop = 8;
+        card.style.borderTopLeftRadius = 6;
+        card.style.borderTopRightRadius = 6;
+        card.style.borderBottomLeftRadius = 6;
+        card.style.borderBottomRightRadius = 6;
+        card.style.borderTopWidth = 1;
+        card.style.borderRightWidth = 1;
+        card.style.borderBottomWidth = 1;
+        card.style.borderLeftWidth = 3;
+        var cardBorder = new Color(0.19f, 0.44f, 0.38f, 0.85f);
+        card.style.borderTopColor = cardBorder;
+        card.style.borderRightColor = cardBorder;
+        card.style.borderBottomColor = cardBorder;
+        card.style.borderLeftColor = new Color(0.24f, 0.82f, 0.56f, 1f);
+
+        var headerRow = new VisualElement();
+        headerRow.style.flexDirection = FlexDirection.Row;
+        headerRow.style.justifyContent = Justify.SpaceBetween;
+        headerRow.style.alignItems = Align.Center;
+        headerRow.style.marginBottom = 4;
+
+        var titleLbl = new Label($"⚡ [{proposal.Category}] {proposal.Title}");
+        titleLbl.style.color = new Color(0.92f, 0.98f, 0.95f, 1f);
+        titleLbl.style.fontSize = 12;
+        titleLbl.style.unityFontStyleAndWeight = FontStyle.Bold;
+        titleLbl.style.whiteSpace = WhiteSpace.Normal;
+        titleLbl.style.flexGrow = 1;
+        titleLbl.style.flexShrink = 1;
+        headerRow.Add(titleLbl);
+
+        var statusLbl = new Label(T("待确认", "Pending"));
+        statusLbl.style.color = new Color(0.98f, 0.86f, 0.45f, 1f);
+        statusLbl.style.fontSize = 10;
+        statusLbl.style.unityFontStyleAndWeight = FontStyle.Bold;
+        statusLbl.style.marginLeft = 6;
+        statusLbl.style.flexShrink = 0;
+        headerRow.Add(statusLbl);
+        card.Add(headerRow);
+
+        if (!string.IsNullOrWhiteSpace(proposal.Rationale))
+        {
+            var rat = new Label(proposal.Rationale);
+            rat.style.color = new Color(0.76f, 0.84f, 0.90f, 1f);
+            rat.style.fontSize = 11;
+            rat.style.whiteSpace = WhiteSpace.Normal;
+            rat.style.marginBottom = 4;
+            card.Add(rat);
+        }
+
+        foreach (var step in proposal.Steps)
+        {
+            var hasDiff = !string.IsNullOrWhiteSpace(step.Diff.Before) || !string.IsNullOrWhiteSpace(step.Diff.After);
+            var diffText = hasDiff
+                ? $"• {step.Title}（{step.Diff.Before} → {step.Diff.After}）"
+                : $"• {step.Title}";
+            var stepLbl = new Label(diffText);
+            stepLbl.style.color = new Color(0.66f, 0.92f, 0.78f, 1f);
+            stepLbl.style.fontSize = 11;
+            stepLbl.style.whiteSpace = WhiteSpace.Normal;
+            stepLbl.style.marginBottom = 2;
+            card.Add(stepLbl);
+        }
+
+        foreach (var warn in proposal.PreApplyWarnings)
+        {
+            var warnLbl = new Label($"! {warn}");
+            warnLbl.style.color = new Color(0.98f, 0.78f, 0.35f, 1f);
+            warnLbl.style.fontSize = 11;
+            warnLbl.style.whiteSpace = WhiteSpace.Normal;
+            card.Add(warnLbl);
+        }
+
+        var resultLbl = new Label(string.Empty);
+        resultLbl.style.color = new Color(0.78f, 0.92f, 0.86f, 1f);
+        resultLbl.style.fontSize = 11;
+        resultLbl.style.whiteSpace = WhiteSpace.Normal;
+        resultLbl.style.marginTop = 5;
+        resultLbl.style.display = DisplayStyle.None;
+        card.Add(resultLbl);
+
+        var actionsRow = new VisualElement();
+        actionsRow.style.flexDirection = FlexDirection.Row;
+        actionsRow.style.flexWrap = Wrap.Wrap;
+        actionsRow.style.marginTop = 6;
+
+        var pid = proposal.ProposalId;
+        var inFlight = false;
+        Button? confirmBtn = null;
+        Button? recheckBtn = null;
+        Button? cancelBtn = null;
+
+        void UpdateInlineOutcome(ActionExecutionResult res)
+        {
+            resultLbl.text = $"[{res.OverallStatus}] {res.Summary}";
+            resultLbl.style.display = DisplayStyle.Flex;
+
+            if (res.OverallStatus == VerificationStatus.Applied)
+            {
+                statusLbl.text = T("已应用 ✓", "Applied ✓");
+                statusLbl.style.color = new Color(0.36f, 0.92f, 0.62f, 1f);
+                if (confirmBtn is not null) confirmBtn.style.display = DisplayStyle.None;
+                if (cancelBtn is not null) cancelBtn.style.display = DisplayStyle.None;
+                if (recheckBtn is not null) recheckBtn.style.display = DisplayStyle.None;
+            }
+            else if (res.OverallStatus is VerificationStatus.PendingInGame or VerificationStatus.Unverified)
+            {
+                statusLbl.text = res.OverallStatus == VerificationStatus.PendingInGame
+                    ? T("待比赛生效", "Pending In-Game")
+                    : T("待回读确认", "Unverified");
+                statusLbl.style.color = new Color(0.52f, 0.86f, 1f, 1f);
+                if (confirmBtn is not null) confirmBtn.style.display = DisplayStyle.None;
+                if (recheckBtn is not null) recheckBtn.style.display = DisplayStyle.Flex;
+            }
+            else
+            {
+                statusLbl.text = res.OverallStatus == VerificationStatus.Stale
+                    ? T("已过期", "Stale")
+                    : T("未应用", res.OverallStatus.ToString());
+                statusLbl.style.color = new Color(0.98f, 0.56f, 0.45f, 1f);
+                if (confirmBtn is not null) confirmBtn.SetEnabled(true);
+            }
+
+            SetBanner($"[{res.OverallStatus}] {res.Summary}");
+            ApplyFontRecursive(card);
+            ScrollChatToBottom();
+        }
+
+        confirmBtn = CreateSmallButton(T("✓ 确认并应用", "✓ Confirm & Apply"), () =>
+        {
+            if (inFlight) return;
+            inFlight = true;
+            confirmBtn?.SetEnabled(false);
+            statusLbl.text = T("应用中...", "Applying...");
+            statusLbl.style.color = new Color(0.98f, 0.86f, 0.45f, 1f);
+            SetBanner(T("正在核对实机状态并直接应用变更...", "Verifying live state and applying changes..."));
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var res = await _session.ConfirmProposalAsync(pid);
+                    MainThreadDispatcher.Post(() =>
+                    {
+                        inFlight = false;
+                        UpdateInlineOutcome(res);
+                        _ = RefreshContextAsync();
+                    });
+                }
+                catch (Exception ex)
+                {
+                    MainThreadDispatcher.Post(() =>
+                    {
+                        inFlight = false;
+                        confirmBtn?.SetEnabled(true);
+                        statusLbl.text = T("应用异常", "Error");
+                        resultLbl.text = ex.Message;
+                        resultLbl.style.display = DisplayStyle.Flex;
+                        SetBanner(T($"应用异常：{ex.Message}", $"Apply error: {ex.Message}"));
+                    });
+                }
+            });
+        }, new Color(0.12f, 0.50f, 0.30f, 1f));
+        confirmBtn.style.fontSize = 11;
+
+        recheckBtn = CreateSmallButton(T("回读核对", "Recheck"), () =>
+        {
+            if (inFlight) return;
+            inFlight = true;
+            statusLbl.text = T("回读中...", "Rechecking...");
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var res = await _session.RecheckProposalAsync(pid);
+                    MainThreadDispatcher.Post(() =>
+                    {
+                        inFlight = false;
+                        UpdateInlineOutcome(res);
+                        _ = RefreshContextAsync();
+                    });
+                }
+                catch (Exception ex)
+                {
+                    MainThreadDispatcher.Post(() =>
+                    {
+                        inFlight = false;
+                        resultLbl.text = ex.Message;
+                        resultLbl.style.display = DisplayStyle.Flex;
+                    });
+                }
+            });
+        }, new Color(0.45f, 0.36f, 0.14f, 1f));
+        recheckBtn.style.fontSize = 11;
+        recheckBtn.style.display = DisplayStyle.None;
+
+        cancelBtn = CreateSmallButton(T("取消", "Cancel"), () =>
+        {
+            if (inFlight) return;
+            statusLbl.text = T("已取消", "Cancelled");
+            statusLbl.style.color = new Color(0.62f, 0.68f, 0.76f, 1f);
+            confirmBtn?.SetEnabled(false);
+            if (confirmBtn is not null) confirmBtn.style.display = DisplayStyle.None;
+            if (recheckBtn is not null) recheckBtn.style.display = DisplayStyle.None;
+            if (cancelBtn is not null) cancelBtn.style.display = DisplayStyle.None;
+
+            _ = Task.Run(async () =>
+            {
+                await _session.CancelProposalAsync(pid);
+                await RefreshContextAsync();
+            });
+        }, new Color(0.28f, 0.20f, 0.22f, 1f));
+        cancelBtn.style.fontSize = 11;
+
+        actionsRow.Add(confirmBtn);
+        actionsRow.Add(recheckBtn);
+        actionsRow.Add(cancelBtn);
+        card.Add(actionsRow);
+        return card;
+    }
+
+    private void RenderMarkdownInto(VisualElement container, string rawText)
+    {
+        if (string.IsNullOrWhiteSpace(rawText))
+        {
+            return;
+        }
+
+        // Strip raw fm27-proposals JSON fenced blocks from visible chat and show a clean clickable badge instead.
+        var hasProposalBlock = false;
+        var cleaned = Regex.Replace(
+            rawText,
+            @"```fm27-proposals\s*[\s\S]*?```",
+            _ =>
+            {
+                hasProposalBlock = true;
+                return string.Empty;
+            },
+            RegexOptions.IgnoreCase);
+
+        var lines = cleaned.Replace("\r\n", "\n").Split('\n');
+        var i = 0;
+        while (i < lines.Length)
+        {
+            var line = lines[i];
+            var trimmed = line.Trim();
+
+            if (string.IsNullOrEmpty(trimmed))
+            {
+                i++;
+                continue;
+            }
+
+            // Horizontal rule
+            if (trimmed is "---" or "***" or "___")
+            {
+                var div = new VisualElement();
+                div.style.height = 1;
+                div.style.backgroundColor = new Color(0.22f, 0.30f, 0.40f, 0.7f);
+                div.style.marginTop = 6;
+                div.style.marginBottom = 6;
+                container.Add(div);
+                i++;
+                continue;
+            }
+
+            // Fenced code block (non-proposal)
+            if (trimmed.StartsWith("```", StringComparison.Ordinal))
+            {
+                var codeLines = new List<string>();
+                i++;
+                while (i < lines.Length && !lines[i].Trim().StartsWith("```", StringComparison.Ordinal))
+                {
+                    codeLines.Add(lines[i]);
+                    i++;
+                }
+
+                if (i < lines.Length) i++;
+                var codeBox = new VisualElement();
+                codeBox.style.backgroundColor = new Color(0.05f, 0.08f, 0.12f, 0.95f);
+                codeBox.style.paddingLeft = 8;
+                codeBox.style.paddingRight = 8;
+                codeBox.style.paddingTop = 6;
+                codeBox.style.paddingBottom = 6;
+                codeBox.style.marginTop = 4;
+                codeBox.style.marginBottom = 6;
+                codeBox.style.borderTopLeftRadius = 5;
+                codeBox.style.borderTopRightRadius = 5;
+                codeBox.style.borderBottomLeftRadius = 5;
+                codeBox.style.borderBottomRightRadius = 5;
+                var codeLbl = new Label(string.Join("\n", codeLines));
+                codeLbl.style.color = new Color(0.75f, 0.90f, 0.98f, 1f);
+                codeLbl.style.fontSize = 11;
+                codeLbl.style.whiteSpace = WhiteSpace.Normal;
+                codeBox.Add(codeLbl);
+                container.Add(codeBox);
+                continue;
+            }
+
+            // Markdown Table (header row + separator row + body rows)
+            if (trimmed.Contains('|') && i + 1 < lines.Length && IsMarkdownTableSeparator(lines[i + 1]))
+            {
+                var tableRows = new List<List<string>>();
+                tableRows.Add(SplitTableRow(trimmed));
+                i += 2; // skip separator
+                while (i < lines.Length && lines[i].Trim().Contains('|') && !string.IsNullOrWhiteSpace(lines[i]))
+                {
+                    tableRows.Add(SplitTableRow(lines[i].Trim()));
+                    i++;
+                }
+
+                container.Add(BuildNativeTable(tableRows));
+                continue;
+            }
+
+            // Heading (# / ## / ###)
+            var headingMatch = Regex.Match(trimmed, @"^(#{1,3})\s+(.+)$");
+            if (headingMatch.Success)
+            {
+                var level = headingMatch.Groups[1].Value.Length;
+                var heading = new Label(FormatInlineRichText(headingMatch.Groups[2].Value)) { enableRichText = true };
+                heading.style.color = level == 1
+                    ? new Color(0.98f, 0.98f, 1f, 1f)
+                    : new Color(0.60f, 0.92f, 0.80f, 1f);
+                heading.style.fontSize = level == 1 ? 14 : 13;
+                heading.style.unityFontStyleAndWeight = FontStyle.Bold;
+                heading.style.whiteSpace = WhiteSpace.Normal;
+                heading.style.marginTop = container.childCount > 1 ? 9 : 2;
+                heading.style.marginBottom = 4;
+                heading.style.paddingBottom = 2;
+                heading.style.borderBottomWidth = 1;
+                heading.style.borderBottomColor = new Color(0.20f, 0.32f, 0.36f, 0.65f);
+                container.Add(heading);
+                i++;
+                continue;
+            }
+
+            // Blockquote (> ...)
+            if (trimmed.StartsWith(">", StringComparison.Ordinal))
+            {
+                var quoteLines = new List<string>();
+                while (i < lines.Length && lines[i].Trim().StartsWith(">", StringComparison.Ordinal))
+                {
+                    quoteLines.Add(lines[i].Trim().TrimStart('>').Trim());
+                    i++;
+                }
+
+                var callout = new VisualElement();
+                callout.style.backgroundColor = new Color(0.14f, 0.16f, 0.11f, 0.85f);
+                callout.style.borderLeftWidth = 3;
+                callout.style.borderLeftColor = new Color(0.92f, 0.74f, 0.32f, 0.95f);
+                callout.style.paddingLeft = 9;
+                callout.style.paddingRight = 8;
+                callout.style.paddingTop = 5;
+                callout.style.paddingBottom = 5;
+                callout.style.marginTop = 4;
+                callout.style.marginBottom = 6;
+                callout.style.borderTopRightRadius = 5;
+                callout.style.borderBottomRightRadius = 5;
+
+                var qLbl = new Label(FormatInlineRichText(string.Join("\n", quoteLines))) { enableRichText = true };
+                qLbl.style.color = new Color(0.94f, 0.88f, 0.72f, 1f);
+                qLbl.style.fontSize = 12;
+                qLbl.style.whiteSpace = WhiteSpace.Normal;
+                callout.Add(qLbl);
+                container.Add(callout);
+                continue;
+            }
+
+            // Bullet or numbered list item
+            var listMatch = Regex.Match(trimmed, @"^([-*•]|(\d+\.))\s+(.+)$");
+            if (listMatch.Success)
+            {
+                var markerText = listMatch.Groups[2].Success ? listMatch.Groups[2].Value : "•";
+                var itemRow = new VisualElement();
+                itemRow.style.flexDirection = FlexDirection.Row;
+                itemRow.style.alignItems = Align.FlexStart;
+                itemRow.style.marginBottom = 3;
+                itemRow.style.paddingLeft = 2;
+
+                var marker = new Label(markerText);
+                marker.style.color = new Color(0.45f, 0.85f, 0.68f, 1f);
+                marker.style.fontSize = 12;
+                marker.style.unityFontStyleAndWeight = FontStyle.Bold;
+                marker.style.minWidth = markerText.Length > 1 ? 20 : 12;
+                marker.style.marginRight = 4;
+                itemRow.Add(marker);
+
+                var itemLbl = new Label(FormatInlineRichText(listMatch.Groups[3].Value)) { enableRichText = true };
+                itemLbl.style.color = new Color(0.91f, 0.94f, 0.98f, 1f);
+                itemLbl.style.fontSize = 12;
+                itemLbl.style.whiteSpace = WhiteSpace.Normal;
+                itemLbl.style.flexGrow = 1;
+                itemLbl.style.flexShrink = 1;
+                itemRow.Add(itemLbl);
+                container.Add(itemRow);
+                i++;
+                continue;
+            }
+
+            // Normal paragraph (merge adjacent plain lines)
+            var paraLines = new List<string> { trimmed };
+            i++;
+            while (i < lines.Length)
+            {
+                var next = lines[i].Trim();
+                if (string.IsNullOrEmpty(next) ||
+                    next.StartsWith("#", StringComparison.Ordinal) ||
+                    next.StartsWith(">", StringComparison.Ordinal) ||
+                    next.StartsWith("```", StringComparison.Ordinal) ||
+                    next is "---" or "***" or "___" ||
+                    Regex.IsMatch(next, @"^([-*•]|(\d+\.))\s+") ||
+                    (next.Contains('|') && i + 1 < lines.Length && IsMarkdownTableSeparator(lines[i + 1])))
+                {
+                    break;
+                }
+
+                paraLines.Add(next);
+                i++;
+            }
+
+            var pLbl = new Label(FormatInlineRichText(string.Join("\n", paraLines))) { enableRichText = true };
+            pLbl.style.color = new Color(0.92f, 0.95f, 0.98f, 1f);
+            pLbl.style.fontSize = 12;
+            pLbl.style.whiteSpace = WhiteSpace.Normal;
+            pLbl.style.marginBottom = 5;
+            container.Add(pLbl);
+        }
+
+        if (hasProposalBlock)
+        {
+            var chip = CreateSmallButton(
+                T("✓ 已生成待确认提案 — 点此前往「预览与确认」", "✓ Action proposal staged — open Confirm tab"),
+                () => SwitchTab("proposals"),
+                new Color(0.11f, 0.42f, 0.27f, 0.95f));
+            chip.style.marginTop = 6;
+            chip.style.marginRight = 0;
+            chip.style.paddingTop = 6;
+            chip.style.paddingBottom = 6;
+            chip.style.fontSize = 12;
+            container.Add(chip);
+        }
+    }
+
+    private static bool IsMarkdownTableSeparator(string line)
+    {
+        var t = line.Trim();
+        if (!t.Contains('-')) return false;
+        return Regex.IsMatch(t, @"^\|?[\s:]*-{2,}[\s:]*(\|[\s:]*-{2,}[\s:]*)+\|?$");
+    }
+
+    private static List<string> SplitTableRow(string line)
+    {
+        var trimmed = line.Trim().Trim('|');
+        return trimmed.Split('|').Select(c => c.Trim()).ToList();
+    }
+
+    private static VisualElement BuildNativeTable(List<List<string>> rows)
+    {
+        var table = new VisualElement();
+        table.style.flexDirection = FlexDirection.Column;
+        table.style.marginTop = 5;
+        table.style.marginBottom = 7;
+        table.style.borderTopWidth = 1;
+        table.style.borderBottomWidth = 1;
+        table.style.borderLeftWidth = 1;
+        table.style.borderRightWidth = 1;
+        var border = new Color(0.22f, 0.30f, 0.40f, 0.9f);
+        table.style.borderTopColor = border;
+        table.style.borderBottomColor = border;
+        table.style.borderLeftColor = border;
+        table.style.borderRightColor = border;
+        table.style.borderTopLeftRadius = 6;
+        table.style.borderTopRightRadius = 6;
+        table.style.borderBottomLeftRadius = 6;
+        table.style.borderBottomRightRadius = 6;
+
+        var colCount = rows.Max(r => r.Count);
+        for (var rIdx = 0; rIdx < rows.Count; rIdx++)
+        {
+            var isHeader = rIdx == 0;
+            var rowEl = new VisualElement();
+            rowEl.style.flexDirection = FlexDirection.Row;
+            rowEl.style.alignItems = Align.Stretch;
+            rowEl.style.backgroundColor = isHeader
+                ? new Color(0.14f, 0.21f, 0.30f, 0.98f)
+                : (rIdx % 2 == 1 ? new Color(0.07f, 0.10f, 0.15f, 0.92f) : new Color(0.10f, 0.14f, 0.20f, 0.92f));
+            if (rIdx > 0)
+            {
+                rowEl.style.borderTopWidth = 1;
+                rowEl.style.borderTopColor = new Color(0.18f, 0.24f, 0.33f, 0.7f);
+            }
+
+            var cells = rows[rIdx];
+            for (var cIdx = 0; cIdx < colCount; cIdx++)
+            {
+                var cellText = cIdx < cells.Count ? cells[cIdx] : string.Empty;
+                var cell = new Label(FormatInlineRichText(cellText)) { enableRichText = true };
+                cell.style.flexGrow = 1;
+                cell.style.flexShrink = 1;
+                cell.style.flexBasis = 0;
+                cell.style.paddingLeft = 6;
+                cell.style.paddingRight = 6;
+                cell.style.paddingTop = 5;
+                cell.style.paddingBottom = 5;
+                cell.style.whiteSpace = WhiteSpace.Normal;
+                cell.style.fontSize = isHeader ? 11 : 11;
+                cell.style.color = isHeader ? new Color(0.74f, 0.92f, 0.86f, 1f) : new Color(0.90f, 0.93f, 0.97f, 1f);
+                if (isHeader) cell.style.unityFontStyleAndWeight = FontStyle.Bold;
+                if (cIdx > 0)
+                {
+                    cell.style.borderLeftWidth = 1;
+                    cell.style.borderLeftColor = new Color(0.18f, 0.24f, 0.33f, 0.55f);
+                }
+
+                rowEl.Add(cell);
+            }
+
+            table.Add(rowEl);
+        }
+
+        return table;
+    }
+
+    private static string FormatInlineRichText(string raw)
+    {
+        if (string.IsNullOrEmpty(raw))
+        {
+            return string.Empty;
+        }
+
+        // Escape literal angle brackets first so game strings never break UI Toolkit rich text.
+        var escaped = raw.Replace("<", "&lt;").Replace(">", "&gt;");
+        // Bold: **text**
+        escaped = Regex.Replace(escaped, @"\*\*(.+?)\*\*", "<b>$1</b>");
+        // Inline code: `code`
+        escaped = Regex.Replace(escaped, @"`([^`]+)`", "<color=#7dd3fc>$1</color>");
+        return escaped;
     }
 
     private void SetBanner(string message)
@@ -1515,10 +2477,87 @@ internal sealed class InGameAssistantUi
         _statusBanner.style.display = string.IsNullOrWhiteSpace(message) ? DisplayStyle.None : DisplayStyle.Flex;
     }
 
+    private static void StyleSlimScrollView(ScrollView sv)
+    {
+        try
+        {
+            sv.horizontalScrollerVisibility = ScrollerVisibility.Hidden;
+            sv.verticalScrollerVisibility = ScrollerVisibility.Auto;
+            sv.mouseWheelScrollSize = 28f;
+
+            var vs = sv.verticalScroller;
+            if (vs is not null)
+            {
+                vs.style.width = 7;
+                vs.style.minWidth = 7;
+                vs.style.maxWidth = 7;
+                vs.style.backgroundColor = new Color(0.05f, 0.08f, 0.12f, 0.45f);
+                vs.style.borderLeftWidth = 0;
+                vs.style.borderRightWidth = 0;
+                vs.style.borderTopWidth = 0;
+                vs.style.borderBottomWidth = 0;
+
+                var lowBtn = vs.Q<VisualElement>("unity-low-button");
+                if (lowBtn is not null)
+                {
+                    lowBtn.style.display = DisplayStyle.None;
+                    lowBtn.style.height = 0;
+                }
+
+                var highBtn = vs.Q<VisualElement>("unity-high-button");
+                if (highBtn is not null)
+                {
+                    highBtn.style.display = DisplayStyle.None;
+                    highBtn.style.height = 0;
+                }
+
+                var slider = vs.Q<VisualElement>("unity-slider");
+                if (slider is not null)
+                {
+                    slider.style.width = 7;
+                    slider.style.minWidth = 7;
+                    slider.style.marginTop = 2;
+                    slider.style.marginBottom = 2;
+                    slider.style.backgroundColor = Color.clear;
+                }
+
+                var tracker = vs.Q<VisualElement>("unity-tracker");
+                if (tracker is not null)
+                {
+                    tracker.style.backgroundColor = new Color(0.10f, 0.14f, 0.20f, 0.35f);
+                    tracker.style.borderTopWidth = 0;
+                    tracker.style.borderBottomWidth = 0;
+                    tracker.style.borderLeftWidth = 0;
+                    tracker.style.borderRightWidth = 0;
+                }
+
+                var dragger = vs.Q<VisualElement>("unity-dragger");
+                if (dragger is not null)
+                {
+                    dragger.style.width = 5;
+                    dragger.style.minWidth = 5;
+                    dragger.style.left = 1;
+                    dragger.style.backgroundColor = new Color(0.30f, 0.56f, 0.48f, 0.78f);
+                    dragger.style.borderTopLeftRadius = 3;
+                    dragger.style.borderTopRightRadius = 3;
+                    dragger.style.borderBottomLeftRadius = 3;
+                    dragger.style.borderBottomRightRadius = 3;
+                    dragger.style.borderTopWidth = 0;
+                    dragger.style.borderBottomWidth = 0;
+                    dragger.style.borderLeftWidth = 0;
+                    dragger.style.borderRightWidth = 0;
+                }
+            }
+        }
+        catch { }
+    }
+
     private Button CreateTabButton(string label, Action onClick)
     {
         var btn = CreateSmallButton(label, onClick, new Color(0.16f, 0.20f, 0.28f, 1f));
         btn.style.flexGrow = 1;
+        btn.style.flexShrink = 0;
+        btn.style.minHeight = 28;
         return btn;
     }
 
@@ -1528,6 +2567,8 @@ internal sealed class InGameAssistantUi
         btn.style.backgroundColor = bg;
         btn.style.color = Color.white;
         btn.style.fontSize = 12;
+        btn.style.flexShrink = 0;
+        btn.style.minHeight = 26;
         btn.style.paddingLeft = 8;
         btn.style.paddingRight = 8;
         btn.style.paddingTop = 4;
@@ -1543,13 +2584,16 @@ internal sealed class InGameAssistantUi
     private static void GuardTextFieldInput(TextField field, Action? onEnter)
     {
         field.style.color = new Color(0.92f, 0.95f, 0.99f, 1f);
+        field.style.flexShrink = 0;
+        VisualElement? inputBox = null;
         try
         {
-            var inputBox = field.Q<VisualElement>("unity-text-input");
+            inputBox = field.Q<VisualElement>("unity-text-input");
             if (inputBox is not null)
             {
                 inputBox.style.backgroundColor = new Color(0.11f, 0.14f, 0.20f, 1f);
                 inputBox.style.color = new Color(0.95f, 0.97f, 1f, 1f);
+                inputBox.style.minHeight = 28;
                 var border = new Color(0.28f, 0.36f, 0.48f, 1f);
                 inputBox.style.borderTopColor = border;
                 inputBox.style.borderBottomColor = border;
@@ -1559,25 +2603,33 @@ internal sealed class InGameAssistantUi
                 inputBox.style.borderBottomWidth = 1;
                 inputBox.style.borderLeftWidth = 1;
                 inputBox.style.borderRightWidth = 1;
-                inputBox.style.paddingLeft = 6;
-                inputBox.style.paddingRight = 6;
-                inputBox.style.paddingTop = 4;
-                inputBox.style.paddingBottom = 4;
+                inputBox.style.paddingLeft = 8;
+                inputBox.style.paddingRight = 8;
+                inputBox.style.paddingTop = 5;
+                inputBox.style.paddingBottom = 5;
             }
         }
         catch
         {
         }
 
+        // 1. TrickleDown: ONLY intercept Enter so normal typing keys flow down into Unity's inner TextElement!
+        if (onEnter is not null)
+        {
+            field.RegisterCallback<KeyDownEvent>((Action<KeyDownEvent>)(evt =>
+            {
+                if (evt.keyCode is KeyCode.Return or KeyCode.KeypadEnter || evt.character is '\n' or '\r')
+                {
+                    evt.StopImmediatePropagation();
+                    evt.PreventDefault();
+                    onEnter();
+                }
+            }), TrickleDown.TrickleDown);
+        }
+
+        // 2. BubbleUp (default): AFTER TextField handles typing, stop propagation so keys never leak to FM27 hotkeys (e.g. Space).
         field.RegisterCallback<KeyDownEvent>((Action<KeyDownEvent>)(evt =>
         {
-            if (evt.keyCode is KeyCode.Return or KeyCode.KeypadEnter && onEnter is not null)
-            {
-                evt.StopPropagation();
-                onEnter();
-                return;
-            }
-
             evt.StopPropagation();
         }));
     }

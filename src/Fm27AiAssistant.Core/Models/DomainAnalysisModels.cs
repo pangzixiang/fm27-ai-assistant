@@ -1,5 +1,31 @@
 namespace Fm27AiAssistant.Core.Models;
 
+public enum ContextFocusScope
+{
+    General,
+    LiveMatch,
+    PreMatch,
+    Training,
+    Personnel,
+    PostMatch
+}
+
+public sealed record ContextMetrics
+{
+    public ContextFocusScope FocusScope { get; init; } = ContextFocusScope.General;
+    public int SystemChars { get; init; }
+    public int SnapshotContextChars { get; init; }
+    public int HistoryChars { get; init; }
+    public int TotalChars { get; init; }
+    public int EstimatedTokens { get; init; }
+    public int ActiveHistoryMessageCount { get; init; }
+    public int IncludedHistoryMessageCount { get; init; }
+    public bool HasRollingSummary { get; init; }
+    public int RollingSummaryTurnCount { get; init; }
+    public int RollingSummaryChars { get; init; }
+    public bool IsContextLarge { get; init; }
+}
+
 public sealed record AssistantTurnRequest
 {
     public string UserMessage { get; init; } = string.Empty;
@@ -12,6 +38,7 @@ public sealed record AssistantTurnResponse
 {
     public bool Success { get; init; }
     public string AssistantText { get; init; } = string.Empty;
+    public string? ReasoningContent { get; init; }
     public string? ErrorMessage { get; init; }
     public long LatencyMs { get; init; }
     public string ModelUsed { get; init; } = string.Empty;
@@ -21,6 +48,7 @@ public sealed record AssistantTurnResponse
     public List<string> EvidenceSummary { get; init; } = new();
     public List<string> MissingDataNotes { get; init; } = new();
     public bool LlmUnavailableFallbackUsed { get; init; }
+    public ContextMetrics? ContextMetrics { get; init; }
 }
 
 public sealed record PostMatchTimelineEntry

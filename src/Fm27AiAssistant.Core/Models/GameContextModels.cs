@@ -156,6 +156,7 @@ public sealed record TacticSnapshot
     public List<TacticSlotSnapshot> Starters { get; init; } = new();
     public List<TacticSlotSnapshot> Bench { get; init; } = new();
     public List<string> TeamInstructions { get; init; } = new();
+    public bool NeedsSetPieceSetup { get; init; }
 }
 
 public sealed record MatchTweakOption

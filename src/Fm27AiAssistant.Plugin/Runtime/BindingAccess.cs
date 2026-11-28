@@ -21,6 +21,9 @@ internal static class BindingAccess
     private static readonly Il2CppSystem.Object BindingOwner = new();
     private static Bindings.ValueChangedCallback? _noOpCallback;
     private static readonly Dictionary<string, IntPtr> KeptPathSpans = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> BoundPaths = new(StringComparer.OrdinalIgnoreCase);
+
+    public static void ResetBoundTracking() => BoundPaths.Clear();
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeCharSpan
@@ -125,6 +128,232 @@ internal static class BindingAccess
         return value is null ? null : FormatTypedValue(value);
     }
 
+    public static string? TryReadOrBindString(string path, ref bool boundAny)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return null;
+        }
+
+        var clean = path.TrimStart('.');
+        var value = TryGetValue(clean);
+        if (value is not null)
+        {
+            return FormatTypedValue(value);
+        }
+
+        if (BoundPaths.Add(clean))
+        {
+            if (TryBindPath(clean))
+            {
+                boundAny = true;
+            }
+        }
+
+        var immediate = TryGetValue(clean);
+        return immediate is null ? null : FormatTypedValue(immediate);
+    }
+
+    public static bool TrySetNode(string path, TypedValue value)
+    {
+        var b = Bindings;
+        if (b is null || string.IsNullOrWhiteSpace(path) || value is null || value.IsNull)
+        {
+            return false;
+        }
+
+        try
+        {
+            var field = typeof(SI.Bindable.Bindings).GetField(
+                "NativeMethodInfoPtr_Set_Public_Key_byref_ReadOnlySpan_1_Char_TypedValue_NodeFlags_SetFlags_0",
+                BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            if (field is null)
+            {
+                return false;
+            }
+
+            var method = (IntPtr)field.GetValue(null)!;
+            var cleanPath = path.TrimStart('.');
+            var buffer = GetOrAllocPathBuffer(cleanPath);
+            var nodeFlags = (byte)SI.Bindable.Bindings.NodeFlags.Default;
+            var setFlags = (int)SI.Bindable.Bindings.SetFlags.Default;
+
+            unsafe
+            {
+                var span = new NativeCharSpan { Pointer = buffer, Length = cleanPath.Length };
+                var args = stackalloc void*[4];
+                args[0] = &span;
+                args[1] = (void*)IL2CPP.Il2CppObjectBaseToPtrNotNull(value);
+                args[2] = &nodeFlags;
+                args[3] = &setFlags;
+                var exc = IntPtr.Zero;
+                IL2CPP.il2cpp_runtime_invoke(method, IL2CPP.Il2CppObjectBaseToPtrNotNull(b), args, ref exc);
+                return exc == IntPtr.Zero;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool TryCopyNode(string toPath, string fromPath, ref bool boundAny)
+    {
+        var source = TryGetValue(fromPath);
+        if (source is null)
+        {
+            var cleanFrom = fromPath.TrimStart('.');
+            if (BoundPaths.Add(cleanFrom) && TryBindPath(cleanFrom))
+            {
+                boundAny = true;
+            }
+
+            source = TryGetValue(cleanFrom);
+            if (source is null)
+            {
+                return false;
+            }
+        }
+
+        return TrySetNode(toPath, source);
+    }
+
+    public static bool TrySetIntNode(string toPath, int number)
+    {
+        try
+        {
+            TypedValue? tv = null;
+            var common = TypedValue.s_commonInts;
+            if (common is not null && number >= -1 && number + 1 < common.Length)
+            {
+                tv = common[number + 1];
+            }
+
+            tv ??= TypedValue.Create(number);
+            return tv is not null && TrySetNode(toPath, tv);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static List<Dictionary<string, string>> TryPullList(
+        string listPath,
+        string targetRoot,
+        IReadOnlyList<string> props,
+        ref bool boundAny,
+        IReadOnlyDictionary<string, string>? contextFromPaths = null,
+        IReadOnlyDictionary<string, int>? contextInts = null,
+        int maxItems = 40)
+    {
+        var results = new List<Dictionary<string, string>>();
+        if (string.IsNullOrWhiteSpace(listPath) || string.IsNullOrWhiteSpace(targetRoot))
+        {
+            return results;
+        }
+
+        if (contextFromPaths is not null)
+        {
+            foreach (var kv in contextFromPaths)
+            {
+                TryCopyNode($"{targetRoot}.{kv.Key}", kv.Value, ref boundAny);
+            }
+        }
+
+        if (contextInts is not null)
+        {
+            foreach (var kv in contextInts)
+            {
+                TrySetIntNode($"{targetRoot}.{kv.Key}", kv.Value);
+            }
+        }
+
+        var cleanListPath = listPath.TrimStart('.');
+        var listVal = TryGetValue(cleanListPath);
+        if (listVal is null)
+        {
+            if (BoundPaths.Add(cleanListPath) && TryBindPath(cleanListPath))
+            {
+                boundAny = true;
+            }
+
+            listVal = TryGetValue(cleanListPath);
+            if (listVal is null)
+            {
+                return results;
+            }
+        }
+
+        Il2CppSystem.Collections.Generic.List<TypedValue>? entries = null;
+        try
+        {
+            entries = listVal.Get()?.TryCast<Il2CppSystem.Collections.Generic.List<TypedValue>>();
+        }
+        catch
+        {
+        }
+
+        if (entries is null || entries.Count == 0)
+        {
+            return results;
+        }
+
+        var count = Math.Min(entries.Count, maxItems);
+        for (var i = 0; i < count; i++)
+        {
+            var entry = entries[i];
+            if (entry is null || entry.IsNull)
+            {
+                continue;
+            }
+
+            var rowPath = $"{targetRoot}.{i}";
+            if (TryGetValue(rowPath) is null)
+            {
+                if (TrySetNode(rowPath, entry))
+                {
+                    boundAny = true;
+                }
+            }
+
+            var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["_row"] = rowPath
+            };
+
+            foreach (var prop in props)
+            {
+                var text = TryReadOrBindString($"{rowPath}.{prop}", ref boundAny);
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    fields[prop] = text;
+                }
+            }
+
+            results.Add(fields);
+        }
+
+        return results;
+    }
+
+    private static IntPtr GetOrAllocPathBuffer(string cleanPath)
+    {
+        if (!KeptPathSpans.TryGetValue(cleanPath, out var buffer))
+        {
+            buffer = Marshal.AllocHGlobal((cleanPath.Length + 1) * 2);
+            for (var i = 0; i < cleanPath.Length; i++)
+            {
+                Marshal.WriteInt16(buffer, i * 2, cleanPath[i]);
+            }
+
+            Marshal.WriteInt16(buffer, cleanPath.Length * 2, 0);
+            KeptPathSpans[cleanPath] = buffer;
+        }
+
+        return buffer;
+    }
+
     public static bool TryBindPath(string path)
     {
         var b = Bindings;
@@ -145,17 +374,7 @@ internal static class BindingAccess
 
             var method = (IntPtr)field.GetValue(null)!;
             var cleanPath = path.TrimStart('.');
-            if (!KeptPathSpans.TryGetValue(cleanPath, out var buffer))
-            {
-                buffer = Marshal.AllocHGlobal((cleanPath.Length + 1) * 2);
-                for (var i = 0; i < cleanPath.Length; i++)
-                {
-                    Marshal.WriteInt16(buffer, i * 2, cleanPath[i]);
-                }
-
-                Marshal.WriteInt16(buffer, cleanPath.Length * 2, 0);
-                KeptPathSpans[cleanPath] = buffer;
-            }
+            var buffer = GetOrAllocPathBuffer(cleanPath);
 
             unsafe
             {
@@ -200,21 +419,36 @@ internal static class BindingAccess
         }
     }
 
-    public static IEnumerable<(string Path, IReadOnlyNode Node)> WalkTree(int maxNodes = 25000)
+    public static IEnumerable<(string Path, IReadOnlyNode Node)> WalkTree(int maxNodes = 50000)
     {
         var b = Bindings;
-        if (b?.RootNode is null)
+        IReadOnlyNode? root = null;
+        try
+        {
+            if (b is not null)
+            {
+                var rootKey = SI.Bindable.Bindings.RootKey;
+                root = b.GetNode(ref rootKey) ?? b.RootNode;
+            }
+        }
+        catch
+        {
+            root = b?.RootNode;
+        }
+
+        if (root is null)
         {
             yield break;
         }
 
-        var stack = new Stack<(IReadOnlyNode Node, string Path)>();
-        stack.Push((b.RootNode, string.Empty));
+        // BFS (breadth-first) so active screen roots are always reached before deep subtrees exhaust maxNodes.
+        var queue = new Queue<(IReadOnlyNode Node, string Path)>();
+        queue.Enqueue((root, string.Empty));
         var seen = 0;
 
-        while (stack.Count > 0 && seen < maxNodes)
+        while (queue.Count > 0 && seen < maxNodes)
         {
-            var (node, path) = stack.Pop();
+            var (node, path) = queue.Dequeue();
             seen++;
 
             if (!string.IsNullOrEmpty(path))
@@ -225,13 +459,13 @@ internal static class BindingAccess
             for (var c = node.FirstChild; c is not null; c = c.NextSibling)
             {
                 var childName = c.Name ?? string.Empty;
-                if (childName == "fmcli" || childName == "fm27ai")
+                if (string.IsNullOrEmpty(path) && (childName == "fmcli" || childName == "fm27ai"))
                 {
                     continue;
                 }
 
                 var childPath = string.IsNullOrEmpty(path) ? childName : $"{path}.{childName}";
-                stack.Push((c, childPath));
+                queue.Enqueue((c, childPath));
             }
         }
     }
@@ -331,6 +565,29 @@ internal static class BindingAccess
         return map;
     }
 
+    public static TypedValue? TryGetDynamicProperty(DynamicReference record, string propertyName)
+    {
+        try
+        {
+            var keys = new Il2CppSystem.Collections.Generic.List<PropertyID>();
+            record.GetProperties(keys);
+            foreach (var key in keys)
+            {
+                var name = PropertyNameOf(key);
+                if (string.Equals(name, propertyName, StringComparison.OrdinalIgnoreCase))
+                {
+                    var val = record[key.ID];
+                    return val is not null && !val.IsNull ? val : null;
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return null;
+    }
+
     public static string FormatTypedValue(TypedValue? value)
     {
         if (value is null || value.IsNull)
@@ -398,7 +655,7 @@ internal static class BindingAccess
                 continue;
             }
 
-            if (!inTag)
+            if (!inTag && ch != '\u200b' && ch != '\ufeff')
             {
                 sb.Append(ch);
             }

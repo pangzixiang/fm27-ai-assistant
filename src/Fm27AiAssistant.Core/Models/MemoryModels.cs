@@ -49,6 +49,8 @@ public sealed record ConversationTurnRecord
     public string Role { get; init; } = string.Empty; // user | assistant
     public string Content { get; init; } = string.Empty;
     public long? LatencyMs { get; init; }
+    public string GameDate { get; init; } = string.Empty;
+    public string StageTag { get; init; } = string.Empty; // MainMenu | PreMatch | LiveMatch | PostMatch | Training | SquadManagement
 }
 
 public sealed class SaveMemoryDocument
@@ -63,4 +65,10 @@ public sealed class SaveMemoryDocument
     public List<DevelopmentWatchItem> DevelopmentWatchlist { get; set; } = new();
     public List<string> NextMatchCheckpoints { get; set; } = new();
     public List<ConversationTurnRecord> RecentConversation { get; set; } = new();
+
+    // Active conversation window cursor & rolling summary (preserved independently of long-term save memory).
+    public int ActiveConversationStartIndex { get; set; }
+    public string RollingSummary { get; set; } = string.Empty;
+    public int RollingSummaryTurnCount { get; set; }
+    public string RollingSummaryLastGameDate { get; set; } = string.Empty;
 }

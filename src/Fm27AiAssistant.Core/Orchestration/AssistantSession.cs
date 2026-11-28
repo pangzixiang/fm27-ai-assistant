@@ -11,13 +11,18 @@ namespace Fm27AiAssistant.Core.Orchestration;
 
 public sealed class AssistantSession
 {
+    public const int AutoCompactThresholdMessages = 12; // 6 user+assistant turns
+    public const int AutoCompactKeepRecentMessages = 4; // Keep latest 2 turns verbatim
+
     private readonly ConfigStore _configStore;
     private readonly SaveMemoryStore _memoryStore;
     private readonly ILlmClient _llmClient;
     private readonly IGameGateway _gateway;
     private readonly ActionExecutionEngine _actionEngine;
     private readonly ReleaseUpdater _updater;
+    private readonly SemaphoreSlim _compactionGate = new(1, 1);
     private UpdateCheckResult? _lastUpdateCheck;
+    private Task? _lastCompactionTask;
 
     private AssistantConfig _config;
 
@@ -140,8 +145,14 @@ public sealed class AssistantSession
     public StageRecommendationSet GetRecommendationsFromCached(GameSnapshot snapshot, SaveMemoryDocument? memory) =>
         StagePromptRecommender.Recommend(snapshot, memory, _config.RecommendedPromptCount, ResolveIsEnglish(snapshot));
 
+    public Task<AssistantTurnResponse> AskAsync(
+        AssistantTurnRequest request,
+        CancellationToken cancellationToken = default) =>
+        AskAsync(request, onStreamProgress: null, cancellationToken);
+
     public async Task<AssistantTurnResponse> AskAsync(
         AssistantTurnRequest request,
+        Action<string, string>? onStreamProgress,
         CancellationToken cancellationToken = default)
     {
         var (snapshot, memory) = await RefreshContextAsync(cancellationToken);
@@ -158,8 +169,11 @@ public sealed class AssistantSession
         }
 
         var usedThinkingMode = effectiveConfig.EffectiveThinkingMode;
-        var messages = PromptBuilder.BuildMessages(snapshot, memory, request, isEnglish);
-        var llm = await _llmClient.CompleteAsync(effectiveConfig, messages, cancellationToken);
+        var built = PromptBuilder.BuildPrompt(snapshot, memory, request, isEnglish);
+        var messages = built.Messages;
+        var llm = onStreamProgress is not null
+            ? await _llmClient.CompleteStreamingAsync(effectiveConfig, messages, onStreamProgress, cancellationToken)
+            : await _llmClient.CompleteAsync(effectiveConfig, messages, cancellationToken);
 
         if (!llm.Success)
         {
@@ -175,26 +189,33 @@ public sealed class AssistantSession
                 SaveBranchKey = snapshot.Save.SaveBranchKey,
                 EvidenceSummary = preEvidence,
                 MissingDataNotes = preMissing,
-                LlmUnavailableFallbackUsed = true
+                LlmUnavailableFallbackUsed = true,
+                ContextMetrics = built.Metrics
             };
         }
 
         var (cleanText, proposals) = ProposalParser.Extract(llm.Content, snapshot);
+        var stageTag = PromptBuilder.ResolveStageTag(snapshot);
+        SaveMemoryDocument? updatedMemory = null;
 
         if (snapshot.Save.IsLoaded)
         {
-            _memoryStore.Update(snapshot.Save, doc =>
+            updatedMemory = _memoryStore.Update(snapshot.Save, doc =>
             {
                 doc.RecentConversation.Add(new ConversationTurnRecord
                 {
                     Role = "user",
-                    Content = request.UserMessage
+                    Content = request.UserMessage,
+                    GameDate = snapshot.CurrentDate,
+                    StageTag = stageTag
                 });
                 doc.RecentConversation.Add(new ConversationTurnRecord
                 {
                     Role = "assistant",
                     Content = cleanText,
-                    LatencyMs = llm.LatencyMs
+                    LatencyMs = llm.LatencyMs,
+                    GameDate = snapshot.CurrentDate,
+                    StageTag = stageTag
                 });
 
                 foreach (var proposal in proposals)
@@ -209,12 +230,19 @@ public sealed class AssistantSession
                     doc.PendingProposals = doc.PendingProposals.Skip(doc.PendingProposals.Count - 10).ToList();
                 }
             });
+
+            var activeCount = updatedMemory.RecentConversation.Count - Math.Clamp(updatedMemory.ActiveConversationStartIndex, 0, updatedMemory.RecentConversation.Count);
+            if (activeCount >= AutoCompactThresholdMessages)
+            {
+                ScheduleBackgroundCompaction(snapshot, isEnglish);
+            }
         }
 
         return new AssistantTurnResponse
         {
             Success = true,
             AssistantText = cleanText,
+            ReasoningContent = llm.ReasoningContent,
             LatencyMs = llm.LatencyMs,
             ModelUsed = llm.Model,
             ThinkingModeUsed = usedThinkingMode,
@@ -222,7 +250,185 @@ public sealed class AssistantSession
             Proposals = proposals,
             EvidenceSummary = preEvidence,
             MissingDataNotes = preMissing,
-            LlmUnavailableFallbackUsed = false
+            LlmUnavailableFallbackUsed = false,
+            ContextMetrics = built.Metrics
+        };
+    }
+
+    public ContextMetrics EstimateCurrentContextMetrics(
+        GameSnapshot snapshot,
+        SaveMemoryDocument memory,
+        bool? isEnglish = null) =>
+        PromptBuilder.BuildPrompt(
+            snapshot,
+            memory,
+            new AssistantTurnRequest { UserMessage = string.Empty, TopicHint = "auto" },
+            isEnglish ?? ResolveIsEnglish(snapshot)).Metrics;
+
+    /// <summary>
+    /// Starts a fresh dialogue context window for the current save branch while preserving all
+    /// long-term save memory (coaching preferences, confirmed plans, applied actions, watchlist).
+    /// </summary>
+    public async Task<SaveMemoryDocument> StartNewConversationAsync(CancellationToken cancellationToken = default)
+    {
+        var snapshot = await _gateway.CaptureSnapshotAsync(cancellationToken);
+        if (!snapshot.Save.IsLoaded)
+        {
+            return new SaveMemoryDocument
+            {
+                SaveBranchKey = snapshot.Save.SaveBranchKey,
+                Identity = snapshot.Save
+            };
+        }
+
+        return _memoryStore.Update(snapshot.Save, doc =>
+        {
+            doc.ActiveConversationStartIndex = doc.RecentConversation.Count;
+            doc.RollingSummary = string.Empty;
+            doc.RollingSummaryTurnCount = 0;
+            doc.RollingSummaryLastGameDate = string.Empty;
+        });
+    }
+
+    public async Task WaitForPendingCompactionAsync()
+    {
+        var task = _lastCompactionTask;
+        if (task is not null)
+        {
+            await task;
+        }
+    }
+
+    private void ScheduleBackgroundCompaction(GameSnapshot snapshot, bool isEnglish)
+    {
+        _lastCompactionTask = Task.Run(async () =>
+        {
+            try
+            {
+                await CompactConversationIfNeededAsync(snapshot, isEnglish, CancellationToken.None);
+            }
+            catch
+            {
+                // Fault-tolerant: background compaction must never crash chat or FM27 gameplay.
+            }
+        });
+    }
+
+    public async Task<bool> CompactConversationIfNeededAsync(
+        GameSnapshot snapshot,
+        bool isEnglish,
+        CancellationToken cancellationToken = default)
+    {
+        if (!snapshot.Save.IsLoaded)
+        {
+            return false;
+        }
+
+        if (!await _compactionGate.WaitAsync(0, cancellationToken))
+        {
+            return false;
+        }
+
+        try
+        {
+            var doc = _memoryStore.Load(snapshot.Save);
+            var startIdx = Math.Clamp(doc.ActiveConversationStartIndex, 0, doc.RecentConversation.Count);
+            var activeCount = doc.RecentConversation.Count - startIdx;
+            if (activeCount < AutoCompactThresholdMessages)
+            {
+                return false;
+            }
+
+            var toCompactCount = activeCount - AutoCompactKeepRecentMessages;
+            if (toCompactCount % 2 != 0)
+            {
+                toCompactCount--;
+            }
+
+            if (toCompactCount < 2)
+            {
+                return false;
+            }
+
+            var slice = doc.RecentConversation.Skip(startIdx).Take(toCompactCount).ToList();
+            var existingSummary = doc.RollingSummary;
+            var compactedTurnsDelta = Math.Max(1, slice.Count / 2);
+            var lastDate = slice.LastOrDefault(t => !string.IsNullOrWhiteSpace(t.GameDate))?.GameDate ?? snapshot.CurrentDate;
+
+            var compactConfig = _config.Clone();
+            compactConfig.ThinkingMode = "off";
+            compactConfig.EnableThinking = false;
+            compactConfig.MaxTokens = 360;
+            compactConfig.Temperature = 0.2;
+            compactConfig.TimeoutSeconds = Math.Clamp(compactConfig.TimeoutSeconds, 8, 25);
+
+            var promptMessages = BuildCompactionMessages(existingSummary, slice, isEnglish);
+            var result = await _llmClient.CompleteAsync(compactConfig, promptMessages, cancellationToken);
+            if (!result.Success || string.IsNullOrWhiteSpace(result.Content))
+            {
+                return false;
+            }
+
+            var newSummary = result.Content.Trim();
+            if (newSummary.Length > 900)
+            {
+                newSummary = newSummary[..900].TrimEnd() + "…";
+            }
+
+            var applied = false;
+            _memoryStore.Update(snapshot.Save, latest =>
+            {
+                // Atomic guard: if the player clicked "New Chat" while compaction was running, discard stale summary.
+                var latestStart = Math.Clamp(latest.ActiveConversationStartIndex, 0, latest.RecentConversation.Count);
+                if (latestStart != startIdx || latest.RecentConversation.Count < startIdx + toCompactCount)
+                {
+                    return;
+                }
+
+                latest.RollingSummary = newSummary;
+                latest.RollingSummaryTurnCount += compactedTurnsDelta;
+                latest.RollingSummaryLastGameDate = lastDate;
+                latest.ActiveConversationStartIndex = Math.Min(latest.RecentConversation.Count, startIdx + toCompactCount);
+                applied = true;
+            });
+
+            return applied;
+        }
+        finally
+        {
+            _compactionGate.Release();
+        }
+    }
+
+    private static List<LlmMessage> BuildCompactionMessages(
+        string existingSummary,
+        IReadOnlyList<ConversationTurnRecord> olderTurns,
+        bool isEnglish)
+    {
+        var sys = isEnglish
+            ? "You compress earlier Football Manager 27 assistant dialogue into a concise memory block. Output 3-5 short bullet points (max 200 words) capturing tactical decisions discussed, player/staff constraints mentioned, and pending follow-ups. Omit markdown tables, JSON blocks, and filler."
+            : "你负责将《Football Manager 27》AI 助教的早期对话压缩为精简记忆摘要。请输出 3-5 条简短要点（不超过 260 字），仅保留讨论过的战术/阵容结论、提到的关键球员/职员约束及待跟进事项；省略表格、JSON 与客套话。";
+
+        var sb = new System.Text.StringBuilder();
+        if (!string.IsNullOrWhiteSpace(existingSummary))
+        {
+            sb.AppendLine(isEnglish ? "[Existing Summary]" : "【已有早期摘要】");
+            sb.AppendLine(existingSummary.Trim());
+            sb.AppendLine();
+        }
+
+        sb.AppendLine(isEnglish ? "[Older Dialogue Turns to Merge]" : "【需要合并压缩的较早对话】");
+        foreach (var t in olderTurns)
+        {
+            var tag = string.IsNullOrWhiteSpace(t.GameDate) ? string.Empty : $"({t.GameDate}/{t.StageTag}) ";
+            var condensed = PromptBuilder.CompressHistoricalTurnContent(t.Role, t.Content, isEnglish);
+            sb.AppendLine($"- {tag}{t.Role}: {condensed}");
+        }
+
+        return new List<LlmMessage>
+        {
+            new("system", sys),
+            new("user", sb.ToString())
         };
     }
 

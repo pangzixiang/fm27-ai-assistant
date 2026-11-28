@@ -128,6 +128,55 @@ public static class StagePromptRecommender
             _ => BuildSquadManagementPrompts(snapshot, memory, isEnglish)
         };
 
+        if (snapshot.Save.IsLoaded &&
+            !snapshot.Match.IsDuringMatch &&
+            snapshot.Tactic.NeedsSetPieceSetup)
+        {
+            var club = string.IsNullOrWhiteSpace(snapshot.Save.ClubName) ? (isEnglish ? "the club" : "球队") : snapshot.Save.ClubName;
+            candidates.Insert(0, isEnglish
+                ? new RecommendedPrompt
+                {
+                    Id = "init-setpieces",
+                    Title = $"Auto-Initialize Set Piece Routines ({club})",
+                    Prompt = $"FM27 is asking to initialize set piece routines for {club}. Briefly summarize a sensible default set piece setup and emit an InitializeSetPieces proposal so I can confirm and let you complete the set piece wizard automatically.",
+                    TopicHint = "prematch",
+                    Stage = stage
+                }
+                : new RecommendedPrompt
+                {
+                    Id = "init-setpieces",
+                    Title = $"一键初始化 {club} 定位球战术",
+                    Prompt = $"FM27 正在提示初始化 {club} 的定位球战术。请简述采用助教默认方案完成定位球设置的要点，并附上 InitializeSetPieces 确认提案，方便我点击确认后由你自动走完定位球向导。",
+                    TopicHint = "prematch",
+                    Stage = stage
+                });
+        }
+
+        if (snapshot.Save.IsLoaded &&
+            !snapshot.Match.IsDuringMatch &&
+            snapshot.Tactic.ActiveSlot < 0 &&
+            string.IsNullOrWhiteSpace(snapshot.Tactic.InPossessionFormation))
+        {
+            var club = string.IsNullOrWhiteSpace(snapshot.Save.ClubName) ? (isEnglish ? "the club" : "球队") : snapshot.Save.ClubName;
+            candidates.Insert(0, isEnglish
+                ? new RecommendedPrompt
+                {
+                    Id = "init-tactic-lineup",
+                    Title = $"Initialize Tactic & Starting XI ({club})",
+                    Prompt = $"This save does not have a tactic slot initialized yet. Based on {club}'s squad, recommend a tactical style, In Possession and Out of Possession formations, and emit an InitializeTacticAndLineup proposal so I can confirm and let you initialize the tactic and Quick Pick the lineup automatically.",
+                    TopicHint = "prematch",
+                    Stage = stage
+                }
+                : new RecommendedPrompt
+                {
+                    Id = "init-tactic-lineup",
+                    Title = $"一键初始化 {club} 预设战术与首发",
+                    Prompt = $"当前存档尚未创建战术槽。请结合 {club} 的真实阵容特点，推荐一套预设战术风格、有球/无球阵型，并附上 InitializeTacticAndLineup 确认提案，方便我点击确认后由你自动完成建战术与快捷选人。",
+                    TopicHint = "prematch",
+                    Stage = stage
+                });
+        }
+
         return new StageRecommendationSet
         {
             Stage = stage,

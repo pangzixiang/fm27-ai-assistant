@@ -5,8 +5,27 @@ namespace Fm27AiAssistant.Plugin.Runtime;
 
 internal sealed class Fm27GameGateway : IGameGateway
 {
-    public Task<GameSnapshot> CaptureSnapshotAsync(CancellationToken cancellationToken = default) =>
-        MainThreadDispatcher.RunAsync(GameStateReader.CaptureOnMainThread, cancellationToken);
+    public async Task<GameSnapshot> CaptureSnapshotAsync(CancellationToken cancellationToken = default)
+    {
+        var (snapshot, newlyBound) = await MainThreadDispatcher.RunAsync(() =>
+        {
+            var snap = GameStateReader.CaptureOnMainThread(out var bound);
+            return (snap, bound);
+        }, cancellationToken);
+
+        // Lazy SI.Bindable paths populate over the next few Unity frames after first bind.
+        for (var pass = 0; pass < 2 && newlyBound; pass++)
+        {
+            await Task.Delay(220, cancellationToken);
+            (snapshot, newlyBound) = await MainThreadDispatcher.RunAsync(() =>
+            {
+                var snap = GameStateReader.CaptureOnMainThread(out var bound);
+                return (snap, bound);
+            }, cancellationToken);
+        }
+
+        return snapshot;
+    }
 
     public Task<GameActionApplyResult> ExecuteStepAsync(
         ActionStep step,

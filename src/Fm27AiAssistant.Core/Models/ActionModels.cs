@@ -10,7 +10,9 @@ public enum AssistantActionKind
     ApplyPreMatchTeamInstruction,
     ApplyTeamTrainingSession,
     ApplyIndividualTraining,
-    MakeMatchSubstitution
+    MakeMatchSubstitution,
+    InitializeTacticAndLineup,
+    InitializeSetPieces
 }
 
 public enum VerificationStatus
