@@ -403,6 +403,18 @@ public static class PromptBuilder
             }
         }
 
+        // 4b. Global alerts (inbox, injuries, bans, loans, targets, training calendar)
+        if (snapshot.Alerts.HasData)
+        {
+            AppendGlobalAlertsSection(sb, snapshot, isEnglish);
+        }
+
+        // 4c. On-screen omniscient focus (player card / visible recruitment row)
+        if (snapshot.ScreenContext.FocusPlayer is { HasOmniscientProfile: true } focus)
+        {
+            AppendOmniscientFocusSection(sb, focus, isEnglish);
+        }
+
         // 5. Training section
         if (snapshot.Training.WeeklySchedule.Count > 0 || snapshot.Training.IndividualPlans.Count > 0)
         {
@@ -835,16 +847,111 @@ public static class PromptBuilder
             if (p.IsOnLoan) flags.Add($"外租:{p.LoanClub}");
             var flagStr = flags.Count > 0 ? " [" + string.Join(",", flags) + "]" : string.Empty;
 
+            var omniscient = string.Join(" ", new[]
+            {
+                p.Fatigue is { } fatigue ? $"疲劳:{fatigue}" : null,
+                p.OverallInjuryRisk is { } risk ? $"伤病风险:{risk}%" : null,
+                p.Personality is { Length: > 0 } personality ? $"性格:{personality}" : null,
+                p.PerceivedPotential is { } potential ? $"感知潜力:{potential}" : null
+            }.Where(value => !string.IsNullOrWhiteSpace(value)));
+
             if (personnelDetail)
             {
                 var wage = string.IsNullOrWhiteSpace(p.WageText) ? string.Empty : $" 薪资:{p.WageText}";
                 var mins = p.MinutesPlayed.HasValue ? $" 出场:{p.MinutesPlayed}分" : string.Empty;
-                sb.AppendLine($"  - #{p.PlayerId} {p.Name} {p.Age}岁 {p.Position} 合同:{p.ContractExpiry ?? "?"}{wage}{mins} 体能:{p.Condition?.ToString() ?? "?"} 角色:{p.BestRole ?? p.InPossessionRoleFit ?? "?"}{flagStr}");
+                sb.AppendLine($"  - #{p.PlayerId} {p.Name} {p.Age}岁 {p.Position} 合同:{p.ContractExpiry ?? "?"}{wage}{mins} 体能:{p.Condition?.ToString() ?? "?"} 角色:{p.BestRole ?? p.InPossessionRoleFit ?? "?"} 无球角色:{p.BestOopRole ?? "?"} {omniscient}{flagStr}");
             }
             else
             {
-                sb.AppendLine($"  - #{p.PlayerId} {p.Name} {p.Age}岁 {p.Position} 体能:{p.Condition?.ToString() ?? "?"} 锐度:{p.Sharpness?.ToString() ?? "?"} 有球:{p.InPossessionRoleFit ?? p.BestRole ?? "?"} 无球:{p.OutOfPossessionRoleFit ?? "?"}{flagStr}");
+                sb.AppendLine($"  - #{p.PlayerId} {p.Name} {p.Age}岁 {p.Position} 体能:{p.Condition?.ToString() ?? "?"} 锐度:{p.Sharpness?.ToString() ?? "?"} 有球:{p.InPossessionRoleFit ?? p.BestRole ?? "?"} 无球:{p.OutOfPossessionRoleFit ?? p.BestOopRole ?? "?"} {omniscient}{flagStr}");
             }
+
+            if (p.RiskNotes.Count > 0)
+            {
+                sb.AppendLine($"    隐患: {string.Join("；", p.RiskNotes.Take(2))}");
+            }
+        }
+    }
+
+    private static void AppendGlobalAlertsSection(StringBuilder sb, GameSnapshot snapshot, bool isEnglish)
+    {
+        var alerts = snapshot.Alerts;
+        sb.AppendLine(isEnglish
+            ? $"[Global alerts] unread:{alerts.UnreadMessages + alerts.PortalUnreadMessages} injuries:{alerts.Injuries.Count} bans:{alerts.Bans.Count} loans:{alerts.PlayersOutOnLoan.Count} targets:{alerts.PlayerTargets.Count} available-for-training:{alerts.PlayersAvailableForTraining}"
+            : $"[全局预警] 未读:{alerts.UnreadMessages + alerts.PortalUnreadMessages} 伤病:{alerts.Injuries.Count} 停赛:{alerts.Bans.Count} 外租:{alerts.PlayersOutOnLoan.Count} 招募目标:{alerts.PlayerTargets.Count} 可训练:{alerts.PlayersAvailableForTraining}");
+
+        if (alerts.Injuries.Count > 0)
+        {
+            sb.AppendLine((isEnglish ? "  Injuries: " : "  伤病: ") + string.Join("；", alerts.Injuries.Take(8)
+                .Select(i => $"{i.PlayerName} {i.Description} {(i.ExpectedReturn is { Length: > 0 } ret ? $"(回归 {ret})" : string.Empty)}")));
+        }
+
+        if (alerts.Bans.Count > 0)
+        {
+            sb.AppendLine((isEnglish ? "  Bans: " : "  停赛: ") + string.Join("；", alerts.Bans.Take(8)
+                .Select(b => $"{b.PlayerName} {b.Competition} {b.Description}")));
+        }
+
+        if (alerts.PlayersOutOnLoan.Count > 0)
+        {
+            sb.AppendLine((isEnglish ? "  Loans out: " : "  外租: ") + string.Join("；", alerts.PlayersOutOnLoan.Take(8)
+                .Select(l => $"{l.Name}->{l.LoanClub}")));
+            if (!string.IsNullOrWhiteSpace(alerts.DevelopmentLoanReportText))
+            {
+                sb.AppendLine($"  {(isEnglish ? "Loan report" : "外租报告")}: {alerts.DevelopmentLoanReportText}");
+            }
+        }
+
+        if (alerts.DevelopmentOnesToWatch.Count > 0)
+        {
+            sb.AppendLine((isEnglish ? "  Ones to watch: " : "  重点观察: ") + string.Join("；", alerts.DevelopmentOnesToWatch.Take(6)
+                .Select(p => $"{p.Name} {p.Position} {p.BestRole}")));
+        }
+
+        if (alerts.PlayerTargets.Count > 0)
+        {
+            sb.AppendLine((isEnglish ? "  Transfer targets: " : "  招募目标: ") + string.Join("；", alerts.PlayerTargets.Take(8)
+                .Select(t => $"{t.Name} {t.Position} {t.ValueText}")));
+        }
+
+        if (alerts.DebtsAndLoans.Count > 0)
+        {
+            sb.AppendLine((isEnglish ? "  Debts/loans: " : "  债务/贷款: ") + string.Join("；", alerts.DebtsAndLoans.Take(6)));
+        }
+
+        if (alerts.CalendarSessions.Count > 0)
+        {
+            sb.AppendLine((isEnglish ? "  Calendar: " : "  训练日历: ") + string.Join("；", alerts.CalendarSessions.Take(10)
+                .Select(s => $"{s.Date} {s.SessionName}{(s.IsMatchSlot ? "[比赛]" : s.IsRecoverySlot ? "[恢复]" : string.Empty)}")));
+        }
+
+        if (alerts.MissingDataNotes.Count > 0)
+        {
+            sb.AppendLine((isEnglish ? "  Missing: " : "  缺失: ") + string.Join("；", alerts.MissingDataNotes));
+        }
+    }
+
+    private static void AppendOmniscientFocusSection(StringBuilder sb, PlayerSnapshot player, bool isEnglish)
+    {
+        sb.AppendLine(isEnglish ? $"[Omniscient focus] {player.Name} (#{player.PlayerId})" : $"[全知聚焦] {player.Name} (#{player.PlayerId})");
+        if (player.Attributes.Count > 0)
+        {
+            sb.AppendLine("  " + string.Join(" · ", player.Attributes.Take(20).Select(a => $"{a.Key}:{a.Value.FormatDisplay()}")));
+        }
+
+        if (player.HiddenAttributes.Count > 0)
+        {
+            sb.AppendLine((isEnglish ? "  Hidden: " : "  隐藏: ") + string.Join(" · ", player.HiddenAttributes.Select(a => $"{a.Key}:{a.Value.FormatDisplay()}")));
+        }
+
+        if (player.PositionalAbilities.Count > 0)
+        {
+            sb.AppendLine((isEnglish ? "  Positions: " : "  位置: ") + string.Join(" · ", player.PositionalAbilities.Select(a => $"{a.Key}:{a.Value.FormatDisplay()}")));
+        }
+
+        if (player.RiskNotes.Count > 0)
+        {
+            sb.AppendLine((isEnglish ? "  Risks: " : "  隐患: ") + string.Join("；", player.RiskNotes));
         }
     }
 

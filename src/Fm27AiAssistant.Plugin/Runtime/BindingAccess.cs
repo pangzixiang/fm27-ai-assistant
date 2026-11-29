@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
+using Fm27AiAssistant.Core.Models;
 using FM.GamePlugin;
 using Il2CppInterop.Runtime;
 using SI.Bindable;
@@ -95,6 +96,28 @@ internal static class BindingAccess
         }
 
         return new Bindings.Key(acc);
+    }
+
+    public static TypedValue? TryGetOrBindValue(string path, ref bool newlyBound)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return null;
+        }
+
+        var clean = path.TrimStart('.');
+        var value = TryGetValue(clean);
+        if (value is not null)
+        {
+            return value;
+        }
+
+        if (BoundPaths.Add(clean) && TryBindPath(clean))
+        {
+            newlyBound = true;
+        }
+
+        return TryGetValue(clean);
     }
 
     public static TypedValue? TryGetValue(string path)
@@ -536,6 +559,198 @@ internal static class BindingAccess
         }
         catch
         {
+        }
+
+        return null;
+    }
+
+    public static int? ReadNumericValue(TypedValue? value)
+    {
+        if (value is null || value.IsNull)
+        {
+            return null;
+        }
+
+        try
+        {
+            var text = value.AsString();
+            if (!string.IsNullOrWhiteSpace(text) && int.TryParse(text.Trim(), out var parsed))
+            {
+                return parsed;
+            }
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            return value.Get<int>();
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            return (int)Math.Round(value.Get<float>());
+        }
+        catch
+        {
+        }
+
+        return null;
+    }
+
+    public static long? ReadLongValue(TypedValue? value)
+    {
+        if (value is null || value.IsNull)
+        {
+            return null;
+        }
+
+        try
+        {
+            var text = value.AsString();
+            if (!string.IsNullOrWhiteSpace(text) && long.TryParse(text.Trim(), out var parsed))
+            {
+                return parsed;
+            }
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            return value.Get<long>();
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            return (long)Math.Round(value.Get<double>());
+        }
+        catch
+        {
+        }
+
+        return null;
+    }
+
+    public static bool TrySetNumericNode(string path, long number)
+    {
+        // FM27 property types vary between signed/unsigned 32/64-bit values. Try the likely
+        // representations in order, verifying the readback each time so a type mismatch never
+        // leaves a half-written binding.
+        foreach (var candidate in new Func<TypedValue>[]
+                 {
+                     () => TypedValue.Create(number),
+                     () => TypedValue.Create(unchecked((ulong)number)),
+                     () => TypedValue.Create(unchecked((int)number)),
+                     () => TypedValue.Create(unchecked((uint)number))
+                 })
+        {
+            try
+            {
+                var value = candidate();
+                if (!TrySetValue(path, value))
+                {
+                    continue;
+                }
+
+                var readback = ReadLongValue(TryGetValue(path));
+                if (readback == number)
+                {
+                    return true;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        return false;
+    }
+
+    public static AttributeValue? ReadAttributeValue(TypedValue? value, string name)
+    {
+        if (value is null || value.IsNull)
+        {
+            return null;
+        }
+
+        try
+        {
+            if (value.Get()?.TryCast<DynamicReference>() is { } record)
+            {
+                var fields = ReadDynamicRecordFields(record);
+                var exact = FirstInt(fields, "PropertyValue", "Value", "CurrentValue", "IntValue", "NumberValue");
+                var min = FirstInt(fields, "AttributeMinValue", "MinValue", "Min");
+                var max = FirstInt(fields, "AttributeMaxValue", "MaxValue", "Max");
+                var display = FirstText(fields, "DisplayValue", "Text", "Description", "String");
+                if (exact is null && display is not null && int.TryParse(display, out var parsedDisplay))
+                {
+                    exact = parsedDisplay;
+                }
+
+                if (exact is not null || min is not null || max is not null || !string.IsNullOrWhiteSpace(display))
+                {
+                    return new AttributeValue
+                    {
+                        Name = name,
+                        Exact = exact,
+                        Min = min,
+                        Max = max,
+                        TextDescription = string.IsNullOrWhiteSpace(display) || display.Contains("DynamicReference", StringComparison.OrdinalIgnoreCase)
+                            ? null
+                            : display
+                    };
+                }
+            }
+
+            var numeric = ReadNumericValue(value);
+            if (numeric is not null)
+            {
+                return new AttributeValue { Name = name, Exact = numeric };
+            }
+
+            var text = FormatTypedValue(value);
+            if (!string.IsNullOrWhiteSpace(text) && !text.Contains("DynamicReference", StringComparison.OrdinalIgnoreCase))
+            {
+                return new AttributeValue { Name = name, TextDescription = text };
+            }
+        }
+        catch
+        {
+        }
+
+        return null;
+    }
+
+    private static int? FirstInt(IReadOnlyDictionary<string, string> fields, params string[] keys)
+    {
+        foreach (var key in keys)
+        {
+            if (fields.TryGetValue(key, out var text) && int.TryParse(text.Trim(), out var parsed))
+            {
+                return parsed;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? FirstText(IReadOnlyDictionary<string, string> fields, params string[] keys)
+    {
+        foreach (var key in keys)
+        {
+            if (fields.TryGetValue(key, out var text) && !string.IsNullOrWhiteSpace(text))
+            {
+                return text;
+            }
         }
 
         return null;

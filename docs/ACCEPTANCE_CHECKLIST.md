@@ -4,13 +4,30 @@
 
 | 编号 | 验收项（PLAN.md） | 自动化测试覆盖 | FM27 实机核验状态 | 证据说明 |
 | --- | --- | --- | --- | --- |
-| 1 | 游戏内入口、DGX 配置与问答耗时 | `Criterion1_ConfigSaveMaskingAndOfflineGracefulFallback` + `LiveDgxIntegrationSmokeTest_WhenLocalKeyAvailable` + `LiveDgxIntegration_AgentToolCallingSmokeTest_WhenLocalKeyAvailable`（均通过） | **已实机通过** | BepInEx 6.0.0-be.791 加载插件；原生 UI Toolkit 挂载至 `UIHighlighting` / `MainUIDocument`，右侧贴边拉手与三页签（「对话」「存档记忆」「模型设置」）及 FM27 原生中文字体 `NotoSansSC-Regular SDF` 显示正常；`/agent/tools` 返回 15 项、`/agent/skills` 返回 6 项；轻量头冷读 `9.11 ms`、预热约 `0.35 ms`；实连 DGX `DeepSeek-V4.1-Flash-1017` 并行工具调用与实时工具胶囊正常 |
+| 1 | 游戏内入口、DGX 配置与问答耗时 | `Criterion1_ConfigSaveMaskingAndOfflineGracefulFallback` + `LiveDgxIntegrationSmokeTest_WhenLocalKeyAvailable` + `LiveDgxIntegration_AgentToolCallingSmokeTest_WhenLocalKeyAvailable`（均通过） | **已实机通过** | BepInEx 6.0.0-be.791 加载插件；原生 UI Toolkit 挂载至 `UIHighlighting` / `MainUIDocument`，右侧贴边拉手与四页签（「对话」「建议」「存档记忆」「模型设置」）及 FM27 原生中文字体 `NotoSansSC-Regular SDF` 显示正常；`/agent/tools` 返回 17 项、`/agent/skills` 返回 6 项；轻量头冷读 `9.11 ms`、预热约 `0.35 ms`；实连 DGX `DeepSeek-V4.1-Flash-1017` 并行工具调用与实时工具胶囊正常 |
 | 2 | 赛前设置（有球/无球职责、首发、替补、真实开球阵容） | `Criterion2_PreMatchMissingIntelAndEligibilityGuard` + `Agent_ReActLoop_ExecutesReadToolsInParallelAndAnswersGrounded`（均通过） | **已实机通过** | 在 `t t-北京国安.fm` 实机跑通 3 步战术向导与 6 步定位球向导，建成 `积极进取4-3-3 后腰 拉边 - 控制球权`（11 首发 + 9 替补）；战术页准确读回 11 首发位置与有球/无球角色、9 名替补；进入比赛日后读回 11 人真实开球阵容与 15 项原生 `availableTeamTweaks` |
 | 3 | 赛中原生微调应用、待生效/已生效/无法确认区分、比分变化重生成、取消微调 | `Criterion3_LiveTweakPendingAppliedCancelAndStaleScoreGuard` + `Agent_WriteTool_StagesProposalWithoutMutatingGame`（均通过） | **已实机通过** | 分支 B 比赛第 3 分钟通过 Agent 暂存并确认启用 `PressLessAggressively`（减少压迫强度），立即回读 `PendingInGame`（`Pending=[Apply:PressLessAggressively]`），第 4 分钟生效转入 `Active=[PressLessAggressively]`；随后暂存并确认取消（`turnOff=true`），第 7 分钟停用回读 `Active=[] Pending=[]`、`/proposals/recheck` 返回 `Applied` 且不重复提交；分支 A 实测比分从 0–0 漂移到 1–0 时原提案返回 `Stale`（提交 0 步）；同步修复 `FM.UI.TacticalTweak` `byte` 枚举转换与 `TacticTweakPendingOpKind` 字段读取 |
 | 4 | 一周双赛轮换、周课表冲突校验、团队与个人训练写入回读 | `Criterion4_DoubleGameweekTrainingConflictCheckAndSafeApply`（通过） | **已实机通过** | 实机读回 21 个周日历时段及恢复/休息/旅途保护槽；分支 A 将张玉宁（ID `23221070`）个人训练附加重点从「无」改为「把握机会」，返回 `Applied` 且原生训练页与回读一致；分支 B 将 `2026-02-10` 周二第 2 课次（`slotIndex=1`）从「进攻组织」改为「传球风格」，返回 `Applied` 且原生训练日历回读一致 |
 | 5 | 球员角色适配、未充分球探候选区间、文字粒度职员与可追溯排序 | `Criterion5_PersonnelPreservesScoutRangesAndTextStaffGranularity`（通过） | **已实机通过** | 原档实测富川友谊赛缺少正式对手球探报告时未虚构无球阵型与逼抢细节；张玉宁深层档案（合同 `2028-12-31`、常规先发、个人训练）、俱乐部预算与三大部门职员编制缺口均准确读回；属性区间与文字粒度职员保留经核心单元测试覆盖 |
 | 6 | 赛后统一时间线复盘与青训/外租/续约跨次问答带回 | `Criterion6_PostMatchUnifiedTimelineAndYouthLoanContractPersistence`（通过） | **已实机通过** | 分支 A 完赛后通过原生赛程与绑定核对富川 5–1 北京国安、6 粒进球、换人与 xG `2.17–1.46` 并保存；重启后准确回读原分支键、执教偏好标记、对话历史与历史提案 |
 | 7 | 同俱乐部双存档分支隔离、DGX 离线可用、部分应用止损、禁用模组恢复 | `Criterion7_SameClubSaveBranchIsolationPartialStopAndUnverifiedIdempotency` + `Agent_UnsupportedToolsError_GracefullyFallsBackToLegacyGroundedPrompt`（均通过） | **已实机通过** | 同一俱乐部两个独立存档 `t t-北京国安-agent-A.fm` 与 `t t-北京国安-agent-B.fm` 实机切换验证：B 分支未带入 A 的偏好标记、历史、提案或已应用记录（`Marker=0 / Pending=0 / History=0 / Applied=0`），且张玉宁个人训练分别为「把握机会」与「无」；重命名 `winhttp.dll` 与 `doorstop_config.ini` 为 `.disabled` 后 `fm.exe` 纯净启动且 `127.0.0.1:5727` 关闭，恢复启用正常 |
+
+## v0.4.0 迭代记录（2026-11-29）
+
+- **构建与自动化测试**：`dotnet build Fm27AiAssistant.slnx -c Release` 0 代码警告/0 错误；`dotnet test ... -c Release --no-build` **51/51 通过**（41 项旧测试 + 10 项 `V040AcceptanceTests`）。
+- **免切页全知球员档案（诊断实机）**：
+  - `GET /diagnostics/omniscient?player=张玉宁` 返回 `playerId=23221070`、`bestRole=站桩中锋`、`bestOopRole=中锋`、`personality=相当专业`；首次绑定后约 1 秒再次读取，显性属性 `Finishing=12`、`Passing=11` 等已填充。
+  - `GET /diagnostics/person-raw?player=张玉宁` 显示 `AttributeFinishing`/`Consistency` 等为 `DynamicReference`，内部字段为 `PropertyValue`/`AttributeMinValue`/`AttributeMaxValue`/`AttributeChangeValue`/`AttributeImprovementLevel`。
+  - **实测限制**：未启用 IGE 时 `Consistency`、`ImportantMatches`、`InjuryProneness` 等隐藏属性的 `PropertyValue` 全部为 `0`；当前实现将 0 视为未知并跳过，避免把隐藏属性误报为 `0/20`。若后续要满足“无 IGE 读取真实隐藏属性”，需补探球员档案页/IGE 是否填充这些记录。
+- **全局免切页数据（诊断实机）**：
+  - `GET /diagnostics/alerts` 返回伤病 3 人（张稀哲、韩佳奇、何宇鹏）、停赛 4 人、外租 8 人、青训重点观察 1 人（卢同赓）、可训练人数 23，并返回训练日历/招募目标缺失提示。
+  - `GET /diagnostics/screen-context` 在战术/赛程页返回 `kind=None`；打开球员档案/招募/职员/训练页时应返回对应 `ScreenContext`（待实机点开页面复核）。
+  - `GET /diagnostics/role-options?phase=ip` 返回完整 IP 角色码表（如 `Advanced Centre Back=16384`、`Central Midfielder=32`、`Advanced Forward` 等），供 Agent 选择角色码。
+- **主动建议 UI 修复**：
+  - 新增「建议」页签，所有主动建议持久保留；聊天页顶部未读横幅与拉手独立数字徽章（`1–99+`）已实现；未读只在打开「建议」页签后清零。
+  - 待实机点按复核：抽屉收起后触发一条建议 → 打开助手应看到聊天横幅/「建议」页签计数 → 进入「建议」可见同一条建议并可直接确认/忽略。
+- **免切页直连写入**：
+  - `ApplyPreMatchRole` 已改为原生 `PositionRole` 绑定写入；个人 `TogglePlayerTacticalTweak` 已改为 `MatchPlayerReference` 映射。代码/编译/诊断已就绪，尚缺最后一轮玩家确认后的真实写入与回读截图。
 
 ## WP1–WP5 实机记录（2026-11-28 – 2026-11-29）
 

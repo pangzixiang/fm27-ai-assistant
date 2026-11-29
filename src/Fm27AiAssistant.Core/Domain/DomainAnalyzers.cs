@@ -167,6 +167,78 @@ public static class LiveMatchAnalyzer
             PreApplyWarnings = warnings
         };
     }
+
+    public static ActionProposal BuildPlayerTweakProposal(
+        GameSnapshot snapshot,
+        string tweakId,
+        int slotIndex,
+        int playerId,
+        bool turnOff,
+        string rationale,
+        IReadOnlyList<string>? extraEvidence = null)
+    {
+        var option = snapshot.Match.AvailablePlayerTweaks
+            .FirstOrDefault(t => string.Equals(t.TweakId, tweakId, StringComparison.OrdinalIgnoreCase));
+        var player = snapshot.Match.KickoffLineup.FirstOrDefault(p => p.SelectionSlotIndex == slotIndex)
+                     ?? snapshot.Squad.FirstOrDefault(p => p.PlayerId == playerId);
+        var displayName = option?.DisplayName is { Length: > 0 } name ? name : tweakId;
+        var playerName = player?.Name ?? $"slot {slotIndex}";
+        var actionVerb = turnOff ? "取消停用" : "启用";
+
+        var step = new ActionStep
+        {
+            Kind = AssistantActionKind.TogglePlayerTacticalTweak,
+            Title = $"{actionVerb}个人临场微调：{playerName} · {displayName}",
+            RequiresDuringMatch = true,
+            Parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["tweakId"] = option?.TweakId ?? tweakId,
+                ["displayName"] = displayName,
+                ["slotIndex"] = slotIndex.ToString(),
+                ["playerId"] = playerId.ToString(),
+                ["turnOff"] = turnOff ? "true" : "false"
+            },
+            TargetPlayerId = playerId,
+            Diff = new ActionDiffItem
+            {
+                Target = $"个人临场微调 · 槽位 {slotIndex}",
+                Field = displayName,
+                Before = turnOff ? "已启用" : "未启用",
+                After = turnOff ? "停用" : "启用",
+                Reason = rationale
+            }
+        };
+
+        var evidence = new List<string>
+        {
+            $"比赛时刻：{snapshot.Match.Minute}'（{snapshot.Match.Period}），比分 {snapshot.Match.HomeTeam} {snapshot.Match.HomeScore}-{snapshot.Match.AwayScore} {snapshot.Match.AwayTeam}",
+            $"目标球员：{playerName} (#{playerId})，场上槽位 {slotIndex}"
+        };
+        if (player is not null)
+        {
+            evidence.Add($"体能 {player.Condition?.ToString() ?? "?"}% · 评分 {player.AverageRating?.ToString("0.0") ?? "?"} · 位置 {player.Position}");
+            evidence.AddRange(PlayerRiskAnalyzer.DescribeHiddenRisks(player));
+        }
+
+        if (extraEvidence is not null)
+        {
+            evidence.AddRange(extraEvidence);
+        }
+
+        return new ActionProposal
+        {
+            SaveBranchKey = snapshot.Save.SaveBranchKey,
+            Category = "LiveMatch",
+            Title = $"{actionVerb}个人微调「{displayName}」 · {playerName}",
+            Rationale = rationale,
+            ExpectedMatchFingerprint = snapshot.Match.StateFingerprint,
+            ProposedAtMatchMinute = snapshot.Match.Minute,
+            ProposedAtScore = $"{snapshot.Match.HomeScore}-{snapshot.Match.AwayScore}",
+            Steps = new List<ActionStep> { step },
+            EvidenceNotes = evidence,
+            PreApplyWarnings = new List<string>()
+        };
+    }
 }
 
 public static class TrainingRotationAnalyzer
@@ -460,5 +532,123 @@ public static class PostMatchDevelopmentAnalyzer
         }
 
         return items;
+    }
+}
+
+/// <summary>
+/// Interprets the omniscient FM27 player profile (explicit, hidden and positional attributes) into
+/// concise, traceable risk notes for prompts, tool output and proactive advice.
+/// </summary>
+public static class PlayerRiskAnalyzer
+{
+    public static List<string> DescribeHiddenRisks(PlayerSnapshot player, bool isEnglish = false)
+    {
+        var notes = new List<string>();
+        int? Hidden(params string[] names)
+        {
+            foreach (var name in names)
+            {
+                if (player.HiddenAttributes.TryGetValue(name, out var value) && value.Exact is { } exact)
+                {
+                    return exact;
+                }
+            }
+
+            return null;
+        }
+
+        var injuryProneness = Hidden("Injury Proneness", "InjuryProneness");
+        if (injuryProneness is >= 14)
+        {
+            notes.Add(isEnglish
+                ? $"High injury proneness ({injuryProneness}/20) — avoid overload and rotate after congested weeks."
+                : $"伤病倾向偏高（{injuryProneness}/20），密集赛程应控制负荷并及时轮换。");
+        }
+
+        var consistency = Hidden("Consistency");
+        if (consistency is <= 10)
+        {
+            notes.Add(isEnglish
+                ? $"Low consistency ({consistency}/20) — expect noticeable match-to-match variance."
+                : $"稳定性偏低（{consistency}/20），表现起伏较大，关键场次需谨慎依赖。");
+        }
+
+        var bigMatches = Hidden("Important Matches", "ImportantMatches");
+        if (bigMatches is <= 10)
+        {
+            notes.Add(isEnglish
+                ? $"Low big-match rating ({bigMatches}/20) — consider a safer role in decisive fixtures."
+                : $"大赛发挥偏低（{bigMatches}/20），关键战宜安排更稳妥的职责。");
+        }
+
+        var pressure = Hidden("Pressure", "AttributePressure");
+        if (pressure is <= 10)
+        {
+            notes.Add(isEnglish
+                ? $"Low pressure handling ({pressure}/20) — protect the player from high-stakes duties."
+                : $"抗压偏低（{pressure}/20），不宜承担高压职责。");
+        }
+
+        var professionalism = Hidden("Professionalism", "AttributeProfessionalism");
+        if (professionalism is <= 9)
+        {
+            notes.Add(isEnglish
+                ? $"Low professionalism ({professionalism}/20) — monitor training and contract behaviour."
+                : $"职业素养偏低（{professionalism}/20），需关注训练投入与合同行为。");
+        }
+
+        var temperament = Hidden("Temperament", "AttributeTemperament");
+        if (temperament is <= 9)
+        {
+            notes.Add(isEnglish
+                ? $"Low temperament ({temperament}/20) — disciplinary risk under provocation."
+                : $"情绪控制偏低（{temperament}/20），对抗激烈时存在纪律风险。");
+        }
+
+        var dirtiness = Hidden("Dirtiness");
+        if (dirtiness is >= 15)
+        {
+            notes.Add(isEnglish
+                ? $"High dirtiness ({dirtiness}/20) — card risk in physical matchups."
+                : $"肮脏度偏高（{dirtiness}/20），身体对抗中吃牌风险较高。");
+        }
+
+        var controversy = Hidden("Controversy", "AttributeControversy");
+        if (controversy is >= 15)
+        {
+            notes.Add(isEnglish
+                ? $"High controversy ({controversy}/20) — dressing-room and media friction possible."
+                : $"争议度偏高（{controversy}/20），可能带来更衣室或媒体摩擦。");
+        }
+
+        if (player.OverallInjuryRisk is >= 60)
+        {
+            notes.Add(isEnglish
+                ? $"Overall injury risk is {player.OverallInjuryRisk}%."
+                : $"综合伤病风险 {player.OverallInjuryRisk}%。");
+        }
+
+        if (player.Fatigue is >= 70)
+        {
+            notes.Add(isEnglish
+                ? $"Fatigue is {player.Fatigue}/100."
+                : $"疲劳值 {player.Fatigue}/100。");
+        }
+
+        return notes;
+    }
+
+    public static string? SummarizeRoleFit(PlayerSnapshot player, bool isEnglish = false)
+    {
+        var bestRole = player.BestRole;
+        var bestOop = player.BestOopRole;
+        if (string.IsNullOrWhiteSpace(bestRole) && string.IsNullOrWhiteSpace(bestOop))
+        {
+            return null;
+        }
+
+        var ip = string.IsNullOrWhiteSpace(bestRole) ? "?" : bestRole;
+        var oop = string.IsNullOrWhiteSpace(bestOop) ? "?" : bestOop;
+        return isEnglish ? $"Best IP role: {ip}; best OOP role: {oop}." : $"最佳有球角色：{ip}；最佳无球角色：{oop}。";
     }
 }

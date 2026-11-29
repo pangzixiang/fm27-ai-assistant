@@ -64,7 +64,7 @@ public sealed partial class AcceptanceSuiteTests
         using var request = JsonDocument.Parse(requests[1]);
         Assert.True(request.RootElement.GetProperty("stream").GetBoolean());
         Assert.Equal("auto", request.RootElement.GetProperty("tool_choice").GetString());
-        Assert.Equal(15, request.RootElement.GetProperty("tools").GetArrayLength());
+        Assert.Equal(AgentToolRegistry.Tools.Count, request.RootElement.GetProperty("tools").GetArrayLength());
         Assert.Equal("function", request.RootElement.GetProperty("tools")[0].GetProperty("type").GetString());
         var sent = request.RootElement.GetProperty("messages");
         Assert.Equal("call_b", sent[1].GetProperty("tool_calls")[1].GetProperty("id").GetString());

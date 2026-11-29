@@ -45,7 +45,7 @@ public sealed class AssistantSession
         SaveMemoryStore memoryStore,
         ILlmClient llmClient,
         IGameGateway gateway,
-        string currentVersion = "0.3.0",
+        string currentVersion = "0.4.0",
         string? pluginInstallDirectory = null,
         ReleaseUpdater? updater = null,
         SkillCatalog? skills = null,

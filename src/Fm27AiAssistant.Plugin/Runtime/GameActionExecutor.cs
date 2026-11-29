@@ -5,6 +5,7 @@ using Il2CppInterop.Runtime.InteropTypes;
 using SI.Bindable;
 using SI.Bindable.Events;
 using SI.Core;
+using SI.Interop;
 using UnityEngine;
 using UnityEngine.UIElements;
 using DateTime = System.DateTime;
@@ -137,8 +138,13 @@ internal static class GameActionExecutor
                 var found = snap.Tactic.Starters.FirstOrDefault(x => x.SlotIndex == slot);
                 var actual = found is null ? null : phase == "oop" ? found.OutOfPossessionRole : found.InPossessionRole;
                 var code = GameStateReader.ReadNativeRoleCode(slot, phase == "oop");
+                var wantedMask = GameStateReader.TryResolveRoleMask(wanted, phase == "oop", out var resolvedMask)
+                    ? resolvedMask
+                    : 0UL;
+                var codeMask = ulong.TryParse(code, out var parsedMask) ? parsedMask : 0UL;
                 var matched = found?.PlayerId == step.TargetPlayerId && step.TargetPlayerId is > 0 &&
-                    (RoleLabelEquals(actual, wanted) || code is not null && RoleChoiceEquals(wanted, actual, code, phase == "oop"));
+                    (RoleLabelEquals(actual, wanted) || code is not null && RoleChoiceEquals(wanted, actual, code, phase == "oop") ||
+                     wantedMask > 0 && codeMask == wantedMask);
                 return new GameActionApplyResult
                 {
                     Submitted = false,
@@ -401,15 +407,21 @@ internal static class GameActionExecutor
                 return (false, path, beforeSummary, "EventSubsystem 不可用。");
             }
 
+            var targetPlayer = CreatePlayerTweakTarget(path, slotIndex, starter.PlayerId, out var targetSource);
+            if (targetPlayer is null)
+            {
+                return (false, null, beforeSummary, "无法构造个人微调目标球员对象（MatchPlayerReference / 槽位索引均失败）。");
+            }
+
             var evt = new FM.UI.ToggleTacticalTweakEvent
             {
                 Target = tactic,
                 Tweak = entry,
-                TargetPlayer = TypedValue.Create(slotIndex),
+                TargetPlayer = targetPlayer,
                 TurnOff = turnOff
             };
             events.SendEvent(evt.TryCast<SI.Core.EventBase>());
-            Plugin.Log?.LogInfo($"[Fm27AiAssistant] Sent player ToggleTacticalTweakEvent {enumId} slot={slotIndex} TurnOff={turnOff}");
+            Plugin.Log?.LogInfo($"[Fm27AiAssistant] Sent player ToggleTacticalTweakEvent {enumId} slot={slotIndex} player={starter.PlayerId} target={targetSource} TurnOff={turnOff}");
             return (true, path, beforeSummary, (string?)null);
         }, cancellationToken);
 
@@ -429,6 +441,91 @@ internal static class GameActionExecutor
         return await MainThreadDispatcher.RunAsync(() =>
             EvaluatePlayerTweakReadback(submitResult.Path!, tweakId, slotIndex, turnOff, submitResult.Before, submitted: true),
             cancellationToken);
+    }
+
+    private static TypedValue? CreatePlayerTweakTarget(string matchTacticPath, int slotIndex, int playerId, out string source)
+    {
+        source = string.Empty;
+        var slotPropertyId = BindingAccess.TryGetIdentifierId("PlayerTeamSelectionIndex") ?? 1635149634u;
+        var uniqueIdPropertyId = BindingAccess.TryGetIdentifierId("UniqueId") ?? 1970170212u;
+
+        // 1. Reuse the game's own MatchPlayerReference from the live tactical positions list when available.
+        try
+        {
+            var listValue = BindingAccess.TryGetValue($"{matchTacticPath}.TacticalPositionsMatchInformation");
+            var entries = listValue?.Get()?.TryCast<Il2CppSystem.Collections.Generic.List<TypedValue>>();
+            for (var i = 0; i < (entries?.Count ?? 0); i++)
+            {
+                var entry = entries![i];
+                var reference = entry?.Get()?.TryCast<FM.UI.MatchPlayerReference>();
+                if (reference is null)
+                {
+                    continue;
+                }
+
+                var selectionIndex = -1;
+                var uniqueId = -1;
+                reference.TryGetProperty(slotPropertyId, out selectionIndex);
+                reference.TryGetProperty(uniqueIdPropertyId, out uniqueId);
+                var matchesSlot = selectionIndex == slotIndex;
+                var matchesPlayer = playerId > 0 && uniqueId == playerId;
+                if (matchesSlot || matchesPlayer)
+                {
+                    source = $"MatchPlayerReference[{i}] slot={selectionIndex} uid={uniqueId}";
+                    return TypedValue.Create(reference);
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        // 2. Build a synthetic MatchPlayerReference carrying the slot and database id.
+        try
+        {
+            var pairs = new Il2CppSystem.Collections.Generic.List<InteropReference.Pair>();
+            pairs.Add(new InteropReference.Pair(slotPropertyId, slotIndex));
+            if (playerId > 0)
+            {
+                pairs.Add(new InteropReference.Pair(uniqueIdPropertyId, playerId));
+            }
+
+            var reference = new FM.UI.MatchPlayerReference(pairs);
+            source = $"synthetic MatchPlayerReference slot={slotIndex} uid={playerId}";
+            return TypedValue.Create(reference);
+        }
+        catch
+        {
+        }
+
+        // 3. Older builds accepted a small integer slot index.
+        try
+        {
+            source = "sbyte slot index";
+            return TypedValue.Create((sbyte)slotIndex);
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            source = "byte slot index";
+            return TypedValue.Create((byte)slotIndex);
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            source = "int slot index";
+            return TypedValue.Create(slotIndex);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static FM.UI.TacticalTweakEntry? FindIndividualTweakEntry(FM.UI.TacticalTweak enumId)
@@ -1451,7 +1548,7 @@ internal static class GameActionExecutor
         }
     }
 
-    private sealed record TrainingControl(TrainingSessionSlot Slot, SI.Bindable.EventList Events);
+    internal sealed record TrainingControl(TrainingSessionSlot Slot, SI.Bindable.EventList Events);
 
     internal static List<TrainingSessionSlot> ReadNativeTrainingCalendar(string currentDate)
     {
@@ -1463,7 +1560,7 @@ internal static class GameActionExecutor
             .OrderBy(s => s.Date, StringComparer.Ordinal).ThenBy(s => s.SlotIndex).ToList();
     }
 
-    private static List<TrainingControl> TrainingCalendarControls()
+    internal static List<TrainingControl> TrainingCalendarControls()
     {
         var result = new List<TrainingControl>();
         var bindings = BindingAccess.Bindings;
@@ -1785,6 +1882,39 @@ internal static class GameActionExecutor
                 return (false, $"槽位 {slotIndex} 当前{(withoutBall ? "无球" : "有球")}角色未读回，无法安全匹配角色下拉。", null, null);
             }
 
+            // Preferred path: write the role card's own native binding, exactly as the tactics screen does.
+            // This works without opening or switching to the tactics page.
+            if (!GameStateReader.TryResolveRoleMask(wantedRole, withoutBall, out var roleMask))
+            {
+                var options = GameStateReader.ReadRoleOptions(withoutBall).Take(8)
+                    .Select(option => $"{option.Label}({option.Code})");
+                return (false,
+                    $"无法解析目标角色「{wantedRole}」。可用角色示例：{string.Join("、", options)}。",
+                    currentRole, null);
+            }
+
+            var dummyBound = false;
+            var roleScope = $"fm27ai.g{GameStateReader.PullGen}.role.{slotIndex}.{(withoutBall ? "oop" : "ip")}";
+            BindingAccess.TryCopyNode($"{roleScope}.Boolean", "const.True", ref dummyBound);
+            BindingAccess.TryCopyNode($"{roleScope}.InPossession",
+                withoutBall ? "const.False" : "const.True", ref dummyBound);
+            BindingAccess.TryCopyNode($"{roleScope}.team", "Human.Team", ref dummyBound);
+            BindingAccess.TrySetIntNode($"{roleScope}.TeamSelectionIndex", slotIndex);
+            var rolePath = $"{roleScope}.team.Tactic.PositionRole";
+            BindingAccess.TryReadOrBindString(rolePath, ref dummyBound);
+
+            var existingCode = BindingAccess.TryReadString(rolePath) ?? GameStateReader.ReadNativeRoleCode(slotIndex, withoutBall);
+            if (ulong.TryParse(existingCode, out var existingMask) && existingMask == roleMask)
+            {
+                return (false, "目标角色已经生效。", currentRole, roleMask.ToString());
+            }
+
+            if (BindingAccess.TrySetNumericNode(rolePath, unchecked((long)roleMask)))
+            {
+                Plugin.Log?.LogInfo($"[Fm27AiAssistant] Direct pre-match role binding slot {slotIndex} {(withoutBall ? "OOP" : "IP")} {currentRole} -> mask={roleMask}");
+                return (true, null, currentRole, roleMask.ToString());
+            }
+
             var queue = BindingAccess.UiEvents;
             if (queue is null)
             {
@@ -1853,8 +1983,12 @@ internal static class GameActionExecutor
             var snap = GameStateReader.CaptureOnMainThread();
             var slot = snap.Tactic.Starters.FirstOrDefault(s => s.SlotIndex == slotIndex);
             var actual = slot is null ? null : withoutBall ? slot.OutOfPossessionRole : slot.InPossessionRole;
+            var actualCode = GameStateReader.ReadNativeRoleCode(slotIndex, withoutBall);
             var matched = slot?.PlayerId == step.TargetPlayerId &&
-                submit.RoleCode == GameStateReader.ReadNativeRoleCode(slotIndex, withoutBall);
+                (submit.RoleCode == actualCode ||
+                 ulong.TryParse(submit.RoleCode, out var expectedMask) &&
+                 ulong.TryParse(actualCode, out var readMask) &&
+                 expectedMask == readMask);
             return new GameActionApplyResult
             {
                 Submitted = true,

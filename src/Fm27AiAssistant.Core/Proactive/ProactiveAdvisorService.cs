@@ -92,6 +92,12 @@ public sealed class ProactiveAdvisorService
             }
         }
 
+        var riskText = BuildHiddenRiskText(signal, snapshot, isEnglish);
+        if (riskText.Length > 0 && !summary.Contains(riskText, StringComparison.Ordinal))
+        {
+            summary = Bound(summary + " " + riskText, 420);
+        }
+
         return new ProactiveSuggestionCard
         {
             SaveBranchKey = signal.SaveBranchKey,
@@ -101,6 +107,24 @@ public sealed class ProactiveAdvisorService
             GeneratedByRuleFallback = fallback,
             CreatedAtUtc = DateTimeOffset.UtcNow
         };
+    }
+
+    private static string BuildHiddenRiskText(ProactiveEventSignal signal, GameSnapshot snapshot, bool isEnglish)
+    {
+        var player = signal.PlayerId is { } id
+            ? snapshot.Squad.FirstOrDefault(p => p.PlayerId == id) ??
+              (snapshot.ScreenContext.FocusPlayer is { } focusById && focusById.PlayerId == id ? focusById : null)
+            : snapshot.ScreenContext.FocusPlayer;
+        if (player is null && signal.PlayerName is { Length: > 0 } name)
+        {
+            player = snapshot.Squad.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) ??
+                     (snapshot.ScreenContext.FocusPlayer is { } focusPlayer &&
+                      focusPlayer.Name.Equals(name, StringComparison.OrdinalIgnoreCase) ? focusPlayer : null);
+        }
+
+        return player is null
+            ? string.Empty
+            : string.Join(" ", PlayerRiskAnalyzer.DescribeHiddenRisks(player, isEnglish).Take(3));
     }
 
     private static ActionProposal? TryBuildModelProposal(
@@ -245,6 +269,33 @@ public sealed class ProactiveAdvisorService
             ProactiveTriggerKind.PostMatchSummaryReady => isEnglish
                 ? "Review the match timeline and choose one change to test in the next match."
                 : "复查比赛时间线，选一项可在下一场验证的调整。",
+            ProactiveTriggerKind.GlobalInboxImportant => isEnglish
+                ? "Open the Portal only if the subject needs a reply; the unread count itself is already grounded."
+                : "仅在需要回复时打开门户阅读正文；未读计数与要闻摘要已免切页读回。",
+            ProactiveTriggerKind.GlobalInjuryAlert => isEnglish
+                ? "Check the injury list, expected return and hidden injury proneness before naming the next lineup."
+                : "安排下一场阵容前，核对伤病名单、预计回归与隐藏伤病倾向。",
+            ProactiveTriggerKind.GlobalBanAlert => isEnglish
+                ? "Remove the suspended player from the next matchday plan and verify competition-specific bans."
+                : "把停赛球员从下一场名单中移除，并核对具体赛事的停赛范围。",
+            ProactiveTriggerKind.GlobalContractExpiry => isEnglish
+                ? "Decide whether to renew, sell or let the contract run before the expiry window closes."
+                : "在合同窗口关闭前决定续约、出售或放任到期。",
+            ProactiveTriggerKind.GlobalLoanWatch => isEnglish
+                ? "Review the loan report and decide whether to recall, extend or sell."
+                : "复查外租报告，决定回收、续租或出售。",
+            ProactiveTriggerKind.OnScreenPlayerCard => isEnglish
+                ? "Use the hidden attributes and positional profile on screen to challenge or confirm the current role."
+                : "结合当前档案中的隐藏属性与位置能力，复核或确认当前角色安排。",
+            ProactiveTriggerKind.OnScreenRecruitment => isEnglish
+                ? "Compare the visible candidates by hidden risk and positional fit before shortlisting."
+                : "在加入候选名单前，按隐藏风险与位置适配比较当前可见球员。",
+            ProactiveTriggerKind.OnScreenStaff => isEnglish
+                ? "Check department coverage before opening negotiations or reassigning responsibilities."
+                : "在谈判或调整职责前，先核对部门覆盖缺口。",
+            ProactiveTriggerKind.OnScreenTraining => isEnglish
+                ? "Preserve match, recovery and locked slots, then adjust the remaining training load."
+                : "先保留比赛、恢复与锁定时段，再调整其余训练负荷。",
             _ => isEnglish ? "Review the change before adjusting your match plan." : "决定是否调整比赛计划前，先核对场上变化。"
         };
         var text = signal.EvidenceSummary + " " + advice;

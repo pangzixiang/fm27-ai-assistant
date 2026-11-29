@@ -12,7 +12,16 @@ public enum ProactiveTriggerKind
     MatchDugoutHint,
     PreMatchLineupRisk,
     DoubleGameweekAlert,
-    PostMatchSummaryReady
+    PostMatchSummaryReady,
+    GlobalInboxImportant,
+    GlobalInjuryAlert,
+    GlobalBanAlert,
+    GlobalContractExpiry,
+    GlobalLoanWatch,
+    OnScreenPlayerCard,
+    OnScreenRecruitment,
+    OnScreenStaff,
+    OnScreenTraining
 }
 
 public sealed record ProactiveEventSignal
@@ -22,6 +31,9 @@ public sealed record ProactiveEventSignal
     public string SaveBranchKey { get; init; } = string.Empty;
     public string? MatchId { get; init; }
     public int? MatchMinute { get; init; }
+    public int? PlayerId { get; init; }
+    public string? PlayerName { get; init; }
+    public string? ScreenContextKind { get; init; }
     public string Headline { get; init; } = string.Empty;
     public string EvidenceSummary { get; init; } = string.Empty;
     public int Priority { get; init; } = 2;

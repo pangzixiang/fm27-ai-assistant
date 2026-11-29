@@ -1,4 +1,5 @@
 using Fm27AiAssistant.Core.Config;
+using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Localization;
 using Fm27AiAssistant.Core.Models;
 
@@ -61,6 +62,7 @@ public sealed class ProactiveTriggerEngine
             }
 
             var emitted = new List<ProactiveEventSignal>();
+            var nonMatchBatch = 0;
             foreach (var candidate in state.Waiting.Values
                          .OrderBy(c => c.Priority)
                          .ThenByDescending(c => c.MatchMinute ?? int.MinValue).ToArray())
@@ -70,19 +72,36 @@ public sealed class ProactiveTriggerEngine
                     continue;
                 }
 
+                // A page-load burst can legitimately surface several independent global/on-screen alerts at once.
+                // Match advice remains throttled by the normal cooldown to avoid spamming the dugout.
+                var batchAllowed = !snapshot.Match.IsDuringMatch && candidate.MatchId is null && nonMatchBatch < 4 &&
+                    candidate.Kind is ProactiveTriggerKind.GlobalInboxImportant or ProactiveTriggerKind.GlobalInjuryAlert or
+                        ProactiveTriggerKind.GlobalBanAlert or ProactiveTriggerKind.GlobalContractExpiry or
+                        ProactiveTriggerKind.GlobalLoanWatch;
                 var lastPush = candidate.Priority <= 1 ? state.LastUrgentPushUtc : state.LastNormalPushUtc;
                 var cooldown = candidate.Priority <= 1
                     ? TimeSpan.FromSeconds(15)
                     : TimeSpan.FromSeconds(Math.Clamp(config.ProactiveCooldownSeconds, 15, 600));
-                if (lastPush != DateTimeOffset.MinValue && now - lastPush < cooldown)
+                if (!batchAllowed && lastPush != DateTimeOffset.MinValue && now - lastPush < cooldown)
                 {
                     continue;
                 }
 
                 state.Fired.Add(candidate.EventFingerprint);
                 state.Waiting.Remove(candidate.EventFingerprint);
-                if (candidate.Priority <= 1) state.LastUrgentPushUtc = now;
-                else state.LastNormalPushUtc = now;
+                if (batchAllowed)
+                {
+                    nonMatchBatch++;
+                }
+                else if (candidate.Priority <= 1)
+                {
+                    state.LastUrgentPushUtc = now;
+                }
+                else
+                {
+                    state.LastNormalPushUtc = now;
+                }
+
                 emitted.Add(candidate with { CreatedAtUtc = now });
             }
 
@@ -326,6 +345,234 @@ public sealed class ProactiveTriggerEngine
                 EvidenceSummary = string.Join(" · ", report.DataHubSummary.Take(4).Select(entry => $"{entry.Key}: {entry.Value}"))
             });
         }
+
+        AddGlobalCandidates(snapshot, state, candidates, english);
+        AddOnScreenCandidates(snapshot, state, candidates, english);
+    }
+
+    private static void AddGlobalCandidates(GameSnapshot snapshot, BranchState state,
+        List<ProactiveEventSignal> candidates, bool english)
+    {
+        var branch = snapshot.Save.SaveBranchKey;
+        var alerts = snapshot.Alerts;
+
+        if (alerts.UnreadMessages > 0 || alerts.PortalUnreadMessages > 0)
+        {
+            var subjects = alerts.UnreadMessageItems.Take(3).Select(m => m.Subject).Where(s => !string.IsNullOrWhiteSpace(s)).ToList();
+            candidates.Add(new ProactiveEventSignal
+            {
+                EventFingerprint = $"Inbox|{snapshot.CurrentDate}|{alerts.UnreadMessages}|{alerts.PortalUnreadMessages}",
+                Kind = ProactiveTriggerKind.GlobalInboxImportant,
+                SaveBranchKey = branch,
+                Priority = 2,
+                Headline = english
+                    ? $"Unread inbox · {alerts.UnreadMessages + alerts.PortalUnreadMessages} item(s)"
+                    : $"收件箱要闻 · {alerts.UnreadMessages + alerts.PortalUnreadMessages} 条未读",
+                EvidenceSummary = subjects.Count > 0
+                    ? string.Join("；", subjects)
+                    : (english ? "Unread counts are available globally; open the Portal to read message bodies." : "未读计数已免切页读取；消息正文需打开门户收件箱。")
+            });
+        }
+
+        foreach (var injury in alerts.Injuries)
+        {
+            var player = FindPlayer(snapshot, injury.PlayerId, injury.PlayerName);
+            var risks = player is null ? new List<string>() : PlayerRiskAnalyzer.DescribeHiddenRisks(player, english);
+            var evidence = string.Join("；", new[]
+            {
+                injury.Description,
+                injury.ExpectedReturn is { Length: > 0 } ret ? (english ? $"Expected return: {ret}" : $"预计回归：{ret}") : null,
+                injury.DaysOut is { } days ? (english ? $"{days} day(s) out" : $"预计缺阵 {days} 天") : null
+            }.Concat(risks).Where(s => !string.IsNullOrWhiteSpace(s)));
+            candidates.Add(new ProactiveEventSignal
+            {
+                EventFingerprint = $"Injury|{snapshot.CurrentDate}|{injury.PlayerId}|{StableHash(injury.Description)}",
+                Kind = ProactiveTriggerKind.GlobalInjuryAlert,
+                SaveBranchKey = branch,
+                PlayerId = injury.PlayerId,
+                PlayerName = injury.PlayerName,
+                Priority = 1,
+                Headline = english ? $"Injury alert · {injury.PlayerName}" : $"伤病预警 · {injury.PlayerName}",
+                EvidenceSummary = evidence
+            });
+        }
+
+        foreach (var ban in alerts.Bans)
+        {
+            var evidence = string.Join("；", new[] { ban.Competition, ban.Description,
+                ban.MatchesRemaining is { Length: > 0 } remaining ? (english ? $"{remaining} match(es) remaining" : $"剩余 {remaining} 场") : null }
+                .Where(s => !string.IsNullOrWhiteSpace(s)));
+            candidates.Add(new ProactiveEventSignal
+            {
+                EventFingerprint = $"Ban|{snapshot.CurrentDate}|{ban.PlayerId}|{StableHash(ban.Description)}",
+                Kind = ProactiveTriggerKind.GlobalBanAlert,
+                SaveBranchKey = branch,
+                PlayerId = ban.PlayerId,
+                PlayerName = ban.PlayerName,
+                Priority = 2,
+                Headline = english ? $"Suspension · {ban.PlayerName}" : $"停赛预警 · {ban.PlayerName}",
+                EvidenceSummary = evidence
+            });
+        }
+
+        if (DateTime.TryParse(snapshot.CurrentDate, out var today))
+        {
+            foreach (var player in snapshot.Squad.Where(p => !string.IsNullOrWhiteSpace(p.ContractExpiry)))
+            {
+                if (!DateTime.TryParse(player.ContractExpiry, out var expiry) || expiry < today || expiry > today.AddDays(180))
+                {
+                    continue;
+                }
+
+                var days = Math.Max(0, (int)(expiry - today).TotalDays);
+                candidates.Add(new ProactiveEventSignal
+                {
+                    EventFingerprint = $"Contract|{snapshot.CurrentDate}|{player.PlayerId}|{expiry:yyyy-MM-dd}",
+                    Kind = ProactiveTriggerKind.GlobalContractExpiry,
+                    SaveBranchKey = branch,
+                    PlayerId = player.PlayerId,
+                    PlayerName = player.Name,
+                    Priority = 3,
+                    Headline = english ? $"Contract expiring · {player.Name}" : $"合同预警 · {player.Name}",
+                    EvidenceSummary = english
+                        ? $"{days} day(s) until expiry ({expiry:yyyy-MM-dd}); wage {player.WageText ?? "unknown"}."
+                        : $"合同将于 {expiry:yyyy-MM-dd} 到期（约 {days} 天），当前薪资 {player.WageText ?? "未知"}。"
+                });
+            }
+        }
+
+        foreach (var loan in alerts.PlayersOutOnLoan)
+        {
+            candidates.Add(new ProactiveEventSignal
+            {
+                EventFingerprint = $"Loan|{snapshot.CurrentDate}|{loan.PlayerId}|{StableHash(loan.ReportSummary ?? loan.LoanClub)}",
+                Kind = ProactiveTriggerKind.GlobalLoanWatch,
+                SaveBranchKey = branch,
+                PlayerId = loan.PlayerId,
+                PlayerName = loan.Name,
+                Priority = 3,
+                Headline = english ? $"Loan watch · {loan.Name} ({loan.LoanClub})" : $"外租观察 · {loan.Name}（{loan.LoanClub}）",
+                EvidenceSummary = loan.ReportSummary ?? (english ? alerts.DevelopmentLoanReportText ?? "Loan report available." : alerts.DevelopmentLoanReportText ?? "外租报告可读。")
+            });
+        }
+    }
+
+    private static void AddOnScreenCandidates(GameSnapshot snapshot, BranchState state,
+        List<ProactiveEventSignal> candidates, bool english)
+    {
+        var context = snapshot.ScreenContext;
+        if (context.Kind == "None" || !context.HasFocus)
+        {
+            return;
+        }
+
+        var branch = snapshot.Save.SaveBranchKey;
+        var focus = context.FocusPlayer;
+        var risks = focus is null ? new List<string>() : PlayerRiskAnalyzer.DescribeHiddenRisks(focus, english);
+        switch (context.Kind)
+        {
+            case "PlayerCard" when focus is not null:
+                candidates.Add(new ProactiveEventSignal
+                {
+                    EventFingerprint = $"Screen|{snapshot.CurrentDate}|PlayerCard|{focus.PlayerId}|{StableHash(focus.Name)}",
+                    Kind = ProactiveTriggerKind.OnScreenPlayerCard,
+                    SaveBranchKey = branch,
+                    PlayerId = focus.PlayerId,
+                    PlayerName = focus.Name,
+                    ScreenContextKind = context.Kind,
+                    Priority = 2,
+                    Headline = english ? $"Player card · {focus.Name}" : $"球员档案 · {focus.Name}",
+                    EvidenceSummary = BuildOnScreenEvidence(focus, risks, english)
+                });
+                break;
+            case "Recruitment":
+                var names = context.VisiblePlayers.Select(p => p.Name).Where(n => !string.IsNullOrWhiteSpace(n)).Take(6).ToList();
+                candidates.Add(new ProactiveEventSignal
+                {
+                    EventFingerprint = $"Screen|{snapshot.CurrentDate}|Recruitment|{StableHash(string.Join(",", names))}",
+                    Kind = ProactiveTriggerKind.OnScreenRecruitment,
+                    SaveBranchKey = branch,
+                    PlayerId = focus?.PlayerId,
+                    PlayerName = focus?.Name,
+                    ScreenContextKind = context.Kind,
+                    Priority = 3,
+                    Headline = english ? $"Recruitment list · {names.Count} visible" : $"招募列表 · 当前可见 {names.Count} 人",
+                    EvidenceSummary = names.Count == 0 ? string.Empty : string.Join("、", names) + (risks.Count > 0 ? "；" + string.Join("；", risks) : string.Empty)
+                });
+                break;
+            case "StaffDatabase":
+                var staff = context.VisibleStaffNames.Take(6).ToList();
+                candidates.Add(new ProactiveEventSignal
+                {
+                    EventFingerprint = $"Screen|{snapshot.CurrentDate}|Staff|{StableHash(string.Join(",", staff))}",
+                    Kind = ProactiveTriggerKind.OnScreenStaff,
+                    SaveBranchKey = branch,
+                    ScreenContextKind = context.Kind,
+                    Priority = 3,
+                    Headline = english ? $"Staff database · {staff.Count} visible" : $"职员库 · 当前可见 {staff.Count} 人",
+                    EvidenceSummary = staff.Count == 0 ? string.Empty : string.Join("、", staff)
+                });
+                break;
+            case "TrainingCalendar":
+                candidates.Add(new ProactiveEventSignal
+                {
+                    EventFingerprint = $"Screen|{snapshot.CurrentDate}|Training|{StableHash(context.TrainingWeekLabel ?? string.Empty)}",
+                    Kind = ProactiveTriggerKind.OnScreenTraining,
+                    SaveBranchKey = branch,
+                    ScreenContextKind = context.Kind,
+                    Priority = 3,
+                    Headline = english ? $"Training calendar · {context.TrainingWeekLabel ?? snapshot.CurrentDate}" : $"训练日历 · {context.TrainingWeekLabel ?? snapshot.CurrentDate}",
+                    EvidenceSummary = english
+                        ? "Preserve match, recovery and locked slots before editing the week."
+                        : "编辑周课表前先保留比赛、恢复与锁定时段。"
+                });
+                break;
+        }
+    }
+
+    private static string BuildOnScreenEvidence(PlayerSnapshot player, IReadOnlyList<string> risks, bool english)
+    {
+        var parts = new List<string>();
+        if (player.Attributes.Count > 0)
+        {
+            parts.Add(english ? $"{player.Attributes.Count} explicit attributes" : $"{player.Attributes.Count} 项显性属性");
+        }
+
+        if (player.HiddenAttributes.Count > 0)
+        {
+            parts.Add(english ? $"{player.HiddenAttributes.Count} hidden attributes" : $"{player.HiddenAttributes.Count} 项隐藏属性");
+        }
+
+        if (player.PositionalAbilities.Count > 0)
+        {
+            parts.Add(english ? $"{player.PositionalAbilities.Count} positional abilities" : $"{player.PositionalAbilities.Count} 项位置能力");
+        }
+
+        if (!string.IsNullOrWhiteSpace(player.BestRole) || !string.IsNullOrWhiteSpace(player.BestOopRole))
+        {
+            parts.Add(PlayerRiskAnalyzer.SummarizeRoleFit(player, english) ?? string.Empty);
+        }
+
+        parts.AddRange(risks);
+        return string.Join("；", parts.Where(s => !string.IsNullOrWhiteSpace(s)));
+    }
+
+    private static PlayerSnapshot? FindPlayer(GameSnapshot snapshot, int playerId, string? name)
+    {
+        var player = snapshot.Squad.FirstOrDefault(p =>
+            (playerId > 0 && p.PlayerId == playerId) ||
+            (!string.IsNullOrWhiteSpace(name) && p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
+        if (player is not null)
+        {
+            return player;
+        }
+
+        var focus = snapshot.ScreenContext.FocusPlayer;
+        return focus is not null &&
+               ((playerId > 0 && focus.PlayerId == playerId) ||
+                (!string.IsNullOrWhiteSpace(name) && focus.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+            ? focus
+            : null;
     }
 
     private static bool IsDefensiveOrMidfield(string position) =>

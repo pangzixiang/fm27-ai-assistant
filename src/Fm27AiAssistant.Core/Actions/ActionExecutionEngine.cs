@@ -359,6 +359,56 @@ public sealed class ActionExecutionEngine
                     return $"微调项 {tweakId} 已处于待取消状态，无需重复提交。";
                 }
             }
+
+            if (step.Kind == AssistantActionKind.TogglePlayerTacticalTweak)
+            {
+                var tweakId = step.Parameters.GetValueOrDefault("tweakId", string.Empty);
+                if (string.IsNullOrWhiteSpace(tweakId))
+                {
+                    return "缺少个人 TacticalTweak 标识（tweakId）。";
+                }
+
+                if (!int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var slot) || slot is < 0 or > 10)
+                {
+                    return "个人微调需要有效的场上槽位（0-10）。";
+                }
+
+                var onPitch = live.Match.KickoffLineup.FirstOrDefault(p => p.SelectionSlotIndex == slot);
+                if (onPitch is null || step.TargetPlayerId is not > 0 || onPitch.PlayerId != step.TargetPlayerId)
+                {
+                    return "个人微调目标球员已不在该场上槽位，请刷新后重新生成。";
+                }
+
+                if (live.Match.AvailablePlayerTweaks.Count > 0 &&
+                    !live.Match.AvailablePlayerTweaks.Any(t => string.Equals(t.TweakId, tweakId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return $"当前比赛未提供个人微调项 {tweakId}。";
+                }
+
+                var isActive = live.Match.ActivePlayerTweaks.Any(p =>
+                    p.TargetPlayerIndex == slot && string.Equals(p.TweakId, tweakId, StringComparison.OrdinalIgnoreCase));
+                var isPendingApply = live.Match.PendingPlayerTweaks.Any(p =>
+                    p.TargetPlayerIndex == slot && string.Equals(p.TweakId, tweakId, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(p.Operation, "Apply", StringComparison.OrdinalIgnoreCase));
+                var isPendingRemove = live.Match.PendingPlayerTweaks.Any(p =>
+                    p.TargetPlayerIndex == slot && string.Equals(p.TweakId, tweakId, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(p.Operation, "Remove", StringComparison.OrdinalIgnoreCase));
+                var turnOff = string.Equals(step.Parameters.GetValueOrDefault("turnOff", "false"), "true", StringComparison.OrdinalIgnoreCase);
+                if (turnOff && !isActive && !isPendingApply)
+                {
+                    return $"个人微调项 {tweakId} 当前并未在该球员身上启用，无需取消。";
+                }
+
+                if (!turnOff && (isActive || isPendingApply))
+                {
+                    return $"个人微调项 {tweakId} 已在该球员身上启用或待生效，无需重复提交。";
+                }
+
+                if (turnOff && isPendingRemove)
+                {
+                    return $"个人微调项 {tweakId} 已处于待取消状态，无需重复提交。";
+                }
+            }
         }
 
         return null;

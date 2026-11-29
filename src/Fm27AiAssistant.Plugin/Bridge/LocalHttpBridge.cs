@@ -107,6 +107,12 @@ internal sealed class LocalHttpBridge : IDisposable
                 ("GET", "/preferences/global") => BuildGlobalPreferencesPayload(),
                 ("POST", "/preferences/global") => await HandleGlobalPreferencesAsync(ctx.Request, ct),
                 ("POST", "/preferences/delete") => await HandleDeletePreferenceAsync(ctx.Request, ct),
+                ("GET", "/diagnostics/omniscient") => await HandleOmniscientAsync(ctx.Request, ct),
+                ("GET", "/diagnostics/person-raw") => await HandlePersonRawAsync(ctx.Request, ct),
+                ("GET", "/diagnostics/alerts") => await HandleAlertsAsync(ct),
+                ("GET", "/diagnostics/screen-context") => await HandleScreenContextAsync(ct),
+                ("GET", "/diagnostics/role-options") => await HandleRoleOptionsAsync(ctx.Request, ct),
+                ("GET", "/diagnostics/ui-documents") => await MainThreadDispatcher.RunAsync<object>(() => _ui.GetUiDocumentDiagnostics(), ct),
                 ("GET", "/proactive/status") => await HandleProactiveStatusAsync(ct),
                 ("POST", "/proactive/trigger") => await HandleProactiveTriggerAsync(ctx.Request, ct),
                 ("POST", "/proactive/dismiss") => await HandleProactiveDismissAsync(ctx.Request, ct),
@@ -287,6 +293,63 @@ internal sealed class LocalHttpBridge : IDisposable
         var scope = doc.RootElement.TryGetProperty("scope", out var scopeEl) ? (scopeEl.GetString() ?? "save") : "save";
         var removed = await _session.RemovePreferenceAsync(key, scope, ct);
         return new { ok = true, removed, key, scope };
+    }
+
+    private static Task<object> HandleOmniscientAsync(HttpListenerRequest request, CancellationToken ct)
+    {
+        var query = request.QueryString["player"] ?? request.QueryString["query"] ?? string.Empty;
+        return MainThreadDispatcher.RunAsync<object>(() =>
+        {
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            var player = GameStateReader.QueryPlayerDetailOnMainThread(query, out var newlyBound);
+            return new
+            {
+                query,
+                newlyBound,
+                elapsedMs = timer.Elapsed.TotalMilliseconds,
+                found = player is not null,
+                player
+            };
+        }, ct);
+    }
+
+    private static Task<object> HandlePersonRawAsync(HttpListenerRequest request, CancellationToken ct)
+    {
+        var query = request.QueryString["player"] ?? request.QueryString["query"] ?? string.Empty;
+        return MainThreadDispatcher.RunAsync<object>(() =>
+        {
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            var result = GameStateReader.DiagnosePersonRawOnMainThread(query, out var newlyBound);
+            return new { query, newlyBound, elapsedMs = timer.Elapsed.TotalMilliseconds, result };
+        }, ct);
+    }
+
+    private static Task<object> HandleAlertsAsync(CancellationToken ct) =>
+        MainThreadDispatcher.RunAsync<object>(() =>
+        {
+            var bound = false;
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            var alerts = GameStateReader.ReadGlobalAlerts(ref bound);
+            return new { newlyBound = bound, elapsedMs = timer.Elapsed.TotalMilliseconds, alerts };
+        }, ct);
+
+    private static Task<object> HandleScreenContextAsync(CancellationToken ct) =>
+        MainThreadDispatcher.RunAsync<object>(() =>
+        {
+            var bound = false;
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            var context = GameStateReader.ReadScreenContext(ref bound);
+            return new { newlyBound = bound, elapsedMs = timer.Elapsed.TotalMilliseconds, context };
+        }, ct);
+
+    private static Task<object> HandleRoleOptionsAsync(HttpListenerRequest request, CancellationToken ct)
+    {
+        var phase = (request.QueryString["phase"] ?? "ip").Trim().ToLowerInvariant();
+        return MainThreadDispatcher.RunAsync<object>(() => new
+        {
+            phase,
+            options = GameStateReader.ReadRoleOptions(phase == "oop")
+        }, ct);
     }
 
     private async Task<object> HandleProactiveStatusAsync(CancellationToken ct)

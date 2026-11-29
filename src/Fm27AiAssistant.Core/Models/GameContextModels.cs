@@ -115,6 +115,7 @@ public sealed record PlayerSnapshot
     public bool HasRedCard { get; init; }
     public int? SelectionSlotIndex { get; init; }
     public string? BestRole { get; init; }
+    public string? BestOopRole { get; init; }
     public string? InPossessionRoleFit { get; init; }
     public string? OutOfPossessionRoleFit { get; init; }
     public string? TacticalEffectiveness { get; init; }
@@ -133,7 +134,30 @@ public sealed record PlayerSnapshot
     public string? LoanClub { get; init; }
     public string? LoanReportSummary { get; init; }
     public Dictionary<string, AttributeValue> Attributes { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+
+    // Omniscient profile (FM27 27.1.1 SI.Bindable.PersonReference, no page switch and no IGE DLC required).
+    public Dictionary<string, AttributeValue> HiddenAttributes { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, AttributeValue> PositionalAbilities { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public string? Personality { get; init; }
+    public int? Fatigue { get; init; }
+    public int? OverallInjuryRisk { get; init; }
+    public int? PerceivedPotential { get; init; }
+    public int? CurrentAbility { get; init; }
+    public int? PotentialAbility { get; init; }
+    public string? CurrentAbilityStarRange { get; init; }
+    public string? PotentialAbilityStarRange { get; init; }
+    public string? TransferValueRange { get; init; }
+    public List<string> RiskNotes { get; init; } = new();
+    public bool HasOmniscientProfile { get; init; }
+    public string? OmniscientSource { get; init; }
+
     public List<string> UnknownScoutFields { get; init; } = new();
+}
+
+public sealed record RoleOptionSnapshot
+{
+    public string Code { get; init; } = string.Empty;
+    public string Label { get; init; } = string.Empty;
 }
 
 public sealed record TacticSlotSnapshot
@@ -160,6 +184,8 @@ public sealed record TacticSnapshot
     public List<TacticSlotSnapshot> Starters { get; init; } = new();
     public List<TacticSlotSnapshot> Bench { get; init; } = new();
     public List<string> TeamInstructions { get; init; } = new();
+    public List<RoleOptionSnapshot> InPossessionRoleOptions { get; init; } = new();
+    public List<RoleOptionSnapshot> OutOfPossessionRoleOptions { get; init; } = new();
     public bool NeedsSetPieceSetup { get; init; }
 }
 
@@ -212,6 +238,7 @@ public sealed record MatchSnapshot
     public List<PlayerSnapshot> KickoffLineup { get; init; } = new();
     public List<PlayerSnapshot> Bench { get; init; } = new();
     public List<MatchTweakOption> AvailableTeamTweaks { get; init; } = new();
+    public List<MatchTweakOption> AvailablePlayerTweaks { get; init; } = new();
     public List<string> ActiveTeamTweaks { get; init; } = new();
     public List<PendingTweakOperation> PendingTeamTweaks { get; init; } = new();
     public List<PendingTweakOperation> ActivePlayerTweaks { get; init; } = new();
@@ -310,6 +337,90 @@ public sealed record PostMatchReportSnapshot
     public List<string> OfficialAnalysisNotes { get; init; } = new();
 }
 
+public sealed record InboxMessageSnapshot
+{
+    public string Subject { get; init; } = string.Empty;
+    public string Sender { get; init; } = string.Empty;
+    public string Preview { get; init; } = string.Empty;
+    public string Category { get; init; } = string.Empty;
+    public bool IsUnread { get; init; } = true;
+}
+
+public sealed record InjuryAlertSnapshot
+{
+    public int PlayerId { get; init; }
+    public string PlayerName { get; init; } = string.Empty;
+    public string Description { get; init; } = string.Empty;
+    public string? ExpectedReturn { get; init; }
+    public int? DaysOut { get; init; }
+}
+
+public sealed record BanAlertSnapshot
+{
+    public int PlayerId { get; init; }
+    public string PlayerName { get; init; } = string.Empty;
+    public string Competition { get; init; } = string.Empty;
+    public string Description { get; init; } = string.Empty;
+    public string? MatchesRemaining { get; init; }
+}
+
+public sealed record LoanPlayerSnapshot
+{
+    public int PlayerId { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public string LoanClub { get; init; } = string.Empty;
+    public string? Position { get; init; }
+    public int Age { get; init; }
+    public string? ReportSummary { get; init; }
+}
+
+public sealed record TransferTargetSnapshot
+{
+    public int PlayerId { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public string? Club { get; init; }
+    public string? Position { get; init; }
+    public string? ValueText { get; init; }
+    public string? Priority { get; init; }
+}
+
+public sealed record GlobalAlertsSnapshot
+{
+    public int UnreadMessages { get; init; }
+    public int PortalUnreadMessages { get; init; }
+    public List<InboxMessageSnapshot> UnreadMessageItems { get; init; } = new();
+    public List<InjuryAlertSnapshot> Injuries { get; init; } = new();
+    public List<BanAlertSnapshot> Bans { get; init; } = new();
+    public List<LoanPlayerSnapshot> PlayersOutOnLoan { get; init; } = new();
+    public List<PlayerSnapshot> DevelopmentOnesToWatch { get; init; } = new();
+    public List<TransferTargetSnapshot> PlayerTargets { get; init; } = new();
+    public List<string> DebtsAndLoans { get; init; } = new();
+    public int DaysUntilYouthIntake { get; init; }
+    public int PlayersAvailableForTraining { get; init; }
+    public string? DevelopmentLoanReportText { get; init; }
+    public string? CustomTrainingScheduleName { get; init; }
+    public string? TrainingCalendarSummary { get; init; }
+    public List<TrainingSessionSlot> CalendarSessions { get; init; } = new();
+    public List<string> MissingDataNotes { get; init; } = new();
+
+    public bool HasData => UnreadMessages > 0 || PortalUnreadMessages > 0 || UnreadMessageItems.Count > 0 ||
+        Injuries.Count > 0 || Bans.Count > 0 || PlayersOutOnLoan.Count > 0 || DevelopmentOnesToWatch.Count > 0 ||
+        PlayerTargets.Count > 0 || DebtsAndLoans.Count > 0 || DaysUntilYouthIntake > 0 ||
+        PlayersAvailableForTraining > 0 || CalendarSessions.Count > 0;
+}
+
+public sealed record ScreenContextSnapshot
+{
+    public string Kind { get; init; } = "None"; // PlayerCard, PlayerDatabase, StaffDatabase, TrainingCalendar, Recruitment, MatchDay, None
+    public string? ScreenTitle { get; init; }
+    public PlayerSnapshot? FocusPlayer { get; init; }
+    public List<PlayerSnapshot> VisiblePlayers { get; init; } = new();
+    public List<string> VisibleStaffNames { get; init; } = new();
+    public string? TrainingWeekLabel { get; init; }
+    public string? NavigationHint { get; init; }
+    public bool HasFocus => FocusPlayer is not null || VisiblePlayers.Count > 0 || VisibleStaffNames.Count > 0;
+}
+
 public sealed record GameSnapshot
 {
     public DateTimeOffset CapturedAtUtc { get; init; } = DateTimeOffset.UtcNow;
@@ -325,6 +436,8 @@ public sealed record GameSnapshot
     public TrainingSnapshot Training { get; init; } = new();
     public ScoutingOverviewSnapshot Scouting { get; init; } = new();
     public StaffOverviewSnapshot Staff { get; init; } = new();
+    public GlobalAlertsSnapshot Alerts { get; init; } = new();
+    public ScreenContextSnapshot ScreenContext { get; init; } = new();
     public PostMatchReportSnapshot? LastMatchReport { get; init; }
     public List<string> Warnings { get; init; } = new();
 }

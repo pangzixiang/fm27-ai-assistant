@@ -16,6 +16,15 @@ internal sealed partial class AgentToolExecutor
             var turnOff = Flag(args, "turn_off", false);
             return LiveMatchAnalyzer.BuildTweakProposal(live, id, turnOff, Required(args, "rationale"));
         }
+        if (name == "propose_player_tweak")
+        {
+            var tweakId = Required(args, "tweak_id");
+            var rationale = Required(args, "rationale");
+            var playerTweakSlot = args.GetProperty("slot_index").GetInt32();
+            var playerTweakPlayerId = args.GetProperty("player_id").GetInt32();
+            var turnOff = Flag(args, "turn_off", false);
+            return LiveMatchAnalyzer.BuildPlayerTweakProposal(live, tweakId, playerTweakSlot, playerTweakPlayerId, turnOff, rationale);
+        }
         if (name == "propose_setup_wizard")
         {
             var tactics = Required(args, "target") switch
@@ -153,8 +162,29 @@ internal sealed partial class AgentToolExecutor
                 continue;
             }
 
-            if (live.Match.IsDuringMatch || step.Kind is AssistantActionKind.TogglePlayerTacticalTweak or AssistantActionKind.MakeMatchSubstitution ||
-                !Enum.IsDefined(typeof(AssistantActionKind), step.Kind))
+            if (!Enum.IsDefined(typeof(AssistantActionKind), step.Kind))
+                throw new InvalidOperationException("Unknown action kind.");
+
+            if (step.Kind == AssistantActionKind.TogglePlayerTacticalTweak)
+            {
+                if (!live.Match.IsDuringMatch || string.IsNullOrEmpty(live.Match.MatchId))
+                    throw new InvalidOperationException("A live match with a known match ID is required for an individual tweak.");
+                if (!int.TryParse(parameters.GetValueOrDefault("slotIndex"), out var playerSlot) || playerSlot is < 0 or > 10)
+                    throw new ArgumentException("A valid on-pitch slotIndex (0-10) is required.");
+                if (step.TargetPlayerId is not > 0 || live.Match.KickoffLineup.All(p => p.PlayerId != step.TargetPlayerId))
+                    throw new InvalidOperationException("The individual tweak requires a current on-pitch player ID.");
+                var playerOnSlot = live.Match.KickoffLineup.FirstOrDefault(p => p.SelectionSlotIndex == playerSlot);
+                if (playerOnSlot is null || playerOnSlot.PlayerId != step.TargetPlayerId)
+                    throw new InvalidOperationException("The selected slot does not currently contain the target player.");
+                var tweakId = parameters.GetValueOrDefault("tweakId", string.Empty);
+                if (string.IsNullOrWhiteSpace(tweakId) ||
+                    live.Match.AvailablePlayerTweaks.Count > 0 &&
+                    live.Match.AvailablePlayerTweaks.All(t => !t.TweakId.Equals(tweakId, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidOperationException($"Individual tweak {tweakId} is not available in this match.");
+                continue;
+            }
+
+            if (live.Match.IsDuringMatch || step.Kind is AssistantActionKind.MakeMatchSubstitution)
                 throw new InvalidOperationException("The action is unavailable in the current match state.");
 
             if (step.Kind is AssistantActionKind.ApplyPreMatchLineupSlot or AssistantActionKind.ApplyIndividualTraining &&

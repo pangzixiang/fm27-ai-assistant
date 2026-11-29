@@ -140,6 +140,9 @@ internal sealed partial class AgentToolExecutor
                 return ReadMemory(currentHeader);
             case "get_player_detail":
                 return await PlayerAsync(Required(args, "query"), ct);
+            case "get_inbox_and_alerts":
+                var alertsSnapshot = await SnapshotAsync();
+                return Alerts(alertsSnapshot, Flag(args, "include_messages", true));
             case "get_schedule_and_standings":
                 var schedule = await _gateway.QueryScheduleAndStandingsAsync(Number(args, "future_count", 8, 20), ct);
                 VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
@@ -165,6 +168,7 @@ internal sealed partial class AgentToolExecutor
                 lineup = s.Match.KickoffLineup.Select(MatchPlayer).ToList(), bench = s.Match.Bench.Select(MatchPlayer).ToList(),
                 tweakFields = "id,name,conflicting ids",
                 available = s.Match.AvailableTeamTweaks.Select(t => new object[] { t.TweakId, t.DisplayName, t.ConflictsWith }).ToList(),
+                availablePlayerTweaks = s.Match.AvailablePlayerTweaks.Select(t => new object[] { t.TweakId, t.DisplayName }).ToList(),
                 active = s.Match.ActiveTeamTweaks, pending = s.Match.PendingTeamTweaks,
                 activePlayerTweaks = s.Match.ActivePlayerTweaks, pendingPlayerTweaks = s.Match.PendingPlayerTweaks,
                 s.Match.DugoutHint, s.Match.OpponentShapeNote, events = s.Match.RecentEvents.TakeLast(8).ToList() },
@@ -174,19 +178,29 @@ internal sealed partial class AgentToolExecutor
                     locked = t.IsLocked, match = t.IsMatchSlot, recovery = t.IsRecoverySlot }).ToList(),
                 individualPlans = Flag(args, "include_individual", true) ? s.Training.IndividualPlans.Select(p =>
                     new object[] { p.PlayerId, p.PlayerName, p.PositionRoleFocus, p.AdditionalFocus, p.Intensity }).ToList() : null,
-                individualFields = "id,name,role,focus,intensity" },
+                individualFields = "id,name,role,focus,intensity",
+                playersAvailableForTraining = s.Alerts.PlayersAvailableForTraining,
+                customTrainingScheduleName = s.Alerts.CustomTrainingScheduleName,
+                calendarSource = s.Alerts.CalendarSessions.Count > 0 ? "global TrainingCalendar" : "active screen",
+                navigationHint = s.Training.WeeklySchedule.Count == 0 ? ToolNavigationHints.Training(_english) : null },
                 $"{s.Training.MatchesThisWeek} matches · {s.Training.WeeklySchedule.Count} slots"),
             "get_staff_and_finances" => Data(new { s.Scouting.TransferBudgetText, s.Scouting.WageBudgetRemainingText, s.Scouting.ScoutingBudgetText,
                 s.Staff.StaffBudgetSummary, s.Staff.CategoryCoverage, departments = s.Staff.CurrentStaff.GroupBy(p => p.Department)
                     .ToDictionary(g => g.Key, g => g.Count()), staff = s.Staff.CurrentStaff.Select(p => new[] { p.Name, p.Role, p.Department }).ToList(),
                 candidateStaff = s.Staff.CandidateStaff.Select(c => new { c.StaffId, c.Name, c.Role, c.Department, c.WageText,
-                    attributes = c.Attributes.ToDictionary(a => a.Key, a => a.Value.FormatDisplay()) }).ToList() },
+                    attributes = c.Attributes.ToDictionary(a => a.Key, a => a.Value.FormatDisplay()) }).ToList(),
+                debtsAndLoans = s.Alerts.DebtsAndLoans,
+                navigationHint = s.Staff.CandidateStaff.Count == 0 ? ToolNavigationHints.Staff(_english) : null },
                 $"{s.Staff.CurrentStaff.Count} staff · {s.Staff.CandidateStaff.Count} candidates"),
-            "get_scouting_and_registration" => Data(new { s.Scouting.RegistrationRules, candidates = PersonnelAnalyzer.RankScoutingCandidates(s.Scouting)
-                .Select(rank => new { rank, attributes = (s.Scouting.Candidates.FirstOrDefault(p => p.PlayerId == rank.Id && p.Name == rank.Name)
-                    ?? s.Scouting.Candidates.FirstOrDefault(p => p.PlayerId == rank.Id))?.Attributes
-                    .ToDictionary(a => a.Key, a => a.Value.FormatDisplay()) ?? new Dictionary<string, string>() }).ToList() },
-                $"{s.Scouting.Candidates.Count} candidates"),
+            "get_scouting_and_registration" => Data(new { s.Scouting.RegistrationRules,
+                candidates = PersonnelAnalyzer.RankScoutingCandidates(s.Scouting)
+                    .Select(rank => new { rank, attributes = (s.Scouting.Candidates.FirstOrDefault(p => p.PlayerId == rank.Id && p.Name == rank.Name)
+                        ?? s.Scouting.Candidates.FirstOrDefault(p => p.PlayerId == rank.Id))?.Attributes
+                        .ToDictionary(a => a.Key, a => a.Value.FormatDisplay()) ?? new Dictionary<string, string>() }).ToList(),
+                transferTargets = s.Alerts.PlayerTargets,
+                missingData = s.Alerts.MissingDataNotes,
+                navigationHint = s.Scouting.Candidates.Count == 0 ? ToolNavigationHints.Recruitment(_english) : null },
+                $"{s.Scouting.Candidates.Count} candidates · {s.Alerts.PlayerTargets.Count} targets"),
             _ => new ToolValue(new { ok = false, error = "Unknown tool" }, "Unknown tool", Success: false)
         };
     }
@@ -229,12 +243,31 @@ internal sealed partial class AgentToolExecutor
         {
             return new ToolValue(new { ok = false, error = "Player not found. Use a squad name or ID." }, "Player not found", Success: false);
         }
-        return Data(new { id = player.PlayerId, player.Name, player.Age, player.Position, player.Condition,
-            player.Sharpness, player.ContractExpiry, player.WageText, player.AgreedPlayingTime, player.InjuryDescription,
-            player.IsInjured, player.IsSuspended, player.IsIneligible, player.EligibilityNote, player.IndividualTraining,
-            player.BestRole, player.MinutesPlayed, player.AverageRating,
-            attributes = player.Attributes.ToDictionary(a => a.Key, a => a.Value.FormatDisplay()),
-            player.UnknownScoutFields }, player.Name);
+        var hiddenRisks = PlayerRiskAnalyzer.DescribeHiddenRisks(player, _english);
+        var caPaNote = player.CurrentAbility is null || player.PotentialAbility is null
+            ? (_english
+                ? "Exact CA/PA is not exposed without the IGE DLC; use the full explicit/hidden/positional profile instead."
+                : "未启用 IGE DLC 时不暴露精确 CA/PA；请使用完整显性/隐藏/位置能力档案评估。")
+            : null;
+        return Data(new
+            {
+                id = player.PlayerId, player.Name, player.Age, player.Position, player.Condition,
+                player.Sharpness, player.ContractExpiry, player.WageText, player.AgreedPlayingTime, player.InjuryDescription,
+                player.IsInjured, player.IsSuspended, player.IsIneligible, player.EligibilityNote, player.IndividualTraining,
+                player.BestRole, player.BestOopRole, player.Personality, player.Fatigue, player.OverallInjuryRisk,
+                player.PerceivedPotential, player.CurrentAbility, player.PotentialAbility,
+                player.CurrentAbilityStarRange, player.PotentialAbilityStarRange, player.TransferValueRange,
+                player.MinutesPlayed, player.AverageRating,
+                attributes = player.Attributes.ToDictionary(a => a.Key, a => a.Value.FormatDisplay()),
+                hiddenAttributes = player.HiddenAttributes.ToDictionary(a => a.Key, a => a.Value.FormatDisplay()),
+                positionalAbilities = player.PositionalAbilities.ToDictionary(a => a.Key, a => a.Value.FormatDisplay()),
+                riskNotes = hiddenRisks,
+                roleFit = PlayerRiskAnalyzer.SummarizeRoleFit(player, _english),
+                caPaNote,
+                player.HasOmniscientProfile, player.OmniscientSource,
+                player.UnknownScoutFields
+            },
+            $"{player.Name} · {player.Attributes.Count} explicit / {player.HiddenAttributes.Count} hidden / {player.PositionalAbilities.Count} positional");
     }
 
     private ToolValue Tactics(GameSnapshot s, bool includeBench)
@@ -244,6 +277,8 @@ internal sealed partial class AgentToolExecutor
         return Data(new { tactic.ActiveSlot, tactic.TacticName, style = tactic.TacticalStyle, tactic.Mentality,
             ip = tactic.InPossessionFormation, oop = tactic.OutOfPossessionFormation, effectiveness = tactic.OverallEffectiveness,
             tactic.NeedsSetPieceSetup, starterFields = "slot,position,id,name,IP role,OOP role",
+            ipRoleOptions = tactic.InPossessionRoleOptions.Select(o => new object[] { o.Code, o.Label }).ToList(),
+            oopRoleOptions = tactic.OutOfPossessionRoleOptions.Select(o => new object[] { o.Code, o.Label }).ToList(),
             starters = tactic.Starters.Select(p => new object?[] { p.SlotIndex, p.PositionLabel, p.PlayerId, p.PlayerName,
                 p.InPossessionRole, p.OutOfPossessionRole }).ToList(),
             benchFields = "slot,id,name,condition,sharpness", bench = includeBench ? tactic.Bench.Select(p =>
@@ -255,7 +290,7 @@ internal sealed partial class AgentToolExecutor
                 : $"{tactic.InPossessionFormation} · {tactic.Starters.Count}首发/{tactic.Bench.Count}替补");
     }
 
-    private static ToolValue Squad(GameSnapshot s, JsonElement args)
+    private ToolValue Squad(GameSnapshot s, JsonElement args)
     {
         var filter = Read(args, "filter") ?? "all";
         var position = Read(args, "position");
@@ -271,11 +306,57 @@ internal sealed partial class AgentToolExecutor
             "loan" => p.IsOnLoan,
             _ => throw new ArgumentException("Invalid squad filter.")
         }).Where(p => string.IsNullOrEmpty(position) || p.Position.Contains(position, StringComparison.OrdinalIgnoreCase)).ToList();
-        return Data(new { total = squad.Count, fields = "id,name,age,position,condition,sharpness,contract,wage,status,slot",
-            players = squad.Take(Number(args, "limit", 28, 28)).Select(p => new object?[] { p.PlayerId, p.Name, p.Age, p.Position,
-                p.Condition, p.Sharpness, p.ContractExpiry, p.WageText, string.Join(",", new[] { p.IsInjured ? "injured" : null,
-                    p.IsSuspended ? "suspended" : null, p.IsIneligible ? "ineligible" : null, p.IsOnLoan ? "loan" : null,
-                    p.IsYouthProspect ? "youth" : null }.OfType<string>()), p.SelectionSlotIndex }).ToList() }, $"{squad.Count} players");
+        return Data(new
+            {
+                total = squad.Count,
+                fields = "id,name,age,position,condition,sharpness,fatigue,injuryRisk,personality,bestIP,bestOOP,perceivedPotential,contract,wage,status,slot",
+                players = squad.Take(Number(args, "limit", 28, 28)).Select(p => new object?[] { p.PlayerId, p.Name, p.Age, p.Position,
+                    p.Condition, p.Sharpness, p.Fatigue, p.OverallInjuryRisk, p.Personality, p.BestRole, p.BestOopRole,
+                    p.PerceivedPotential, p.ContractExpiry, p.WageText,
+                    string.Join(",", new[] { p.IsInjured ? "injured" : null, p.IsSuspended ? "suspended" : null,
+                        p.IsIneligible ? "ineligible" : null, p.IsOnLoan ? "loan" : null,
+                        p.IsYouthProspect ? "youth" : null }.OfType<string>()), p.SelectionSlotIndex }).ToList(),
+                riskNotes = squad.Where(p => p.RiskNotes.Count > 0).Take(12)
+                    .Select(p => new { id = p.PlayerId, name = p.Name, risks = p.RiskNotes }).ToList(),
+                navigationHint = squad.Count == 0 ? ToolNavigationHints.Recruitment(_english) : null
+            }, $"{squad.Count} players");
+    }
+
+    private ToolValue Alerts(GameSnapshot s, bool includeMessages)
+    {
+        var alerts = s.Alerts;
+        var hint = alerts.UnreadMessages > 0 && alerts.UnreadMessageItems.Count == 0
+            ? ToolNavigationHints.Portal(_english)
+            : alerts.MissingDataNotes.Count > 0
+                ? ToolNavigationHints.Recruitment(_english)
+                : null;
+        return Data(new
+            {
+                unreadMessages = alerts.UnreadMessages,
+                portalUnreadMessages = alerts.PortalUnreadMessages,
+                unreadMessageItems = includeMessages ? alerts.UnreadMessageItems : null,
+                injuries = alerts.Injuries,
+                bans = alerts.Bans,
+                playersOutOnLoan = alerts.PlayersOutOnLoan,
+                developmentLoanReportText = alerts.DevelopmentLoanReportText,
+                developmentOnesToWatch = alerts.DevelopmentOnesToWatch.Select(p => new
+                {
+                    p.PlayerId, p.Name, p.Age, p.Position, p.BestRole, p.Personality, p.Fatigue, p.OverallInjuryRisk
+                }).ToList(),
+                transferTargets = alerts.PlayerTargets,
+                debtsAndLoans = alerts.DebtsAndLoans,
+                daysUntilYouthIntake = alerts.DaysUntilYouthIntake,
+                playersAvailableForTraining = alerts.PlayersAvailableForTraining,
+                customTrainingScheduleName = alerts.CustomTrainingScheduleName,
+                trainingCalendarSummary = alerts.TrainingCalendarSummary,
+                calendarSessions = alerts.CalendarSessions.Select(t => new
+                {
+                    t.Date, t.DayOfWeek, slot = t.SlotIndex, t.SessionName, t.IsMatchSlot, t.IsRecoverySlot, t.IsLocked
+                }).ToList(),
+                missingDataNotes = alerts.MissingDataNotes,
+                navigationHint = hint
+            },
+            $"{alerts.Injuries.Count} injuries · {alerts.Bans.Count} bans · {alerts.PlayersOutOnLoan.Count} loans · {alerts.UnreadMessages} unread");
     }
 
     private static object?[] MatchPlayer(PlayerSnapshot p) =>

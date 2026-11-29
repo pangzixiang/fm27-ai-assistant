@@ -3,6 +3,35 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [0.4.0] - 2026-11-29
+
+### Added
+- **Omniscient Player Profile (FM27 `27.1.1` `SI.Bindable.PersonReference`)**:
+  - Added on-demand `get_player_detail` readback for explicit technical/mental/physical/Goalkeeping attributes, positional abilities, personality, fatigue, overall injury risk, perceived potential, best IP/OOP role and transfer-value/star ranges without opening a player card.
+  - Added short-lived `OmniscientProfileCache` keyed by `(SaveBranchKey, PlayerId, InGameDate)` so branch switches and date changes never leak another save's profile.
+  - The global binding layer exposes hidden-attribute records (`Consistency`, `ImportantMatches`, `InjuryProneness`, etc.) but returns `0` for every field unless FM27 actually exposes the value to the manager/IGE. Those zero records are now treated as **unknown** and are not shown as false `0/20` risk ratings.
+- **Global Alerts Without Page Switching**:
+  - Added `get_inbox_and_alerts` and `GameSnapshot.Alerts`: unread inbox/portal counts, injury list, active bans, players out on loan, development players to watch, DOF transfer targets, debts/loans, days until youth intake, players available for training, and global training-calendar sessions.
+  - Added structured `navigationHint` objects for the few reads that still need a native screen (Recruitment, Training, Staff, Portal, Player Report); the assistant never silently switches pages.
+- **Direct Native Writes**:
+  - `ApplyPreMatchRole` now writes the role card's own native `PositionRole` binding with `Boolean`/`InPossession`/`TeamSelectionIndex` contexts, so a confirmed role change works without opening the tactics page; the old visible-dropdown path remains a fallback.
+  - `TogglePlayerTacticalTweak` now maps the on-pitch player through the live `MatchPlayerReference` (and only falls back to `sbyte`/`byte`/`int` if needed), then verifies `targetPlayerIndex == slotIndex` on readback.
+  - Added `propose_player_tweak` and `get_live_match_state.availablePlayerTweaks`; individual tweaks remain staged for player confirmation and stale-guarded like team tweaks.
+- **Two-Layer Proactive Advice**:
+  - Added global triggers for unread inbox, injuries, bans, contract expiry and loan watch, plus on-screen triggers for a player card, recruitment list, staff database and training calendar.
+  - Added a dedicated **Suggestions** tab, a chat-top unread banner, and a numeric amber edge-handle badge (`99+` cap). Unread is cleared only after opening the Suggestions tab; opening the drawer no longer hides pending advice.
+  - Proactive summaries now include hidden-attribute risk notes (injury proneness, consistency, big matches, pressure, professionalism, temperament) when those values are actually available.
+- **Tests & Live Verification**:
+  - Added `V040AcceptanceTests` (10 tests) covering omniscient profile formatting, IGE CA/PA degradation, standard navigation hints, direct role/player-tweak proposals, global/on-screen proactive triggers, hidden-risk summaries, squad summary compaction, and cache isolation.
+  - Build and test suite: **51/51 passing**, 0 code warnings/errors.
+  - FM27 `27.1.1.2511875` live diagnostics added: `GET /diagnostics/omniscient`, `/diagnostics/alerts`, `/diagnostics/screen-context`, `/diagnostics/role-options`, `/diagnostics/person-raw`.
+
+### Fixed
+- Fixed proactive advice that arrived while the drawer was closed being hard to find; all cards are now retained in the Suggestions tab and surfaced by a chat banner + numeric badge.
+- Fixed the edge-handle unread badge being embedded in the vertical handle text and capped at 9; it is now a separate rounded badge with a `99+` cap.
+- Fixed the assistant drawer being covered by/pushed outside FM27's multiple full-screen `UIDocument`s: the overlay now uses its own `Fm27AiAssistantOverlayDocument` with a high sorting order and is constrained to the visible game window. Four tabs (Chat / Suggestions / Memory / Settings) render as a 2×2 grid and stay fully visible.
+- Fixed negative FM27 fatigue binding values being reported as negative percentages.
+
 ## [0.3.0] - 2026-11-29
 
 ### Added
