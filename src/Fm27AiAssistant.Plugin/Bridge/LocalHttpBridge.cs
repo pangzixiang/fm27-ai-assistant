@@ -308,13 +308,11 @@ internal sealed class LocalHttpBridge : IDisposable
     {
         var query = request.QueryString["player"] ?? request.QueryString["query"] ?? string.Empty;
         var timer = System.Diagnostics.Stopwatch.StartNew();
-        var newlyBound = false;
         var player = await MainThreadDispatcher.RunAsync(() =>
         {
             var result = GameStateReader.QueryPlayerDetailOnMainThread(query, out var bound);
             return (Player: result, NewlyBound: bound);
         }, ct);
-        player = (player.Player, player.NewlyBound);
         for (var pass = 0; pass < 2 && player.NewlyBound; pass++)
         {
             await Task.Delay(250, ct);

@@ -16,7 +16,7 @@
 | 动作类型 (`AssistantActionKind`) | 关键参数 | 适用游戏状态 | 底层 FM27 写入方式 | 回读验证方式与状态 |
 | --- | --- | --- | --- | --- |
 | `ToggleTeamTacticalTweak` | `tweakId` (`FM.UI.TacticalTweak`), `turnOff` (`true`/`false`), `displayName` | 比赛中 (`game.IsDuringMatch == True`)；需校验比分/阵容/页面指纹未漂移，否则返回 `Stale` | `EventSubsystem.SendEvent(new FM.UI.ToggleTacticalTweakEvent { Target, Tweak, TurnOff })` | 延迟 ~450ms 后回读 `MatchTacticReference.TacticActiveTweaks` 与 `TacticPendingTweakOps`，明确区分 `Applied`（已生效/已停用）、`PendingInGame`（待生效/待取消）或 `Unverified`（无法确认） |
-| `TogglePlayerTacticalTweak` | `tweakId`, `playerId`, `turnOff` | 比赛中且打开球员微调页 | `FM.UI.ToggleTacticalTweakEvent`（携带 `TargetPlayer`） | 回读 `TacticActiveTweaks`（含 `TacticTweakTargetPlayerIndex`）与 `TacticPendingTweakOps` |
+| `TogglePlayerTacticalTweak`（助教暂停写入） | `tweakId`, `playerId`, `slotIndex`, `turnOff` | 通过比赛日原生个人微调菜单操作 | `FM.UI.ToggleTacticalTweakEvent` 的目标槽位映射待验证 | 回读 `TacticActiveTweaks` 与 `TacticPendingTweakOps` 中的 `TacticTweakTargetPlayerIndex` |
 | `ApplyPreMatchLineupSlot` | `slotIndex` (`0..10` 首发 / `>=11` 替补), `playerId` | 赛前非比赛态；校验球员未受伤、未停赛、具参赛资格 | 定位 `SIDropdown`（`TacticTeamSelectionDropdown*`），调用 `UpdateDropdownSelectionBinding` + `UIEventQueue.QueueEvents` | 回读 `tacticsteamselection` / `Position` 验证槽位实际球员 ID 与姓名 |
 | `ApplyPreMatchRole` | `bindingPath`, `slotIndex`, `value` (IP/OOP Role) | 赛前战术页 | `BindingSubsystem.Set(..., Bindings.SetFlags.UpdateHandler)` | 回读对应 `Position.IPRole` / `OOPRole` 并比对变更前后值 |
 | `ApplyPreMatchTacticSlot` | `bindingPath`, `slot` (`1..3`) | 赛前战术页 | 绑定属性写回 / 原生槽位切换事件 | 回读 `Tactic.CurrentSlot` 与 `TacticSlot{1..3}Name` |

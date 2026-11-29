@@ -16,15 +16,14 @@ Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATC
   - Added structured `navigationHint` objects for the few reads that still need a native screen (Recruitment, Training, Staff, Portal, Player Report); the assistant never silently switches pages.
 - **Direct Native Writes**:
   - `ApplyPreMatchRole` now writes the role card's own native `PositionRole` binding with `Boolean`/`InPossession`/`TeamSelectionIndex` contexts, so a confirmed role change works without opening the tactics page; the role scope is pre-bound for one frame before writing because the binding tree needs to resolve it. Live-verified: AML slot 9 changed from `Winger` to `Inside Forward`, returned `Applied`, and the post-apply snapshot read `Inside Forward`. The old visible-dropdown path remains a fallback.
-  - `TogglePlayerTacticalTweak` now maps the on-pitch player through the live `MatchPlayerReference` (and only falls back to `sbyte`/`byte`/`int` if needed), then verifies `targetPlayerIndex == slotIndex` on readback.
-  - Added `propose_player_tweak` and `get_live_match_state.availablePlayerTweaks`; individual tweaks remain staged for player confirmation and stale-guarded like team tweaks.
+  - `get_live_match_state` exposes available, active, and pending individual match tweaks. Individual tweak writes are paused. On FM27 `27.1.1`, the assistant's event queued a target index of `-1` for a player in slot `9`. The native match menu queued slot `9` and removed the entry on cancellation.
 - **Two-Layer Proactive Advice**:
   - Added global triggers for unread inbox, injuries, bans, contract expiry and loan watch, plus on-screen triggers for a player card, recruitment list, staff database and training calendar.
   - Added a dedicated **Suggestions** tab, a chat-top unread banner, and a numeric amber edge-handle badge (`99+` cap). Unread is cleared only after opening the Suggestions tab; opening the drawer no longer hides pending advice.
   - Proactive summaries now include hidden-attribute risk notes (injury proneness, consistency, big matches, pressure, professionalism, temperament) when those values are actually available.
 - **Tests & Live Verification**:
-  - Added `V040AcceptanceTests` (10 tests) covering omniscient profile formatting, IGE CA/PA degradation, standard navigation hints, direct role/player-tweak proposals, global/on-screen proactive triggers, hidden-risk summaries, squad summary compaction, and cache isolation.
-  - Build and test suite: **51/51 passing**, 0 code warnings/errors.
+  - Added 14 `V040AcceptanceTests` covering omniscient profiles, IGE CA/PA degradation, navigation hints, role proposals, rejection of individual tweak writes, proactive triggers, hidden-risk summaries, squad summary compaction, and cache isolation.
+  - Release build completed with zero warnings and errors. All **55 tests passed**.
   - FM27 `27.1.1.2511875` live diagnostics added: `GET /diagnostics/omniscient`, `/diagnostics/alerts`, `/diagnostics/screen-context`, `/diagnostics/role-options`, `/diagnostics/person-raw`.
 
 ### Fixed

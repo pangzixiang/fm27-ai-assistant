@@ -1,6 +1,14 @@
 # 开发交接
 
-## 2026-11-29 v0.4.0 最终交接（当前，接手先读本节）
+## 2026-11-29 接手核对
+
+- 接手基线为 `origin/main` 的 `e0df3db`，接手时本地工作树干净。`v0.4.0` 在本机验证，远端最近的版本标签为 `v0.3.0`。
+- 使用 Orange Pi Mihomo 恢复 NuGet 漏洞元数据访问，清除全知诊断中的编译警告。Release 构建 0 警告、0 错误，55/55 测试通过。Windows FM27 版本为 `27.1.1.2511875`（Steam Build `26797085`）。临时探针已移到 BepInEx 的 `Fm27V040Probe.disabled`，部署前的正式 DLL 备份于 `Fm27AiAssistant.pre-takeover`。
+- 实机点击「IGE 隐藏数据」与「保存配置」，核对磁盘配置先写入 `false`、再恢复为原来的 `true`，两次保存均保留已配置的 API 密钥。阶段性实机试验使用 `v030-acceptance-A.fm` 的本地副本 `v040-takeover-test.fm`。
+- 在测试副本将受伤的张稀哲从替补阵容撤下后开赛。DGX 调用 `get_live_match_state` 和 `propose_player_tweak`，耗时 11.854 秒。3:30 暂停后在助教内确认林良铭（ID `23232280`、槽位 `9`）的「简单至上」。日志显示执行器使用合成的 `MatchPlayerReference`，游戏待生效队列返回 `targetPlayerIndex=-1`，助教报告 `Unverified`。同场通过 FM27 原生个人菜单点同一项，回读 `targetPlayerIndex=9`，在原生菜单取消后该条目消失。
+- 已移除 Agent 的个人临场微调写入工具，执行前校验也会拒绝既有待确认提案。`get_live_match_state` 仍提供原生个人微调的可用项和状态。下一步对照原生按钮如何构造 `TargetPlayer`，在准确完成启用、比赛中生效和取消回读后再恢复直写。训练日历免切页和伤停／外租详情仍待补齐。
+
+## 2026-11-29 v0.4.0 前一轮交接
 
 ### 状态速览
 

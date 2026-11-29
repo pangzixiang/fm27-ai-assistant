@@ -101,7 +101,7 @@ public sealed class V040AcceptanceTests : IDisposable
     }
 
     [Fact]
-    public async Task DirectProposal_PreMatchRoleAndPlayerTweak_ValidateSlotPlayerIdAndStageSafely()
+    public async Task PreMatchRoleProposal_ValidatesSlotPlayerIdAndStagesSafely()
     {
         var player = OmniscientPlayer("林良铭", 23221072);
         var preMatch = PreMatchSnapshot(new[] { player });
@@ -122,22 +122,34 @@ public sealed class V040AcceptanceTests : IDisposable
             """), CancellationToken.None);
         using var invalidRoleJson = JsonDocument.Parse(invalidRole.Json);
         Assert.False(invalidRoleJson.RootElement.GetProperty("ok").GetBoolean());
+    }
 
+    [Fact]
+    public async Task IndividualTweak_RemainsReadableButCannotBeProposedOrApplied()
+    {
+        var player = OmniscientPlayer("林良铭", 23221072);
         var live = LiveSnapshotWithPlayerTweaks(player);
-        var liveGateway = new TestGateway { Snapshot = live, Player = player };
-        var liveExecutor = Executor(liveGateway, live);
-        var tweak = await liveExecutor.ExecuteAsync(new LlmToolCall("proposal-tweak", "propose_player_tweak", """
-            {"tweak_id":"KeepItSimple","slot_index":9,"player_id":23221072,"rationale":"领先时让边锋简化处理"}
+        var gateway = new TestGateway { Snapshot = live, Player = player };
+        var executor = Executor(gateway, live);
+        Assert.DoesNotContain(AgentToolRegistry.Tools, tool => tool.Name == "propose_player_tweak");
+
+        var read = await executor.ExecuteAsync(new LlmToolCall("match-read", "get_live_match_state", "{}"), CancellationToken.None);
+        using var readJson = JsonDocument.Parse(read.Json);
+        var option = Assert.Single(readJson.RootElement.GetProperty("data").GetProperty("availablePlayerTweaks").EnumerateArray());
+        Assert.Equal("KeepItSimple", option[0].GetString());
+
+        var tweak = await executor.ExecuteAsync(new LlmToolCall("proposal-tweak", "propose_player_tweak", """
+            {"tweak_id":"KeepItSimple","slot_index":9,"player_id":23221072,"rationale":"验收测试"}
             """), CancellationToken.None);
         using var tweakJson = JsonDocument.Parse(tweak.Json);
-        Assert.True(tweakJson.RootElement.GetProperty("staged").GetBoolean());
-        Assert.Equal(AssistantActionKind.TogglePlayerTacticalTweak, Assert.Single(tweak.Proposal!.Steps).Kind);
+        Assert.False(tweakJson.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Null(tweak.Proposal);
 
-        var invalidTweak = await liveExecutor.ExecuteAsync(new LlmToolCall("proposal-tweak-bad", "propose_player_tweak", """
-            {"tweak_id":"KeepItSimple","slot_index":8,"player_id":23221072,"rationale":"错误槽位"}
-            """), CancellationToken.None);
-        using var invalidTweakJson = JsonDocument.Parse(invalidTweak.Json);
-        Assert.False(invalidTweakJson.RootElement.GetProperty("ok").GetBoolean());
+        var savedProposal = LiveMatchAnalyzer.BuildPlayerTweakProposal(live, "KeepItSimple", 9, player.PlayerId, false, "既有提案");
+        var result = await new ActionExecutionEngine(gateway).ConfirmAndApplyAsync(savedProposal);
+        Assert.Equal(VerificationStatus.Rejected, result.OverallStatus);
+        Assert.Contains("手动操作", result.Summary);
+        Assert.Empty(result.StepOutcomes);
     }
 
     [Fact]
