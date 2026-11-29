@@ -187,6 +187,14 @@ public sealed class AssistantSession
         var snapshot = await _gateway.CaptureSnapshotAsync(cancellationToken);
         if (!SameProactiveContext(sample, snapshot)) return Array.Empty<ProactiveSuggestionCard>();
 
+        if (!snapshot.Match.IsDuringMatch)
+        {
+            snapshot = snapshot with { ScreenContext = sample.ScreenContext };
+            var generated = await Task.WhenAll(signals.Select(signal =>
+                PrepareProactiveCardAsync(signal, snapshot, cancellationToken)));
+            return generated.OfType<ProactiveSuggestionCard>().ToList();
+        }
+
         var cards = new List<ProactiveSuggestionCard>();
         foreach (var signal in signals)
         {

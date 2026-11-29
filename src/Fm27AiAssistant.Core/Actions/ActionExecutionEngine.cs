@@ -189,9 +189,12 @@ public sealed class ActionExecutionEngine
             var readbackOnStop = await _gateway.CaptureSnapshotAsync(cancellationToken);
             var overall = hadAnySuccess
                 ? VerificationStatus.PartialStopped
-                : applyResult.ObservedStatus == VerificationStatus.Unverified
-                    ? VerificationStatus.Unverified
-                    : VerificationStatus.Failed;
+                : applyResult.ObservedStatus switch
+                {
+                    VerificationStatus.Unverified => VerificationStatus.Unverified,
+                    VerificationStatus.Stale => VerificationStatus.Stale,
+                    _ => VerificationStatus.Failed
+                };
 
             var summary = overall switch
             {
@@ -199,6 +202,8 @@ public sealed class ActionExecutionEngine
                     $"已应用 {outcomes.Count(o => o.Status is VerificationStatus.Applied or VerificationStatus.PendingInGame)}/{proposal.Steps.Count} 项后在「{step.Title}」停止余项，已回读当前实际状态：{applyResult.Message}",
                 VerificationStatus.Unverified =>
                     $"「{step.Title}」已提交但暂无法确认生效状态（{applyResult.Message}），已停止后续操作并在重试前优先回读。",
+                VerificationStatus.Stale =>
+                    $"「{step.Title}」的游戏状态已变化（{applyResult.Message}），请重新生成提案。",
                 _ =>
                     $"应用「{step.Title}」失败：{applyResult.Message}"
             };
@@ -208,6 +213,8 @@ public sealed class ActionExecutionEngine
                 ProposalId = proposal.ProposalId,
                 OverallStatus = overall,
                 Summary = summary,
+                RequiresRefreshAndRegenerate = overall == VerificationStatus.Stale,
+                StaleReason = overall == VerificationStatus.Stale ? applyResult.Message : null,
                 StepOutcomes = outcomes,
                 ReadbackSnapshot = readbackOnStop
             };

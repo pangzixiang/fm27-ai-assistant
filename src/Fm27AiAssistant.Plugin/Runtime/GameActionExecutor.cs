@@ -158,7 +158,10 @@ internal static class GameActionExecutor
         }
 
         if (step.Kind == AssistantActionKind.ApplyTeamTrainingSession && !step.Parameters.ContainsKey("bindingPath"))
-            return await MainThreadDispatcher.RunAsync(() => ReadTeamTraining(step, before: null, submitted: false), cancellationToken);
+        {
+            var actual = currentSnapshot.Training.WeeklySchedule.FirstOrDefault(slot => IsTrainingSlot(step, slot))?.SessionName;
+            return VerifyTeamTraining(step, before: null, actual, submitted: false);
+        }
 
         if (step.Kind == AssistantActionKind.ApplyIndividualTraining && step.TargetPlayerId is { } id &&
             !step.Parameters.ContainsKey("bindingPath"))
@@ -1654,6 +1657,13 @@ internal static class GameActionExecutor
         GameActionApplyResult Failed(string message) => new() { ObservedStatus = VerificationStatus.Failed, Message = message };
         var desired = step.Parameters.GetValueOrDefault("sessionName", string.Empty);
         if (string.IsNullOrWhiteSpace(desired)) return Failed("缺少训练课程名称。");
+        var trainingEditor = await MainThreadDispatcher.RunAsync(() =>
+            (Visible: TrainingCalendarControls().Count > 0,
+             Editing: HasVisibleTrainingEditor()), ct);
+        if (trainingEditor.Editing)
+            return Failed("FM27 已打开训练编辑器，请先完成当前编辑。");
+        if (!trainingEditor.Visible && await NativeTeamTrainingWriter.TryExecuteAsync(step, snapshot, ct) is { } result)
+            return result;
         var calendar = await MainThreadDispatcher.RunAsync(() =>
         {
             var control = TrainingCalendarControls().FirstOrDefault(entry => IsTrainingSlot(step, entry.Slot));
@@ -1745,6 +1755,9 @@ internal static class GameActionExecutor
         return null;
     }
 
+    internal static bool HasVisibleTrainingEditor() =>
+        FindTrainingEditorEvents("EventFmxCommitTrainingWeekFromCard") is not null;
+
     private static SI.Bindable.EventList? FindTrainingEditorEvents(string id) =>
         TrainingEditorControls(id).FirstOrDefault().Events;
 
@@ -1790,7 +1803,13 @@ internal static class GameActionExecutor
     private static GameActionApplyResult ReadTeamTraining(ActionStep step, string? before, bool submitted)
     {
         var actual = TrainingCalendarControls().FirstOrDefault(entry => IsTrainingSlot(step, entry.Slot))?.Slot.SessionName;
-        var matched = string.Equals(actual, step.Parameters.GetValueOrDefault("sessionName"), StringComparison.OrdinalIgnoreCase) && actual is not null;
+        return VerifyTeamTraining(step, before, actual, submitted);
+    }
+
+    private static GameActionApplyResult VerifyTeamTraining(ActionStep step, string? before, string? actual, bool submitted)
+    {
+        var matched = actual is not null &&
+            string.Equals(actual, step.Parameters.GetValueOrDefault("sessionName"), StringComparison.OrdinalIgnoreCase);
         return new GameActionApplyResult
         {
             Submitted = submitted, ObservedStatus = matched ? VerificationStatus.Applied : VerificationStatus.Unverified,

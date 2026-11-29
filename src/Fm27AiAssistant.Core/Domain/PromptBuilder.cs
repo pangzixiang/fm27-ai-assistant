@@ -70,8 +70,8 @@ public static class PromptBuilder
             BuildWorldHeader(headerSnapshot, memory, isEnglish, globalPreferences));
     }
 
-    private static string BuildWorldHeader(GameSnapshot s, SaveMemoryDocument memory, bool english,
-        GlobalPreferencesStore? globalPreferences = null)
+    internal static string BuildWorldHeader(GameSnapshot s, SaveMemoryDocument memory, bool english,
+        GlobalPreferencesStore? globalPreferences = null, bool includeTactic = true)
     {
         var text = new StringBuilder();
         text.AppendLine(english
@@ -83,7 +83,7 @@ public static class PromptBuilder
             text.AppendLine(english ? $"Next: {team}" : $"下场对手 {team}");
 
         var tactic = s.Tactic;
-        if (s.Save.IsLoaded)
+        if (includeTactic && s.Save.IsLoaded)
         {
             text.AppendLine(string.IsNullOrWhiteSpace(tactic.InPossessionFormation) && string.IsNullOrWhiteSpace(tactic.TacticName)
                 ? (english ? "Tactic: no initialized tactic observed." : "战术：未读到已初始化战术。")
@@ -850,7 +850,7 @@ public static class PromptBuilder
             var omniscient = string.Join(" ", new[]
             {
                 p.Fatigue is { } fatigue ? $"疲劳:{fatigue}" : null,
-                p.OverallInjuryRisk is { } risk ? $"伤病风险:{risk}%" : null,
+                p.OverallInjuryRisk is { } risk ? $"伤病风险指标 {risk}" : null,
                 p.Personality is { Length: > 0 } personality ? $"性格:{personality}" : null,
                 p.PerceivedPotential is { } potential ? $"感知潜力:{potential}" : null
             }.Where(value => !string.IsNullOrWhiteSpace(value)));
@@ -877,8 +877,8 @@ public static class PromptBuilder
     {
         var alerts = snapshot.Alerts;
         sb.AppendLine(isEnglish
-            ? $"[Global alerts] unread:{alerts.UnreadMessages + alerts.PortalUnreadMessages} injuries:{alerts.Injuries.Count} bans:{alerts.Bans.Count} loans:{alerts.PlayersOutOnLoan.Count} targets:{alerts.PlayerTargets.Count} available-for-training:{alerts.PlayersAvailableForTraining}"
-            : $"[全局预警] 未读:{alerts.UnreadMessages + alerts.PortalUnreadMessages} 伤病:{alerts.Injuries.Count} 停赛:{alerts.Bans.Count} 外租:{alerts.PlayersOutOnLoan.Count} 招募目标:{alerts.PlayerTargets.Count} 可训练:{alerts.PlayersAvailableForTraining}");
+            ? $"[Global alerts] unread:{Math.Max(alerts.UnreadMessages, alerts.PortalUnreadMessages)} injuries:{alerts.Injuries.Count} bans:{alerts.Bans.Count} loans:{alerts.PlayersOutOnLoan.Count} targets:{alerts.PlayerTargets.Count} available-for-training:{alerts.PlayersAvailableForTraining}"
+            : $"[全局预警] 未读:{Math.Max(alerts.UnreadMessages, alerts.PortalUnreadMessages)} 伤病:{alerts.Injuries.Count} 停赛:{alerts.Bans.Count} 外租:{alerts.PlayersOutOnLoan.Count} 招募目标:{alerts.PlayerTargets.Count} 可训练:{alerts.PlayersAvailableForTraining}");
 
         if (alerts.Injuries.Count > 0)
         {

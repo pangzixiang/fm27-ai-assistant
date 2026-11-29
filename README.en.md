@@ -47,6 +47,8 @@ No alt-tabbing, no terminal required, and no local build needed for players — 
 
 ---
 
+On the verified FM27 build, off-screen changes to team training use the native calendar and require confirmation. Match, travel, recovery, and rest slots are protected.
+
 ## Quick Install (No Build Required)
 
 > **Players do NOT need .NET SDK or to compile anything.** Download the ready-to-install ZIP from [GitHub Releases](https://github.com/pangzixiang/fm27-ai-assistant/releases/latest).

@@ -14,7 +14,7 @@
 
 ## v0.4.0 迭代记录（2026-11-29）
 
-- **构建与自动化测试**：2026-11-29 接手复跑，Release 构建 0 警告、0 错误，**55/55 测试通过**（41 项旧测试 + 14 项 `V040AcceptanceTests`）。
+- **构建与自动化测试**：WSL Release 构建 0 警告、0 错误，56/56 测试通过，其中 15 项为 `V040AcceptanceTests`。
 - **免切页全知球员档案（诊断实机）**：
   - `GET /diagnostics/omniscient?player=张玉宁` 返回 `playerId=23221070`、`bestRole=站桩中锋`、`bestOopRole=中锋`、`personality=相当专业`；首次绑定后约 1 秒再次读取，显性属性 `Finishing=12`、`Passing=11` 等已填充。
   - **IGE 开启实测**：返回 **47 项显性属性、13 项隐藏属性、14 项位置能力**，精确 `CA=111`、`PA=129`，`Consistency=13`、`ImportantMatches=13`、`InjuryProneness=12`；设置页显示「IGE 隐藏数据：开」。
@@ -22,14 +22,20 @@
   - **设置页保存实测**：从游戏内设置点按开关和「保存配置」，核对磁盘 `enableIgeReads` 先变为 `false`，再恢复原来的 `true`，两次保存均保留已配置的 API 密钥。
   - `GET /diagnostics/person-raw?player=张玉宁` 显示 `AttributeFinishing`/`Consistency` 等为 `DynamicReference`，内部字段为 `PropertyValue`/`AttributeMinValue`/`AttributeMaxValue`/`AttributeChangeValue`/`AttributeImprovementLevel`。
   - 未启用 IGE 时隐藏属性的 `PropertyValue` 仍为 `0`；当前实现将 0 视为未知并跳过，避免把隐藏属性误报为 `0/20`。
-- **全局免切页数据（诊断实机）**：
-  - `GET /diagnostics/alerts` 返回伤病 3 人（张稀哲、韩佳奇、何宇鹏）、停赛 4 人、外租 8 人、青训重点观察 1 人（卢同赓）、可训练人数 23，并返回训练日历/招募目标缺失提示。
-  - `GET /diagnostics/screen-context` 在战术/赛程页返回 `kind=None`；打开球员档案/招募/职员/训练页时应返回对应 `ScreenContext`（待实机点开页面复核）。
-  - `GET /diagnostics/role-options?phase=ip` 返回完整 IP 角色码表（如 `Advanced Centre Back=16384`、`Central Midfielder=32`、`Advanced Forward` 等），供 Agent 选择角色码。
+- **免切页训练与全局数据（FM27 实机）**
+  - 在测试副本 `v040-takeover-test.fm` 的战术页，经 `Human.TrainingCalendar.WeeksOverview` 加原生日期上下文读回 `2026-02-07` 至 `2026-02-13` 的 21 个课次。2 月 7 日和 11 日的比赛各占第 2 课次，前后旅途和赛后恢复、休息均受保护。切到训练总览后核对两个来源均返回 21 个课次，2 月 10 日三项依次为「轻度体能训练」「进攻组织」「压迫强度」。
+  - 免切页读到 3 人的实际伤情与预计回归。张稀哲为病毒感染、预计 10 日，韩佳奇为十字韧带撕裂、预计 2–4 个月，何宇鹏为跖骨骨折、预计 5 周至 2 个月。
+  - 4 条停赛记录均读到剩余天数（162 或 327 天）。这组记录的剩余场次是原生哨兵值 `-1`，赛事和原因字段为空。
+  - 8 名外租球员读到租期和原生报告评语。例如张健智外租广西恒宸，租期 `2026-02-02` 至 `2026-12-31`，评语为「足够的上场时间令人满意」。该日全部 0 出场，未展示没有有效样本的平均评分。
+  - 从非训练页观察到自然触发的伤病建议。通过原生导航进入训练总览，`/diagnostics/screen-context` 返回 `TrainingCalendar`，`/proactive/status` 出现 `OnScreenTraining`。
+  - 进入球员数据库、职员招募和外部球员档案后，自然触发 `OnScreenRecruitment`、`OnScreenStaff`、`OnScreenPlayerCard`。球员数据库建议使用 6 个可见候选，职员库上下文读取 8 名职员。外部球员阿尔穆兹·阿里（`16183022`）读回 13 项隐藏属性和 14 项位置能力，建议引用情绪控制 6/20。
+  - `GET /diagnostics/role-options?phase=ip` 返回完整有球角色码表，供 Agent 选择角色码。
 - **主动建议 UI 修复**：
   - 新增「建议」页签，所有主动建议持久保留；聊天页顶部未读横幅与拉手独立数字徽章（`1–99+`）已实现；未读只在打开「建议」页签后清零。
   - 待实机点按复核：抽屉收起后触发一条建议 → 打开助手应看到聊天横幅/「建议」页签计数 → 进入「建议」可见同一条建议并可直接确认/忽略。
 - **免切页直连写入**：
+  - **团队训练免切页实机通过。** 在非训练页先确认 2 月 10 日第 2 课次从「进攻组织」改为「传球风格」。执行返回 `Applied`，全局原生日历和之后打开的训练总览均回读「传球风格」，同日相邻课次保持原值。重载测试副本后再次确认正向修改，并通过新提案改回「进攻组织」，两次均返回 `Applied`。
+  - **比赛课次保护实机通过。** 尝试改动 2 月 11 日第 2 课次，确认返回 `Rejected`、0 步提交，原生日历仍显示「旅途中／比赛／旅途中」。
   - `ApplyPreMatchRole` 已改为原生 `PositionRole` 绑定写入，并在写入前预绑定一帧；实机将 AML 槽位 9 从 `Winger` 改为 `Inside Forward`，`/proposals/confirm` 返回 **`Applied`**（before `Winger` / after `Inside Forward`），`/snapshot` 回读首发槽位 9 为 `Inside Forward`。
   - **个人临场微调（实机通过）**：在 `v040-takeover-test.fm` 中通过 DGX 暂存林良铭（ID `23232280`、槽位 `9`）的「简单至上」。02:45 确认后原生队列返回 `Apply / 9`，03:25 回读 `Active / 9`，03:35 从助教界面确认停用后原生队列返回 `Remove / 9`，09:10 回读 `Applied`，两条列表均为空。全程未打开原生微调菜单，复查未重复写入。发送原生底栏的 `PersonReference` 修正了前一版的 `targetPlayerIndex=-1`。
 

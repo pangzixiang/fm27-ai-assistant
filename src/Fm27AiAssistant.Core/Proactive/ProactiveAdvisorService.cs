@@ -111,16 +111,16 @@ public sealed class ProactiveAdvisorService
 
     private static string BuildHiddenRiskText(ProactiveEventSignal signal, GameSnapshot snapshot, bool isEnglish)
     {
-        var player = signal.PlayerId is { } id
-            ? snapshot.Squad.FirstOrDefault(p => p.PlayerId == id) ??
-              (snapshot.ScreenContext.FocusPlayer is { } focusById && focusById.PlayerId == id ? focusById : null)
-            : snapshot.ScreenContext.FocusPlayer;
-        if (player is null && signal.PlayerName is { Length: > 0 } name)
+        var players = snapshot.ScreenContext.VisiblePlayers.AsEnumerable();
+        if (snapshot.ScreenContext.FocusPlayer is { } focus)
         {
-            player = snapshot.Squad.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) ??
-                     (snapshot.ScreenContext.FocusPlayer is { } focusPlayer &&
-                      focusPlayer.Name.Equals(name, StringComparison.OrdinalIgnoreCase) ? focusPlayer : null);
+            players = players.Prepend(focus);
         }
+
+        players = players.Concat(snapshot.Squad);
+        var player = signal.PlayerId is > 0
+            ? players.FirstOrDefault(p => p.PlayerId == signal.PlayerId)
+            : players.FirstOrDefault(p => string.Equals(p.Name, signal.PlayerName, StringComparison.OrdinalIgnoreCase));
 
         return player is null
             ? string.Empty
@@ -157,8 +157,38 @@ public sealed class ProactiveAdvisorService
         context.AppendLine($"{signal.Kind} · {signal.Headline}");
         context.AppendLine(signal.EvidenceSummary);
         context.AppendLine(isEnglish ? "[Live context]" : "【实机上下文】");
-        context.AppendLine(PromptBuilder.BuildGroundedContext(snapshot, _memory.Load(snapshot.Save),
-            "live", string.Empty, null, isEnglish, _globalPreferences));
+        var memory = _memory.Load(snapshot.Save);
+        if (snapshot.Match.IsDuringMatch || signal.Kind is ProactiveTriggerKind.PreMatchLineupRisk or ProactiveTriggerKind.PostMatchSummaryReady)
+        {
+            context.AppendLine(PromptBuilder.BuildGroundedContext(snapshot, memory,
+                "live", string.Empty, null, isEnglish, _globalPreferences));
+        }
+        else
+        {
+            var focused = snapshot with
+            {
+                NextOpponent = signal.Kind == ProactiveTriggerKind.GlobalBanAlert ? snapshot.NextOpponent : null,
+                ActiveScreen = signal.ScreenContextKind ?? string.Empty
+            };
+            context.AppendLine(PromptBuilder.BuildWorldHeader(focused,
+                new SaveMemoryDocument { Preferences = memory.Preferences, SaveNotesMarkdown = memory.SaveNotesMarkdown },
+                isEnglish, _globalPreferences, includeTactic: false));
+            if (signal.Kind is ProactiveTriggerKind.OnScreenTraining or ProactiveTriggerKind.DoubleGameweekAlert)
+            {
+                foreach (var group in snapshot.Training.WeeklySchedule.GroupBy(slot => slot.Date))
+                {
+                    context.AppendLine($"{group.Key} · {string.Join(" / ", group.Select(slot => slot.SessionName))}");
+                }
+            }
+            if (signal.Kind == ProactiveTriggerKind.OnScreenStaff)
+            {
+                context.AppendLine(snapshot.Staff.StaffBudgetSummary);
+                foreach (var (role, coverage) in snapshot.Staff.CategoryCoverage.Take(12))
+                {
+                    context.AppendLine($"{role}: {coverage}");
+                }
+            }
+        }
         if (proposal is not null)
         {
             context.AppendLine(isEnglish ? "[Deterministic safe proposal]" : "【本地安全提案】");
@@ -166,8 +196,15 @@ public sealed class ProactiveAdvisorService
         }
 
         var system = isEnglish
-            ? "Give one item of proactive FM27 advice in English. Use the latest game evidence and respect this save's preferences over global preferences. Return 1–2 sentences, or use the provided tool once for an available team tweak. Put the advice and its reason in the tool rationale. A change always awaits player confirmation."
-            : "用中文提供一条 FM27 主动建议，依据当前实机证据，本档偏好优先于全局偏好。回答 1–2 句，或仅调用一次已提供的工具建议当前可用的球队微调，把建议及理由写在 rationale 中。游戏改动须等待玩家确认。";
+            ? "Give one item of proactive FM27 advice in English. Address only the named trigger and its subject. Use current game evidence and prefer this save's preferences over global preferences. When a detail is unknown, describe what to verify. Return 1–2 sentences, or use the provided tool once for an available team tweak. Put the advice and its reason in the tool rationale. A change always awaits player confirmation."
+            : "用中文提供一条 FM27 主动建议，只讨论触发事件及其对象，依据当前实机证据，本档偏好优先于全局偏好。缺少细节时说明要核对什么。回答 1–2 句，或仅调用一次已提供的工具建议当前可用的球队微调，把建议及理由写在 rationale 中。游戏改动须等待玩家确认。";
+        if (signal.Kind == ProactiveTriggerKind.GlobalBanAlert)
+        {
+            system += isEnglish
+                ? " Verify the suspension's scope before suggesting a change to the next fixture's lineup."
+                : " 核实停赛适用赛事后，再建议调整下一场阵容。";
+        }
+
         return new List<LlmMessage>
         {
             new("system", system),
@@ -276,8 +313,8 @@ public sealed class ProactiveAdvisorService
                 ? "Check the injury list, expected return and hidden injury proneness before naming the next lineup."
                 : "安排下一场阵容前，核对伤病名单、预计回归与隐藏伤病倾向。",
             ProactiveTriggerKind.GlobalBanAlert => isEnglish
-                ? "Remove the suspended player from the next matchday plan and verify competition-specific bans."
-                : "把停赛球员从下一场名单中移除，并核对具体赛事的停赛范围。",
+                ? "Check whether the suspension applies to the next fixture before changing the lineup."
+                : "先核对停赛是否适用于下一场比赛，再决定是否调整阵容。",
             ProactiveTriggerKind.GlobalContractExpiry => isEnglish
                 ? "Decide whether to renew, sell or let the contract run before the expiry window closes."
                 : "在合同窗口关闭前决定续约、出售或放任到期。",

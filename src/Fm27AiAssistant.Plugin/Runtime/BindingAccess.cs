@@ -308,14 +308,7 @@ internal static class BindingAccess
             }
         }
 
-        Il2CppSystem.Collections.Generic.List<TypedValue>? entries = null;
-        try
-        {
-            entries = listVal.Get()?.TryCast<Il2CppSystem.Collections.Generic.List<TypedValue>>();
-        }
-        catch
-        {
-        }
+        var entries = TryGetValueList(listVal);
 
         if (entries is null || entries.Count == 0)
         {
@@ -358,6 +351,18 @@ internal static class BindingAccess
         }
 
         return results;
+    }
+
+    public static Il2CppSystem.Collections.Generic.List<TypedValue>? TryGetValueList(TypedValue? value)
+    {
+        try
+        {
+            return value?.Get()?.TryCast<Il2CppSystem.Collections.Generic.List<TypedValue>>();
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static IntPtr GetOrAllocPathBuffer(string cleanPath)

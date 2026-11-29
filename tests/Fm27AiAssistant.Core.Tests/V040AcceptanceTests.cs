@@ -231,10 +231,34 @@ public sealed class V040AcceptanceTests : IDisposable
     }
 
     [Fact]
+    public void ProactiveTrigger_TrainingCalendarHasFocusAndDropsQueuedAdviceAfterLeaving()
+    {
+        var player = OmniscientPlayer("张玉宁", 23221070);
+        var snapshot = SquadSnapshot(new[] { player });
+        var playerCard = snapshot with
+        {
+            ScreenContext = new ScreenContextSnapshot { Kind = "PlayerCard", FocusPlayer = player }
+        };
+        var training = snapshot with
+        {
+            ScreenContext = new ScreenContextSnapshot { Kind = "TrainingCalendar", TrainingWeekLabel = "2026-02-09" }
+        };
+        var engine = new ProactiveTriggerEngine();
+        var config = new AssistantConfig { ProactiveAdviceMode = "all", ProactiveCooldownSeconds = 90 };
+        var now = DateTimeOffset.UtcNow;
+
+        Assert.Contains(engine.Evaluate(playerCard, config, now), signal => signal.Kind == ProactiveTriggerKind.OnScreenPlayerCard);
+        Assert.Empty(engine.Evaluate(training, config, now.AddSeconds(12)));
+        Assert.Empty(engine.Evaluate(snapshot, config, now.AddSeconds(100)));
+        Assert.Contains(engine.Evaluate(training, config, now.AddSeconds(112)), signal => signal.Kind == ProactiveTriggerKind.OnScreenTraining);
+        Assert.Empty(engine.Evaluate(training, config, now.AddSeconds(240)));
+    }
+
+    [Fact]
     public async Task ProactiveAdvisor_HighlightsHiddenAttributeRisks_InjuryConsistencyAndBigMatches()
     {
         var player = OmniscientPlayer("张玉宁", 23221070);
-        var snapshot = SquadSnapshot(new[] { player }) with
+        var snapshot = SquadSnapshot(new[] { player with { HiddenAttributes = new() } }) with
         {
             ScreenContext = new ScreenContextSnapshot { Kind = "PlayerCard", FocusPlayer = player }
         };

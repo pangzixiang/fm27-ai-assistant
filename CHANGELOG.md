@@ -13,17 +13,19 @@ Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATC
   - Added short-lived `OmniscientProfileCache` keyed by `(SaveBranchKey, PlayerId, InGameDate)` so branch switches and date changes never leak another save's profile. Hidden-attribute zeros are still treated as unknown rather than false `0/20` ratings.
 - **Global Alerts Without Page Switching**:
   - Added `get_inbox_and_alerts` and `GameSnapshot.Alerts`: unread inbox/portal counts, injury list, active bans, players out on loan, development players to watch, DOF transfer targets, debts/loans, days until youth intake, players available for training, and global training-calendar sessions.
+  - Read the native calendar over the next seven days, including slot indices and the game's match, travel, recovery, and rest blocks. Read current injuries with return estimates, day-based suspensions, and loan dates and report comments while outside those screens.
   - Added structured `navigationHint` objects for the few reads that still need a native screen (Recruitment, Training, Staff, Portal, Player Report); the assistant never silently switches pages.
 - **Direct Native Writes**:
   - `ApplyPreMatchRole` now writes the role card's own native `PositionRole` binding with `Boolean`/`InPossession`/`TeamSelectionIndex` contexts, so a confirmed role change works without opening the tactics page; the role scope is pre-bound for one frame before writing because the binding tree needs to resolve it. Live-verified: AML slot 9 changed from `Winger` to `Inside Forward`, returned `Applied`, and the post-apply snapshot read `Inside Forward`. The old visible-dropdown path remains a fallback.
+  - Confirmed team practice changes can be applied outside Training on FM27 `27.1.1.2511875`. The assistant uses the game's own session picker and confirms the updated course in the native calendar. The visible training editor remains available.
   - `propose_player_tweak` can stage applying or removing an individual match tweak for player confirmation. The native event now uses the game's live `PersonReference` from the match strip, correcting a target index of `-1`. The FM27 `27.1.1` live test verified that `KeepItSimple` queued, took effect, and was removed for Lin Liangming in slot `9`.
 - **Two-Layer Proactive Advice**:
   - Added global triggers for unread inbox, injuries, bans, contract expiry and loan watch, plus on-screen triggers for a player card, recruitment list, staff database and training calendar.
   - Added a dedicated **Suggestions** tab, a chat-top unread banner, and a numeric amber edge-handle badge (`99+` cap). Unread is cleared only after opening the Suggestions tab; opening the drawer no longer hides pending advice.
   - Proactive summaries now include hidden-attribute risk notes (injury proneness, consistency, big matches, pressure, professionalism, temperament) when those values are actually available.
 - **Tests & Live Verification**:
-  - Added 14 `V040AcceptanceTests` covering omniscient profiles, IGE CA/PA degradation, navigation hints, role proposals, individual tweak target and duplicate checks, proactive triggers, hidden-risk summaries, squad summary compaction, and cache isolation.
-  - Release build completed with zero warnings and errors. All **55 tests passed**.
+  - Added 15 `V040AcceptanceTests` covering omniscient profiles, IGE CA/PA degradation, navigation hints, role proposals, individual tweak target and duplicate checks, proactive triggers, hidden-risk summaries, squad summary compaction, and cache isolation.
+  - Release build completed with zero warnings and errors. All **56 tests passed**.
   - FM27 `27.1.1.2511875` live diagnostics added: `GET /diagnostics/omniscient`, `/diagnostics/alerts`, `/diagnostics/screen-context`, `/diagnostics/role-options`, `/diagnostics/person-raw`.
 
 ### Fixed
@@ -32,6 +34,8 @@ Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATC
 - Fixed the edge-handle unread badge being embedded in the vertical handle text and capped at 9; it is now a separate rounded badge with a `99+` cap.
 - Fixed the assistant drawer being covered by/pushed outside FM27's multiple full-screen `UIDocument`s: the overlay now uses its own `Fm27AiAssistantOverlayDocument` with a high sorting order and is constrained to the visible game window. Four tabs (Chat / Suggestions / Memory / Settings) render as a 2×2 grid and stay fully visible.
 - Fixed negative FM27 fatigue binding values being reported as negative percentages.
+- Recognize the training calendar for proactive suggestions, and expire queued screen suggestions when the relevant page is left.
+- Removed the development-only role-write HTTP diagnostics. Role updates use proposals with confirmation and readback.
 
 ## [0.3.0] - 2026-11-29
 

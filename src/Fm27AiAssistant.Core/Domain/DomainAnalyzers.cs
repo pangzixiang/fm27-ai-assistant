@@ -265,12 +265,13 @@ public static class TrainingRotationAnalyzer
 
         foreach (var step in proposedTeamTrainingSteps)
         {
+            var date = step.Parameters.GetValueOrDefault("date", string.Empty);
             var day = step.Parameters.GetValueOrDefault("dayOfWeek", string.Empty);
             var slotIdx = int.TryParse(step.Parameters.GetValueOrDefault("slotIndex", "-1"), out var idx) ? idx : -1;
             var newSession = step.Parameters.GetValueOrDefault("sessionName", string.Empty);
 
-            var existing = training.WeeklySchedule.FirstOrDefault(s =>
-                string.Equals(s.DayOfWeek, day, StringComparison.OrdinalIgnoreCase) && s.SlotIndex == slotIdx);
+            var existing = training.WeeklySchedule.FirstOrDefault(s => s.SlotIndex == slotIdx &&
+                (date.Length > 0 ? s.Date == date : string.Equals(s.DayOfWeek, day, StringComparison.OrdinalIgnoreCase)));
 
             if (existing is null)
             {
@@ -624,8 +625,8 @@ public static class PlayerRiskAnalyzer
         if (player.OverallInjuryRisk is >= 60)
         {
             notes.Add(isEnglish
-                ? $"Overall injury risk is {player.OverallInjuryRisk}%."
-                : $"综合伤病风险 {player.OverallInjuryRisk}%。");
+                ? $"Overall injury risk indicator: {player.OverallInjuryRisk}."
+                : $"综合伤病风险指标 {player.OverallInjuryRisk}。");
         }
 
         if (player.Fatigue is >= 70)

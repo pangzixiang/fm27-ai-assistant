@@ -52,12 +52,16 @@ public sealed class ProactiveTriggerEngine
                 if (!state.Fired.Contains(candidate.EventFingerprint))
                     state.Waiting.TryAdd(candidate.EventFingerprint, candidate with { CreatedAtUtc = now });
             }
+            var currentScreenSignals = candidates.Where(c => c.ScreenContextKind is not null)
+                .Select(c => c.EventFingerprint).ToHashSet(StringComparer.Ordinal);
             foreach (var signal in state.Waiting.Values.ToArray())
             {
                 var wrongStage = signal.MatchId is { } matchId
                     ? !snapshot.Match.IsDuringMatch || matchId != snapshot.Match.MatchId
                     : snapshot.Match.IsDuringMatch || mode != "all";
-                if (mode == "off" || wrongStage || now - signal.CreatedAtUtc > TimeSpan.FromMinutes(3))
+                var leftScreen = isFullSample && signal.ScreenContextKind is not null &&
+                    !currentScreenSignals.Contains(signal.EventFingerprint);
+                if (mode == "off" || wrongStage || leftScreen || now - signal.CreatedAtUtc > TimeSpan.FromMinutes(3))
                     state.Waiting.Remove(signal.EventFingerprint);
             }
 
@@ -347,7 +351,7 @@ public sealed class ProactiveTriggerEngine
         }
 
         AddGlobalCandidates(snapshot, state, candidates, english);
-        AddOnScreenCandidates(snapshot, state, candidates, english);
+        AddOnScreenCandidates(snapshot, candidates, english);
     }
 
     private static void AddGlobalCandidates(GameSnapshot snapshot, BranchState state,
@@ -356,18 +360,20 @@ public sealed class ProactiveTriggerEngine
         var branch = snapshot.Save.SaveBranchKey;
         var alerts = snapshot.Alerts;
 
-        if (alerts.UnreadMessages > 0 || alerts.PortalUnreadMessages > 0)
+        var unread = Math.Max(alerts.UnreadMessages, alerts.PortalUnreadMessages);
+        var subjects = alerts.UnreadMessageItems.Where(message => message.IsUnread && message.IsImportant != false)
+            .Select(message => message.Subject).Where(subject => !string.IsNullOrWhiteSpace(subject)).Distinct().Take(3).ToList();
+        if (subjects.Count > 0 || (unread > 0 && alerts.UnreadMessageItems.Count == 0))
         {
-            var subjects = alerts.UnreadMessageItems.Take(3).Select(m => m.Subject).Where(s => !string.IsNullOrWhiteSpace(s)).ToList();
             candidates.Add(new ProactiveEventSignal
             {
-                EventFingerprint = $"Inbox|{snapshot.CurrentDate}|{alerts.UnreadMessages}|{alerts.PortalUnreadMessages}",
+                EventFingerprint = $"Inbox|{snapshot.CurrentDate}|{unread}|{StableHash(string.Join("|", subjects))}",
                 Kind = ProactiveTriggerKind.GlobalInboxImportant,
                 SaveBranchKey = branch,
                 Priority = 2,
                 Headline = english
-                    ? $"Unread inbox · {alerts.UnreadMessages + alerts.PortalUnreadMessages} item(s)"
-                    : $"收件箱要闻 · {alerts.UnreadMessages + alerts.PortalUnreadMessages} 条未读",
+                    ? $"Unread inbox · {unread} item(s)"
+                    : $"收件箱要闻 · {unread} 条未读",
                 EvidenceSummary = subjects.Count > 0
                     ? string.Join("；", subjects)
                     : (english ? "Unread counts are available globally; open the Portal to read message bodies." : "未读计数已免切页读取；消息正文需打开门户收件箱。")
@@ -386,7 +392,7 @@ public sealed class ProactiveTriggerEngine
             }.Concat(risks).Where(s => !string.IsNullOrWhiteSpace(s)));
             candidates.Add(new ProactiveEventSignal
             {
-                EventFingerprint = $"Injury|{snapshot.CurrentDate}|{injury.PlayerId}|{StableHash(injury.Description)}",
+                EventFingerprint = $"Injury|{injury.InjuryDate ?? snapshot.CurrentDate}|{injury.PlayerId}",
                 Kind = ProactiveTriggerKind.GlobalInjuryAlert,
                 SaveBranchKey = branch,
                 PlayerId = injury.PlayerId,
@@ -399,8 +405,9 @@ public sealed class ProactiveTriggerEngine
 
         foreach (var ban in alerts.Bans)
         {
-            var evidence = string.Join("；", new[] { ban.Competition, ban.Description,
-                ban.MatchesRemaining is { Length: > 0 } remaining ? (english ? $"{remaining} match(es) remaining" : $"剩余 {remaining} 场") : null }
+            var evidence = string.Join("；", new[] { ban.Competition, ban.Scope, ban.Description,
+                ban.MatchesRemaining is { Length: > 0 } remaining ? (english ? $"{remaining} match(es) remaining" : $"剩余 {remaining} 场") : null,
+                ban.DaysRemaining is > 0 ? (english ? $"{ban.DaysRemaining} day(s) remaining" : $"剩余 {ban.DaysRemaining} 天") : null }
                 .Where(s => !string.IsNullOrWhiteSpace(s)));
             candidates.Add(new ProactiveEventSignal
             {
@@ -441,11 +448,12 @@ public sealed class ProactiveTriggerEngine
             }
         }
 
-        foreach (var loan in alerts.PlayersOutOnLoan)
+        foreach (var loan in alerts.PlayersOutOnLoan.Where(loan =>
+                     loan.ReportComments.Count > 0 || loan.Appearances is > 0))
         {
             candidates.Add(new ProactiveEventSignal
             {
-                EventFingerprint = $"Loan|{snapshot.CurrentDate}|{loan.PlayerId}|{StableHash(loan.ReportSummary ?? loan.LoanClub)}",
+                EventFingerprint = $"Loan|{loan.PlayerId}|{StableHash(loan.ReportSummary ?? loan.LoanClub)}",
                 Kind = ProactiveTriggerKind.GlobalLoanWatch,
                 SaveBranchKey = branch,
                 PlayerId = loan.PlayerId,
@@ -457,7 +465,7 @@ public sealed class ProactiveTriggerEngine
         }
     }
 
-    private static void AddOnScreenCandidates(GameSnapshot snapshot, BranchState state,
+    private static void AddOnScreenCandidates(GameSnapshot snapshot,
         List<ProactiveEventSignal> candidates, bool english)
     {
         var context = snapshot.ScreenContext;

@@ -198,7 +198,7 @@ internal sealed partial class AgentToolExecutor
                     var training = FindTrainingSlot(live, parameters);
                     if (training is null || training.IsLocked || training.IsMatchSlot || training.IsRecoverySlot ||
                         string.IsNullOrWhiteSpace(parameters.GetValueOrDefault("sessionName")))
-                        throw new InvalidOperationException("Select a visible, editable training slot and preserve match, recovery and locked slots.");
+                        throw new InvalidOperationException("Select a native editable training slot and preserve match, recovery and locked slots.");
                     break;
                 case AssistantActionKind.InitializeTacticAndLineup when live.Tactic.Starters.Count > 0 &&
                     !string.IsNullOrWhiteSpace(live.Tactic.InPossessionFormation):

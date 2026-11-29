@@ -346,6 +346,7 @@ public sealed record InboxMessageSnapshot
     public string Preview { get; init; } = string.Empty;
     public string Category { get; init; } = string.Empty;
     public bool IsUnread { get; init; } = true;
+    public bool? IsImportant { get; init; }
 }
 
 public sealed record InjuryAlertSnapshot
@@ -353,6 +354,7 @@ public sealed record InjuryAlertSnapshot
     public int PlayerId { get; init; }
     public string PlayerName { get; init; } = string.Empty;
     public string Description { get; init; } = string.Empty;
+    public string? InjuryDate { get; init; }
     public string? ExpectedReturn { get; init; }
     public int? DaysOut { get; init; }
 }
@@ -364,6 +366,8 @@ public sealed record BanAlertSnapshot
     public string Competition { get; init; } = string.Empty;
     public string Description { get; init; } = string.Empty;
     public string? MatchesRemaining { get; init; }
+    public int? DaysRemaining { get; init; }
+    public string? Scope { get; init; }
 }
 
 public sealed record LoanPlayerSnapshot
@@ -373,6 +377,13 @@ public sealed record LoanPlayerSnapshot
     public string LoanClub { get; init; } = string.Empty;
     public string? Position { get; init; }
     public int Age { get; init; }
+    public string? StartDate { get; init; }
+    public string? EndDate { get; init; }
+    public int? Appearances { get; init; }
+    public int? Goals { get; init; }
+    public int? Assists { get; init; }
+    public string? AverageRating { get; init; }
+    public List<string> ReportComments { get; init; } = new();
     public string? ReportSummary { get; init; }
 }
 
@@ -420,7 +431,8 @@ public sealed record ScreenContextSnapshot
     public List<string> VisibleStaffNames { get; init; } = new();
     public string? TrainingWeekLabel { get; init; }
     public string? NavigationHint { get; init; }
-    public bool HasFocus => FocusPlayer is not null || VisiblePlayers.Count > 0 || VisibleStaffNames.Count > 0;
+    public bool HasFocus => FocusPlayer is not null || VisiblePlayers.Count > 0 || VisibleStaffNames.Count > 0 ||
+        !string.IsNullOrWhiteSpace(TrainingWeekLabel);
 }
 
 public sealed record GameSnapshot

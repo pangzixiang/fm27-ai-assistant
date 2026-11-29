@@ -21,7 +21,7 @@
 | `ApplyPreMatchRole` | `bindingPath`, `slotIndex`, `value` (IP/OOP Role) | 赛前战术页 | `BindingSubsystem.Set(..., Bindings.SetFlags.UpdateHandler)` | 回读对应 `Position.IPRole` / `OOPRole` 并比对变更前后值 |
 | `ApplyPreMatchTacticSlot` | `bindingPath`, `slot` (`1..3`) | 赛前战术页 | 绑定属性写回 / 原生槽位切换事件 | 回读 `Tactic.CurrentSlot` 与 `TacticSlot{1..3}Name` |
 | `ApplyPreMatchTeamInstruction` | `bindingPath`, `value` | 赛前战术页 | `BindingSubsystem.Set(..., Bindings.SetFlags.UpdateHandler)` | 回读指令路径值确认生效 |
-| `ApplyTeamTrainingSession` | `dayOfWeek`, `slotIndex`, `sessionName`, `bindingPath` | 非比赛态且未委托给职员；通过 `TrainingRotationAnalyzer.CheckScheduleConflicts` 拦截比赛时段、锁定时段与双赛周恢复时段冲突 | 写入训练日历对应绑定路径 | 回读训练日历节点确认实际课程名称 |
+| `ApplyTeamTrainingSession` | `date`（`yyyy-MM-dd`）、`slotIndex`（0–2）、原生 `sessionName` | 非比赛态。只允许原生日历返回的可编辑课次 | FM27 `27.1.1.2511875` 可免切页调用日历卡片的原生编辑、选课与提交事件。训练页可走可见编辑器 | 按日期和槽位回读原生日历，核对课程名称与类型；比赛、旅途、恢复和休息时段受保护 |
 | `ApplyIndividualTraining` | `playerId`, `additionalFocus` / `positionRoleFocus` / `intensity`, `bindingPath` | 非比赛态 | 写入球员个人训练对应绑定路径 | 回读球员训练页绑定字段确认生效 |
 | `MakeMatchSubstitution` | `outPlayerId`, `inPlayerId` | 比赛中；校验替补健康与资格 | 比赛日换人事件（首版优先经预览核对后执行） | 回读场上阵容与替补席 |
 
