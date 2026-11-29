@@ -7,6 +7,7 @@
 - 实机点击「IGE 隐藏数据」与「保存配置」，核对磁盘配置先写入 `false`、再恢复为原来的 `true`，两次保存均保留已配置的 API 密钥。阶段性实机试验使用 `v030-acceptance-A.fm` 的本地副本 `v040-takeover-test.fm`。
 - 在测试副本将受伤的张稀哲从替补阵容撤下后开赛。DGX 调用 `get_live_match_state` 和 `propose_player_tweak`，耗时 11.854 秒。3:30 暂停后在助教内确认林良铭（ID `23232280`、槽位 `9`）的「简单至上」。日志显示执行器使用合成的 `MatchPlayerReference`，游戏待生效队列返回 `targetPlayerIndex=-1`，助教报告 `Unverified`。同场通过 FM27 原生个人菜单点同一项，回读 `targetPlayerIndex=9`，在原生菜单取消后该条目消失。
 - 已移除 Agent 的个人临场微调写入工具，执行前校验也会拒绝既有待确认提案。`get_live_match_state` 仍提供原生个人微调的可用项和状态。下一步对照原生按钮如何构造 `TargetPlayer`，在准确完成启用、比赛中生效和取消回读后再恢复直写。训练日历免切页和伤停／外租详情仍待补齐。
+- 代码提交 `0acefb3` 已推送并核对 `origin/main`。部署后两份 DLL 的 SHA-256 均与构建产物一致。FM27 重启加载 `0.4.0`，`/agent/tools` 返回 16 项，保留 `get_live_match_state` 与 `propose_live_tweak`，个人微调写入不再注册。已核对原始验收存档与本轮副本的游戏存档文件均未写入试验进度。
 
 ## 2026-11-29 v0.4.0 前一轮交接
 
