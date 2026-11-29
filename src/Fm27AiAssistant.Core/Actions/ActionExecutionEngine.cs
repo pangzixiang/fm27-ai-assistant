@@ -77,6 +77,18 @@ public sealed class ActionExecutionEngine
             };
         }
 
+        if (proposal.Steps.Any(s => s.Kind == AssistantActionKind.MakeMatchSubstitution) &&
+            string.IsNullOrWhiteSpace(proposal.ExpectedMatchFingerprint))
+        {
+            return new ActionExecutionResult
+            {
+                ProposalId = proposal.ProposalId,
+                OverallStatus = VerificationStatus.Rejected,
+                Summary = "临场换人需要从当前比赛阵容生成提案。",
+                ReadbackSnapshot = live
+            };
+        }
+
         if (requiresMatch && !string.IsNullOrWhiteSpace(proposal.ExpectedMatchFingerprint) &&
             !string.Equals(proposal.ExpectedMatchFingerprint, live.Match.StateFingerprint, StringComparison.Ordinal))
         {
@@ -314,6 +326,20 @@ public sealed class ActionExecutionEngine
 
         foreach (var step in steps)
         {
+            if (step.Kind == AssistantActionKind.MakeMatchSubstitution &&
+                (!step.RequiresDuringMatch || !live.Match.IsDuringMatch || string.IsNullOrWhiteSpace(live.Match.MatchId) ||
+                 !live.Match.HasLiveLineupReadback || live.Match.SubsRemaining is not > 0 ||
+                 step.TargetPlayerId is not > 0 ||
+                 !int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var substitutionSlot) || substitutionSlot is < 0 or > 10 ||
+                 !int.TryParse(step.Parameters.GetValueOrDefault("offPlayerId"), out var offId) ||
+                 offId <= 0 || offId == step.TargetPlayerId ||
+                 !live.Match.KickoffLineup.Any(p => p.SelectionSlotIndex == substitutionSlot && p.PlayerId == offId && !p.HasRedCard) ||
+                 live.Match.KickoffLineup.Any(p => p.PlayerId == step.TargetPlayerId) ||
+                 !live.Match.Bench.Any(p => p.PlayerId == step.TargetPlayerId && !p.IsInjured && !p.IsSuspended && !p.IsIneligible)))
+            {
+                return "FM27 未核对剩余换人次数、下场槽位或可登场的替补。";
+            }
+
             if (step.Kind is AssistantActionKind.ApplyPreMatchLineupSlot or AssistantActionKind.MakeMatchSubstitution
                 && step.TargetPlayerId is { } pid)
             {

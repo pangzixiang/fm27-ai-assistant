@@ -29,6 +29,8 @@ internal static class GameActionExecutor
                 await ExecuteTeamTweakAsync(step, cancellationToken),
             AssistantActionKind.TogglePlayerTacticalTweak =>
                 await ExecutePlayerTweakAsync(step, currentSnapshot, cancellationToken),
+            AssistantActionKind.MakeMatchSubstitution =>
+                await NativeMatchSubstitution.ApplyAsync(step, currentSnapshot, cancellationToken),
             AssistantActionKind.ApplyPreMatchLineupSlot =>
                 await ExecutePreMatchLineupPickAsync(step, cancellationToken),
             AssistantActionKind.InitializeTacticAndLineup =>
@@ -37,6 +39,8 @@ internal static class GameActionExecutor
                 await ExecuteInitializeSetPiecesAsync(step, cancellationToken),
             AssistantActionKind.ApplyIndividualTraining =>
                 await ExecuteIndividualTrainingAsync(step, cancellationToken),
+            AssistantActionKind.ApplyTeamTrainingIntensity =>
+                await NativeTrainingIntensity.ApplyAsync(step, currentSnapshot.Save.SaveBranchKey, cancellationToken),
             AssistantActionKind.ApplyPreMatchRole =>
                 await ExecutePreMatchRoleAsync(step, cancellationToken),
             AssistantActionKind.ApplyTeamTrainingSession when !step.Parameters.ContainsKey("bindingPath") =>
@@ -59,6 +63,9 @@ internal static class GameActionExecutor
         GameSnapshot currentSnapshot,
         CancellationToken cancellationToken)
     {
+        if (step.Kind == AssistantActionKind.MakeMatchSubstitution)
+            return await MainThreadDispatcher.RunAsync(() => NativeMatchSubstitution.Readback(step, currentSnapshot), cancellationToken);
+
         if (step.Kind == AssistantActionKind.ToggleTeamTacticalTweak)
         {
             var tweakId = step.Parameters.GetValueOrDefault("tweakId", string.Empty);
@@ -162,6 +169,11 @@ internal static class GameActionExecutor
             var actual = currentSnapshot.Training.WeeklySchedule.FirstOrDefault(slot => IsTrainingSlot(step, slot))?.SessionName;
             return VerifyTeamTraining(step, before: null, actual, submitted: false);
         }
+
+        if (step.Kind == AssistantActionKind.ApplyTeamTrainingIntensity &&
+            NativeTrainingIntensity.TryParse(step, out var band, out _))
+            return NativeTrainingIntensity.Verify(step, currentSnapshot.Training.TeamIntensitySettings
+                .FirstOrDefault(item => item.ConditionBand == band));
 
         if (step.Kind == AssistantActionKind.ApplyIndividualTraining && step.TargetPlayerId is { } id &&
             !step.Parameters.ContainsKey("bindingPath"))
@@ -2065,13 +2077,13 @@ internal static class GameActionExecutor
 
         var wantedFocus = IndividualTrainingValue(step);
         var part = step.Parameters.GetValueOrDefault("part", "focus").Trim().ToLowerInvariant();
-        if (part is not ("focus" or "role" or "position" or "oop"))
+        if (part is not ("focus" or "role" or "position" or "oop" or "intensity"))
         {
             return new GameActionApplyResult
             {
                 Submitted = false,
                 ObservedStatus = VerificationStatus.Failed,
-                Message = $"不支持的个人训练写入部分「{part}」（仅 focus/role/position/oop）。"
+                Message = $"不支持的个人训练写入部分「{part}」（focus/role/position/oop/intensity）。"
             };
         }
 
@@ -2079,6 +2091,7 @@ internal static class GameActionExecutor
         {
             "position" or "role" => "EventFmxPlayerTrainingPositionChanged",
             "oop" => "EventFmxPlayerOOPTrainingRoleChanged",
+            "intensity" => "EventFmxPlayerTrainingIntensityLevelChanged",
             _ => "EventFmxPlayerTrainingFocusChanged"
         };
 
@@ -2093,14 +2106,29 @@ internal static class GameActionExecutor
         }
 
         var playerId = step.TargetPlayerId;
-        var beforeText = await MainThreadDispatcher.RunAsync(() =>
+        var before = await MainThreadDispatcher.RunAsync(() =>
         {
             var snap = GameStateReader.CaptureOnMainThread();
-            var rec = playerId.HasValue
-                ? snap.Training.IndividualPlans.FirstOrDefault(p => p.PlayerId == playerId.Value)
-                : null;
-            return rec is null ? string.Empty : $"{rec.PositionRoleFocus} | {rec.AdditionalFocus}";
+            return snap.Training.IndividualPlans.FirstOrDefault(p => p.PlayerId == playerId);
         }, cancellationToken);
+        var beforeText = before is null ? null : part == "intensity" ? before.Intensity : $"{before.PositionRoleFocus} | {before.AdditionalFocus}";
+        var intensity = (int?)null;
+        if (part == "intensity")
+        {
+            if (!int.TryParse(wantedFocus, out var code) || code is < -1 or > 2 ||
+                playerId is not > 0 || before?.CanEditIntensity != true || before.IntensityCode is null)
+            {
+                return new GameActionApplyResult
+                {
+                    ObservedStatus = VerificationStatus.Failed,
+                    Message = "FM27 当前没有提供该球员可编辑的训练强度或目标强度无效。",
+                    ReadbackBefore = beforeText
+                };
+            }
+            if (IntensityMatches(before, code))
+                return VerifyIndividualTraining(step, before, beforeText, submitted: false);
+            intensity = code;
+        }
 
         var submit = await MainThreadDispatcher.RunAsync<(bool Submitted, string? Chosen, string? Error)>(() =>
         {
@@ -2139,7 +2167,10 @@ internal static class GameActionExecutor
                             var ctx = events.Events[i];
                             if (ctx is null) continue;
                             var evId = ReadEventContextId(ctx) ?? ctx.ToString() ?? string.Empty;
-                            if (evId.Contains(targetEvent, StringComparison.OrdinalIgnoreCase))
+                            if (evId.Contains(targetEvent, StringComparison.OrdinalIgnoreCase) ||
+                                part == "intensity" &&
+                                ctx.TryCast<FM.UI.TeamTrainingChangeEventContext>()?.m_singleTrainingID ==
+                                    FM.GamePlugin.InteropEventIDs.EventFmxPlayerTrainingIntensityLevelChanged)
                             {
                                 matchesEvent = true;
                                 break;
@@ -2158,7 +2189,10 @@ internal static class GameActionExecutor
                     {
                         var choice = dropdown.m_choices[i];
                         var label = ExtractChoiceText(choice);
-                        if (string.Equals(label.Trim(), wantedFocus, StringComparison.OrdinalIgnoreCase))
+                        var matches = intensity is { } code
+                            ? ReadDropdownChoiceCode(choice) == code
+                            : string.Equals(label.Trim(), wantedFocus, StringComparison.OrdinalIgnoreCase);
+                        if (matches && !IsDropdownChoiceDisabled(choice))
                         {
                             dropdown.OnSelectionChangedInternal(i);
                             queue.QueueEvents(events);
@@ -2168,7 +2202,7 @@ internal static class GameActionExecutor
                 }
             }
 
-            return (false, null, $"当前个人训练页未找到可选择的「{wantedFocus}」（请打开 FM27 训练 → 个人训练并选中目标球员后重试）。");
+            return (false, null, $"当前页面未找到可选择的「{wantedFocus}」。请打开 FM27 训练 → {(part == "intensity" ? "训练强度" : "个人训练")}，核对目标球员后重试。");
         }, cancellationToken);
 
         if (!submit.Submitted)
@@ -2239,17 +2273,40 @@ internal static class GameActionExecutor
         var wanted = IndividualTrainingValue(step);
         var actual = step.Parameters.GetValueOrDefault("part", "focus").ToLowerInvariant() switch
         {
+            "intensity" => plan?.Intensity,
             "oop" => plan?.PositionRoleFocus.Split(" / OOP: ", StringSplitOptions.None).Last(),
             "position" or "role" => plan?.PositionRoleFocus.Split(" / OOP: ", StringSplitOptions.None).First(),
             _ => plan?.AdditionalFocus
         };
-        var matched = wanted.Length > 0 && actual?.Contains(wanted, StringComparison.OrdinalIgnoreCase) == true;
+        var matched = step.Parameters.GetValueOrDefault("part", "focus").Equals("intensity", StringComparison.OrdinalIgnoreCase)
+            ? plan is not null && int.TryParse(wanted, out var code) && IntensityMatches(plan, code)
+            : wanted.Length > 0 && actual?.Contains(wanted, StringComparison.OrdinalIgnoreCase) == true;
         return new GameActionApplyResult
         {
             Submitted = submitted, ObservedStatus = matched ? VerificationStatus.Applied : VerificationStatus.Unverified,
             Message = matched ? $"已从目标球员的训练数据回读确认：{actual}。" : $"目标球员训练尚未回读到「{wanted}」，当前：{actual ?? "未读到"}。",
             ReadbackBefore = before, ReadbackAfter = actual
         };
+    }
+
+    private static bool IntensityMatches(IndividualTrainingRecord plan, int code) => code == -1
+        ? plan.IsIntensityAutomatic == true
+        : plan.IntensityCode == code && plan.IsIntensityAutomatic == false;
+
+    private static bool IsDropdownChoiceDisabled(TypedValue? choice)
+    {
+        if (choice?.Get()?.TryCast<DynamicReference>() is not { } outer) return true;
+        var row = BindingAccess.TryGetDynamicProperty(outer, "RowData")?.Get()?.TryCast<DynamicReference>();
+        return BindingAccess.FormatTypedValue(BindingAccess.TryGetDynamicProperty(outer, "Disabled")) == "True" ||
+            row is not null && BindingAccess.FormatTypedValue(BindingAccess.TryGetDynamicProperty(row, "Disabled")) == "True";
+    }
+
+    private static int? ReadDropdownChoiceCode(TypedValue? choice)
+    {
+        if (choice?.Get()?.TryCast<DynamicReference>() is not { } outer) return null;
+        var row = BindingAccess.TryGetDynamicProperty(outer, "RowData")?.Get()?.TryCast<DynamicReference>() ?? outer;
+        return int.TryParse(BindingAccess.FormatTypedValue(BindingAccess.TryGetDynamicProperty(row, "PropertyValue")), out var code)
+            ? code : null;
     }
 
     private static string ExtractChoiceText(TypedValue? row, int depth = 0)
@@ -2343,7 +2400,7 @@ internal static class GameActionExecutor
         }, cancellationToken);
     }
 
-    private static IEnumerable<T> FindElementsOfType<T>(VisualElement root) where T : VisualElement
+    internal static IEnumerable<T> FindElementsOfType<T>(VisualElement root) where T : VisualElement
     {
         var stack = new Stack<VisualElement>();
         stack.Push(root);

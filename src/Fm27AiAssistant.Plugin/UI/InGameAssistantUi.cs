@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using Fm27AiAssistant.Core.Agent;
 using Fm27AiAssistant.Core.Config;
@@ -17,7 +18,7 @@ namespace Fm27AiAssistant.Plugin.UI;
 /// <summary>
 /// Native in-game FM27 AI Assistant UI built directly with Unity UI Toolkit (VisualElement).
 /// Supports Simplified Chinese, English, and Auto (following FM27's display language) with live switching,
-/// draggable right-edge handle, and in-dialogue stage-aware recommended conversation cards.
+/// draggable right-edge handle, and a separate tab for proactive suggestions.
 /// </summary>
 internal sealed class InGameAssistantUi
 {
@@ -79,8 +80,6 @@ internal sealed class InGameAssistantUi
     private VisualElement? _suggestionsList;
     private Label? _suggestionsEmptyLabel;
     private Label? _suggestionsHeaderLabel;
-    private VisualElement? _chatProactiveBanner;
-    private Label? _chatProactiveBannerLabel;
 
     private ScrollView? _chatScroll;
     private VisualElement? _recommendationsBlock;
@@ -137,7 +136,6 @@ internal sealed class InGameAssistantUi
     private readonly Dictionary<string, Button> _proactiveThinkingButtons = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly List<ProactiveSuggestionCard> _proactiveCards = new();
-    private readonly Dictionary<string, VisualElement> _proactiveChatItems = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ActionExecutionResult> _proactiveOutcomes = new(StringComparer.Ordinal);
     private readonly HashSet<string> _readProactiveIds = new(StringComparer.Ordinal);
     private int _unreadProactiveCount;
@@ -207,17 +205,29 @@ internal sealed class InGameAssistantUi
         _session = session;
     }
 
-    public void TickOnMainThread()
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int virtualKey);
+
+    private static bool PressedAssistantShortcut()
     {
+        const int virtualKeyF8 = 0x77;
+        var nativePress = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && (GetAsyncKeyState(virtualKeyF8) & 1) != 0;
         try
         {
-            if (Input.GetKeyDown(KeyCode.F8))
-            {
-                ToggleDrawer();
-            }
+            return nativePress || UnityEngine.InputSystem.Keyboard.current?.f8Key?.wasPressedThisFrame == true ||
+                Input.GetKeyDown(KeyCode.F8);
         }
         catch
         {
+            return nativePress;
+        }
+    }
+
+    public void TickOnMainThread()
+    {
+        if (Application.isFocused && PressedAssistantShortcut())
+        {
+            ToggleDrawer();
         }
 
         var now = Environment.TickCount64;
@@ -291,8 +301,6 @@ internal sealed class InGameAssistantUi
         _proactiveBranch = branch;
         _lastProactiveCheckMs = 0;
         _unreadProactiveCount = 0;
-        foreach (var item in _proactiveChatItems.Values) item.RemoveFromHierarchy();
-        _proactiveChatItems.Clear();
         _proactiveOutcomes.Clear();
         _readProactiveIds.Clear();
         _proactiveCards.Clear();
@@ -320,11 +328,6 @@ internal sealed class InGameAssistantUi
                 MarkSuggestionsRead();
                 RenderSuggestions();
             }
-            else
-            {
-                UpdateChatProactiveBanner();
-            }
-
             UpdateProactiveBadges();
             _ = RefreshContextAsync();
         }
@@ -356,10 +359,6 @@ internal sealed class InGameAssistantUi
         else if (tab == "memory")
         {
             RenderMemory();
-        }
-        else if (tab == "chat")
-        {
-            UpdateChatProactiveBanner();
         }
     }
 
@@ -417,27 +416,7 @@ internal sealed class InGameAssistantUi
         }
 
         UpdateTabLabels();
-        UpdateChatProactiveBanner();
         UpdateEdgeHandlePlacement();
-    }
-
-    private void UpdateChatProactiveBanner()
-    {
-        if (_chatProactiveBanner is null) return;
-        var unread = UnreadProactiveCount();
-        if (unread <= 0)
-        {
-            _chatProactiveBanner.style.display = DisplayStyle.None;
-            return;
-        }
-
-        _chatProactiveBanner.style.display = DisplayStyle.Flex;
-        if (_chatProactiveBannerLabel is not null)
-        {
-            _chatProactiveBannerLabel.text = T(
-                $"● {unread} 条主动建议待查看",
-                $"● {unread} proactive suggestion(s) waiting");
-        }
     }
 
     private float CurrentDrawerWidthPx()
@@ -894,8 +873,6 @@ internal sealed class InGameAssistantUi
 
         ApplyLocalizedLabels();
         SwitchTab(_activeTab);
-        _proactiveChatItems.Clear();
-        foreach (var card in _proactiveCards.Where(card => !card.IsDismissed)) AppendProactiveCardToChat(card);
         RenderSuggestions();
         UpdateProactiveBadges();
     }
@@ -908,47 +885,6 @@ internal sealed class InGameAssistantUi
         panel.style.minHeight = 0;
         panel.style.overflow = Overflow.Hidden;
         panel.style.flexDirection = FlexDirection.Column;
-
-        _chatProactiveBanner = new VisualElement();
-        _chatProactiveBanner.style.flexDirection = FlexDirection.Row;
-        _chatProactiveBanner.style.alignItems = Align.Center;
-        _chatProactiveBanner.style.justifyContent = Justify.SpaceBetween;
-        _chatProactiveBanner.style.backgroundColor = new Color(0.30f, 0.22f, 0.08f, 0.96f);
-        _chatProactiveBanner.style.borderTopLeftRadius = 6;
-        _chatProactiveBanner.style.borderTopRightRadius = 6;
-        _chatProactiveBanner.style.borderBottomLeftRadius = 6;
-        _chatProactiveBanner.style.borderBottomRightRadius = 6;
-        _chatProactiveBanner.style.borderTopWidth = 1;
-        _chatProactiveBanner.style.borderBottomWidth = 1;
-        _chatProactiveBanner.style.borderLeftWidth = 3;
-        _chatProactiveBanner.style.borderRightWidth = 1;
-        var bannerBorder = new Color(0.55f, 0.42f, 0.16f, 1f);
-        _chatProactiveBanner.style.borderTopColor = bannerBorder;
-        _chatProactiveBanner.style.borderRightColor = bannerBorder;
-        _chatProactiveBanner.style.borderBottomColor = bannerBorder;
-        _chatProactiveBanner.style.borderLeftColor = new Color(0.98f, 0.74f, 0.30f, 1f);
-        _chatProactiveBanner.style.paddingLeft = 8;
-        _chatProactiveBanner.style.paddingRight = 6;
-        _chatProactiveBanner.style.paddingTop = 5;
-        _chatProactiveBanner.style.paddingBottom = 5;
-        _chatProactiveBanner.style.marginBottom = 6;
-        _chatProactiveBanner.style.flexShrink = 0;
-        _chatProactiveBanner.style.display = DisplayStyle.None;
-
-        _chatProactiveBannerLabel = new Label();
-        _chatProactiveBannerLabel.style.color = new Color(0.98f, 0.88f, 0.62f, 1f);
-        _chatProactiveBannerLabel.style.fontSize = 11;
-        _chatProactiveBannerLabel.style.whiteSpace = WhiteSpace.Normal;
-        _chatProactiveBannerLabel.style.flexGrow = 1;
-        _chatProactiveBannerLabel.style.flexShrink = 1;
-        _chatProactiveBanner.Add(_chatProactiveBannerLabel);
-
-        var viewSuggestions = CreateSmallButton(T("查看建议", "View"), () => SwitchTab("suggestions"),
-            new Color(0.46f, 0.34f, 0.12f, 1f));
-        viewSuggestions.style.fontSize = 10;
-        viewSuggestions.style.flexShrink = 0;
-        _chatProactiveBanner.Add(viewSuggestions);
-        panel.Add(_chatProactiveBanner);
 
         _chatScroll = new ScrollView(ScrollViewMode.Vertical);
         _chatScroll.style.flexGrow = 1;
@@ -963,41 +899,6 @@ internal sealed class InGameAssistantUi
         _chatScroll.style.marginBottom = 6;
         StyleSlimScrollView(_chatScroll);
         panel.Add(_chatScroll);
-
-        // Stage-aware recommendations rendered INSIDE the dialogue area (_chatScroll)
-        _recommendationsBlock = new VisualElement();
-        _recommendationsBlock.style.flexDirection = FlexDirection.Column;
-        _recommendationsBlock.style.backgroundColor = new Color(0.09f, 0.13f, 0.19f, 0.92f);
-        _recommendationsBlock.style.paddingLeft = 8;
-        _recommendationsBlock.style.paddingRight = 8;
-        _recommendationsBlock.style.paddingTop = 6;
-        _recommendationsBlock.style.paddingBottom = 4;
-        _recommendationsBlock.style.marginTop = 4;
-        _recommendationsBlock.style.marginBottom = 6;
-        _recommendationsBlock.style.borderTopLeftRadius = 6;
-        _recommendationsBlock.style.borderTopRightRadius = 6;
-        _recommendationsBlock.style.borderBottomLeftRadius = 6;
-        _recommendationsBlock.style.borderBottomRightRadius = 6;
-        _recommendationsBlock.style.borderTopWidth = 1;
-        _recommendationsBlock.style.borderBottomWidth = 1;
-        _recommendationsBlock.style.borderLeftWidth = 1;
-        _recommendationsBlock.style.borderRightWidth = 1;
-        var recBorder = new Color(0.20f, 0.34f, 0.44f, 0.9f);
-        _recommendationsBlock.style.borderTopColor = recBorder;
-        _recommendationsBlock.style.borderBottomColor = recBorder;
-        _recommendationsBlock.style.borderLeftColor = recBorder;
-        _recommendationsBlock.style.borderRightColor = recBorder;
-
-        _recommendationsHeader = new Label();
-        _recommendationsHeader.style.color = new Color(0.66f, 0.89f, 0.78f, 1f);
-        _recommendationsHeader.style.fontSize = 11;
-        _recommendationsHeader.style.unityFontStyleAndWeight = FontStyle.Bold;
-        _recommendationsHeader.style.marginBottom = 5;
-        _recommendationsBlock.Add(_recommendationsHeader);
-
-        _recommendationsList = new VisualElement();
-        _recommendationsList.style.flexDirection = FlexDirection.Column;
-        _recommendationsBlock.Add(_recommendationsList);
 
         // Live context budget indicator strip
         _contextStatsLabel = new Label();
@@ -1054,10 +955,9 @@ internal sealed class InGameAssistantUi
 
         AppendChatBubble(
             T("系统", "System"),
-            T("已接入 FM27 实机上下文。你可以直接点击下方推荐对话，或输入任何战术/阵容/训练问题；所有游戏修改均会先预览并经你确认后再应用。",
-              "Connected to live FM27 context. Click any suggested conversation below or type your own question; every in-game change is previewed and confirmed before applying."),
+            T("已接入 FM27 实机上下文。输入战术、阵容或训练问题即可开始，也可在「建议」页选择一个话题。游戏修改会先预览，等待你确认。",
+              "Connected to live FM27 context. Ask about tactics, squad selection or training, or pick a topic from Suggestions. Game changes await your confirmation."),
             isUser: false);
-        RenderRecommendations();
         return panel;
     }
 
@@ -1119,8 +1019,48 @@ internal sealed class InGameAssistantUi
         _suggestionsList = new VisualElement();
         _suggestionsList.style.flexDirection = FlexDirection.Column;
         _suggestionsScroll.Add(_suggestionsList);
+        BuildRecommendedTopics();
+        _suggestionsScroll.Add(_recommendationsBlock);
+        RenderRecommendations();
         RenderSuggestions();
         return panel;
+    }
+
+    private void BuildRecommendedTopics()
+    {
+        _recommendationsBlock = new VisualElement();
+        _recommendationsBlock.style.flexDirection = FlexDirection.Column;
+        _recommendationsBlock.style.backgroundColor = new Color(0.09f, 0.13f, 0.19f, 0.92f);
+        _recommendationsBlock.style.paddingLeft = 8;
+        _recommendationsBlock.style.paddingRight = 8;
+        _recommendationsBlock.style.paddingTop = 6;
+        _recommendationsBlock.style.paddingBottom = 4;
+        _recommendationsBlock.style.marginTop = 4;
+        _recommendationsBlock.style.marginBottom = 6;
+        _recommendationsBlock.style.borderTopLeftRadius = 6;
+        _recommendationsBlock.style.borderTopRightRadius = 6;
+        _recommendationsBlock.style.borderBottomLeftRadius = 6;
+        _recommendationsBlock.style.borderBottomRightRadius = 6;
+        _recommendationsBlock.style.borderTopWidth = 1;
+        _recommendationsBlock.style.borderBottomWidth = 1;
+        _recommendationsBlock.style.borderLeftWidth = 1;
+        _recommendationsBlock.style.borderRightWidth = 1;
+        var recBorder = new Color(0.20f, 0.34f, 0.44f, 0.9f);
+        _recommendationsBlock.style.borderTopColor = recBorder;
+        _recommendationsBlock.style.borderBottomColor = recBorder;
+        _recommendationsBlock.style.borderLeftColor = recBorder;
+        _recommendationsBlock.style.borderRightColor = recBorder;
+
+        _recommendationsHeader = new Label();
+        _recommendationsHeader.style.color = new Color(0.66f, 0.89f, 0.78f, 1f);
+        _recommendationsHeader.style.fontSize = 11;
+        _recommendationsHeader.style.unityFontStyleAndWeight = FontStyle.Bold;
+        _recommendationsHeader.style.marginBottom = 5;
+        _recommendationsBlock.Add(_recommendationsHeader);
+
+        _recommendationsList = new VisualElement();
+        _recommendationsList.style.flexDirection = FlexDirection.Column;
+        _recommendationsBlock.Add(_recommendationsList);
     }
 
     private void RenderSuggestions()
@@ -2161,11 +2101,6 @@ internal sealed class InGameAssistantUi
         _lastLatencyMs = 0;
         _hasUserSpoken = false;
         _chatScroll?.Clear();
-        _proactiveChatItems.Clear();
-        foreach (var card in _proactiveCards.Where(card => !card.IsDismissed))
-        {
-            AppendProactiveCardToChat(card);
-        }
         _memoryScroll?.Clear();
         SetBanner(string.Empty);
     }
@@ -2234,29 +2169,16 @@ internal sealed class InGameAssistantUi
             : new Color(0.64f, 0.78f, 0.86f, 1f);
     }
 
-    /// <summary>
-    /// Renders clickable stage-based recommended conversation cards directly INSIDE _chatScroll.
-    /// </summary>
     private void RenderRecommendations()
     {
-        if (_chatScroll is null || _recommendationsBlock is null || _recommendationsHeader is null || _recommendationsList is null)
-        {
+        if (_recommendationsBlock is null || _recommendationsHeader is null || _recommendationsList is null)
             return;
-        }
 
         var snapshot = _lastSnapshot ?? new GameSnapshot();
         var recSet = _session.GetRecommendationsFromCached(snapshot, _lastMemory);
-
-        // Always keep the recommendation card block positioned cleanly at the bottom of the chat stream.
-        if (_recommendationsBlock.parent is not null)
-        {
-            _recommendationsBlock.RemoveFromHierarchy();
-        }
-
-        if (recSet.Prompts.Count == 0)
-        {
-            return;
-        }
+        _recommendationsList.Clear();
+        _recommendationsBlock.style.display = recSet.Prompts.Count > 0 ? DisplayStyle.Flex : DisplayStyle.None;
+        if (recSet.Prompts.Count == 0) return;
 
         _recommendationsHeader.text = _hasUserSpoken
             ? T($"继续聊聊 · {recSet.StageLabel}（点击直接发送）", $"Suggested Next · {recSet.StageLabel} (click to ask)")
@@ -2269,7 +2191,11 @@ internal sealed class InGameAssistantUi
             var captured = rec;
             var btn = CreateSmallButton(
                 $"{(IsEn ? ">" : "▸")} {captured.Title}",
-                () => TriggerChatPrompt(captured.TopicHint, captured.Prompt),
+                () =>
+                {
+                    SwitchTab("chat");
+                    TriggerChatPrompt(captured.TopicHint, captured.Prompt);
+                },
                 new Color(0.13f, 0.22f, 0.30f, 0.96f));
             btn.style.fontSize = 12;
             btn.style.marginRight = 0;
@@ -2292,7 +2218,6 @@ internal sealed class InGameAssistantUi
             _recommendationsList.Add(btn);
         }
 
-        _chatScroll.Add(_recommendationsBlock);
         ApplyFontRecursive(_recommendationsBlock);
     }
 
@@ -2550,10 +2475,8 @@ internal sealed class InGameAssistantUi
                     var oldest = _proactiveCards[0].SuggestionId;
                     _proactiveCards.RemoveAt(0);
                     _readProactiveIds.Remove(oldest);
-                    if (_proactiveChatItems.Remove(oldest, out var item)) item.RemoveFromHierarchy();
                     _proactiveOutcomes.Remove(oldest);
                 }
-                AppendProactiveCardToChat(card);
                 if (_isOpen && _activeTab == "suggestions")
                 {
                     _readProactiveIds.Add(card.SuggestionId);
@@ -2607,7 +2530,7 @@ internal sealed class InGameAssistantUi
         unread = UnreadProactiveCount(),
         total = _proactiveCards.Count(card => !card.IsDismissed),
         activeTab = _activeTab,
-        chatBannerVisible = _chatProactiveBanner?.style.display.value == DisplayStyle.Flex,
+        chatBannerVisible = false,
         toastVisible = _proactiveToast is not null,
         renderedCards = _suggestionsList?.childCount ?? 0,
         cards = _proactiveCards.Select(c => new
@@ -2633,7 +2556,6 @@ internal sealed class InGameAssistantUi
         card.IsDismissed = true;
         _readProactiveIds.Remove(suggestionId);
         _unreadProactiveCount = Math.Max(0, _unreadProactiveCount - 1);
-        if (_proactiveChatItems.Remove(suggestionId, out var item)) item.RemoveFromHierarchy();
         if (_proactiveToastSuggestionId == suggestionId) HideProactiveToast();
         if (!_proactiveOutcomes.ContainsKey(suggestionId) && card.Proposal is { } proposal)
             _ = CancelDismissedSuggestionAsync(proposal.ProposalId);
@@ -2647,40 +2569,10 @@ internal sealed class InGameAssistantUi
         catch (Exception ex) { Plugin.Log?.LogWarning($"Dismissed suggestion cleanup failed: {ex.GetType().Name}."); }
     }
 
-    private void AppendProactiveCardToChat(ProactiveSuggestionCard card)
-    {
-        if (_chatScroll is null || card.IsDismissed) return;
-        var item = new VisualElement();
-        item.style.marginTop = 8;
-        var title = new Label(T($"主动建议 · {card.Signal.Headline}", $"Proactive advice · {card.Signal.Headline}"));
-        title.style.color = new Color(0.98f, 0.86f, 0.55f, 1f);
-        title.style.whiteSpace = WhiteSpace.Normal;
-        title.style.unityFontStyleAndWeight = FontStyle.Bold;
-        item.Add(title);
-        var summary = new Label(card.Summary);
-        summary.style.whiteSpace = WhiteSpace.Normal;
-        summary.style.color = new Color(0.89f, 0.93f, 0.97f, 1f);
-        item.Add(summary);
-        _proactiveChatItems[card.SuggestionId] = item;
-        if (card.Proposal is { } proposal)
-        {
-            item.Add(_proactiveOutcomes.TryGetValue(card.SuggestionId, out var result)
-                ? BuildProactiveOutcome(result)
-                : BuildInlineProposalCard(proposal));
-        }
-        InsertIntoChatStream(item);
-        if (_isOpen && _activeTab == "chat") ScrollChatToBottom();
-    }
-
     private void OpenProactiveChat(ProactiveSuggestionCard card)
     {
         SetDrawerOpen(true);
         SwitchTab("chat");
-        if (_proactiveChatItems.TryGetValue(card.SuggestionId, out var item))
-        {
-            _chatScroll?.ScrollTo(item);
-        }
-
         if (_chatInput is not { } input) return;
         if (string.IsNullOrWhiteSpace(input.value))
         {
@@ -2820,8 +2712,7 @@ internal sealed class InGameAssistantUi
                         applying = false;
                         if (_proactiveBranch != card.SaveBranchKey || card.IsDismissed) return;
                         _proactiveOutcomes[card.SuggestionId] = res;
-                        if (_proactiveChatItems.Remove(card.SuggestionId, out var previous)) previous.RemoveFromHierarchy();
-                        AppendProactiveCardToChat(card);
+                        RenderSuggestions();
                         if (_proactiveToast == toast)
                         {
                             var outcome = BuildProactiveOutcome(res);
@@ -3015,22 +2906,7 @@ internal sealed class InGameAssistantUi
     private void InsertIntoChatStream(VisualElement element)
     {
         if (_chatScroll is null) return;
-        if (_recommendationsBlock is not null && _recommendationsBlock.parent == _chatScroll.contentContainer)
-        {
-            var recIndex = _chatScroll.contentContainer.IndexOf(_recommendationsBlock);
-            if (recIndex >= 0)
-            {
-                _chatScroll.Insert(recIndex, element);
-            }
-            else
-            {
-                _chatScroll.Add(element);
-            }
-        }
-        else
-        {
-            _chatScroll.Add(element);
-        }
+        _chatScroll.Add(element);
 
         ApplyFontRecursive(element);
     }
@@ -3178,6 +3054,29 @@ internal sealed class InGameAssistantUi
                 box.Add(detail);
             }
             RenderMarkdownInto(box, text);
+            if (toolTrace is { Count: > 0 })
+            {
+                var branch = _lastSnapshot?.Save.SaveBranchKey;
+                foreach (var screen in toolTrace.Select(t => t.NavigationScreen).OfType<string>().Distinct())
+                {
+                    var label = screen switch
+                    {
+                        ToolNavigationHints.RecruitmentScreen => T("打开招募球员库", "Open Player Database"),
+                        ToolNavigationHints.StaffScreen => T("打开职员库", "Open Staff Database"),
+                        ToolNavigationHints.TrainingScreen => T("打开训练", "Open Training"),
+                        ToolNavigationHints.PortalScreen => T("打开门户收件箱", "Open Portal Inbox"),
+                        _ => null
+                    };
+                    if (label is null) continue;
+                    box.Add(CreateSmallButton(label, () =>
+                    {
+                        if (NativeScreenNavigation.TryOpen(screen, branch))
+                            SetDrawerOpen(false);
+                        else
+                            SetBanner(T("当前游戏画面未提供该页面入口。", "This page is unavailable from the current game screen."));
+                    }, new Color(0.11f, 0.19f, 0.23f, 0.95f)));
+                }
+            }
 
             // Render interactive Confirm/Apply cards directly inside chat so players never have to switch tabs!
             if (proposals is { Count: > 0 })

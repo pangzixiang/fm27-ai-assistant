@@ -170,6 +170,70 @@ public sealed class V040AcceptanceTests : IDisposable
     }
 
     [Fact]
+    public async Task Agent_MatchSubstitutionUsesLiveSlotAndRejectsChangedLineupOrIneligibleBench()
+    {
+        var leaving = OmniscientPlayer("法比奥·阿布雷乌", 90022932);
+        var entering = OmniscientPlayer("张玉宁", 23221070);
+        var snapshot = LiveSnapshotWithPlayerTweaks(leaving);
+        snapshot = snapshot with { Match = snapshot.Match with { SubsRemaining = 3, Bench = new() { entering } } };
+        var gateway = new TestGateway { Snapshot = snapshot };
+        var call = new LlmToolCall("sub", "propose_match_substitution",
+            """{"slot_index":9,"off_player_id":90022932,"on_player_id":23221070,"rationale":"保持锋线强度"}""");
+        var result = await Executor(gateway, snapshot).ExecuteAsync(call, CancellationToken.None);
+        var proposal = Assert.IsType<ActionProposal>(result.Proposal);
+        var step = Assert.Single(proposal.Steps);
+        Assert.True(step.RequiresDuringMatch);
+        Assert.Equal(23221070, step.TargetPlayerId);
+        Assert.Equal("90022932", step.Parameters["offPlayerId"]);
+        Assert.Equal(snapshot.Match.StateFingerprint, proposal.ExpectedMatchFingerprint);
+
+        var engine = new ActionExecutionEngine(gateway);
+        gateway.Snapshot = snapshot with { Match = snapshot.Match with { Bench = new() { entering with { IsInjured = true } } } };
+        var ineligible = await engine.ConfirmAndApplyAsync(proposal);
+        Assert.Equal(VerificationStatus.Rejected, ineligible.OverallStatus);
+        Assert.Empty(ineligible.StepOutcomes);
+        gateway.Snapshot = snapshot with { Match = snapshot.Match with { HomeScore = 2 } };
+        var stale = await engine.ConfirmAndApplyAsync(proposal);
+        Assert.Equal(VerificationStatus.Stale, stale.OverallStatus);
+        Assert.Empty(stale.StepOutcomes);
+    }
+
+    [Fact]
+    public async Task Agent_StagesNativeTrainingIntensityLevelsWithCorrectDiff()
+    {
+        var player = OmniscientPlayer("侯森", 23027077);
+        var snapshot = SquadSnapshot(new[] { player }) with
+        {
+            Training = new TrainingSnapshot
+            {
+                IndividualPlans = new()
+                {
+                    new() { PlayerId = player.PlayerId, Intensity = "普通强度", IntensityCode = 1,
+                        IsIntensityAutomatic = true, CanEditIntensity = true }
+                },
+                TeamIntensitySettings = new()
+                {
+                    new() { ConditionBand = 3, Level = 2, DisplayName = "普通强度" }
+                }
+            }
+        };
+        var executor = Executor(new TestGateway { Snapshot = snapshot }, snapshot);
+        var team = await executor.ExecuteAsync(new LlmToolCall("team", "propose_squad_or_training_action",
+            """{"action_kind":"ApplyTeamTrainingIntensity","title":"强度","rationale":"测试","parameters":{"conditionBand":3,"level":1}}"""), CancellationToken.None);
+        var teamStep = Assert.Single(Assert.IsType<ActionProposal>(team.Proposal).Steps);
+        Assert.Equal("普通强度", teamStep.Diff.Before);
+        Assert.Equal("一半强度", teamStep.Diff.After);
+        var person = await executor.ExecuteAsync(new LlmToolCall("person", "propose_squad_or_training_action",
+            """{"action_kind":"ApplyIndividualTraining","title":"强度","rationale":"测试","target_player_id":23027077,"parameters":{"intensityLevel":0}}"""),
+            CancellationToken.None);
+        var personStep = Assert.Single(Assert.IsType<ActionProposal>(person.Proposal).Steps);
+        Assert.Equal("自动", personStep.Diff.Before);
+        Assert.Equal("一半强度", personStep.Diff.After);
+        Assert.Equal("0", personStep.Parameters["value"]);
+        Assert.Equal(ToolNavigationHints.TrainingScreen, person.Trace.NavigationScreen);
+    }
+
+    [Fact]
     public void ProactiveTrigger_GlobalInboxInjuryAndBanEvents_FireWithoutScreenSwitch()
     {
         var snapshot = SquadSnapshot(new[] { OmniscientPlayer("张玉宁", 23221070) }) with
@@ -197,7 +261,35 @@ public sealed class V040AcceptanceTests : IDisposable
         Assert.Contains(signals, s => s.Kind == ProactiveTriggerKind.GlobalInboxImportant);
         Assert.Contains(signals, s => s.Kind == ProactiveTriggerKind.GlobalInjuryAlert && s.Priority == 1);
         Assert.Contains(signals, s => s.Kind == ProactiveTriggerKind.GlobalBanAlert);
+        Assert.Contains(signals, s => s.Kind == ProactiveTriggerKind.GlobalTransferOffer && s.EvidenceSummary.Contains("转会报价"));
+        Assert.DoesNotContain(signals.Where(s => s.Kind == ProactiveTriggerKind.GlobalInboxImportant), s => s.EvidenceSummary.Contains("转会报价"));
         Assert.Empty(engine.Evaluate(snapshot, new AssistantConfig { ProactiveAdviceMode = "all" }, DateTimeOffset.UtcNow.AddSeconds(2)));
+    }
+
+    [Fact]
+    public void ProactiveTrigger_ContractThresholdAndIndependentYouthWatchAreBranchScoped()
+    {
+        var player = OmniscientPlayer("甲", 23221070) with { ContractExpiry = "2026-12-31" };
+        var youth = OmniscientPlayer("乙", 2000533061);
+        var snapshot = SquadSnapshot(new[] { player }) with
+        {
+            CurrentDate = "2026-10-01",
+            Alerts = new GlobalAlertsSnapshot { DevelopmentOnesToWatch = new List<PlayerSnapshot> { youth } }
+        };
+        var engine = new ProactiveTriggerEngine();
+        var config = new AssistantConfig { ProactiveAdviceMode = "all" };
+        var now = DateTimeOffset.UtcNow;
+
+        var initial = engine.Evaluate(snapshot, config, now);
+        Assert.Contains(initial, signal => signal.Kind == ProactiveTriggerKind.GlobalYouthWatch && signal.PlayerId == youth.PlayerId);
+        Assert.Contains(initial, signal => signal.Kind == ProactiveTriggerKind.GlobalContractExpiry &&
+            signal.EventFingerprint.EndsWith("|180", StringComparison.Ordinal));
+
+        var threshold = engine.Evaluate(snapshot with { CurrentDate = "2026-10-02" }, config, now.AddMinutes(3));
+        Assert.DoesNotContain(threshold, signal => signal.Kind == ProactiveTriggerKind.GlobalYouthWatch);
+        Assert.Contains(threshold, signal => signal.Kind == ProactiveTriggerKind.GlobalContractExpiry &&
+            signal.EventFingerprint.EndsWith("|90", StringComparison.Ordinal));
+        Assert.Empty(engine.Evaluate(snapshot with { CurrentDate = "2026-10-03" }, config, now.AddMinutes(6)));
     }
 
     [Fact]

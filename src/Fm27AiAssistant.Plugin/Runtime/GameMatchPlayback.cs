@@ -19,11 +19,19 @@ internal static class GameMatchPlayback
         if (!path.EndsWith(".playerinfo", StringComparison.OrdinalIgnoreCase)) return false;
         var rowEnd = path.LastIndexOf('.');
         var groupEnd = path.LastIndexOf('.', rowEnd - 1);
-        if (groupEnd < 0 || !path[..groupEnd].Contains(".PlayersListSmall", StringComparison.OrdinalIgnoreCase))
+        if (groupEnd < 0) return false;
+        var listEnd = path.LastIndexOf('.', groupEnd - 1);
+        if (listEnd < 0 || !path[(listEnd + 1)..groupEnd].StartsWith("items", StringComparison.OrdinalIgnoreCase))
             return false;
-        var listName = path[(path.LastIndexOf('.', groupEnd - 1) + 1)..groupEnd];
-        if (!listName.StartsWith("items", StringComparison.OrdinalIgnoreCase))
+        var listStart = path.LastIndexOf('.', listEnd - 1) + 1;
+        var listName = path[listStart..listEnd];
+        const string prefix = "PlayersList";
+        if (!listName.Equals("PlayersListSmall", StringComparison.OrdinalIgnoreCase) &&
+            (!listName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+            !int.TryParse(listName.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out _)))
+        {
             return false;
+        }
 
         group = path[..groupEnd].TrimStart('.');
         // The visible match strip uses hexadecimal item keys even when there are more than ten entries.
@@ -35,11 +43,8 @@ internal static class GameMatchPlayback
         string playerPath, int slot, IReadOnlyList<PlayerSnapshot> squad, ref bool newlyBound)
     {
         var row = playerPath[..playerPath.LastIndexOf('.')];
-        var idText = BindingAccess.TryReadOrBindString($"{playerPath}.Person.UniqueId", ref newlyBound);
-        var name = BindingAccess.TryReadOrBindString($"{playerPath}.Person.Name", ref newlyBound);
-        var player = int.TryParse(idText, out var id) && id > 0
-            ? squad.FirstOrDefault(member => member.PlayerId == id)
-            : squad.FirstOrDefault(member => string.Equals(member.Name, name, StringComparison.OrdinalIgnoreCase));
+        var id = ReadHumanMatchPlayerId(playerPath, ref newlyBound);
+        var player = id.HasValue ? squad.FirstOrDefault(member => member.PlayerId == id.Value) : null;
         if (player is null) return null;
 
         // The strip shows pending substitutions before the engine applies them.
@@ -60,6 +65,17 @@ internal static class GameMatchPlayback
             IsInjured = player.IsInjured || int.TryParse(BindingAccess.TryReadString($"{playerPath}.MatchInjuryType"),
                 out var injury) && injury > 0
         };
+    }
+
+    internal static int? ReadHumanMatchPlayerId(string playerPath, ref bool newlyBound)
+    {
+        var personPath = $"{playerPath}.Person";
+        if (BindingAccess.TryGetOrBindValue(personPath, ref newlyBound)?.Get()?.TryCast<FM.UI.PersonReference>() is not { } person)
+            return null;
+        if (GameStateReader.TryGetSquadPlayerId(person) is { } known) return known;
+
+        return int.TryParse(BindingAccess.TryReadOrBindString($"{personPath}.UniqueId", ref newlyBound), out var id) && id > 0
+            ? id : null;
     }
 
     private static bool IsTrue(string? value) => bool.TryParse(value, out var parsed) && parsed;

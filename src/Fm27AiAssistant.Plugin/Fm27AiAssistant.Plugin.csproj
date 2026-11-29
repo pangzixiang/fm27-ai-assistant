@@ -54,6 +54,10 @@
       <HintPath>$(BepInExDir)/interop/UnityEngine.UIElementsModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <Reference Include="Unity.InputSystem">
+      <HintPath>$(BepInExDir)/interop/Unity.InputSystem.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="UnityEngine.InputLegacyModule">
       <HintPath>$(BepInExDir)/interop/UnityEngine.InputLegacyModule.dll</HintPath>
       <Private>false</Private>
@@ -96,6 +100,14 @@
     </Reference>
     <Reference Include="SI.MatchTypes">
       <HintPath>$(BepInExDir)/interop/SI.MatchTypes.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Unity.Addressables">
+      <HintPath>$(BepInExDir)/interop/Unity.Addressables.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Unity.ResourceManager">
+      <HintPath>$(BepInExDir)/interop/Unity.ResourceManager.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="FM.UI">

@@ -23,6 +23,49 @@ internal sealed partial class AgentToolExecutor
                 args.GetProperty("player_id").GetInt32(), Flag(args, "turn_off", false),
                 Required(args, "rationale"));
         }
+        if (name == "propose_match_substitution")
+        {
+            var slot = args.GetProperty("slot_index").GetInt32();
+            var offId = args.GetProperty("off_player_id").GetInt32();
+            var onId = args.GetProperty("on_player_id").GetInt32();
+            var leaving = live.Match.KickoffLineup.FirstOrDefault(p => p.SelectionSlotIndex == slot && p.PlayerId == offId)
+                ?? throw new InvalidOperationException("The outgoing player no longer occupies the selected live slot.");
+            var entering = live.Match.Bench.FirstOrDefault(p => p.PlayerId == onId)
+                ?? throw new InvalidOperationException("The incoming player is no longer on the bench.");
+            var reason = Required(args, "rationale");
+            var title = _english ? $"Substitute {entering.Name} for {leaving.Name}" : $"用{entering.Name}换下{leaving.Name}";
+            return new ActionProposal
+            {
+                SaveBranchKey = live.Save.SaveBranchKey,
+                Category = "LiveMatch",
+                Title = title,
+                Rationale = reason,
+                ExpectedMatchFingerprint = live.Match.StateFingerprint,
+                ProposedAtMatchMinute = live.Match.Minute,
+                ProposedAtScore = $"{live.Match.HomeScore}-{live.Match.AwayScore}",
+                Steps =
+                {
+                    new ActionStep
+                    {
+                        Kind = AssistantActionKind.MakeMatchSubstitution,
+                        Title = title,
+                        RequiresDuringMatch = true,
+                        TargetPlayerId = onId,
+                        Parameters = new Dictionary<string, string>
+                        {
+                            ["slotIndex"] = slot.ToString(),
+                            ["offPlayerId"] = offId.ToString()
+                        },
+                        Diff = new ActionDiffItem
+                        {
+                            Target = _english ? "Match lineup" : "场上阵容",
+                            Field = _english ? $"Slot {slot + 1}" : $"场上第 {slot + 1} 位",
+                            Before = leaving.Name, After = entering.Name, Reason = reason
+                        }
+                    }
+                }
+            };
+        }
         if (name == "propose_setup_wizard")
         {
             var tactics = Required(args, "target") switch
@@ -55,7 +98,7 @@ internal sealed partial class AgentToolExecutor
             action.ToString().Equals(proposedKind, StringComparison.OrdinalIgnoreCase) == false ||
             action is not (AssistantActionKind.ApplyPreMatchLineupSlot or AssistantActionKind.ApplyPreMatchRole
                 or AssistantActionKind.ApplyPreMatchTacticSlot or AssistantActionKind.ApplyPreMatchTeamInstruction
-                or AssistantActionKind.ApplyTeamTrainingSession or AssistantActionKind.ApplyIndividualTraining))
+                or AssistantActionKind.ApplyTeamTrainingSession or AssistantActionKind.ApplyIndividualTraining or AssistantActionKind.ApplyTeamTrainingIntensity))
         {
             throw new ArgumentException("Unsupported action_kind.");
         }
@@ -80,7 +123,14 @@ internal sealed partial class AgentToolExecutor
         {
             var plan = live.Training.IndividualPlans.FirstOrDefault(p => p.PlayerId == playerId);
             var role = parameters.GetValueOrDefault("positionRoleFocus");
-            if (!string.IsNullOrWhiteSpace(role))
+            if (int.TryParse(parameters.GetValueOrDefault("intensityLevel"), out var intensity))
+            {
+                parameters["part"] = "intensity";
+                parameters["value"] = intensity.ToString();
+                before = plan?.IsIntensityAutomatic == true ? (_english ? "Automatic" : "自动") : plan?.Intensity ?? before;
+                afterValue = IndividualIntensityName(intensity);
+            }
+            else if (!string.IsNullOrWhiteSpace(role))
             {
                 parameters["part"] = parameters.GetValueOrDefault("phase") == "oop" ? "oop" : "role";
                 parameters["value"] = role;
@@ -104,6 +154,14 @@ internal sealed partial class AgentToolExecutor
             }
             afterValue = parameters.GetValueOrDefault("sessionName", afterValue ?? string.Empty);
         }
+        if (action == AssistantActionKind.ApplyTeamTrainingIntensity &&
+            int.TryParse(parameters.GetValueOrDefault("conditionBand"), out var band) &&
+            int.TryParse(parameters.GetValueOrDefault("level"), out var level))
+        {
+            var setting = live.Training.TeamIntensitySettings.FirstOrDefault(s => s.ConditionBand == band);
+            before = setting?.DisplayName ?? before;
+            afterValue = TeamIntensityName(level);
+        }
         if (action == AssistantActionKind.ApplyPreMatchLineupSlot && int.TryParse(parameters.GetValueOrDefault("slotIndex"), out var slotIndex))
         {
             var slot = live.Tactic.Starters.Concat(live.Tactic.Bench).FirstOrDefault(s => s.SlotIndex == slotIndex);
@@ -119,7 +177,8 @@ internal sealed partial class AgentToolExecutor
         new()
         {
             SaveBranchKey = live.Save.SaveBranchKey,
-            Category = action is AssistantActionKind.ApplyTeamTrainingSession or AssistantActionKind.ApplyIndividualTraining ? "Training" : "PreMatch",
+            Category = action is AssistantActionKind.ApplyTeamTrainingSession or AssistantActionKind.ApplyIndividualTraining
+                or AssistantActionKind.ApplyTeamTrainingIntensity ? "Training" : "PreMatch",
             Title = title,
             Rationale = rationale,
             Steps = new List<ActionStep>
@@ -163,10 +222,10 @@ internal sealed partial class AgentToolExecutor
             if (!Enum.IsDefined(typeof(AssistantActionKind), step.Kind))
                 throw new InvalidOperationException("Unknown action kind.");
 
-            if (step.Kind == AssistantActionKind.TogglePlayerTacticalTweak)
+            if (step.Kind is AssistantActionKind.TogglePlayerTacticalTweak or AssistantActionKind.MakeMatchSubstitution)
                 continue;
 
-            if (live.Match.IsDuringMatch || step.Kind == AssistantActionKind.MakeMatchSubstitution)
+            if (live.Match.IsDuringMatch)
                 throw new InvalidOperationException("The action is unavailable in the current match state.");
 
             if (step.Kind is AssistantActionKind.ApplyPreMatchLineupSlot or AssistantActionKind.ApplyIndividualTraining &&
@@ -191,8 +250,22 @@ internal sealed partial class AgentToolExecutor
                         throw new ArgumentException("Role phase must be ip or oop.");
                     break;
                 case AssistantActionKind.ApplyIndividualTraining:
-                    if (string.IsNullOrWhiteSpace(parameters.GetValueOrDefault("additionalFocus") ?? parameters.GetValueOrDefault("value")))
-                        throw new ArgumentException("Specify an individual training focus or role.");
+                    if (parameters.GetValueOrDefault("part") == "intensity")
+                    {
+                        if (parameters.ContainsKey("additionalFocus") ||
+                            !int.TryParse(parameters.GetValueOrDefault("value"), out var playerLevel) || playerLevel is < -1 or > 2 ||
+                            live.Training.IndividualPlans.All(p => p.PlayerId != step.TargetPlayerId ||
+                                p.CanEditIntensity != true || p.IntensityCode is null))
+                            throw new InvalidOperationException("FM27 must expose an editable player intensity and a valid level.");
+                    }
+                    else if (string.IsNullOrWhiteSpace(parameters.GetValueOrDefault("additionalFocus") ?? parameters.GetValueOrDefault("value")))
+                        throw new ArgumentException("Specify an individual training focus, role or intensity.");
+                    break;
+                case AssistantActionKind.ApplyTeamTrainingIntensity:
+                    if (!int.TryParse(parameters.GetValueOrDefault("conditionBand"), out var band) || band is < 0 or > 4 ||
+                        !int.TryParse(parameters.GetValueOrDefault("level"), out var teamLevel) || teamLevel is < 0 or > 3 ||
+                        live.Training.TeamIntensitySettings.All(setting => setting.ConditionBand != band))
+                        throw new InvalidOperationException("FM27 must expose the team condition band and the requested level must be between 0 and 3.");
                     break;
                 case AssistantActionKind.ApplyTeamTrainingSession:
                     var training = FindTrainingSlot(live, parameters);
@@ -211,6 +284,19 @@ internal sealed partial class AgentToolExecutor
         if (ActionExecutionEngine.ValidateStepsAgainstLiveState(proposal.Steps, live) is { } error)
             throw new InvalidOperationException(error);
     }
+
+    private string IndividualIntensityName(int intensity) => intensity == -1
+        ? _english ? "Automatic" : "自动"
+        : TeamIntensityName(intensity + 1);
+
+    private string TeamIntensityName(int intensity) => intensity switch
+    {
+        0 => _english ? "No pitch or gym work" : "不做安排",
+        1 => _english ? "Half intensity" : "一半强度",
+        2 => _english ? "Normal intensity" : "普通强度",
+        3 => _english ? "Double intensity" : "双倍强度",
+        _ => intensity.ToString()
+    };
 
     private static TrainingSessionSlot? FindTrainingSlot(GameSnapshot live, Dictionary<string, string> parameters)
     {

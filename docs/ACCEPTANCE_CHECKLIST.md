@@ -49,6 +49,17 @@
 - 分支 B（`t t-北京国安-agent-B.fm`）：切换后验证与分支 A 完全隔离（`Marker=0 / Pending=0 / History=0 / Applied=0`，张玉宁个人训练为「无」）；团队训练实测将 `2026-02-10` 第 2 课次（`slotIndex=1`）从「进攻组织」改为「传球风格」，返回 `Applied` 并经原生训练日历回读一致；比赛第 3 分钟启用 `PressLessAggressively` 立即返回 `PendingInGame`，第 4 分钟生效转入 `Active`，随后发送取消操作并在第 7 分钟停用、`/proposals/recheck` 返回 `Applied`（`Active=[] Pending=[]`）。
 - 实机联调期间定位并修复两处 FM27 `27.1.1` 运行时细节：`FM.UI.TacticalTweak` 底层类型为 `byte`（修复 `NormalizeTweakId` 中 `Enum.IsDefined` 传入 `int` 导致 `ArgumentException` 及 `Enum.GetName` 泛型化），以及 `TacticPendingTweakOps` 动态记录中的操作类型字段名为 `TacticTweakPendingOpKind`（`0=None / 1=Apply / 2=Remove`，修复取消微调入队时被误判为 `Apply` 的问题）。
 
+## v0.4.0 后续实机复测（2026-11-29）
+
+| 项目 | 实机执行和回读 |
+|---|---|
+| 建议只在建议页 | 在 Windows FM27 27.1.1.2511875 的测试副本点击有数量标记的「建议」，显示 12 张卡。点「到对话继续」后输入框带入草稿，对话没有重复的建议卡。 |
+| 球队训练强度 | 从战术页在测试副本确认体况档 3「状况好」由普通强度改为一半强度，Applied。再确认恢复普通强度，Applied。 |
+| 个人训练强度 | 在原生「训练强度」页确认侯森（23027077）由自动改为一半强度，然后恢复自动。两次得到 Applied，并回读球员强度档位与自动标志。 |
+| 报价提醒 | 两条原生独立租借报价（消息 1717 与 401）分别出现在建议页。 |
+| 临场换人 | 富川对北京国安，Agent 按实时槽位暂存 dd765b9674。01:57 确认张玉宁换下法比奥·阿布雷乌，PendingInGame。进球后在原生提示选择继续该换人，05:22 复查返回 Applied，槽位 10 为张玉宁，剩余换人次数由 15 降至 14。复查没有重复提交。 |
+| F8 | Windows FM27 比赛画面实测，按 F8 打开助教，再按 F8 收起。 |
+
 ## v0.3.0 迭代实机验收记录（2026-11-29）
 
 - **构建与自动化测试**：WSL 下 `dotnet build Fm27AiAssistant.slnx -c Release` **0 警告 0 错误**，`dotnet test tests/Fm27AiAssistant.Core.Tests/Fm27AiAssistant.Core.Tests.csproj -c Release --no-build` **41/41 通过**（含 `GlobalPreferencesStoreTests` 9 项 + `V030AcceptanceTests` 10 项，含真实 DGX 主动建议生成）。

@@ -286,7 +286,17 @@ public sealed record IndividualTrainingRecord
     public string PositionRoleFocus { get; init; } = string.Empty;
     public string AdditionalFocus { get; init; } = string.Empty;
     public string Intensity { get; init; } = string.Empty;
+    public int? IntensityCode { get; init; }
+    public bool? IsIntensityAutomatic { get; init; }
+    public bool? CanEditIntensity { get; init; }
     public double? TrainingRating { get; init; }
+}
+
+public sealed record TeamTrainingIntensitySetting
+{
+    public int ConditionBand { get; init; }
+    public int Level { get; init; }
+    public string DisplayName { get; init; } = string.Empty;
 }
 
 public sealed record TrainingSnapshot
@@ -295,6 +305,7 @@ public sealed record TrainingSnapshot
     public bool IsDelegatedToStaff { get; init; }
     public int MatchesThisWeek { get; init; }
     public List<TrainingSessionSlot> WeeklySchedule { get; init; } = new();
+    public List<TeamTrainingIntensitySetting> TeamIntensitySettings { get; init; } = new();
     public List<IndividualTrainingRecord> IndividualPlans { get; init; } = new();
 }
 
@@ -341,6 +352,7 @@ public sealed record PostMatchReportSnapshot
 
 public sealed record InboxMessageSnapshot
 {
+    public string? MessageId { get; init; }
     public string Subject { get; init; } = string.Empty;
     public string Sender { get; init; } = string.Empty;
     public string Preview { get; init; } = string.Empty;

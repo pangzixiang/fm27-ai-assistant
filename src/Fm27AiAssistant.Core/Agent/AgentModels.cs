@@ -11,6 +11,7 @@ public sealed record AgentToolCallRecord
     public bool IsWriteProposalTool { get; init; }
     public string ResultSummary { get; init; } = string.Empty;
     public long DurationMs { get; init; }
+    public string? NavigationScreen { get; init; }
 }
 
 public sealed record AgentStreamUpdate

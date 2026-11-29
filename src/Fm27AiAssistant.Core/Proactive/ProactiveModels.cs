@@ -21,7 +21,9 @@ public enum ProactiveTriggerKind
     OnScreenPlayerCard,
     OnScreenRecruitment,
     OnScreenStaff,
-    OnScreenTraining
+    OnScreenTraining,
+    GlobalYouthWatch,
+    GlobalTransferOffer
 }
 
 public sealed record ProactiveEventSignal

@@ -81,7 +81,8 @@ public sealed class ProactiveTriggerEngine
                 var batchAllowed = !snapshot.Match.IsDuringMatch && candidate.MatchId is null && nonMatchBatch < 4 &&
                     candidate.Kind is ProactiveTriggerKind.GlobalInboxImportant or ProactiveTriggerKind.GlobalInjuryAlert or
                         ProactiveTriggerKind.GlobalBanAlert or ProactiveTriggerKind.GlobalContractExpiry or
-                        ProactiveTriggerKind.GlobalLoanWatch;
+                        ProactiveTriggerKind.GlobalLoanWatch or ProactiveTriggerKind.GlobalYouthWatch or
+                        ProactiveTriggerKind.GlobalTransferOffer;
                 var lastPush = candidate.Priority <= 1 ? state.LastUrgentPushUtc : state.LastNormalPushUtc;
                 var cooldown = candidate.Priority <= 1
                     ? TimeSpan.FromSeconds(15)
@@ -361,7 +362,26 @@ public sealed class ProactiveTriggerEngine
         var alerts = snapshot.Alerts;
 
         var unread = Math.Max(alerts.UnreadMessages, alerts.PortalUnreadMessages);
-        var subjects = alerts.UnreadMessageItems.Where(message => message.IsUnread && message.IsImportant != false)
+        var unreadMessages = alerts.UnreadMessageItems.Where(message => message.IsUnread).ToList();
+        var offers = unreadMessages.Where(IsOfferNotice).ToList();
+        foreach (var offer in offers)
+        {
+            var identity = string.IsNullOrWhiteSpace(offer.MessageId) || offer.MessageId == "0"
+                ? StableHash(offer.Subject + "|" + offer.Sender).ToString()
+                : offer.MessageId;
+            candidates.Add(new ProactiveEventSignal
+            {
+                EventFingerprint = $"Offer|{identity}",
+                Kind = ProactiveTriggerKind.GlobalTransferOffer,
+                SaveBranchKey = branch,
+                Priority = 2,
+                Headline = english ? $"Transfer or loan offer · {offer.Subject}" : $"转会或租借报价 · {offer.Subject}",
+                EvidenceSummary = string.Join(" · ", new[] { offer.Subject, offer.Sender }
+                    .Where(value => !string.IsNullOrWhiteSpace(value)))
+            });
+        }
+
+        var subjects = unreadMessages.Where(message => message.IsImportant != false && !IsOfferNotice(message))
             .Select(message => message.Subject).Where(subject => !string.IsNullOrWhiteSpace(subject)).Distinct().Take(3).ToList();
         if (subjects.Count > 0 || (unread > 0 && alerts.UnreadMessageItems.Count == 0))
         {
@@ -431,10 +451,11 @@ public sealed class ProactiveTriggerEngine
                     continue;
                 }
 
-                var days = Math.Max(0, (int)(expiry - today).TotalDays);
+                var days = (expiry.Date - today.Date).Days;
+                var window = days <= 7 ? 7 : days <= 30 ? 30 : days <= 90 ? 90 : 180;
                 candidates.Add(new ProactiveEventSignal
                 {
-                    EventFingerprint = $"Contract|{snapshot.CurrentDate}|{player.PlayerId}|{expiry:yyyy-MM-dd}",
+                    EventFingerprint = $"Contract|{player.PlayerId}|{expiry:yyyy-MM-dd}|{window}",
                     Kind = ProactiveTriggerKind.GlobalContractExpiry,
                     SaveBranchKey = branch,
                     PlayerId = player.PlayerId,
@@ -446,6 +467,23 @@ public sealed class ProactiveTriggerEngine
                         : $"合同将于 {expiry:yyyy-MM-dd} 到期（约 {days} 天），当前薪资 {player.WageText ?? "未知"}。"
                 });
             }
+        }
+
+        foreach (var youth in alerts.DevelopmentOnesToWatch.Where(player => player.PlayerId > 0))
+        {
+            var role = PlayerRiskAnalyzer.SummarizeRoleFit(youth, english);
+            candidates.Add(new ProactiveEventSignal
+            {
+                EventFingerprint = $"Youth|{youth.PlayerId}",
+                Kind = ProactiveTriggerKind.GlobalYouthWatch,
+                SaveBranchKey = branch,
+                PlayerId = youth.PlayerId,
+                PlayerName = youth.Name,
+                Priority = 3,
+                Headline = english ? $"Youth player to watch · {youth.Name}" : $"青训重点观察 · {youth.Name}",
+                EvidenceSummary = string.Join(" · ", new[] { youth.Name, youth.Position, role }
+                    .Where(value => !string.IsNullOrWhiteSpace(value)))
+            });
         }
 
         foreach (var loan in alerts.PlayersOutOnLoan.Where(loan =>
@@ -464,6 +502,10 @@ public sealed class ProactiveTriggerEngine
             });
         }
     }
+
+    private static bool IsOfferNotice(InboxMessageSnapshot message) =>
+        new[] { "转会报价", "租借报价", "求租", "求购", "transfer offer", "loan offer", "transfer bid", "loan bid" }
+            .Any(phrase => message.Subject.Contains(phrase, StringComparison.OrdinalIgnoreCase));
 
     private static void AddOnScreenCandidates(GameSnapshot snapshot,
         List<ProactiveEventSignal> candidates, bool english)

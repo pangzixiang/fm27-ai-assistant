@@ -328,6 +328,12 @@ public sealed class ProactiveAdvisorService
             ProactiveTriggerKind.GlobalLoanWatch => isEnglish
                 ? "Review the loan report and decide whether to recall, extend or sell."
                 : "复查外租报告，决定回收、续租或出售。",
+            ProactiveTriggerKind.GlobalYouthWatch => isEnglish
+                ? "Review the player's current role training and available first-team minutes."
+                : "复查这名青训球员的角色训练及一线队出场机会。",
+            ProactiveTriggerKind.GlobalTransferOffer => isEnglish
+                ? "Check the bidding club and the exact terms in the inbox before responding."
+                : "回复前先在收件箱核对报价俱乐部、金额和具体条款。",
             ProactiveTriggerKind.OnScreenPlayerCard => isEnglish
                 ? "Use the hidden attributes and positional profile on screen to challenge or confirm the current role."
                 : "结合当前档案中的隐藏属性与位置能力，复核或确认当前角色安排。",

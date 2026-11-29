@@ -61,7 +61,8 @@ public static class ProposalParser
                             Reason = dto.Rationale ?? string.Empty
                         },
                         RequiresDuringMatch = s.RequiresDuringMatch || s.Kind is AssistantActionKind.ToggleTeamTacticalTweak or AssistantActionKind.TogglePlayerTacticalTweak or AssistantActionKind.MakeMatchSubstitution,
-                        RequiresOutsideMatch = s.RequiresOutsideMatch || s.Kind is AssistantActionKind.ApplyTeamTrainingSession or AssistantActionKind.ApplyIndividualTraining,
+                        RequiresOutsideMatch = s.RequiresOutsideMatch || s.Kind is AssistantActionKind.ApplyTeamTrainingSession or AssistantActionKind.ApplyIndividualTraining
+                            or AssistantActionKind.ApplyTeamTrainingIntensity,
                         TargetPlayerId = s.TargetPlayerId
                     }).ToList();
 

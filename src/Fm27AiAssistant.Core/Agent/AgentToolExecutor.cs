@@ -87,7 +87,15 @@ internal sealed partial class AgentToolExecutor
                 VerifyBranch(live);
                 var proposal = BuildProposal(call.Name, args, live);
                 ValidateProposal(proposal, live);
-                value = new ToolValue(new { ok = true, staged = true, proposal.ProposalId, warnings = proposal.PreApplyWarnings },
+                var intensityPreview = proposal.Steps.Any(step => step.Kind == AssistantActionKind.ApplyIndividualTraining &&
+                    step.Parameters.GetValueOrDefault("part") == "intensity");
+                value = new ToolValue(new
+                {
+                    ok = true, staged = true, proposal.ProposalId, warnings = proposal.PreApplyWarnings,
+                    navigationHint = intensityPreview ? ToolNavigationHints.ForMissingScreen(ToolNavigationHints.TrainingScreen, _english
+                        ? "If the Training Intensity page is closed, click Open Training, then select Training Intensity before confirming."
+                        : "若尚未打开训练强度页，先点击打开训练，再进入「训练强度」后确认。") : null
+                },
                     _english ? "Awaiting player confirmation" : "已暂存，等待玩家确认", proposal);
             }
             else if (call.Name == "update_save_memory")
@@ -112,6 +120,8 @@ internal sealed partial class AgentToolExecutor
 
         var payload = JsonSerializer.SerializeToNode(value.Payload, Json)!.AsObject();
         if (cached) payload["cached"] = true;
+        var navigation = (payload["data"] as JsonObject)?["navigationHint"] as JsonObject ??
+            payload["navigationHint"] as JsonObject;
         return new AgentToolResult(Limit(payload), new AgentToolCallRecord
         {
             CallId = call.Id,
@@ -120,7 +130,8 @@ internal sealed partial class AgentToolExecutor
             IsWriteProposalTool = isProposal,
             Success = value.Success,
             ResultSummary = Compact(value.Summary, 150),
-            DurationMs = timer.ElapsedMilliseconds
+            DurationMs = timer.ElapsedMilliseconds,
+            NavigationScreen = navigation?["screen"]?.GetValue<string>()
         }, value.Proposal);
     }
 
@@ -176,9 +187,11 @@ internal sealed partial class AgentToolExecutor
             "get_training_overview" => Data(new { s.Training.WeekLabel, s.Training.MatchesThisWeek, s.Training.IsDelegatedToStaff,
                 weeklySchedule = s.Training.WeeklySchedule.Select(t => new { t.Date, t.DayOfWeek, slot = t.SlotIndex, name = t.SessionName,
                     locked = t.IsLocked, match = t.IsMatchSlot, recovery = t.IsRecoverySlot }).ToList(),
+                teamIntensity = s.Training.TeamIntensitySettings,
                 individualPlans = Flag(args, "include_individual", true) ? s.Training.IndividualPlans.Select(p =>
-                    new object[] { p.PlayerId, p.PlayerName, p.PositionRoleFocus, p.AdditionalFocus, p.Intensity }).ToList() : null,
-                individualFields = "id,name,role,focus,intensity",
+                    new object?[] { p.PlayerId, p.PlayerName, p.PositionRoleFocus, p.AdditionalFocus, p.Intensity,
+                        p.IntensityCode, p.IsIntensityAutomatic, p.CanEditIntensity }).ToList() : null,
+                individualFields = "id,name,role,focus,intensity,intensity code,is automatic,can edit intensity",
                 playersAvailableForTraining = s.Alerts.PlayersAvailableForTraining,
                 customTrainingScheduleName = s.Alerts.CustomTrainingScheduleName,
                 calendarSource = s.Alerts.CalendarSessions.Count > 0 ? "global TrainingCalendar" : "active screen",
@@ -241,7 +254,12 @@ internal sealed partial class AgentToolExecutor
         }
         if (player is null)
         {
-            return new ToolValue(new { ok = false, error = "Player not found. Use a squad name or ID." }, "Player not found", Success: false);
+            return new ToolValue(new
+            {
+                ok = false,
+                error = _english ? "Player not found in the available database bindings." : "当前可读的球员资料中没有找到该球员。",
+                navigationHint = ToolNavigationHints.Recruitment(_english)
+            }, _english ? "Player not found" : "未找到球员", Success: false);
         }
         var hiddenRisks = PlayerRiskAnalyzer.DescribeHiddenRisks(player, _english);
         var caPaNote = player.CurrentAbility is null || player.PotentialAbility is null
