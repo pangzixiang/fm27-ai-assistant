@@ -1,5 +1,17 @@
 # 开发交接
 
+## 2026-11-29 v0.4.0 实机探测与迭代交接方案落盘（待接手执行）
+
+- 已完成 FM27 `27.1.1.2511875` 实机只读探测（原始报告已存档至 `.local/v040-probe-report.txt`，不入库），并落盘经用户确认的 `v0.4.0` 完整方案：[docs/V0_4_0_OMNISCIENT_AND_DIRECT_OPS_PLAN.md](docs/V0_4_0_OMNISCIENT_AND_DIRECT_OPS_PLAN.md)（基线 `v0.3.0` / `beb096b`）。
+- **已确认产品决策**：
+  1. 统一采用**全知模式**（无需保留「真实球探 / 全知」切换开关），全程走 FM27 原生 `SI.Bindable` / `FM.UI` 绑定层，零裸内存偏移扫描；
+  2. 能通过原生事件（`FM.UI.RoleOptionEvent`、`ToggleTacticalTweakEvent`、`TeamTrainingChangeEvent` 等）直连写入的动作**免切页直接应用**；仍需特定页面控件或查看详情时提供**「点一下才跳、跳后应用」**一键按钮（基于 `OpenSubtabEvent` / `OpenPanelEvent`，绝不静默抢切）。
+- **关键实机探测结果（未切页、无 IGE DLC）**：
+  - `FM.UI.PersonReference` 共暴露 `1,302` 项属性，免切页实测返回非空：**全部 40+ 项显性属性**（`AttributeFinishing` 等）、**全部 13 项隐藏属性**（`Consistency`、`ImportantMatches`、`InjuryProneness`、`Dirtiness`、`Versatility`、`AttributeProfessionalism`/`Ambition`/`Pressure`/`Loyalty`/`Adaptability`/`Temperament`/`Sportsmanship`/`Controversy`）、**15 项位置熟练度**、`PerceivedPotentialAbility`、`Fatigue`、`OverallInjuryRisk`、`Personality`、`BestRole`、`BestOOPRole`、`TransferValueRange`；（`PlayerCurrentAbility`/`PlayerPotentialAbility`/`IGE.*` 在未购 IGE DLC 时返回空，开启 IGE 时自动兼容读取）。
+  - 免切页全局根实测非空：`Human.TrainingCalendar`、`Human.CustomTrainingSchedule`、`Human.NumberUnreadMessages`、`Human.HumanPortalUnreadMessages`、`Human.Team.CurrentInjuryList`（3）、`Human.Team.AllCompsActiveBans`（4）、`Human.Team.PlayersAvailableForTraining`（23）、`Human.Team.NextSquadRegistration`、`Human.Club.PlayersOutOnLoan`（8）、`Human.Club.DevelopmentPlayersOnesToWatch`（1）、`Human.Club.PlayerTargetsList`、`Human.Club.DofTransferTargets`、`Human.Club.DebtsAndLoansData`（4），以及全部 47 个已加载 `SI.Bindable.PanelID`。
+- **接手下一步**：直接按 [docs/V0_4_0_OMNISCIENT_AND_DIRECT_OPS_PLAN.md](docs/V0_4_0_OMNISCIENT_AND_DIRECT_OPS_PLAN.md) 的 **WP1–WP5** 开工（WP1 首步先解码 `Attribute*` / `Consistency` 等 `DynamicReference` 的内部数值字段）。
+- **本机环境清理提示**：一次性只读探测插件 `D:\SteamLibrary\steamapps\common\Football Manager 27\BepInEx\plugins\Fm27V040Probe\` 因探测结束时 FM27 正在运行而被文件锁占用，已挂起退出后自动清理（或关闭 FM27 后手动删除该子目录即可）；正式 `Fm27AiAssistant` `v0.3.0` DLL 已同步且未受任何改动。
+
 ## 2026-11-29 v0.3.0 实现、FM27 27.1.1 实机验收与发布
 
 - **接手背景**：接手 Codex 线程 `01a22456-57f1-7ed2-a37e-c33a473a1fdc`（此前已完成 WP1–WP3 主体代码与 41 项测试并在交接前触发额度上限），补齐 WP4 招募页可见表读回与个人微调执行器、清理 `Plugin.cs` 临时探针钩子、修复实机发现的 4 处细节，并在 FM27 `27.1.1.2511875` 完成全链路实机验收。
