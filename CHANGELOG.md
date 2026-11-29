@@ -30,11 +30,12 @@ Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATC
 
 ### Fixed
 - Keep the AI Assistant handle on the game's visible right edge as the window resizes, fit the open drawer to the available space, and make the unread badge part of the clickable handle.
-- Fixed proactive advice that arrived while the drawer was closed being hard to find; all cards are now retained in the Suggestions tab and surfaced by a chat banner + numeric badge.
+- Keep suggestions received while the assistant is closed when opening the drawer after loading a save. Each suggestion can open the conversation with a draft follow-up, and proposals retain their Confirm & Apply controls.
 - Fixed the edge-handle unread badge being embedded in the vertical handle text and capped at 9; it is now a separate rounded badge with a `99+` cap.
 - Fixed the assistant drawer being covered by/pushed outside FM27's multiple full-screen `UIDocument`s: the overlay now uses its own `Fm27AiAssistantOverlayDocument` with a high sorting order and is constrained to the visible game window. Four tabs (Chat / Suggestions / Memory / Settings) render as a 2×2 grid and stay fully visible.
 - Fixed negative FM27 fatigue binding values being reported as negative percentages.
 - Recognize the training calendar for proactive suggestions, and expire queued screen suggestions when the relevant page is left.
+- Keep the full text of inbox headlines containing game entity links.
 - Removed the development-only role-write HTTP diagnostics. Role updates use proposals with confirmation and readback.
 
 ## [0.3.0] - 2026-11-29

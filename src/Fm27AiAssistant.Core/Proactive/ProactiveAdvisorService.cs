@@ -196,8 +196,15 @@ public sealed class ProactiveAdvisorService
         }
 
         var system = isEnglish
-            ? "Give one item of proactive FM27 advice in English. Address only the named trigger and its subject. Use current game evidence and prefer this save's preferences over global preferences. When a detail is unknown, describe what to verify. Return 1–2 sentences, or use the provided tool once for an available team tweak. Put the advice and its reason in the tool rationale. A change always awaits player confirmation."
-            : "用中文提供一条 FM27 主动建议，只讨论触发事件及其对象，依据当前实机证据，本档偏好优先于全局偏好。缺少细节时说明要核对什么。回答 1–2 句，或仅调用一次已提供的工具建议当前可用的球队微调，把建议及理由写在 rationale 中。游戏改动须等待玩家确认。";
+            ? "Give one item of proactive FM27 advice in English. Address the named trigger and its subject. Use current game evidence and prefer this save's preferences over global preferences. When a detail is unknown, describe what to verify."
+            : "用中文提供一条 FM27 主动建议。只讨论触发事件及其对象，依据当前实机证据，本档偏好优先于全局偏好。缺少细节时说明要核对什么。";
+        system += snapshot.Match.IsDuringMatch && snapshot.CanApplyWrites
+            ? (isEnglish
+                ? " Reply in 1–2 sentences, or use the provided team tweak tool once for a change that the player can confirm."
+                : " 回答 1–2 句，或使用一次已提供的球队微调工具，生成待玩家确认的提案。")
+            : (isEnglish
+                ? " Reply in 1–2 sentences describing an observation or next check. Do not claim that the application prepared an action or proposal."
+                : " 用 1–2 句说明观察或下一步核对事项。不要声称助教已经生成可执行提案。");
         if (signal.Kind == ProactiveTriggerKind.GlobalBanAlert)
         {
             system += isEnglish

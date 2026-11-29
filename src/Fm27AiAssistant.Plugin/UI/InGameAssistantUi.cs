@@ -287,6 +287,7 @@ internal sealed class InGameAssistantUi
     private void SetProactiveBranch(string branch)
     {
         if (_proactiveBranch == branch) return;
+        _session.ProactiveTriggers.ResetBranch(_proactiveBranch);
         _proactiveBranch = branch;
         _lastProactiveCheckMs = 0;
         _unreadProactiveCount = 0;
@@ -317,6 +318,7 @@ internal sealed class InGameAssistantUi
             if (_activeTab == "suggestions")
             {
                 MarkSuggestionsRead();
+                RenderSuggestions();
             }
             else
             {
@@ -1184,11 +1186,19 @@ internal sealed class InGameAssistantUi
         title.style.flexShrink = 1;
         header.Add(title);
 
+        var actions = new VisualElement();
+        actions.style.flexDirection = FlexDirection.Row;
+        actions.style.flexShrink = 0;
+        var discuss = CreateSmallButton(T("到对话继续", "Discuss in chat"), () => OpenProactiveChat(card),
+            new Color(0.18f, 0.30f, 0.46f, 1f));
+        discuss.name = "fm27ai-discuss-suggestion";
+        discuss.style.fontSize = 10;
+        actions.Add(discuss);
         var dismiss = CreateSmallButton(T("忽略", "Dismiss"), () => DismissProactiveCard(card.SuggestionId),
             new Color(0.24f, 0.18f, 0.20f, 1f));
         dismiss.style.fontSize = 10;
-        dismiss.style.flexShrink = 0;
-        header.Add(dismiss);
+        actions.Add(dismiss);
+        header.Add(actions);
         item.Add(header);
 
         var summary = new Label(card.Summary);
@@ -2141,19 +2151,21 @@ internal sealed class InGameAssistantUi
     private void SetChatBranch(GameSnapshot snapshot)
     {
         var previousBranch = _lastSnapshot?.Save.SaveBranchKey;
-        var changed = _lastSnapshot is not null && previousBranch != snapshot.Save.SaveBranchKey;
         _lastSnapshot = snapshot;
-        if (!changed) return;
-        if (!string.IsNullOrWhiteSpace(previousBranch)) _session.ProactiveTriggers.ResetBranch(previousBranch);
-        _proactiveCards.Clear();
-        _unreadProactiveCount = 0;
-        HideProactiveToast();
+        SetProactiveBranch(snapshot.Save.SaveBranchKey);
+        if (previousBranch is null || previousBranch == snapshot.Save.SaveBranchKey) return;
+
         _lastMemory = null;
         _memoryRefreshRequested = false;
         _lastContextMetrics = null;
         _lastLatencyMs = 0;
         _hasUserSpoken = false;
         _chatScroll?.Clear();
+        _proactiveChatItems.Clear();
+        foreach (var card in _proactiveCards.Where(card => !card.IsDismissed))
+        {
+            AppendProactiveCardToChat(card);
+        }
         _memoryScroll?.Clear();
         SetBanner(string.Empty);
     }
@@ -2559,10 +2571,6 @@ internal sealed class InGameAssistantUi
 
             RenderSuggestions();
             UpdateProactiveBadges();
-            if (_isOpen && _activeTab == "suggestions")
-            {
-                RenderSuggestions();
-            }
         });
     }
 
@@ -2601,6 +2609,7 @@ internal sealed class InGameAssistantUi
         activeTab = _activeTab,
         chatBannerVisible = _chatProactiveBanner?.style.display.value == DisplayStyle.Flex,
         toastVisible = _proactiveToast is not null,
+        renderedCards = _suggestionsList?.childCount ?? 0,
         cards = _proactiveCards.Select(c => new
         {
             c.SuggestionId,
@@ -2661,6 +2670,25 @@ internal sealed class InGameAssistantUi
         }
         InsertIntoChatStream(item);
         if (_isOpen && _activeTab == "chat") ScrollChatToBottom();
+    }
+
+    private void OpenProactiveChat(ProactiveSuggestionCard card)
+    {
+        SetDrawerOpen(true);
+        SwitchTab("chat");
+        if (_proactiveChatItems.TryGetValue(card.SuggestionId, out var item))
+        {
+            _chatScroll?.ScrollTo(item);
+        }
+
+        if (_chatInput is not { } input) return;
+        if (string.IsNullOrWhiteSpace(input.value))
+        {
+            input.value = T(
+                $"请展开这条建议「{card.Signal.Headline}」：{card.Summary} 说明依据和下一步，如有可执行改动，请先给我看提案。",
+                $"Expand on this suggestion, “{card.Signal.Headline}”: {card.Summary} Explain the evidence and next step. Preview any available game action before applying it.");
+        }
+        input.Focus();
     }
 
     private string? _proactiveToastSuggestionId;
@@ -2828,12 +2856,8 @@ internal sealed class InGameAssistantUi
         confirm.style.fontSize = 10;
         if (card.Proposal is not null) actions.Add(confirm);
 
-        var open = CreateSmallButton(T("打开对话", "Open chat"), () =>
-        {
-            SetDrawerOpen(true);
-            SwitchTab("chat");
-            if (_proactiveChatItems.TryGetValue(card.SuggestionId, out var item)) _chatScroll?.ScrollTo(item);
-        }, new Color(0.18f, 0.30f, 0.46f, 1f));
+        var open = CreateSmallButton(T("到对话继续", "Discuss in chat"), () => OpenProactiveChat(card),
+            new Color(0.18f, 0.30f, 0.46f, 1f));
         open.style.fontSize = 10;
         actions.Add(open);
 

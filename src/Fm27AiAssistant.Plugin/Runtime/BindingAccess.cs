@@ -833,20 +833,26 @@ internal static class BindingAccess
             return string.Empty;
         }
 
-        // Strip FM27 binary/base64 entity-link headers: \x01<metadata>\x02<visible text>\x01
+        // FM27 encloses a link as <start>metadata<separator>label<end>. The opening
+        // and closing markers share a value, so track whether the label has begun.
         var unlinked = new System.Text.StringBuilder(text.Length);
         var inLinkHeader = false;
+        var inLinkLabel = false;
         foreach (var ch in text)
         {
             if (ch == '\u0001')
             {
-                inLinkHeader = !inLinkHeader;
+                if (inLinkLabel)
+                    inLinkLabel = false;
+                else
+                    inLinkHeader = true;
                 continue;
             }
 
             if (ch == '\u0002')
             {
                 inLinkHeader = false;
+                inLinkLabel = true;
                 continue;
             }
 
