@@ -27,6 +27,7 @@ Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATC
   - FM27 `27.1.1.2511875` live diagnostics added: `GET /diagnostics/omniscient`, `/diagnostics/alerts`, `/diagnostics/screen-context`, `/diagnostics/role-options`, `/diagnostics/person-raw`.
 
 ### Fixed
+- Keep the AI Assistant handle on the game's visible right edge as the window resizes, fit the open drawer to the available space, and make the unread badge part of the clickable handle.
 - Fixed proactive advice that arrived while the drawer was closed being hard to find; all cards are now retained in the Suggestions tab and surfaced by a chat banner + numeric badge.
 - Fixed the edge-handle unread badge being embedded in the vertical handle text and capped at 9; it is now a separate rounded badge with a `99+` cap.
 - Fixed the assistant drawer being covered by/pushed outside FM27's multiple full-screen `UIDocument`s: the overlay now uses its own `Fm27AiAssistantOverlayDocument` with a high sorting order and is constrained to the visible game window. Four tabs (Chat / Suggestions / Memory / Settings) render as a 2×2 grid and stay fully visible.

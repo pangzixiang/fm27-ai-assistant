@@ -1,5 +1,3 @@
-using System.Runtime.InteropServices;
-using System.Text;
 using System.Text.RegularExpressions;
 using Fm27AiAssistant.Core.Agent;
 using Fm27AiAssistant.Core.Config;
@@ -28,6 +26,8 @@ internal sealed class InGameAssistantUi
     private const float DrawerWideWidthPx = 740f;
     private const float DrawerRightMarginPx = 8f;
     private const float TopSafeInsetPx = 54f;
+    private const float EdgeHandleWidth = 28f;
+    private const float EdgeHandleHeight = 96f;
 
     private static readonly (string Mode, string Zh, string En)[] ThinkingModeOptions =
     {
@@ -49,6 +49,8 @@ internal sealed class InGameAssistantUi
     private UIDocument? _attachedDoc;
     private UIDocument? _overlayDocument;
     private VisualElement? _overlayRoot;
+    private VisualElement? _gameViewport;
+    private Action<GeometryChangedEvent>? _gameViewportChanged;
     private VisualElement? _drawer;
     private VisualElement? _edgeHandle;
     private Label? _edgeHandleLabel;
@@ -226,7 +228,6 @@ internal sealed class InGameAssistantUi
 
         _lastAttachCheckMs = now;
         EnsureAttached();
-        SyncOverlayGeometry();
         var header = GameStateReader.CaptureLightHeaderOnMainThread();
         SetProactiveBranch(header.Save.SaveBranchKey);
         if (_isOpen && _lastSnapshot is { } previous)
@@ -439,10 +440,12 @@ internal sealed class InGameAssistantUi
 
     private float CurrentDrawerWidthPx()
     {
-        var hostWidth = _attachedDoc?.rootVisualElement?.worldBound.width ?? 1280f;
+        var hostWidth = _overlayRoot?.layout.width ?? float.NaN;
         var target = _isWideDrawer ? DrawerWideWidthPx : DrawerCompactWidthPx;
-        var maxSafe = hostWidth >= 640f ? Mathf.Max(440f, hostWidth * 0.64f) : target;
-        return Mathf.Min(target, maxSafe);
+        if (!float.IsFinite(hostWidth) || hostWidth <= 0f) return target;
+
+        var maxWidth = Mathf.Min(Mathf.Max(440f, hostWidth * 0.64f), hostWidth - EdgeHandleWidth - DrawerRightMarginPx);
+        return Mathf.Clamp(maxWidth, 1f, target);
     }
 
     private void ToggleDrawerWidth()
@@ -501,6 +504,14 @@ internal sealed class InGameAssistantUi
         }
 
         _edgeHandle.style.right = _isOpen ? CurrentDrawerWidthPx() + DrawerRightMarginPx : 0f;
+        if (_overlayRoot is { } viewport && float.IsFinite(viewport.layout.height) && viewport.layout.height > 0f)
+        {
+            _edgeHandle.style.top = CurrentHandleTop(viewport.layout.height);
+        }
+
+        _edgeHandle.tooltip = _isOpen
+            ? T("收起 AI 助教", "Close AI Assistant")
+            : T("打开 AI 助教", "Open AI Assistant");
         if (_edgeHandleLabel is not null)
         {
             _edgeHandleLabel.text = _isOpen
@@ -530,7 +541,8 @@ internal sealed class InGameAssistantUi
         try
         {
             if (_overlayRoot is not null && _overlayRoot.panel is not null &&
-                _overlayDocument is not null && _overlayDocument.gameObject.activeInHierarchy)
+                _gameViewport?.panel is not null && _overlayDocument is not null &&
+                _overlayDocument.gameObject.activeInHierarchy)
             {
                 if (!_fontApplied)
                 {
@@ -544,13 +556,14 @@ internal sealed class InGameAssistantUi
             float bestScore = float.MinValue;
             foreach (var doc in Resources.FindObjectsOfTypeAll<UIDocument>())
             {
-                if (doc is null || !doc.gameObject.activeInHierarchy || doc.rootVisualElement is null || doc.rootVisualElement.panel is null)
+                if (doc is null || doc == _overlayDocument || !doc.gameObject.activeInHierarchy ||
+                    doc.rootVisualElement is null || doc.rootVisualElement.panel is null)
                 {
                     continue;
                 }
 
                 var rect = doc.rootVisualElement.worldBound;
-                if (rect.width < 640 || rect.height < 360)
+                if (!float.IsFinite(rect.width) || !float.IsFinite(rect.height) || rect.width < 640 || rect.height < 360)
                 {
                     continue;
                 }
@@ -604,6 +617,11 @@ internal sealed class InGameAssistantUi
 
             _attachedDoc = _overlayDocument;
             BuildOverlay(overlayRoot);
+            _gameViewportChanged ??= evt => ResizeOverlayViewport(evt.newRect);
+            _gameViewport?.UnregisterCallback<GeometryChangedEvent>(_gameViewportChanged);
+            _gameViewport = bestDoc.rootVisualElement;
+            _gameViewport.RegisterCallback<GeometryChangedEvent>(_gameViewportChanged);
+            ResizeOverlayViewport(_gameViewport.layout);
             _fontApplied = ResolveAndApplyCjkFont(_overlayRoot!);
             var bound = overlayRoot.worldBound;
             Plugin.Log?.LogInfo($"[Fm27AiAssistant] Attached dedicated UI Toolkit overlay document (template='{bestDoc.name}', sort={_overlayDocument.sortingOrder}, rect={bound.width:0}x{bound.height:0}, fontApplied={_fontApplied}, font={_resolvedFontName}).");
@@ -614,124 +632,28 @@ internal sealed class InGameAssistantUi
         }
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct NativeRect
+    private static float ClampHandleTop(float top, float height)
     {
-        public int Left;
-        public int Top;
-        public int Right;
-        public int Bottom;
+        var bottom = Mathf.Max(0f, height - EdgeHandleHeight - DrawerRightMarginPx);
+        return Mathf.Clamp(top, Mathf.Min(TopSafeInsetPx, bottom), bottom);
     }
 
-    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    private float CurrentHandleTop(float height) =>
+        ClampHandleTop(_handleTopPx >= 0f ? _handleTopPx : height * 0.42f, height);
 
-    [DllImport("user32.dll")]
-    private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
-
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
-
-    [DllImport("user32.dll")]
-    private static extern bool IsWindowVisible(IntPtr hWnd);
-
-    [DllImport("user32.dll")]
-    private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);
-
-    [DllImport("user32.dll")]
-    private static extern bool GetClientRect(IntPtr hWnd, out NativeRect rect);
-
-    private static (float Width, float Height) GetGameClientSize()
+    private void ResizeOverlayViewport(Rect viewport)
     {
-        try
-        {
-            var currentPid = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
-            var width = 0;
-            var height = 0;
-            EnumWindows((hWnd, _) =>
-            {
-                if (!IsWindowVisible(hWnd))
-                {
-                    return true;
-                }
-
-                GetWindowThreadProcessId(hWnd, out var pid);
-                if (pid != currentPid)
-                {
-                    return true;
-                }
-
-                var title = new StringBuilder(256);
-                GetWindowText(hWnd, title, title.Capacity);
-                var text = title.ToString();
-                if (text.IndexOf("Football Manager", StringComparison.OrdinalIgnoreCase) < 0)
-                {
-                    return true;
-                }
-
-                if (GetClientRect(hWnd, out var rect))
-                {
-                    width = rect.Right - rect.Left;
-                    height = rect.Bottom - rect.Top;
-                    return false;
-                }
-
-                return true;
-            }, IntPtr.Zero);
-
-            if (width > 0 && height > 0)
-            {
-                return (Mathf.Min(width, 1100f), Mathf.Min(height, 800f));
-            }
-        }
-        catch
-        {
-        }
-
-        // Fallback: keep the drawer on screen even if the window handle cannot be located.
-        // The FM27 UI panel is often wider than the physical game window; cap the overlay so the
-        // right-anchored drawer is not pushed outside the visible area.
-        return (Mathf.Min(Screen.currentResolution.width, 1100f),
-            Mathf.Min(Screen.currentResolution.height, 800f));
-    }
-
-    private void SyncOverlayGeometry()
-    {
-        if (_overlayRoot is null || _attachedDoc?.rootVisualElement is not { } host)
+        if (!float.IsFinite(viewport.width) || !float.IsFinite(viewport.height) ||
+            viewport.width <= 0f || viewport.height <= 0f ||
+            _overlayDocument?.rootVisualElement is not { } host)
         {
             return;
         }
 
-        var rect = host.worldBound;
-        if (rect.width <= 1 || rect.height <= 1)
-        {
-            return;
-        }
-
-        var (clientWidth, clientHeight) = GetGameClientSize();
-        var width = Mathf.Max(320f, Mathf.Min(rect.width, clientWidth));
-        var height = Mathf.Max(320f, Mathf.Min(rect.height, clientHeight));
-        var currentWidth = _overlayRoot.resolvedStyle.width;
-        var currentHeight = _overlayRoot.resolvedStyle.height;
-        if (!float.IsNaN(currentWidth) && !float.IsNaN(currentHeight) &&
-            Mathf.Abs(currentWidth - width) < 1f && Mathf.Abs(currentHeight - height) < 1f)
-        {
-            return;
-        }
-
-        _overlayRoot.style.width = width;
-        _overlayRoot.style.height = height;
-        if (_drawer is not null)
-        {
-            _drawer.style.height = Mathf.Clamp(height - (TopSafeInsetPx + 20f), 420f, 860f);
-        }
-
-        var maxHandleTop = Mathf.Max(TopSafeInsetPx + 40f, height - 140f);
-        if (_handleTopPx > maxHandleTop)
-        {
-            _handleTopPx = maxHandleTop;
-        }
-
-        UpdateEdgeHandlePlacement();
+        // A document with only absolutely positioned children can have a zero-height root.
+        // Use the native game's measured extent in this shared panel's coordinate space.
+        host.style.width = viewport.width;
+        host.style.height = viewport.height;
     }
 
     private void BuildOverlay(VisualElement hostRoot)
@@ -741,29 +663,17 @@ internal sealed class InGameAssistantUi
         _overlayRoot.style.position = Position.Absolute;
         _overlayRoot.style.left = 0;
         _overlayRoot.style.top = 0;
-        // FM27's UI Toolkit panel can be wider than the actual game window (e.g. 1680 UI units on a
-        // 1280px display). Anchor the overlay to the visible screen, otherwise the drawer opens mostly
-        // off-screen and looks like the proactive cards disappeared.
-        var (clientWidth, clientHeight) = GetGameClientSize();
-        var overlayWidth = Mathf.Max(320f, Mathf.Min(hostRoot.worldBound.width, clientWidth));
-        var overlayHeight = Mathf.Max(320f, Mathf.Min(hostRoot.worldBound.height, clientHeight));
-        _overlayRoot.style.width = overlayWidth;
-        _overlayRoot.style.height = overlayHeight;
-
-        // Slim vertically draggable right-edge handle (never blocks top bar or Continue button)
-        var hostHeight = overlayHeight;
-        var savedTop = _session.GetConfig(redacted: true).HandleTopPx;
-        var maxHandleTop = Mathf.Max(TopSafeInsetPx + 40f, (hostHeight >= 360f ? hostHeight : 760f) - 140f);
-        _handleTopPx = savedTop >= TopSafeInsetPx
-            ? Mathf.Clamp(savedTop, TopSafeInsetPx, maxHandleTop)
-            : Mathf.Clamp((hostHeight >= 360f ? hostHeight : 760f) * 0.42f, TopSafeInsetPx + 20f, maxHandleTop);
+        // The host and overlay use UI Toolkit units, which follow the game's panel scale.
+        _overlayRoot.style.right = 0;
+        _overlayRoot.style.bottom = 0;
+        _handleTopPx = _session.GetConfig(redacted: true).HandleTopPx;
 
         _edgeHandle = new VisualElement { name = "fm27-ai-edge-handle" };
         _edgeHandle.style.position = Position.Absolute;
-        _edgeHandle.style.top = _handleTopPx;
+        _edgeHandle.style.top = TopSafeInsetPx;
         _edgeHandle.style.right = _isOpen ? CurrentDrawerWidthPx() + DrawerRightMarginPx : 0f;
-        _edgeHandle.style.width = 28;
-        _edgeHandle.style.height = 96;
+        _edgeHandle.style.width = EdgeHandleWidth;
+        _edgeHandle.style.height = EdgeHandleHeight;
         _edgeHandle.style.backgroundColor = new Color(0.10f, 0.34f, 0.24f, 0.92f);
         _edgeHandle.style.borderTopLeftRadius = 8;
         _edgeHandle.style.borderBottomLeftRadius = 8;
@@ -790,12 +700,12 @@ internal sealed class InGameAssistantUi
         _edgeBadgeLabel = new Label();
         _edgeBadgeLabel.pickingMode = PickingMode.Ignore;
         _edgeBadgeLabel.style.position = Position.Absolute;
-        _edgeBadgeLabel.style.top = -7;
-        _edgeBadgeLabel.style.right = -8;
-        _edgeBadgeLabel.style.minWidth = 18;
-        _edgeBadgeLabel.style.height = 18;
-        _edgeBadgeLabel.style.paddingLeft = 4;
-        _edgeBadgeLabel.style.paddingRight = 4;
+        _edgeBadgeLabel.style.top = 2;
+        _edgeBadgeLabel.style.left = 2;
+        _edgeBadgeLabel.style.right = 2;
+        _edgeBadgeLabel.style.height = 16;
+        _edgeBadgeLabel.style.paddingLeft = 1;
+        _edgeBadgeLabel.style.paddingRight = 1;
         _edgeBadgeLabel.style.unityTextAlign = TextAnchor.MiddleCenter;
         _edgeBadgeLabel.style.fontSize = 10;
         _edgeBadgeLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
@@ -815,7 +725,7 @@ internal sealed class InGameAssistantUi
             _isDraggingHandle = true;
             _handleDragged = false;
             _dragStartPointerY = evt.position.y;
-            _dragStartTop = _handleTopPx;
+            _dragStartTop = _edgeHandle.layout.y;
             var handler = _edgeHandle.TryCast<IEventHandler>();
             if (handler is not null) PointerCaptureHelper.CapturePointer(handler, evt.pointerId);
             evt.StopPropagation();
@@ -834,10 +744,9 @@ internal sealed class InGameAssistantUi
 
             if (_handleDragged)
             {
-                var curHostHeight = _attachedDoc?.rootVisualElement?.worldBound.height ?? 760f;
-                var limit = Mathf.Max(TopSafeInsetPx + 40f, curHostHeight - 140f);
-                _handleTopPx = Mathf.Clamp(_dragStartTop + deltaY, TopSafeInsetPx, limit);
+                _handleTopPx = ClampHandleTop(_dragStartTop + deltaY, _overlayRoot.layout.height);
                 _edgeHandle.style.top = _handleTopPx;
+                if (_proactiveToast is not null) PositionProactiveToast(_proactiveToast);
             }
 
             evt.StopPropagation();
@@ -867,15 +776,15 @@ internal sealed class InGameAssistantUi
             evt.StopPropagation();
         }));
 
+        _edgeHandle.RegisterCallback<PointerCaptureOutEvent>((Action<PointerCaptureOutEvent>)(_ =>
+            _isDraggingHandle = false));
+
         _overlayRoot.Add(_edgeHandle);
 
-        // Collapsible right-side drawer positioned cleanly below FM27's top bar
-        var drawerHeight = hostHeight >= 500 ? Mathf.Clamp(hostHeight - (TopSafeInsetPx + 20f), 420f, 860f) : 620f;
         _drawer = new VisualElement();
         _drawer.style.position = Position.Absolute;
         _drawer.style.top = TopSafeInsetPx;
         _drawer.style.right = DrawerRightMarginPx;
-        _drawer.style.height = drawerHeight;
         _drawer.style.width = CurrentDrawerWidthPx();
         _drawer.style.backgroundColor = new Color(0.08f, 0.10f, 0.14f, 0.96f);
         _drawer.style.borderTopLeftRadius = 10;
@@ -971,6 +880,14 @@ internal sealed class InGameAssistantUi
         _drawer.Add(_settingsTabView);
 
         _overlayRoot.Add(_drawer);
+        _overlayRoot.RegisterCallback<GeometryChangedEvent>((Action<GeometryChangedEvent>)(evt =>
+        {
+            if (evt.newRect.width <= 0f || evt.newRect.height <= 0f) return;
+            _drawer.style.width = CurrentDrawerWidthPx();
+            _drawer.style.height = Mathf.Clamp(evt.newRect.height - TopSafeInsetPx - DrawerRightMarginPx, 1f, 860f);
+            UpdateEdgeHandlePlacement();
+            if (_proactiveToast is not null) PositionProactiveToast(_proactiveToast);
+        }));
         hostRoot.Add(_overlayRoot);
 
         ApplyLocalizedLabels();
@@ -2758,6 +2675,16 @@ internal sealed class InGameAssistantUi
         return label;
     }
 
+    private void PositionProactiveToast(VisualElement toast)
+    {
+        if (_overlayRoot is null) return;
+
+        var viewport = _overlayRoot.layout;
+        toast.style.right = EdgeHandleWidth + 12f;
+        toast.style.top = Mathf.Clamp(CurrentHandleTop(viewport.height), TopSafeInsetPx, Mathf.Max(TopSafeInsetPx, viewport.height - 220f));
+        toast.style.width = Mathf.Clamp(viewport.width - 48f, 1f, 340f);
+    }
+
     private void ShowProactiveToast(ProactiveSuggestionCard card)
     {
         if (!_session.GetConfig(redacted: true).ProactiveToastEnabled) return;
@@ -2767,9 +2694,7 @@ internal sealed class InGameAssistantUi
 
         var toast = new VisualElement();
         toast.style.position = Position.Absolute;
-        toast.style.right = 40;
-        toast.style.top = Mathf.Clamp(_handleTopPx, TopSafeInsetPx, Math.Max(TopSafeInsetPx, _overlayRoot.worldBound.height - 220));
-        toast.style.width = Mathf.Min(340f, Math.Max(180f, _overlayRoot.worldBound.width - 48f));
+        PositionProactiveToast(toast);
         toast.style.backgroundColor = new Color(0.08f, 0.12f, 0.17f, 0.94f);
         toast.style.paddingLeft = 10;
         toast.style.paddingRight = 10;
@@ -4217,6 +4142,8 @@ internal sealed class InGameAssistantUi
     {
         try
         {
+            if (_gameViewportChanged is not null)
+                _gameViewport?.UnregisterCallback<GeometryChangedEvent>(_gameViewportChanged);
             _overlayRoot?.RemoveFromHierarchy();
         }
         catch
@@ -4224,6 +4151,7 @@ internal sealed class InGameAssistantUi
         }
 
         _overlayRoot = null;
+        _gameViewport = null;
         _attachedDoc = null;
     }
 }
