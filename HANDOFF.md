@@ -1,34 +1,88 @@
 # 开发交接
 
-## 2026-11-29 v0.4.0 实现、主动建议页签与实机诊断（当前）
+## 2026-11-29 v0.4.0 最终交接（当前，接手先读本节）
+
+### 状态速览
 
 - **版本**：`0.4.0`（`Directory.Build.props`、`Plugin.cs`、`AssistantSession`、`ReleaseUpdater` 已统一）。
-- **WP1 全知球员档案**：
-  - `get_player_detail` 现在按需读取 `SI.Bindable.PersonReference` 的显性属性、位置能力、性格、疲劳、伤病风险、感知潜力、最佳有球/无球角色与身价/星级区间；使用 `(SaveBranchKey, PlayerId, CurrentDate)` 短期缓存，分支切换/日期变化自动隔离。
-  - 实机确认：显性属性在首次绑定后约 1 个 Unity 帧/1 秒内填充；`Fatigue` 等 `DynamicNumber` 可通过 `AsString`/`GetInt` 精确读取。
-  - **IGE 开启后实机确认**：张玉宁返回 **47 项显性属性、13 项隐藏属性、14 项位置能力**，精确 `CA=111`、`PA=129`，`Consistency=13`、`ImportantMatches=13`、`InjuryProneness=12`；设置页新增 **「IGE 隐藏数据：开/关」**（`EnableIgeReads`，默认开）。关闭后同一球员仍返回 47 项显性 + 14 项位置能力，隐藏属性 0 项、CA/PA 为空，无 IGE 用户正常降级。
-  - 未启用 IGE 时隐藏属性记录仍返回 `0`，当前实现把 0 视为“未知”并跳过，不再展示虚假的 `0/20`。
-- **WP2 全局免切页数据**：
-  - `GameSnapshot.Alerts` 已接入：未读收件箱/门户计数、伤病名单、停赛名单、外租 8 人、青训重点观察、DOF 招募目标、债务/贷款、青年招募天数、可训练人数、全局训练日历课次。
-  - 新增 `get_inbox_and_alerts`；`get_training_overview`、`get_scouting_and_registration`、`get_staff_and_finances` 在缺少页面数据时返回结构化 `navigationHint`（`screen`/`action`/`message`/`silentNavigation=false`），不静默切页。
-- **WP3 直连写入**：
-  - `ApplyPreMatchRole` 改为优先写原生 `PositionRole` 绑定（`Boolean` + `InPossession` + `TeamSelectionIndex` 上下文），免切页；写入前先预绑定一帧，避免新虚拟节点尚未解析导致写入无效。实机验收：AML 槽位 9 从 `Winger` 改为 `Inside Forward` 返回 `Applied`，回读快照为 `Inside Forward`；保留原可见下拉作为兜底。
-  - `TogglePlayerTacticalTweak` 的 `TargetPlayer` 优先复用 `MatchPlayerReference`（`TacticalPositionsMatchInformation`），其次构造合成 `MatchPlayerReference`，最后才回退 `sbyte/byte/int`；回读要求 `targetPlayerIndex == slotIndex`。
-  - 新增 `propose_player_tweak` 工具与 `get_live_match_state.availablePlayerTweaks`，个人微调仍需玩家确认并做 `Stale` 校验。
-- **WP4 主动推送与 UI**：
-  - 新增全局触发（收件箱、伤病、停赛、合同到期、外租）与进页触发（球员档案、招募列表、职员库、训练日历）。
-  - 新增第 4 个 **「建议」页签**：所有主动建议持久保留、可逐条忽略、可直接确认/回读/取消；聊天页顶部新增未读横幅「● N 条主动建议待查看 / 查看建议」。
-  - 拉手徽章改为独立琥珀数字徽章（`1..99+`），不再把 `●N` 塞进竖排文字；未读只在打开「建议」页签后清零，打开抽屉不再直接清空。
-  - 修复了抽屉被 FM27 多个全屏 `UIDocument` 覆盖/推到屏幕外的问题：助手现在创建自己的 `Fm27AiAssistantOverlayDocument`（高 `sortingOrder`），并把覆盖层限制在可见窗口范围。实机主菜单已确认抽屉完整显示，四个页签（对话 / 建议 / 记忆 / 设置）全部可见，建议空状态正常显示。
-- **验证**：
-  - `dotnet build Fm27AiAssistant.slnx -c Release`：0 代码警告/0 错误（仅离线 NuGet 漏洞源警告）。
-  - `dotnet test tests/Fm27AiAssistant.Core.Tests/Fm27AiAssistant.Core.Tests.csproj -c Release --no-build`：**51/51 通过**（41 项旧测试 + 10 项 `V040AcceptanceTests`）。
-  - FM27 `27.1.1.2511875` 实机诊断已跑通：`/diagnostics/role-options` 返回完整 IP 角色码表；`/diagnostics/omniscient?player=张玉宁` 返回显性属性（如 `Finishing=12`、`Passing=11`）；`/diagnostics/alerts` 返回伤病 3 人、停赛 4 人、外租 8 人、青训观察 1 人；`/diagnostics/screen-context` 正常。
-- **下一步**：
-  1. 在 FM27 中重新加载测试存档，打开助手确认「建议」页签、聊天顶部横幅和拉手数字徽章；触发一条主动建议后关闭抽屉，再打开应仍能在「建议」中找到。**已实机验证**：建议 2 条时聊天顶部显示「● 1 条主动建议待查看」，点击「查看建议」后未读清零、建议页签显示 2 张卡片。
-  2. 实机验证个人 `TogglePlayerTacticalTweak` 的写入/回读（代码已改为 `MatchPlayerReference`，尚缺实机比赛内最后一轮验证）。
-  3. 全局训练日历的 `Human.TrainingCalendar.TrainingScheduleWeek.*` 在当前实机返回空；目前仅 `Human.CustomTrainingSchedule.Name` 可免切页读取。需要补探正确的日历上下文或保留训练页 `navigationHint`。
-  4. 本机正在运行的 `Fm27AiAssistant.Plugin.dll` 已更新为本次构建（`0.4.0`）；若之后再次改动，关闭 FM27 后执行 `scripts/deploy-plugin.ps1` 即可。
+- **代码提交**：`8e2de79`，已推送 `origin/main`；工作树干净，远端 SHA 已核对一致。
+- **构建/测试**：`dotnet build Fm27AiAssistant.slnx -c Release` 成功，0 代码警告/0 错误；`dotnet test ... -c Release --no-build` **54/54 通过**（41 项旧测试 + 13 项 `V040AcceptanceTests`）。
+- **本机已部署**：`Fm27AiAssistant.Plugin.dll` 已同步到 `D:\SteamLibrary\steamapps\common\Football Manager 27\BepInEx\plugins\Fm27AiAssistant\`，FM27 当前加载的是 `0.4.0`。
+- **测试存档**：`v030-acceptance-A.fm`（北京国安，游戏日期 `2026-02-07`，分支键 `v030-acceptance-a-fm-9e2e6acf6af7`）；当前停在富川 vs 北京国安的赛前阵容选择界面。该存档有「张稀哲受伤，无法出场」的阵容提示；最后实机把 AML 槽位 9 的角色从 `Winger` 改为 `Inside Forward`（仅内存未保存，若不想保留请勿保存该存档，或改回 `Winger`）。
+
+### 已实现并实机验证
+
+1. **IGE 全知档案与开关**
+   - `get_player_detail` 按需读取 `SI.Bindable.PersonReference`；使用 `(SaveBranchKey, PlayerId, CurrentDate)` 短期缓存，分支/日期变化自动隔离。
+   - IGE 开启时张玉宁实机返回 **47 项显性属性、13 项隐藏属性、14 项位置能力**，精确 `CA=111`、`PA=129`，`Consistency=13`、`ImportantMatches=13`、`InjuryProneness=12`。
+   - 设置页新增 **「IGE 隐藏数据：开 / 关」**（`AssistantConfig.EnableIgeReads`，默认开）。关闭后同一球员仍返回 47 项显性 + 14 项位置能力，隐藏属性 0 项、CA/PA 为空，`igeReadsEnabled=false` / `igeDataAvailable=false`；无 IGE 用户自动降级。
+   - 未启用 IGE 时隐藏属性记录仍返回 `0`，当前实现把 0 视为“未知”并跳过，不展示虚假的 `0/20`。
+   - 实机验证命令：`/diagnostics/omniscient?player=张玉宁`、`/diagnostics/person-raw?player=张玉宁`；开关验证也可用 `POST /config` 设置 `enableIgeReads`。
+   - **注意**：设置页开关已实机可见且可切换；配置接口开/关已验证。UI 的「保存配置」按钮在自动化点击下未确认落盘，接手时请手动点一次“保存配置”确认（或直接用 `/config` 接口）。
+
+2. **全局免切页预警**
+   - `GameSnapshot.Alerts` 已接入：未读收件箱/门户计数、伤病名单（3 人）、停赛名单（4 人）、外租（8 人）、青训重点观察（1 人）、DOF 招募目标、债务/贷款（4 条）、青年招募天数、可训练人数、自定义训练名称。
+   - 新增 `get_inbox_and_alerts`；`get_training_overview`、`get_scouting_and_registration`、`get_staff_and_finances` 在缺少页面数据时返回结构化 `navigationHint`（`screen`/`action`/`message`/`silentNavigation=false`），不静默切页。
+   - 实机 `/diagnostics/alerts` 已返回上述名单；伤病描述、停赛原因/剩余场次、外租报告等详情字段仍有部分为空（见“未完成”）。
+
+3. **免切页原生角色直写**
+   - `ApplyPreMatchRole` 写入原生 `PositionRole` 绑定（`Boolean` + `InPossession` + `TeamSelectionIndex` 上下文），写入前先预绑定一帧；实机将 AML 槽位 9 从 `Winger` 改为 `Inside Forward`：
+     - `/proposals/confirm` 返回 **`Applied`**
+     - before=`Winger`，after=`Inside Forward`
+     - `/snapshot` 回读槽位 9 为 `Inside Forward`
+     - 比赛准备界面的战术板显示「内锋」。
+   - 原可见下拉保留为兜底。
+
+4. **主动建议 UI（已实机逐项验证）**
+   - 第 4 个 **「建议」页签**：主动建议持久保留、可逐条忽略、带提案可直接确认/回读/取消。
+   - 聊天页顶部未读横幅「● N 条主动建议待查看 / 查看建议」；拉手独立琥珀数字徽章（`1–99+`）。
+   - 实机验证：未读 1 条时聊天页显示横幅、页签显示「建议 1」；点击「查看建议」后未读清零，建议页签显示卡片；再触发后页签显示「建议 (4)」。
+   - 抽屉根因已修复：助手创建自己的 `Fm27AiAssistantOverlayDocument`（高 `sortingOrder`）并限制在可见窗口范围；四个页签「对话 / 建议 / 记忆 / 设置」完整可见，设置页可见「IGE 隐藏数据：开/关」。
+
+5. **诊断接口**
+   - `/diagnostics/omniscient`、`/diagnostics/person-raw`、`/diagnostics/alerts`、`/diagnostics/screen-context`、`/diagnostics/role-options`、`/diagnostics/role-write`、`/diagnostics/role-event`、`/diagnostics/calendar`、`/diagnostics/ui-documents`。
+   - 用于实机核对属性/隐藏属性/角色码/日历/UIDocument 排序；不需要开助手 UI。
+
+### 未完成 / 已知缺口（接手优先处理）
+
+1. **个人临场微调 `TogglePlayerTacticalTweak` 实机未闭环**
+   - 代码已改为 `TargetPlayer` 优先复用 `MatchPlayerReference`（`TacticalPositionsMatchInformation`），其次合成 `MatchPlayerReference`，最后回退 `sbyte/byte/int`；回读要求 `targetPlayerIndex == slotIndex`。
+   - 当前测试存档赛前提示「张稀哲受伤无法出场」，比赛未开始，尚未完成比赛内真实写入/回读。修复阵容后开赛，用 `propose_player_tweak`（如 `KeepItSimple`，AML 槽位 9 林良铭）验证 `PendingInGame`/`Active` 与取消。
+
+2. **免切页训练日历课次未打通**
+   - `Human.TrainingCalendar.TrainingScheduleWeek.*`、`NextTrainingScheduleWeek.*`、`CustomTrainingSchedule.CalendarWeek.*` 在当前实机均返回空；只有 `Human.CustomTrainingSchedule.Name`（如「自训1」）可读。
+   - 目前训练课次依赖训练页 UI，并返回 `navigationHint`。需要补探正确的日历上下文（`CalendarReference` 可能需要 `Date/Month` 上下文或 `TrainingSchedules/TrainingSessions` 列表）。
+
+3. **伤病/停赛/外租详情字段部分为空**
+   - 已拿到姓名/ID/人数；`DisplayString`、`ActiveBanReason`、`LoanReportComments` 等字段当前多数为空或返回列表占位。需要按 `InjuryListItemReference`、`ActiveBanReference`、`LoanReportReference` 的实际属性继续补探（资料见 `fm-cli` data-model）。
+
+4. **团队训练 `TeamTrainingChangeEvent` 免切页直写未做**
+   - 当前仍走原生训练编辑器 + 可见控件；符合“未 100% 实机闭环不向 Agent 开放”的红线，但 WP3 计划中的免切页团队训练仍未实现。
+
+5. **设置页“保存配置”按钮自动化点击未确认落盘**
+   - 手动点一次即可确认；配置接口已验证。
+
+### 本机环境与操作入口
+
+- WSL 开发目录：`/home/pangzixiang/projects/fm27-ai-assistant`。
+- FM27：`D:\SteamLibrary\steamapps\common\Football Manager 27`，`27.1.1.2511875`，Unity `6000.3.18f1-custom`，中文界面；Steam AppID `4530370`。
+- 部署：关闭 FM27 后执行 `scripts/deploy-plugin.ps1`（WSL 路径用 `\\wsl.localhost\Codex-Ubuntu\...`）。
+- 构建/测试：
+  ```bash
+  dotnet build Fm27AiAssistant.slnx -c Release
+  dotnet test tests/Fm27AiAssistant.Core.Tests/Fm27AiAssistant.Core.Tests.csproj -c Release --no-build
+  ```
+- 本机 HTTP 诊断：`http://127.0.0.1:5727/`（仅 Windows 宿主可访问；WSL 内 curl 可能不通，用 `powershell.exe Invoke-WebRequest`）。
+- **Windows-MCP**：本机已安装 `C:\Users\pangzixiang\.local\bin\windows-mcp.exe`。为实机点击/截图，本次临时启动了 `serve --transport streamable-http --host 127.0.0.1 --port 8765 --control`，并用 `.local/win-mcp-call.ps1` 调用。屏幕为 **3840×2160**，对 1920×1080 截图做点击时坐标需 **×2**；AI 拉手本体在截图右侧约 `(1180, 620)`，实际点击约 `(2360,1240)`，不要点徽章（徽章 `pickingMode=Ignore`，会穿透到游戏）。
+- 当前 FM27 已启动并加载测试存档；如后续关闭，重新启动后需手动载入 `v030-acceptance-A.fm`。
+
+### 建议接手顺序
+
+1. 先确认设置页「IGE 隐藏数据」开关与保存落盘，保持默认开。
+2. 修复赛前阵容（张稀哲受伤），开始比赛，验证个人 `KeepItSimple` 微调写入/回读/取消。
+3. 补探训练日历 `CalendarReference` 上下文；若无法免切页，保留 `navigationHint` 并明确告知玩家。
+4. 补伤病/停赛/外租详情字段。
+5. 全量跑 `dotnet build` + `dotnet test`，更新 `CHANGELOG.md`/`ACCEPTANCE_CHECKLIST.md` 后按需打包发布。
 
 ## 2026-11-29 v0.4.0 实机探测与迭代交接方案落盘（待接手执行）
 
