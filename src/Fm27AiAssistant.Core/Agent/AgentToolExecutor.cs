@@ -150,7 +150,7 @@ internal sealed partial class AgentToolExecutor
                 VerifyBranch(currentHeader);
                 return ReadMemory(currentHeader);
             case "get_player_detail":
-                return await PlayerAsync(Required(args, "query"), ct);
+                return await PlayerAsync(Required(args, "query"), Read(args, "player_name"), ct);
             case "get_inbox_and_alerts":
                 var alertsSnapshot = await SnapshotAsync();
                 return Alerts(alertsSnapshot, Flag(args, "include_messages", true));
@@ -238,11 +238,15 @@ internal sealed partial class AgentToolExecutor
         }, memory.SaveBranchKey);
     }
 
-    private async Task<ToolValue> PlayerAsync(string query, CancellationToken ct)
+    private async Task<ToolValue> PlayerAsync(string query, string? playerName, CancellationToken ct)
     {
-        var player = await _gateway.QueryPlayerDetailAsync(query, ct);
+        var numericId = int.TryParse(query, out var parsedId) && parsedId > 0;
+        var verifyName = numericId && !string.IsNullOrWhiteSpace(playerName);
+        var player = verifyName
+            ? await _gateway.QueryPlayerDetailByIdAsync(parsedId, playerName!.Trim(), ct)
+            : await _gateway.QueryPlayerDetailAsync(query, ct);
         VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
-        if (player is null)
+        if (player is null && !verifyName)
         {
             var snapshot = await SnapshotAsync();
             player = snapshot.Squad.Concat(snapshot.Scouting.Candidates).FirstOrDefault(p =>
@@ -257,7 +261,12 @@ internal sealed partial class AgentToolExecutor
             return new ToolValue(new
             {
                 ok = false,
-                error = _english ? "Player not found in the available database bindings." : "当前可读的球员资料中没有找到该球员。",
+                error = verifyName
+                    ? (_english ? "FM27 returned no player matching both that name and ID." : "FM27 没有返回同时匹配该姓名与 ID 的球员。")
+                    : (_english ? "Player not found in the available records." : "当前可读的球员资料中没有找到该球员。"),
+                lookupHint = numericId && !verifyName
+                    ? (_english ? "Retry with player_name set to the exact FM27 name, or open the native player profile." : "可同时传入 player_name（FM27 内的准确姓名），或先打开该球员的原生档案。")
+                    : null,
                 navigationHint = ToolNavigationHints.Recruitment(_english)
             }, _english ? "Player not found" : "未找到球员", Success: false);
         }

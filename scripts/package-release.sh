@@ -35,6 +35,7 @@ for target in "$STAGE_FULL" "$STAGE_PLUGIN"; do
   cp "$PLUGIN_OUT/Fm27AiAssistant.Plugin.dll" "$target/plugin/"
   cp "$PLUGIN_OUT/Fm27AiAssistant.Core.dll" "$target/plugin/"
   cp "$ROOT_DIR/scripts/install.ps1" "$target/"
+  cp "$ROOT_DIR/scripts/fm27-directory.ps1" "$target/"
   cp "$ROOT_DIR/scripts/update.ps1" "$target/"
   cp "$ROOT_DIR/scripts/disable-mod.ps1" "$target/"
   cp "$ROOT_DIR/scripts/enable-mod.ps1" "$target/"
@@ -56,7 +57,7 @@ Quick Install:
 2. Extract this ZIP to any folder.
 3. Run in PowerShell inside the extracted folder:
      powershell -ExecutionPolicy Bypass -File .\install.ps1
-   (If FM27 is in a custom path, add: -FM27Dir "D:\Path\To\Football Manager 27")
+   (If FM27 is in a custom path, add: -FM27Dir "C:\Games\Football Manager 27")
 4. Launch FM27 via Steam. First start with BepInEx takes ~1-2 minutes.
 5. Click the right-edge "AI 助教" handle (or press F8), open "模型设置", configure your API URL / Model / API Key, and click "测试连接".
 EOF

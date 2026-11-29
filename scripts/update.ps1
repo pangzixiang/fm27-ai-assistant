@@ -1,55 +1,19 @@
-param(
+﻿param(
     [string]$FM27Dir = "",
     [string]$Repo = "pangzixiang/fm27-ai-assistant"
 )
 
 $ErrorActionPreference = "Stop"
 
-function Find-FM27Directory {
-    $candidates = New-Object System.Collections.Generic.List[string]
-    $steamRoots = @(
-        (Get-ItemProperty -Path "HKCU:\Software\Valve\Steam" -Name "SteamPath" -ErrorAction SilentlyContinue).SteamPath,
-        "C:\Program Files (x86)\Steam",
-        "C:\Apps\Steam",
-        "D:\Steam",
-        "D:\SteamLibrary",
-        "E:\SteamLibrary",
-        "F:\SteamLibrary"
-    ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
-
-    foreach ($root in $steamRoots) {
-        $normRoot = $root -replace '/', '\'
-        $candidates.Add((Join-Path $normRoot "steamapps\common\Football Manager 27"))
-        $vdf = Join-Path $normRoot "steamapps\libraryfolders.vdf"
-        if (Test-Path $vdf) {
-            $content = Get-Content $vdf -Raw -ErrorAction SilentlyContinue
-            foreach ($m in [regex]::Matches($content, '"path"\s+"([^"]+)"')) {
-                $libPath = $m.Groups[1].Value -replace '\\\\', '\'
-                $candidates.Add((Join-Path $libPath "steamapps\common\Football Manager 27"))
-            }
-        }
-    }
-
-    foreach ($dir in ($candidates | Select-Object -Unique)) {
-        if (Test-Path (Join-Path $dir "fm.exe")) { return $dir }
-    }
-    return ""
-}
-
-if ([string]::IsNullOrWhiteSpace($FM27Dir)) {
-    $FM27Dir = Find-FM27Directory
-}
-
-if ([string]::IsNullOrWhiteSpace($FM27Dir) -or -not (Test-Path (Join-Path $FM27Dir "fm.exe"))) {
-    throw "Could not auto-detect Football Manager 27. Pass -FM27Dir `"D:\Path\To\Football Manager 27`"."
-}
+. (Join-Path $PSScriptRoot "fm27-directory.ps1")
+$FM27Dir = Resolve-FM27Directory $FM27Dir
 
 if (Get-Process -Name "fm" -ErrorAction SilentlyContinue) {
     throw "Football Manager 27 (fm.exe) is running. Please save and close FM27 first."
 }
 
 $pluginDir = Join-Path $FM27Dir "BepInEx\plugins\Fm27AiAssistant"
-if (-not (Test-Path (Join-Path $FM27Dir "BepInEx\core\BepInEx.Core.dll"))) {
+if (-not (Test-Path -LiteralPath (Join-Path $FM27Dir "BepInEx\core\BepInEx.Core.dll"))) {
     throw "BepInEx 6 IL2CPP is not installed in $FM27Dir. Download the win-x64-full ZIP and run install.ps1 first."
 }
 
@@ -85,51 +49,70 @@ try {
     }
 }
 
-if ([string]::IsNullOrWhiteSpace($zipUrl)) {
+if ([string]::IsNullOrWhiteSpace($zipUrl) -or $zipName -notmatch '^FM27AiAssistant-v[0-9]+\.[0-9]+\.[0-9]+-plugin-only\.zip$') {
     throw "Could not resolve plugin-only.zip download URL for latest release."
 }
+if ([string]::IsNullOrWhiteSpace($sumUrl)) {
+    throw "SHA256SUMS.txt is missing from $tag."
+}
 
-$tmpRoot = Join-Path $env:TEMP ("fm27-ai-update-" + $tag)
-if (Test-Path $tmpRoot) { Remove-Item -Recurse -Force $tmpRoot }
-New-Item -ItemType Directory -Force -Path $tmpRoot | Out-Null
+$tmpRoot = Join-Path $env:TEMP ("fm27-ai-update-" + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $tmpRoot | Out-Null
+try {
+    $zipPath = Join-Path $tmpRoot $zipName
+    Write-Host "Downloading $zipName ($tag)..." -ForegroundColor Yellow
+    Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -Headers $headers
 
-$zipPath = Join-Path $tmpRoot $zipName
-Write-Host "Downloading $zipName ($tag)..." -ForegroundColor Yellow
-Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -Headers @{ "User-Agent" = "FM27AiAssistant-Updater" }
+    $sumText = (Invoke-WebRequest -Uri $sumUrl -UseBasicParsing -Headers $headers).Content
+    $pattern = '(?m)^([a-fA-F0-9]{64})[ \t]+\*?' + [regex]::Escape($zipName) + '[ \t]*\r?$'
+    $sum = [regex]::Match($sumText, $pattern)
+    $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
+    if (-not $sum.Success -or $actualHash -ne $sum.Groups[1].Value) {
+        throw "SHA-256 verification failed for $zipName."
+    }
+    Write-Host "SHA-256 verified: $actualHash" -ForegroundColor Green
 
-if (-not [string]::IsNullOrWhiteSpace($sumUrl)) {
+    $extractDir = Join-Path $tmpRoot "extracted"
+    Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir
+    $dlls = @("Fm27AiAssistant.Plugin.dll", "Fm27AiAssistant.Core.dll")
+    foreach ($dll in $dlls) {
+        if (-not (Test-Path -LiteralPath (Join-Path $extractDir "plugin\$dll") -PathType Leaf)) {
+            throw "Update archive is missing plugin\$dll."
+        }
+    }
+
+    New-Item -ItemType Directory -Force -Path $pluginDir | Out-Null
+    $backupDir = Join-Path $FM27Dir ("BepInEx\FM27AiAssistant-backups\" + (Get-Date -Format "yyyyMMdd-HHmmss-fff"))
+    New-Item -ItemType Directory -Path $backupDir | Out-Null
+    foreach ($dll in $dlls) {
+        $dst = Join-Path $pluginDir $dll
+        if (Test-Path -LiteralPath $dst) { Copy-Item -LiteralPath $dst -Destination $backupDir }
+    }
+
+    $installed = @()
     try {
-        $sumText = (Invoke-WebRequest -Uri $sumUrl -UseBasicParsing -Headers @{ "User-Agent" = "FM27AiAssistant-Updater" }).Content
-        $actualHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        $matchedLine = ($sumText -split "`n") | Where-Object { $_ -match [regex]::Escape($zipName) } | Select-Object -First 1
-        if ($matchedLine) {
-            $expectedHash = ($matchedLine.Trim() -split '\s+')[0].ToLowerInvariant()
-            if ($actualHash -ne $expectedHash) {
-                throw "SHA-256 verification failed! Expected $expectedHash, got $actualHash."
-            }
-            Write-Host "SHA-256 verified: $actualHash" -ForegroundColor Green
+        foreach ($dll in $dlls) {
+            $dst = Join-Path $pluginDir $dll
+            $installed += $dll
+            Copy-Item -Force -LiteralPath (Join-Path $extractDir "plugin\$dll") -Destination $dst
+            Unblock-File -LiteralPath $dst -ErrorAction SilentlyContinue
         }
     } catch {
-        if ($_.Exception.Message -like "*SHA-256 verification failed*") { throw }
-        Write-Warning "Could not fetch SHA256SUMS.txt; continuing with downloaded archive."
+        foreach ($dll in $installed) {
+            $backup = Join-Path $backupDir $dll
+            $dst = Join-Path $pluginDir $dll
+            if (Test-Path -LiteralPath $backup) {
+                Copy-Item -Force -LiteralPath $backup -Destination $dst
+            } elseif (Test-Path -LiteralPath $dst) {
+                Remove-Item -LiteralPath $dst -Force
+            }
+        }
+        throw
     }
+} finally {
+    Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-$extractDir = Join-Path $tmpRoot "extracted"
-Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
-
-New-Item -ItemType Directory -Force -Path $pluginDir | Out-Null
-$backupDir = Join-Path $pluginDir ("backup-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
-New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
-
-foreach ($dll in @("Fm27AiAssistant.Plugin.dll", "Fm27AiAssistant.Core.dll")) {
-    $dst = Join-Path $pluginDir $dll
-    if (Test-Path $dst) { Copy-Item -Force $dst (Join-Path $backupDir $dll) }
-    Copy-Item -Force (Join-Path $extractDir "plugin\$dll") $dst
-    Unblock-File $dst -ErrorAction SilentlyContinue
-}
-
-Remove-Item -Recurse -Force $tmpRoot
 Write-Host ""
 Write-Host "Successfully updated FM27 AI Assistant to $tag!" -ForegroundColor Green
 Write-Host "Previous DLLs backed up to: $backupDir"

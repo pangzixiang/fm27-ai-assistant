@@ -136,6 +136,7 @@ internal sealed class LocalHttpBridge : IDisposable
         }
         catch (Exception ex)
         {
+            AssistantDiagnostics.Failure("bridge.request-failed", ex);
             await WriteJsonAsync(ctx.Response, 500, new { error = ex.Message, type = ex.GetType().Name });
         }
     }
@@ -306,28 +307,17 @@ internal sealed class LocalHttpBridge : IDisposable
     {
         var query = request.QueryString["player"] ?? request.QueryString["query"] ?? string.Empty;
         var timer = System.Diagnostics.Stopwatch.StartNew();
-        var player = await MainThreadDispatcher.RunAsync(() =>
-        {
-            var result = GameStateReader.QueryPlayerDetailOnMainThread(query, out var bound);
-            return (Player: result, NewlyBound: bound);
-        }, ct);
-        for (var pass = 0; pass < 2 && player.NewlyBound; pass++)
-        {
-            await Task.Delay(250, ct);
-            player = await MainThreadDispatcher.RunAsync(() =>
-            {
-                var result = GameStateReader.QueryPlayerDetailOnMainThread(query, out var bound);
-                return (Player: result, NewlyBound: bound);
-            }, ct);
-        }
-
+        var gateway = new Fm27GameGateway();
+        var name = request.QueryString["name"];
+        var player = int.TryParse(query, out var id) && !string.IsNullOrWhiteSpace(name)
+            ? await gateway.QueryPlayerDetailByIdAsync(id, name, ct)
+            : await gateway.QueryPlayerDetailAsync(query, ct);
         return new
         {
             query,
-            newlyBound = player.NewlyBound,
             elapsedMs = timer.Elapsed.TotalMilliseconds,
-            found = player.Player is not null,
-            player = player.Player
+            found = player is not null,
+            player = player
         };
     }
 

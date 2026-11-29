@@ -61,7 +61,7 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
                 {
                     Reachable = false,
                     LatencyMs = sw.ElapsedMilliseconds,
-                    Message = $"HTTP {(int)resp.StatusCode}: {Truncate(body, 200)}"
+                    Message = DescribeHttpError((int)resp.StatusCode, body, config, 200)
                 };
             }
 
@@ -122,8 +122,8 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
                 Reachable = false,
                 LatencyMs = sw.ElapsedMilliseconds,
                 Message = isEn
-                    ? $"Unable to reach model endpoint: {ex.Message}"
-                    : $"无法连接模型服务: {ex.Message}"
+                    ? $"Unable to reach model endpoint: {RemoveApiKey(ex.Message, config)}"
+                    : $"无法连接模型服务: {RemoveApiKey(ex.Message, config)}"
             };
         }
     }
@@ -243,7 +243,7 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
                         (int)resp.StatusCode is 400 or 422 &&
                         new[] { "tool", "function", "unsupported", "not support" }
                             .Any(term => errBody.Contains(term, StringComparison.OrdinalIgnoreCase)),
-                    ErrorMessage = $"模型接口返回 HTTP {(int)resp.StatusCode}: {Truncate(errBody, 280)}",
+                    ErrorMessage = DescribeHttpError((int)resp.StatusCode, errBody, config, 280),
                     LatencyMs = sw.ElapsedMilliseconds,
                     Model = config.Model
                 };
@@ -473,8 +473,8 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
             {
                 Success = false,
                 ErrorMessage = isEn
-                    ? $"Model service unavailable ({ex.Message}). FM27 remains responsive."
-                    : $"模型服务暂不可用（{ex.Message}），游戏界面仍可正常操作。",
+                    ? $"Model service unavailable ({RemoveApiKey(ex.Message, config)}). FM27 remains responsive."
+                    : $"模型服务暂不可用（{RemoveApiKey(ex.Message, config)}），游戏界面仍可正常操作。",
                 LatencyMs = sw.ElapsedMilliseconds,
                 Model = config.Model
             };
@@ -521,6 +521,26 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
         }
 
         return $"{trimmed}/{suffix}";
+    }
+
+    private static string DescribeHttpError(int status, string body, AssistantConfig config, int maxLength)
+    {
+        var english = AssistantLanguage.IsEnglish(config.PreferredLanguage, null);
+        var detail = status switch
+        {
+            401 or 403 => english ? "The endpoint rejected authentication. Check the key and its permissions."
+                : "模型接口拒绝认证，请核对密钥及其权限。",
+            431 => english ? "The endpoint rejected the request header size. Check the model server or proxy limits."
+                : "模型接口拒绝了请求头长度，请检查模型服务或代理的限制。",
+            _ => Truncate(RemoveApiKey(body, config), maxLength)
+        };
+        return $"HTTP {status}: {detail}";
+    }
+
+    private static string RemoveApiKey(string text, AssistantConfig config)
+    {
+        var key = config.ApiKey?.Trim();
+        return string.IsNullOrEmpty(key) ? text : text.Replace(key, "[redacted]", StringComparison.Ordinal);
     }
 
     private static void ApplyAuth(HttpRequestMessage request, AssistantConfig config)

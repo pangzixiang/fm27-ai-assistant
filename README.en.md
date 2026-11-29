@@ -20,7 +20,7 @@ No alt-tabbing, no terminal required, and no local build needed for players — 
   - Features a 5-card **Memory** tab (**Global `AGENTS.md`**, **Current Save & Preferences**, **Applied Actions & Readbacks**, **Youth / Loan / Contract Watchlist**, and **Proposals & Summary**) with scope switching and per-rule edit/delete controls.
 - **All-Stage Proactive Advice, Dedicated Suggestions Tab & One-Click Confirm (Enabled by Default)**:
   - Defaults to `ProactiveAdviceMode = "all"`, covering live match score/red-card/half-time/dugout-hint/fatigue/yellow-card triggers, plus global no-page events (unread inbox, injuries, bans, contract expiry, loan watch) and on-screen light advice (player card, recruitment list, staff database, training calendar); switchable in Settings to `Match Only` or `Off`.
-  - Every suggestion is retained in the **Suggestions** tab with per-card Dismiss and inline **Confirm & Apply / Recheck / Cancel**. The Chat tab shows an unread banner, and the edge handle shows a separate amber numeric badge (`1–99+`). Unread clears only after opening Suggestions; opening the drawer no longer hides pending advice.
+  - Proactive cards appear in **Suggestions**. The handle and tab show the unread count. **Discuss in chat** fills an editable draft.
   - When the drawer is collapsed, a translucent `340px` toast card still appears (hover-pausing, `12s` auto-hide); proactive thinking depth is independently configurable (default `Off`), with deterministic offline fallback and full `Stale` protection.
 - **Native In-Game ReAct Agent (17 Tools + 6 Bilingual Skills + Custom Markdown Skills)**:
   - Injects only a lightweight world header per turn (`< 10ms` cold / `~0.35ms` warm). The model calls tools as needed to query tactics, squad, omniscient player profiles, opponent intel, schedule and standings, live match state, training calendar, inbox and alerts, staff and finances, scouting and registration, and save memory.
@@ -62,7 +62,7 @@ From the [Releases page](https://github.com/pangzixiang/fm27-ai-assistant/releas
 
 ### 2. Run the One-Click Installer (Windows PowerShell)
 
-1. **Close Football Manager 27** and back up your `.fm` saves (`Documents\Sports Interactive\Football Manager 27\games\`).
+1. **Close Football Manager 27** and back up your `.fm` saves (`Documents\Sports Interactive\Football Manager 27\games`).
 2. Extract the downloaded ZIP to any folder.
 3. Open PowerShell in the extracted folder and run:
 
@@ -73,13 +73,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 The installer automatically locates Steam's `Football Manager 27` folder via `libraryfolders.vdf`. For a custom directory:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -FM27Dir "D:\SteamLibrary\steamapps\common\Football Manager 27"
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -FM27Dir "C:\Games\Football Manager 27"
 ```
 
 ### 3. Launch FM27 & Configure Your Model
 
 1. Launch Football Manager 27 through Steam.
-   - **First launch with BepInEx** takes ~1–2 minutes while BepInEx generates IL2CPP interop assemblies (`BepInEx\interop\`). Subsequent launches start normally.
+   - **First launch with BepInEx** takes ~1–2 minutes while BepInEx generates IL2CPP interop assemblies (`BepInEx\interop`). Subsequent launches start normally.
 2. Click the slim **AI** handle on the right edge of the window (or press **`F8`**) to open the drawer.
 3. Open the **Settings** tab and configure:
    - **API Base URL (OpenAI)**: e.g., `http://192.168.1.123:18002/v1` or any OpenAI-compatible `/v1` endpoint
@@ -88,6 +88,14 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -FM27Dir "D:\SteamLibrary
    - **Language**: `Auto` (follows FM27), `中文`, or `English`
    - **Default Thinking** (`Off` / `Low` / `High` / `Max`) and **Suggested Prompts (`0–8`)**
 4. Click **Save Settings** → **Test Connection**, then switch to **Chat**.
+
+### Controller and diagnostics
+
+Press both stick buttons to open the assistant. The shoulder buttons switch tabs, the D-pad and left stick select controls, the right stick scrolls, A confirms, and B closes the drawer and returns focus to FM27.
+
+You can scroll back during a streamed answer. Returning to the bottom resumes following. For an external player ID that FM27 has yet to load, also provide the exact name displayed in FM27. The assistant checks both the name and ID in the game's search results.
+
+Choose **Paste key** to enter a long API key. **Test Connection** validates the values on screen. **Save Settings** keeps them for the next session. Choose **Open diagnostic logs** in Settings or open `%LOCALAPPDATA%\FM27AiAssistant\logs`. The current and two rotated files record build identifiers, operation results and exception types. The log lists the FM27, Unity and BepInEx crash file locations.
 
 ### 4. How to Update (Existing Users)
 

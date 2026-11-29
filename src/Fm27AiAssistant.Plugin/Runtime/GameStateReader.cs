@@ -191,6 +191,74 @@ internal static class GameStateReader
             ref newlyBound);
     }
 
+    private static string SearchScope => $"fm27ai.g{_pullGen}.playerSearch";
+    private static string SearchReferencePath => $"{SearchScope}.game.Search";
+
+    internal static bool PreparePlayerSearchOnMainThread(string branch)
+    {
+        var header = CaptureLightHeaderOnMainThread();
+        if (header.Save.SaveBranchKey != branch || !header.CanApplyWrites) return false;
+        var bound = false;
+        return BindingAccess.TryCopyNode($"{SearchScope}.human", "Human", ref bound) &&
+            BindingAccess.TryCopyNode($"{SearchScope}.team", "Human.Team", ref bound) &&
+            BindingAccess.TryCopyNode($"{SearchScope}.game", "game", ref bound) &&
+            BindingAccess.TryGetOrBindValue($"{SearchReferencePath}.Name", ref bound) is not null;
+    }
+
+    internal static bool StartPlayerSearchOnMainThread(string branch, string name) =>
+        CaptureLightHeaderOnMainThread().Save.SaveBranchKey == branch &&
+        BindingAccess.TrySetValue($"{SearchReferencePath}.Name", SI.Core.TypedValue.Create(name));
+
+    internal static PlayerSnapshot? ReadPlayerSearchOnMainThread(string branch, int id, string name, out bool newlyBound)
+    {
+        newlyBound = false;
+        var header = CaptureLightHeaderOnMainThread();
+        if (header.Save.SaveBranchKey != branch || !header.CanApplyWrites) return null;
+        if (!string.Equals(BindingAccess.TryReadOrBindString($"{SearchReferencePath}.Name", ref newlyBound),
+                name, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(BindingAccess.TryReadOrBindString($"{SearchReferencePath}.SearchIsFinished", ref newlyBound),
+                "True", StringComparison.OrdinalIgnoreCase)) return null;
+
+        var rows = BindingAccess.TryPullList($"{SearchReferencePath}.Results", $"{SearchScope}.rows",
+            new[] { "Name", "RowData.Name", "RowData.LongName", "RowData.UniqueId", "RowData.IsPlayer" },
+            ref newlyBound, maxItems: 80);
+        foreach (var row in rows)
+        {
+            if (ParseInt(row.GetValueOrDefault("RowData.UniqueId")) != id ||
+                !string.Equals(row.GetValueOrDefault("RowData.IsPlayer"), "True", StringComparison.OrdinalIgnoreCase) ||
+                !(SamePlayerName(row.GetValueOrDefault("RowData.Name"), name) ||
+                  SamePlayerName(row.GetValueOrDefault("RowData.LongName"), name) ||
+                  SamePlayerName(row.GetValueOrDefault("Name"), name))) continue;
+
+            var rowPath = $"{row["_row"]}.RowData";
+            if (BindingAccess.TryGetValue(rowPath)?.Get()?.TryCast<FM.UI.PersonReference>() is not { } reference) continue;
+            // Copy the verified PersonReference away from the mutable list position.
+            var pinned = $"{SearchScope}.verified.{id}";
+            if (BindingAccess.TryGetValue(pinned)?.Get()?.TryCast<FM.UI.PersonReference>() is not { } previous ||
+                previous.CombinedIndexAndType != reference.CombinedIndexAndType)
+            {
+                if (!BindingAccess.TrySetNode(pinned, SI.Core.TypedValue.Create(reference))) continue;
+                newlyBound = true;
+            }
+            if (ParseInt(BindingAccess.TryReadOrBindString($"{pinned}.UniqueId", ref newlyBound)) != id) continue;
+            var position = BindingAccess.TryReadOrBindString($"{pinned}.PositionCombinedString", ref newlyBound);
+            if (string.IsNullOrWhiteSpace(position)) continue;
+
+            SquadRowPaths[id] = pinned;
+            return EnrichWithOmniscientProfile(new PlayerSnapshot
+            {
+                PlayerId = id,
+                Name = row.GetValueOrDefault("RowData.Name") ?? row.GetValueOrDefault("Name") ?? name,
+                Position = position,
+                Age = ParseInt(BindingAccess.TryReadOrBindString($"{pinned}.Age", ref newlyBound))
+            }, ref newlyBound);
+        }
+        return null;
+    }
+
+    private static bool SamePlayerName(string? actual, string expected) =>
+        string.Equals(actual?.Trim(), expected, StringComparison.OrdinalIgnoreCase);
+
     private static PlayerSnapshot? ReadBoundExternalPlayer(int id, ref bool newlyBound)
     {
         foreach (var (path, node) in BindingAccess.WalkTree(45000))

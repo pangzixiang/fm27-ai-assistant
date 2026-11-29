@@ -54,6 +54,14 @@
       <HintPath>$(BepInExDir)/interop/UnityEngine.UIElementsModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <Reference Include="UnityEngine.IMGUIModule">
+      <HintPath>$(BepInExDir)/interop/UnityEngine.IMGUIModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="SI.Input">
+      <HintPath>$(BepInExDir)/interop/SI.Input.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="Unity.InputSystem">
       <HintPath>$(BepInExDir)/interop/Unity.InputSystem.dll</HintPath>
       <Private>false</Private>

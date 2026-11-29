@@ -24,6 +24,13 @@ public interface IGameGateway
     Task<PlayerSnapshot?> QueryPlayerDetailAsync(string nameOrId, CancellationToken cancellationToken = default) =>
         Task.FromResult<PlayerSnapshot?>(null);
 
+    async Task<PlayerSnapshot?> QueryPlayerDetailByIdAsync(int id, string playerName, CancellationToken cancellationToken = default)
+    {
+        var result = await QueryPlayerDetailAsync(id.ToString(System.Globalization.CultureInfo.InvariantCulture), cancellationToken);
+        return result?.PlayerId == id && (result.Name.Equals(playerName, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(result.EnglishName, playerName, StringComparison.OrdinalIgnoreCase)) ? result : null;
+    }
+
     Task<(List<TrainingSessionSlot> UpcomingFixtures, string? LeagueStandingSummary, PostMatchReportSnapshot? LastMatch)>
         QueryScheduleAndStandingsAsync(int futureCount, CancellationToken cancellationToken = default) =>
         Task.FromResult((new List<TrainingSessionSlot>(), (string?)null, (PostMatchReportSnapshot?)null));

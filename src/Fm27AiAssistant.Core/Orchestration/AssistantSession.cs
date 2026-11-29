@@ -45,7 +45,7 @@ public sealed class AssistantSession
         SaveMemoryStore memoryStore,
         ILlmClient llmClient,
         IGameGateway gateway,
-        string currentVersion = "0.4.0",
+        string currentVersion = "0.4.1",
         string? pluginInstallDirectory = null,
         ReleaseUpdater? updater = null,
         SkillCatalog? skills = null,
@@ -103,6 +103,8 @@ public sealed class AssistantSession
     public AssistantConfig GetConfig(bool redacted = false) =>
         redacted ? _config.Redacted() : _config.Clone();
 
+    private readonly object _configWrite = new();
+
     public List<string> UpdateConfig(AssistantConfig updated)
     {
         var errors = updated.Validate();
@@ -111,13 +113,20 @@ public sealed class AssistantSession
             return errors;
         }
 
-        _config = updated.Clone();
-        _configStore.Save(_config);
+        lock (_configWrite)
+        {
+            var next = updated.Clone();
+            _configStore.Save(next);
+            _config = next;
+        }
         return errors;
     }
 
     public Task<LlmHealthCheckResult> TestConnectionAsync(CancellationToken cancellationToken = default) =>
         _llmClient.CheckConnectionAsync(_config, cancellationToken);
+
+    public Task<LlmHealthCheckResult> TestConnectionAsync(AssistantConfig candidate, CancellationToken cancellationToken = default) =>
+        _llmClient.CheckConnectionAsync(candidate, cancellationToken);
 
     public async Task<(GameSnapshot Snapshot, SaveMemoryDocument Memory)> RefreshContextAsync(
         CancellationToken cancellationToken = default)

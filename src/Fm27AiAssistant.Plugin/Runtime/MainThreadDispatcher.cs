@@ -43,6 +43,7 @@ public sealed class MainThreadDispatcher : MonoBehaviour
             }
             catch (Exception ex)
             {
+                AssistantDiagnostics.Failure("main-thread.request-failed", ex);
                 tcs.TrySetException(ex);
             }
         });
@@ -85,7 +86,7 @@ public sealed class MainThreadDispatcher : MonoBehaviour
             }
             catch (Exception ex)
             {
-                Plugin.Log?.LogError($"[MainThreadDispatcher] Action error: {ex.Message}");
+                AssistantDiagnostics.Failure("main-thread.action-failed", ex);
             }
         }
 
@@ -95,7 +96,7 @@ public sealed class MainThreadDispatcher : MonoBehaviour
         }
         catch (Exception ex)
         {
-            Plugin.Log?.LogError($"[MainThreadDispatcher] FrameTick error: {ex.Message}");
+            AssistantDiagnostics.Failure("main-thread.frame-failed", ex);
         }
     }
 }

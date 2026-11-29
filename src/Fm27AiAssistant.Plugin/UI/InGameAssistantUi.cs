@@ -45,7 +45,9 @@ internal sealed class InGameAssistantUi
         (AssistantLanguage.English, "English", "English")
     };
 
+    private static readonly string[] Tabs = { "chat", "suggestions", "memory", "settings" };
     private readonly AssistantSession _session;
+    private readonly AssistantGamepad _gamepad = new();
 
     private UIDocument? _attachedDoc;
     private UIDocument? _overlayDocument;
@@ -76,12 +78,16 @@ internal sealed class InGameAssistantUi
     private VisualElement? _suggestionsTabView;
     private VisualElement? _memoryTabView;
     private VisualElement? _settingsTabView;
+    private ScrollView? _settingsScroll;
     private ScrollView? _suggestionsScroll;
     private VisualElement? _suggestionsList;
     private Label? _suggestionsEmptyLabel;
     private Label? _suggestionsHeaderLabel;
 
     private ScrollView? _chatScroll;
+    private bool _followChatTail = true;
+    private bool _chatTailUpdateQueued;
+    private float _chatScrollHigh;
     private VisualElement? _recommendationsBlock;
     private Label? _recommendationsHeader;
     private VisualElement? _recommendationsList;
@@ -107,6 +113,7 @@ internal sealed class InGameAssistantUi
     private TextField? _baseUrlField;
     private TextField? _modelField;
     private TextField? _apiKeyField;
+    private Button? _pasteApiKeyBtn;
     private TextField? _timeoutField;
     private TextField? _recommendedCountField;
     private Label? _settingsThinkingLabel;
@@ -116,6 +123,7 @@ internal sealed class InGameAssistantUi
     private string _settingsAgentMode = "auto";
     private Button? _saveSettingsBtn;
     private Button? _testConnBtn;
+    private Button? _diagnosticsBtn;
     private Button? _checkUpdateBtn;
     private Button? _applyUpdateBtn;
     private Label? _versionLabel;
@@ -230,6 +238,8 @@ internal sealed class InGameAssistantUi
             ToggleDrawer();
         }
 
+        TickGamepad();
+
         var now = Environment.TickCount64;
         if (now - _lastAttachCheckMs < 1500)
         {
@@ -271,6 +281,37 @@ internal sealed class InGameAssistantUi
             _ = CheckProactiveAsync(header, isFullSample);
     }
 
+    private (VisualElement? View, Button? Tab, ScrollView? Scroll) ActiveGamepadTab() => _activeTab switch
+    {
+        "suggestions" => (_suggestionsTabView, _suggestionsTabBtn, _suggestionsScroll),
+        "memory" => (_memoryTabView, _memoryTabBtn, _memoryScroll),
+        "settings" => (_settingsTabView, _settingsTabBtn, _settingsScroll),
+        _ => (_chatTabView, _chatTabBtn, _chatScroll)
+    };
+
+    private void TickGamepad()
+    {
+        var (view, tab, scroll) = ActiveGamepadTab();
+        if (_gamepad.Captured)
+        {
+            if (view is not null && tab is not null)
+                _gamepad.Tick(view, tab, scroll, delta =>
+                {
+                    SwitchTab(Tabs[(Array.IndexOf(Tabs, _activeTab) + delta + Tabs.Length) % Tabs.Length]);
+                    ActiveGamepadTab().Tab?.Focus();
+                }, () => SetDrawerOpen(false));
+            return;
+        }
+
+        if (Application.isFocused && _drawer is not null && tab is not null &&
+            _gamepad.OpeningPad() is { } pad && _gamepad.Capture(pad, _drawer, tab))
+        {
+            SetDrawerOpen(true);
+            tab.Focus();
+            AssistantDiagnostics.Record("controller.captured");
+        }
+    }
+
     private async Task CheckProactiveAsync(GameSnapshot header, bool isFullSample)
     {
         if (_proactiveCheckInFlight) return;
@@ -286,7 +327,7 @@ internal sealed class InGameAssistantUi
         }
         catch (Exception ex)
         {
-            Plugin.Log?.LogWarning($"Proactive advice unavailable: {ex.GetType().Name}.");
+            AssistantDiagnostics.Failure("suggestions.evaluate-failed", ex);
         }
         finally
         {
@@ -312,6 +353,13 @@ internal sealed class InGameAssistantUi
     public void SetDrawerOpen(bool open)
     {
         EnsureAttached();
+        if (!open && _gamepad.Captured)
+        {
+            _gamepad.Release();
+            AssistantDiagnostics.Record("controller.released");
+        }
+        if (open != _isOpen)
+            AssistantDiagnostics.Record(open ? "ui.opened" : "ui.closed");
         _isOpen = open;
         if (_drawer is not null)
         {
@@ -604,12 +652,13 @@ internal sealed class InGameAssistantUi
             _gameViewport.RegisterCallback<GeometryChangedEvent>(_gameViewportChanged);
             ResizeOverlayViewport(_gameViewport.layout);
             _fontApplied = ResolveAndApplyCjkFont(_overlayRoot!);
+            AssistantDiagnostics.Record("ui.attached");
             var bound = overlayRoot.worldBound;
             Plugin.Log?.LogInfo($"[Fm27AiAssistant] Attached dedicated UI Toolkit overlay document (template='{bestDoc.name}', sort={_overlayDocument.sortingOrder}, rect={bound.width:0}x{bound.height:0}, fontApplied={_fontApplied}, font={_resolvedFontName}).");
         }
         catch (Exception ex)
         {
-            Plugin.Log?.LogWarning($"[Fm27AiAssistant] UI attach skipped: {ex.Message}");
+            AssistantDiagnostics.Failure("ui.attach-failed", ex);
         }
     }
 
@@ -853,7 +902,14 @@ internal sealed class InGameAssistantUi
         _chatTabView = BuildChatTab();
         _suggestionsTabView = BuildSuggestionsTab();
         _memoryTabView = BuildMemoryTab();
-        _settingsTabView = BuildSettingsTab();
+        _settingsScroll = new ScrollView(ScrollViewMode.Vertical);
+        _settingsScroll.style.flexGrow = 1;
+        _settingsScroll.style.minHeight = 0;
+        StyleSlimScrollView(_settingsScroll);
+        var settings = BuildSettingsTab();
+        settings.style.flexShrink = 0;
+        _settingsScroll.Add(settings);
+        _settingsTabView = _settingsScroll;
 
         _drawer.Add(_chatTabView);
         _drawer.Add(_suggestionsTabView);
@@ -886,6 +942,7 @@ internal sealed class InGameAssistantUi
         panel.style.overflow = Overflow.Hidden;
         panel.style.flexDirection = FlexDirection.Column;
 
+        _chatTailUpdateQueued = false;
         _chatScroll = new ScrollView(ScrollViewMode.Vertical);
         _chatScroll.style.flexGrow = 1;
         _chatScroll.style.flexShrink = 1;
@@ -898,7 +955,26 @@ internal sealed class InGameAssistantUi
         _chatScroll.style.paddingBottom = 6;
         _chatScroll.style.marginBottom = 6;
         StyleSlimScrollView(_chatScroll);
-        panel.Add(_chatScroll);
+        var chatScroll = _chatScroll;
+        var scroller = chatScroll.verticalScroller;
+        _chatScrollHigh = scroller.highValue;
+        scroller.valueChanged += (Action<float>)(value =>
+        {
+            // Layout can clamp the value while changing the range. Only a move
+            // within the current range changes the player's follow preference.
+            var high = scroller.highValue;
+            if (high == _chatScrollHigh)
+                _followChatTail = high - value <= 4f;
+            _chatScrollHigh = high;
+        });
+        void OnChatGeometryChanged(GeometryChangedEvent _)
+        {
+            _chatScrollHigh = scroller.highValue;
+            ScrollChatToBottom();
+        }
+        chatScroll.contentContainer.RegisterCallback<GeometryChangedEvent>((Action<GeometryChangedEvent>)OnChatGeometryChanged);
+        chatScroll.contentViewport.RegisterCallback<GeometryChangedEvent>((Action<GeometryChangedEvent>)OnChatGeometryChanged);
+        panel.Add(chatScroll);
 
         // Live context budget indicator strip
         _contextStatsLabel = new Label();
@@ -940,10 +1016,11 @@ internal sealed class InGameAssistantUi
 
         _chatInput = new TextField { multiline = false };
         _chatInput.style.flexGrow = 1;
-        _chatInput.style.flexShrink = 1;
         _chatInput.style.minHeight = 32;
         _chatInput.style.marginRight = 6;
         GuardTextFieldInput(_chatInput, onEnter: () => SendCurrentChat("auto"));
+        _chatInput.style.flexShrink = 1;
+        _chatInput.style.minWidth = 0;
         inputRow.Add(_chatInput);
 
         _sendButton = CreateSmallButton(string.Empty, () => SendCurrentChat("auto"), new Color(0.13f, 0.45f, 0.30f, 1f));
@@ -1417,7 +1494,7 @@ internal sealed class InGameAssistantUi
 
         _baseUrlField = new TextField();
         _modelField = new TextField();
-        _apiKeyField = new TextField { isPasswordField = true, maskChar = '*' };
+        _apiKeyField = new TextField { isPasswordField = true, maskChar = '*', maxLength = -1 };
         _timeoutField = new TextField();
         _recommendedCountField = new TextField();
 
@@ -1429,7 +1506,26 @@ internal sealed class InGameAssistantUi
 
         panel.Add(_baseUrlField);
         panel.Add(_modelField);
-        panel.Add(_apiKeyField);
+        var apiKeyRow = new VisualElement();
+        apiKeyRow.style.flexDirection = FlexDirection.Row;
+        _apiKeyField.style.flexGrow = 1;
+        _apiKeyField.style.flexShrink = 1;
+        _apiKeyField.style.minWidth = 0;
+        apiKeyRow.Add(_apiKeyField);
+        _pasteApiKeyBtn = CreateSmallButton(string.Empty, () =>
+        {
+            var pasted = GUIUtility.systemCopyBuffer;
+            if (string.IsNullOrWhiteSpace(pasted)) return;
+            var key = pasted.Trim();
+            if (!AssistantConfig.IsValidBearerKey(key))
+            {
+                SetBanner(T("剪贴板中的 API Key 含有换行、空格或无效字符。", "The clipboard API key contains whitespace or invalid characters."));
+                return;
+            }
+            _apiKeyField.value = key;
+        }, new Color(0.16f, 0.20f, 0.28f, 1f));
+        apiKeyRow.Add(_pasteApiKeyBtn);
+        panel.Add(apiKeyRow);
         panel.Add(_timeoutField);
         panel.Add(_recommendedCountField);
 
@@ -1545,6 +1641,8 @@ internal sealed class InGameAssistantUi
         _testConnBtn = CreateSmallButton(string.Empty, () => _ = TestConnectionAsync(), new Color(0.18f, 0.32f, 0.52f, 1f));
         btnRow.Add(_saveSettingsBtn);
         btnRow.Add(_testConnBtn);
+        _diagnosticsBtn = CreateSmallButton(string.Empty, OpenDiagnosticsDirectory, new Color(0.20f, 0.26f, 0.36f, 1f));
+        btnRow.Add(_diagnosticsBtn);
         panel.Add(btnRow);
 
         // Version & Check / One-Click Update row
@@ -1643,12 +1741,18 @@ internal sealed class InGameAssistantUi
         if (_baseUrlField is not null) _baseUrlField.label = T("API 地址 (OpenAI 兼容)", "API Base URL (OpenAI)");
         if (_modelField is not null) _modelField.label = T("模型 ID", "Model ID");
         if (_apiKeyField is not null) _apiKeyField.label = "API Key";
+        if (_pasteApiKeyBtn is not null) _pasteApiKeyBtn.text = T("粘贴密钥", "Paste key");
         if (_timeoutField is not null) _timeoutField.label = T("超时秒数", "Timeout (s)");
         if (_recommendedCountField is not null) _recommendedCountField.label = T("推荐对话数量 (0-8)", "Suggested Prompts (0-8)");
         if (_settingsThinkingLabel is not null) _settingsThinkingLabel.text = T("默认思考模式：", "Default Thinking:");
         if (_settingsLanguageLabel is not null) _settingsLanguageLabel.text = T("界面语言：", "Language:");
         if (_saveSettingsBtn is not null) _saveSettingsBtn.text = T("保存配置", "Save Settings");
         if (_testConnBtn is not null) _testConnBtn.text = T("测试连接", "Test Connection");
+        if (_diagnosticsBtn is not null)
+        {
+            _diagnosticsBtn.text = T("打开诊断日志", "Open diagnostic logs");
+            _diagnosticsBtn.tooltip = AssistantDiagnostics.DirectoryPath;
+        }
         if (_versionLabel is not null) _versionLabel.text = T($"当前版本：v{_session.CurrentVersion}", $"Version: v{_session.CurrentVersion}");
         if (_checkUpdateBtn is not null) _checkUpdateBtn.text = T("检查更新", "Check Updates");
         if (_applyUpdateBtn is not null)
@@ -1793,13 +1897,13 @@ internal sealed class InGameAssistantUi
             _skillsDirectoryLabel.text = T("本地技能目录", "Local skills directory") + "\n" + _session.Skills.DirectoryPath;
     }
 
-    private void SaveSettingsFromUi()
+    private AssistantConfig ReadSettingsFromUi()
     {
         var existing = _session.GetConfig(redacted: false);
         var updated = existing.Clone();
         updated.BaseUrl = _baseUrlField?.value?.Trim() ?? existing.BaseUrl;
         updated.Model = _modelField?.value?.Trim() ?? existing.Model;
-        updated.ApiKey = _apiKeyField?.value?.Trim() ?? string.Empty;
+        updated.ApiKey = _apiKeyField?.value?.Trim() ?? existing.ApiKey;
 
         if (int.TryParse(_timeoutField?.value, out var timeout))
         {
@@ -1820,7 +1924,14 @@ internal sealed class InGameAssistantUi
         updated.ProactiveToastEnabled = _settingsProactiveToast;
         updated.EnableIgeReads = _settingsEnableIgeReads;
 
+        return updated;
+    }
+
+    private void SaveSettingsFromUi()
+    {
+        var updated = ReadSettingsFromUi();
         var errs = _session.UpdateConfig(updated);
+        AssistantDiagnostics.Record("settings.save", $"success={errs.Count == 0}");
         if (errs.Count == 0)
         {
             GameStateReader.IgeReadsEnabled = updated.EnableIgeReads;
@@ -1843,10 +1954,30 @@ internal sealed class InGameAssistantUi
         }
     }
 
+    private void OpenDiagnosticsDirectory()
+    {
+        try
+        {
+            Directory.CreateDirectory(AssistantDiagnostics.DirectoryPath);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = AssistantDiagnostics.DirectoryPath,
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            AssistantDiagnostics.Failure("logs.open-failed", ex);
+            SetBanner(AssistantDiagnostics.DirectoryPath);
+        }
+    }
+
     private async Task TestConnectionAsync()
     {
         SetBanner(T("正在测试模型接口连接...", "Testing model API connection..."));
-        var result = await Task.Run(() => _session.TestConnectionAsync());
+        var candidate = ReadSettingsFromUi();
+        var result = await Task.Run(() => _session.TestConnectionAsync(candidate));
+        AssistantDiagnostics.Record("settings.test-connection", $"reachable={result.Reachable} elapsedMs={result.LatencyMs}");
         MainThreadDispatcher.Post(() =>
         {
             _lastLatencyMs = result.LatencyMs;
@@ -1929,6 +2060,7 @@ internal sealed class InGameAssistantUi
         }
 
         _isBusy = true;
+        AssistantDiagnostics.Record("chat.started");
         _hasUserSpoken = true;
         var selectedThinkingMode = _chatThinkingMode;
         AppendChatBubble(T("玩家", "You"), prompt, isUser: true);
@@ -1998,10 +2130,11 @@ internal sealed class InGameAssistantUi
                                 liveBodyLbl.text = cleanPreview;
                             }
 
-                            ScrollChatToBottom();
                         });
                     });
 
+                AssistantDiagnostics.Record("chat.completed",
+                    $"success={response.Success} elapsedMs={response.LatencyMs} tools={response.ToolTrace.Count} proposals={response.Proposals.Count}");
                 MainThreadDispatcher.Post(() =>
                 {
                     finished = true;
@@ -2044,6 +2177,7 @@ internal sealed class InGameAssistantUi
             }
             catch (Exception ex)
             {
+                AssistantDiagnostics.Failure("chat.failed", ex);
                 MainThreadDispatcher.Post(() =>
                 {
                     finished = true;
@@ -2100,6 +2234,7 @@ internal sealed class InGameAssistantUi
         _lastContextMetrics = null;
         _lastLatencyMs = 0;
         _hasUserSpoken = false;
+        _followChatTail = true;
         _chatScroll?.Clear();
         _memoryScroll?.Clear();
         SetBanner(string.Empty);
@@ -2470,6 +2605,7 @@ internal sealed class InGameAssistantUi
                 if (card.SaveBranchKey != _proactiveBranch || _proactiveCards.Any(c => c.SuggestionId == card.SuggestionId))
                     continue;
                 _proactiveCards.Add(card);
+                AssistantDiagnostics.Record("suggestion.received", $"kind={card.Signal.Kind}");
                 if (_proactiveCards.Count > 12)
                 {
                     var oldest = _proactiveCards[0].SuggestionId;
@@ -2805,6 +2941,7 @@ internal sealed class InGameAssistantUi
     private void ResetChatScrollVisuals()
     {
         if (_chatScroll is null) return;
+        _followChatTail = true;
         _chatScroll.Clear();
         _hasUserSpoken = false;
         AppendChatBubble(
@@ -2913,25 +3050,16 @@ internal sealed class InGameAssistantUi
 
     private void ScrollChatToBottom()
     {
-        if (_chatScroll is null) return;
-        void DoScroll()
+        if (!_followChatTail || _chatTailUpdateQueued || _chatScroll is not { } chatScroll) return;
+        _chatTailUpdateQueued = true;
+        chatScroll.schedule.Execute((Action)(() =>
         {
-            try
-            {
-                var scroller = _chatScroll.verticalScroller;
-                if (scroller is not null)
-                {
-                    scroller.value = scroller.highValue;
-                }
-
-                _chatScroll.scrollOffset = new Vector2(0f, Math.Max(0f, _chatScroll.contentContainer.layout.height));
-            }
-            catch { }
-        }
-
-        DoScroll();
-        _chatScroll.schedule.Execute((Action)DoScroll).ExecuteLater(50);
-        _chatScroll.schedule.Execute((Action)DoScroll).ExecuteLater(160);
+            _chatTailUpdateQueued = false;
+            if (!_followChatTail || _chatScroll != chatScroll) return;
+            var scroller = chatScroll.verticalScroller;
+            _chatScrollHigh = scroller.highValue;
+            scroller.value = _chatScrollHigh;
+        }));
     }
 
     private void AppendChatBubble(
@@ -3193,6 +3321,7 @@ internal sealed class InGameAssistantUi
 
         void UpdateInlineOutcome(ActionExecutionResult res)
         {
+            AssistantDiagnostics.Record("proposal.readback", $"status={res.OverallStatus} steps={res.StepOutcomes.Count}");
             resultLbl.text = $"[{res.OverallStatus}] {res.Summary}" +
                 string.Concat(res.StepOutcomes.Select(step => $"\n{step.Message}" +
                     (string.IsNullOrWhiteSpace(step.ReadbackAfter) ? string.Empty : $"\n{step.ReadbackAfter}")));
@@ -3247,6 +3376,7 @@ internal sealed class InGameAssistantUi
             confirmBtn?.SetEnabled(false);
             statusLbl.text = T("应用中...", "Applying...");
             statusLbl.style.color = new Color(0.98f, 0.86f, 0.45f, 1f);
+            AssistantDiagnostics.Record("proposal.confirm");
             SetBanner(T("正在核对实机状态并直接应用变更...", "Verifying live state and applying changes..."));
 
             _ = Task.Run(async () =>
@@ -3267,6 +3397,7 @@ internal sealed class InGameAssistantUi
                     {
                         inFlight = false;
                         confirmBtn?.SetEnabled(true);
+                        AssistantDiagnostics.Failure("proposal.confirm-failed", ex);
                         statusLbl.text = T("应用异常", "Error");
                         resultLbl.text = ex.Message;
                         resultLbl.style.display = DisplayStyle.Flex;
@@ -4063,6 +4194,7 @@ internal sealed class InGameAssistantUi
 
     public void Dispose()
     {
+        _gamepad.Release();
         try
         {
             if (_gameViewportChanged is not null)

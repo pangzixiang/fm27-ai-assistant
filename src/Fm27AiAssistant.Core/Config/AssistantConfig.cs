@@ -157,6 +157,9 @@ public sealed class AssistantConfig
         return copy;
     }
 
+    public static bool IsValidBearerKey(string key) =>
+        key.All(character => character is >= '!' and <= '~');
+
     public List<string> Validate()
     {
         var errors = new List<string>();
@@ -169,6 +172,11 @@ public sealed class AssistantConfig
         if (string.IsNullOrWhiteSpace(Model))
         {
             errors.Add("Model name must not be empty.");
+        }
+
+        if (!IsValidBearerKey(ApiKey?.Trim() ?? string.Empty))
+        {
+            errors.Add("API Key must use printable ASCII without embedded whitespace.");
         }
 
         if (TimeoutSeconds is < 3 or > 300)

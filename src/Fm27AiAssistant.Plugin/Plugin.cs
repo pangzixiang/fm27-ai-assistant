@@ -17,19 +17,35 @@ public sealed class Plugin : BasePlugin
 {
     public const string PluginGuid = "com.fm27ai.assistant";
     public const string Name = "FM27 AI Assistant";
-    public const string Version = "0.4.0";
+    public const string Version = "0.4.1";
 
     internal static new ManualLogSource? Log { get; private set; }
 
     private OpenAiCompatibleLlmClient? _llmClient;
     private InGameAssistantUi? _ui;
     private LocalHttpBridge? _bridge;
+    private bool _diagnosticsStarted;
 
     public override void Load()
     {
         Log = base.Log;
         Log.LogInfo($"[{Name}] Loading v{Version}...");
+        AssistantDiagnostics.Start(Application.version, Application.unityVersion);
+        _diagnosticsStarted = true;
+        try
+        {
+            StartAssistant();
+        }
+        catch (Exception ex)
+        {
+            AssistantDiagnostics.Failure("session.load-failed", ex);
+            Shutdown();
+            throw;
+        }
+    }
 
+    private void StartAssistant()
+    {
         var configStore = new ConfigStore();
         var config = configStore.Load();
         GameStateReader.IgeReadsEnabled = config.EnableIgeReads;
@@ -48,10 +64,12 @@ public sealed class Plugin : BasePlugin
         {
             _bridge = new LocalHttpBridge(config.BridgePort, session, _ui);
             _bridge.Start();
+            AssistantDiagnostics.Record("bridge.ready");
         }
         catch (Exception ex)
         {
-            Log.LogWarning($"[{Name}] Local HTTP bridge could not bind port {config.BridgePort}: {ex.Message}");
+            AssistantDiagnostics.Failure("bridge.start-failed", ex);
+            Log?.LogWarning($"[{Name}] Local HTTP bridge could not bind port {config.BridgePort}: {ex.GetType().Name}");
         }
 
         Application.quitting += (Action)(() =>
@@ -60,7 +78,8 @@ public sealed class Plugin : BasePlugin
             Shutdown();
         });
 
-        Log.LogInfo($"[{Name}] Ready. Press F8 or click 'AI 助教 (F8)' inside FM27. Config: {configStore.ConfigPath}");
+        AssistantDiagnostics.Record("session.ready");
+        Log?.LogInfo($"[{Name}] Ready. Press F8 or click 'AI 助教 (F8)' inside FM27. Config: {configStore.ConfigPath}");
     }
 
     public override bool Unload()
@@ -78,5 +97,10 @@ public sealed class Plugin : BasePlugin
         _ui = null;
         _llmClient?.Dispose();
         _llmClient = null;
+        if (_diagnosticsStarted)
+        {
+            AssistantDiagnostics.Stop();
+            _diagnosticsStarted = false;
+        }
     }
 }

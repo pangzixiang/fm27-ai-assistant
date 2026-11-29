@@ -90,7 +90,7 @@ public sealed class ReleaseUpdater : IDisposable
         {
             var url = $"https://api.github.com/repos/{_repo}/releases/latest";
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            req.Headers.UserAgent.Add(new ProductInfoHeaderValue("FM27AiAssistant", string.IsNullOrWhiteSpace(curClean) ? "0.4.0" : curClean));
+            req.Headers.UserAgent.Add(new ProductInfoHeaderValue("FM27AiAssistant", string.IsNullOrWhiteSpace(curClean) ? "0.4.1" : curClean));
             req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
 
             using var resp = await _http.SendAsync(req, cancellationToken);
@@ -145,7 +145,7 @@ public sealed class ReleaseUpdater : IDisposable
         {
             var latestUrl = $"https://github.com/{_repo}/releases/latest";
             using var req = new HttpRequestMessage(HttpMethod.Get, latestUrl);
-            req.Headers.UserAgent.Add(new ProductInfoHeaderValue("FM27AiAssistant", string.IsNullOrWhiteSpace(currentVersion) ? "0.4.0" : currentVersion));
+            req.Headers.UserAgent.Add(new ProductInfoHeaderValue("FM27AiAssistant", string.IsNullOrWhiteSpace(currentVersion) ? "0.4.1" : currentVersion));
 
             using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             var finalUri = resp.RequestMessage?.RequestUri?.ToString() ?? string.Empty;
@@ -412,7 +412,7 @@ public sealed class ReleaseUpdater : IDisposable
         {
             var scriptPath = Path.Combine(updatesRoot, "apply-update.ps1");
             var statusPath = Path.Combine(updatesRoot, "last-update.json");
-            var backupDir = Path.Combine(targetPluginDir, $"backup-v{oldVersion}");
+            var backupDir = Path.Combine(updatesRoot, $"backup-v{oldVersion}-{DateTime.UtcNow:yyyyMMdd-HHmmssfff}");
 
             var ps = new StringBuilder();
             ps.AppendLine("$ErrorActionPreference = 'Stop'");

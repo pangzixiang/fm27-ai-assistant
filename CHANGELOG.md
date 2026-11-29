@@ -3,6 +3,17 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [0.4.1] - 2026-11-30
+
+- Windows installation and loader scripts detect Steam libraries on machines with only a C: drive and accept custom game directories.
+- Proactive cards stay in Suggestions. Discuss in chat opens an editable draft.
+- Streaming chat preserves the player's scroll position while they read earlier messages. Scrolling to the bottom resumes following.
+- Settings accept long API keys and can test the current values before saving. The model client reports rejected authentication and oversized request headers.
+- Native gamepad controls open and navigate the assistant, scroll, confirm, and return to FM27.
+- Persistent diagnostics identify the build and record startup, operation outcomes, and exceptions in rotating log files.
+- External player lookup can verify an exact in-game name and ID through FM27 search when the ID is outside the loaded records.
+- Includes the post-v0.4.0 team and individual training intensity, live substitutions, and F8 fixes.
+
 ## [0.4.0] - 2026-11-29
 
 ### Added
