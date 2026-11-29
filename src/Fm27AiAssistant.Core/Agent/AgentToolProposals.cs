@@ -16,6 +16,13 @@ internal sealed partial class AgentToolExecutor
             var turnOff = Flag(args, "turn_off", false);
             return LiveMatchAnalyzer.BuildTweakProposal(live, id, turnOff, Required(args, "rationale"));
         }
+        if (name == "propose_player_tweak")
+        {
+            return LiveMatchAnalyzer.BuildPlayerTweakProposal(live,
+                Required(args, "tweak_id"), args.GetProperty("slot_index").GetInt32(),
+                args.GetProperty("player_id").GetInt32(), Flag(args, "turn_off", false),
+                Required(args, "rationale"));
+        }
         if (name == "propose_setup_wizard")
         {
             var tactics = Required(args, "target") switch
@@ -156,7 +163,10 @@ internal sealed partial class AgentToolExecutor
             if (!Enum.IsDefined(typeof(AssistantActionKind), step.Kind))
                 throw new InvalidOperationException("Unknown action kind.");
 
-            if (live.Match.IsDuringMatch || step.Kind is AssistantActionKind.MakeMatchSubstitution or AssistantActionKind.TogglePlayerTacticalTweak)
+            if (step.Kind == AssistantActionKind.TogglePlayerTacticalTweak)
+                continue;
+
+            if (live.Match.IsDuringMatch || step.Kind == AssistantActionKind.MakeMatchSubstitution)
                 throw new InvalidOperationException("The action is unavailable in the current match state.");
 
             if (step.Kind is AssistantActionKind.ApplyPreMatchLineupSlot or AssistantActionKind.ApplyIndividualTraining &&

@@ -125,13 +125,13 @@ public sealed class V040AcceptanceTests : IDisposable
     }
 
     [Fact]
-    public async Task IndividualTweak_RemainsReadableButCannotBeProposedOrApplied()
+    public async Task IndividualTweak_StagesOnlyForTheLiveTargetAndRejectsDuplicateOrStaleWrites()
     {
         var player = OmniscientPlayer("林良铭", 23221072);
         var live = LiveSnapshotWithPlayerTweaks(player);
         var gateway = new TestGateway { Snapshot = live, Player = player };
         var executor = Executor(gateway, live);
-        Assert.DoesNotContain(AgentToolRegistry.Tools, tool => tool.Name == "propose_player_tweak");
+        Assert.Contains(AgentToolRegistry.Tools, tool => tool.Name == "propose_player_tweak");
 
         var read = await executor.ExecuteAsync(new LlmToolCall("match-read", "get_live_match_state", "{}"), CancellationToken.None);
         using var readJson = JsonDocument.Parse(read.Json);
@@ -142,14 +142,31 @@ public sealed class V040AcceptanceTests : IDisposable
             {"tweak_id":"KeepItSimple","slot_index":9,"player_id":23221072,"rationale":"验收测试"}
             """), CancellationToken.None);
         using var tweakJson = JsonDocument.Parse(tweak.Json);
-        Assert.False(tweakJson.RootElement.GetProperty("ok").GetBoolean());
-        Assert.Null(tweak.Proposal);
+        Assert.True(tweakJson.RootElement.GetProperty("staged").GetBoolean());
+        var proposal = Assert.IsType<ActionProposal>(tweak.Proposal);
+        Assert.Equal(player.PlayerId, Assert.Single(proposal.Steps).TargetPlayerId);
 
-        var savedProposal = LiveMatchAnalyzer.BuildPlayerTweakProposal(live, "KeepItSimple", 9, player.PlayerId, false, "既有提案");
-        var result = await new ActionExecutionEngine(gateway).ConfirmAndApplyAsync(savedProposal);
-        Assert.Equal(VerificationStatus.Rejected, result.OverallStatus);
-        Assert.Contains("手动操作", result.Summary);
-        Assert.Empty(result.StepOutcomes);
+        var wrongSlot = await executor.ExecuteAsync(new LlmToolCall("wrong-slot", "propose_player_tweak", """
+            {"tweak_id":"KeepItSimple","slot_index":8,"player_id":23221072,"rationale":"验收测试"}
+            """), CancellationToken.None);
+        Assert.Null(wrongSlot.Proposal);
+
+        var engine = new ActionExecutionEngine(gateway);
+        Assert.Equal(VerificationStatus.Applied, (await engine.ConfirmAndApplyAsync(proposal)).OverallStatus);
+
+        var pending = new PendingTweakOperation { TweakId = "KeepItSimple", Operation = "Apply", TargetPlayerIndex = 9 };
+        gateway.Snapshot = live with { Match = live.Match with { PendingPlayerTweaks = new() { pending } } };
+        var duplicate = await engine.ConfirmAndApplyAsync(proposal);
+        Assert.Equal(VerificationStatus.Rejected, duplicate.OverallStatus);
+        Assert.Empty(duplicate.StepOutcomes);
+
+        var cancel = LiveMatchAnalyzer.BuildPlayerTweakProposal(live, "KeepItSimple", 9, player.PlayerId, true, "验收测试");
+        Assert.StartsWith("停用个人微调", cancel.Title);
+        Assert.Equal(VerificationStatus.Applied, (await engine.ConfirmAndApplyAsync(cancel)).OverallStatus);
+        gateway.Snapshot = live with { Match = live.Match with { HasLiveLineupReadback = false } };
+        Assert.Equal(VerificationStatus.Rejected, (await engine.ConfirmAndApplyAsync(proposal)).OverallStatus);
+        gateway.Snapshot = live with { Match = live.Match with { KickoffLineup = live.Match.KickoffLineup.Take(9).ToList() } };
+        Assert.Equal(VerificationStatus.Stale, (await engine.ConfirmAndApplyAsync(proposal)).OverallStatus);
     }
 
     [Fact]
@@ -505,6 +522,7 @@ public sealed class V040AcceptanceTests : IDisposable
             {
                 IsDuringMatch = true,
                 MatchId = "北京国安_vs_富川_2026-11-29",
+                HasLiveLineupReadback = true,
                 Period = "SecondHalf",
                 Minute = 62,
                 HomeTeam = "北京国安",

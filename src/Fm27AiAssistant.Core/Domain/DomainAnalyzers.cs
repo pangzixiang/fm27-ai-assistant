@@ -183,7 +183,7 @@ public static class LiveMatchAnalyzer
                      ?? snapshot.Squad.FirstOrDefault(p => p.PlayerId == playerId);
         var displayName = option?.DisplayName is { Length: > 0 } name ? name : tweakId;
         var playerName = player?.Name ?? $"slot {slotIndex}";
-        var actionVerb = turnOff ? "取消停用" : "启用";
+        var actionVerb = turnOff ? "停用" : "启用";
 
         var step = new ActionStep
         {

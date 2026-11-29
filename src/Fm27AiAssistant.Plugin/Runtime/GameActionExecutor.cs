@@ -5,7 +5,6 @@ using Il2CppInterop.Runtime.InteropTypes;
 using SI.Bindable;
 using SI.Bindable.Events;
 using SI.Core;
-using SI.Interop;
 using UnityEngine;
 using UnityEngine.UIElements;
 using DateTime = System.DateTime;
@@ -29,7 +28,7 @@ internal static class GameActionExecutor
             AssistantActionKind.ToggleTeamTacticalTweak =>
                 await ExecuteTeamTweakAsync(step, cancellationToken),
             AssistantActionKind.TogglePlayerTacticalTweak =>
-                await ExecutePlayerTweakAsync(step, cancellationToken),
+                await ExecutePlayerTweakAsync(step, currentSnapshot, cancellationToken),
             AssistantActionKind.ApplyPreMatchLineupSlot =>
                 await ExecutePreMatchLineupPickAsync(step, cancellationToken),
             AssistantActionKind.InitializeTacticAndLineup =>
@@ -91,7 +90,7 @@ internal static class GameActionExecutor
             return await MainThreadDispatcher.RunAsync(() =>
             {
                 var path = GameStateReader.FindMatchTacticPath();
-                if (string.IsNullOrWhiteSpace(path) || slotIndex is < 0 or > 10)
+                if (string.IsNullOrWhiteSpace(path) || slotIndex is < 0 or > 10 || step.TargetPlayerId is not > 0)
                 {
                     return new GameActionApplyResult
                     {
@@ -101,7 +100,8 @@ internal static class GameActionExecutor
                     };
                 }
 
-                return EvaluatePlayerTweakReadback(path, tweakId, slotIndex, turnOff, beforeSummary: null, submitted: false);
+                return EvaluatePlayerTweakReadback(path, tweakId, slotIndex, step.TargetPlayerId.Value,
+                    turnOff, beforeSummary: null, submitted: false);
             }, cancellationToken);
         }
 
@@ -345,17 +345,19 @@ internal static class GameActionExecutor
 
     private static async Task<GameActionApplyResult> ExecutePlayerTweakAsync(
         ActionStep step,
+        GameSnapshot confirmedSnapshot,
         CancellationToken cancellationToken)
     {
         var tweakId = step.Parameters.GetValueOrDefault("tweakId", string.Empty).Trim();
         var turnOff = string.Equals(step.Parameters.GetValueOrDefault("turnOff", "false"), "true", StringComparison.OrdinalIgnoreCase);
-        if (!int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var slotIndex) || slotIndex is < 0 or > 10)
+        if (!int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var slotIndex) ||
+            slotIndex is < 0 or > 10 || step.TargetPlayerId is not int playerId || playerId <= 0)
         {
             return new GameActionApplyResult
             {
                 Submitted = false,
                 ObservedStatus = VerificationStatus.Failed,
-                Message = "缺少有效的场上球员 slotIndex（0-10）。"
+                Message = "缺少有效的球员 ID 或场上槽位（0–10）。"
             };
         }
 
@@ -368,13 +370,16 @@ internal static class GameActionExecutor
             }
 
             var snap = GameStateReader.CaptureOnMainThread();
-            if (!snap.Match.IsDuringMatch || !snap.CanApplyWrites)
+            if (!snap.Match.IsDuringMatch || !snap.CanApplyWrites ||
+                snap.Save.SaveBranchKey != confirmedSnapshot.Save.SaveBranchKey ||
+                snap.Match.StateFingerprint != confirmedSnapshot.Match.StateFingerprint)
             {
-                return (false, null, string.Empty, "当前不在可应用的比赛日画面。");
+                return (false, null, string.Empty, "当前比赛或存档状态已变化，请刷新后重新生成提案。");
             }
 
             var starter = snap.Match.KickoffLineup.FirstOrDefault(p => p.SelectionSlotIndex == slotIndex);
-            if (starter is null || (step.TargetPlayerId is > 0 && starter.PlayerId != step.TargetPlayerId))
+            if (!snap.Match.HasLiveLineupReadback || starter is null || starter.HasRedCard ||
+                starter.PlayerId != playerId)
             {
                 return (false, null, string.Empty, $"槽位 {slotIndex} 场上球员与目标球员不匹配，请重新生成提案。");
             }
@@ -407,10 +412,16 @@ internal static class GameActionExecutor
                 return (false, path, beforeSummary, "EventSubsystem 不可用。");
             }
 
-            var targetPlayer = CreatePlayerTweakTarget(path, slotIndex, starter.PlayerId, out var targetSource);
+            var targetPlayer = FindPlayerTweakTarget(slotIndex, starter.PlayerId, out var position);
             if (targetPlayer is null)
             {
-                return (false, null, beforeSummary, "无法构造个人微调目标球员对象（MatchPlayerReference / 槽位索引均失败）。");
+                return (false, null, beforeSummary, "比赛底栏未能核对目标球员，请回到比赛画面或使用 FM27 原生个人微调菜单。");
+            }
+
+            if (!turnOff && (position is null ||
+                !FM.UI.TacticalTweakVisualFunctions.IsPlayerTweakValidForPosition(TypedValue.Create(entry), position.Value)))
+            {
+                return (false, null, beforeSummary, $"个人微调 {enumId} 不适用于球员当前场上位置。");
             }
 
             var evt = new FM.UI.ToggleTacticalTweakEvent
@@ -421,7 +432,7 @@ internal static class GameActionExecutor
                 TurnOff = turnOff
             };
             events.SendEvent(evt.TryCast<SI.Core.EventBase>());
-            Plugin.Log?.LogInfo($"[Fm27AiAssistant] Sent player ToggleTacticalTweakEvent {enumId} slot={slotIndex} player={starter.PlayerId} target={targetSource} TurnOff={turnOff}");
+            Plugin.Log?.LogInfo($"[Fm27AiAssistant] Sent player ToggleTacticalTweakEvent {enumId} slot={slotIndex} player={starter.PlayerId} target=live PersonReference TurnOff={turnOff}");
             return (true, path, beforeSummary, (string?)null);
         }, cancellationToken);
 
@@ -439,93 +450,35 @@ internal static class GameActionExecutor
         await Task.Delay(SettleDelayMs, cancellationToken);
 
         return await MainThreadDispatcher.RunAsync(() =>
-            EvaluatePlayerTweakReadback(submitResult.Path!, tweakId, slotIndex, turnOff, submitResult.Before, submitted: true),
+            EvaluatePlayerTweakReadback(submitResult.Path!, tweakId, slotIndex, playerId,
+                turnOff, submitResult.Before, submitted: true),
             cancellationToken);
     }
 
-    private static TypedValue? CreatePlayerTweakTarget(string matchTacticPath, int slotIndex, int playerId, out string source)
+    private static TypedValue? FindPlayerTweakTarget(int slotIndex, int playerId, out uint? position)
     {
-        source = string.Empty;
-        var slotPropertyId = BindingAccess.TryGetIdentifierId("PlayerTeamSelectionIndex") ?? 1635149634u;
-        var uniqueIdPropertyId = BindingAccess.TryGetIdentifierId("UniqueId") ?? 1970170212u;
-
-        // 1. Reuse the game's own MatchPlayerReference from the live tactical positions list when available.
-        try
+        position = null;
+        var newlyBound = false;
+        foreach (var (path, _) in BindingAccess.WalkTree())
         {
-            var listValue = BindingAccess.TryGetValue($"{matchTacticPath}.TacticalPositionsMatchInformation");
-            var entries = listValue?.Get()?.TryCast<Il2CppSystem.Collections.Generic.List<TypedValue>>();
-            for (var i = 0; i < (entries?.Count ?? 0); i++)
-            {
-                var entry = entries![i];
-                var reference = entry?.Get()?.TryCast<FM.UI.MatchPlayerReference>();
-                if (reference is null)
-                {
-                    continue;
-                }
+            if (!GameMatchPlayback.TryFindHumanMatchRow(path, out _, out var slot) || slot != slotIndex)
+                continue;
 
-                var selectionIndex = -1;
-                var uniqueId = -1;
-                reference.TryGetProperty(slotPropertyId, out selectionIndex);
-                reference.TryGetProperty(uniqueIdPropertyId, out uniqueId);
-                var matchesSlot = selectionIndex == slotIndex;
-                var matchesPlayer = playerId > 0 && uniqueId == playerId;
-                if (matchesSlot || matchesPlayer)
-                {
-                    source = $"MatchPlayerReference[{i}] slot={selectionIndex} uid={uniqueId}";
-                    return TypedValue.Create(reference);
-                }
-            }
-        }
-        catch
-        {
+            var playerPath = path.TrimStart('.');
+            var personPath = $"{playerPath}.Person";
+            var person = BindingAccess.TryGetOrBindValue(personPath, ref newlyBound);
+            var id = BindingAccess.TryReadOrBindString($"{personPath}.UniqueId", ref newlyBound);
+            if (person?.Get()?.TryCast<FM.UI.PersonReference>() is null || !int.TryParse(id, out var uid) || uid != playerId)
+                continue;
+
+            var row = playerPath[..playerPath.LastIndexOf('.')];
+            var rawPosition = BindingAccess.TryReadOrBindString($"{row}.2.playerinfo.Position", ref newlyBound);
+            position = uint.TryParse(rawPosition, out var mask) ? mask : null;
+            // The native player tweak menu passes the original TypedValue for a PersonReference.
+            return person;
         }
 
-        // 2. Build a synthetic MatchPlayerReference carrying the slot and database id.
-        try
-        {
-            var pairs = new Il2CppSystem.Collections.Generic.List<InteropReference.Pair>();
-            pairs.Add(new InteropReference.Pair(slotPropertyId, slotIndex));
-            if (playerId > 0)
-            {
-                pairs.Add(new InteropReference.Pair(uniqueIdPropertyId, playerId));
-            }
-
-            var reference = new FM.UI.MatchPlayerReference(pairs);
-            source = $"synthetic MatchPlayerReference slot={slotIndex} uid={playerId}";
-            return TypedValue.Create(reference);
-        }
-        catch
-        {
-        }
-
-        // 3. Older builds accepted a small integer slot index.
-        try
-        {
-            source = "sbyte slot index";
-            return TypedValue.Create((sbyte)slotIndex);
-        }
-        catch
-        {
-        }
-
-        try
-        {
-            source = "byte slot index";
-            return TypedValue.Create((byte)slotIndex);
-        }
-        catch
-        {
-        }
-
-        try
-        {
-            source = "int slot index";
-            return TypedValue.Create(slotIndex);
-        }
-        catch
-        {
-            return null;
-        }
+        return null;
     }
 
     private static FM.UI.TacticalTweakEntry? FindIndividualTweakEntry(FM.UI.TacticalTweak enumId)
@@ -571,6 +524,7 @@ internal static class GameActionExecutor
         string matchTacticPath,
         string tweakId,
         int slotIndex,
+        int playerId,
         bool turnOff,
         string? beforeSummary,
         bool submitted)
@@ -578,6 +532,21 @@ internal static class GameActionExecutor
         var dummy = false;
         GameStateReader.ReadMatchTweaks(matchTacticPath, ref dummy, out var activePlayers, out var pendingPlayers);
         var afterSummary = FormatPlayerTweakSummary(slotIndex, activePlayers, pendingPlayers);
+        if (FindPlayerTweakTarget(slotIndex, playerId, out _) is null ||
+            BindingAccess.TryGetValue($"{matchTacticPath}.TacticActiveTweaks") is null ||
+            BindingAccess.TryGetValue($"{matchTacticPath}.TacticPendingTweakOps") is null ||
+            activePlayers.Concat(pendingPlayers).Any(p => p.TargetPlayerIndex is not (>= 0 and <= 10) &&
+                string.Equals(p.TweakId, tweakId, StringComparison.OrdinalIgnoreCase)))
+        {
+            return new GameActionApplyResult
+            {
+                Submitted = submitted,
+                ObservedStatus = VerificationStatus.Unverified,
+                Message = "当前无法回读同一名场上球员的个人微调，请在比赛画面核对。",
+                ReadbackBefore = beforeSummary,
+                ReadbackAfter = afterSummary
+            };
+        }
 
         var isActive = activePlayers.Any(p =>
             p.TargetPlayerIndex == slotIndex &&

@@ -31,7 +31,7 @@
   - 待实机点按复核：抽屉收起后触发一条建议 → 打开助手应看到聊天横幅/「建议」页签计数 → 进入「建议」可见同一条建议并可直接确认/忽略。
 - **免切页直连写入**：
   - `ApplyPreMatchRole` 已改为原生 `PositionRole` 绑定写入，并在写入前预绑定一帧；实机将 AML 槽位 9 从 `Winger` 改为 `Inside Forward`，`/proposals/confirm` 返回 **`Applied`**（before `Winger` / after `Inside Forward`），`/snapshot` 回读首发槽位 9 为 `Inside Forward`。
-  - **个人临场微调（写入未通过）**：在 `v040-takeover-test.fm` 对林良铭启用「简单至上」，助教路径返回 `Unverified`，游戏队列槽位是 `-1`，FM27 原生菜单执行同一项时则回读槽位 `9`，取消后该条目消失。已移除 Agent 写入工具并拒绝既有提案的确认写入；原生状态读取通过回归测试。
+  - **个人临场微调（实机通过）**：在 `v040-takeover-test.fm` 中通过 DGX 暂存林良铭（ID `23232280`、槽位 `9`）的「简单至上」。02:45 确认后原生队列返回 `Apply / 9`，03:25 回读 `Active / 9`，03:35 从助教界面确认停用后原生队列返回 `Remove / 9`，09:10 回读 `Applied`，两条列表均为空。全程未打开原生微调菜单，复查未重复写入。发送原生底栏的 `PersonReference` 修正了前一版的 `targetPlayerIndex=-1`。
 
 ## WP1–WP5 实机记录（2026-11-28 – 2026-11-29）
 

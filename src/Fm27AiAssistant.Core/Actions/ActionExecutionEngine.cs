@@ -362,8 +362,43 @@ public sealed class ActionExecutionEngine
 
             if (step.Kind == AssistantActionKind.TogglePlayerTacticalTweak)
             {
-                // FM27 27.1.1 queues the native event with target index -1 for a valid on-pitch slot.
-                return "助教目前无法确认个人临场微调的目标球员，请在 FM27 的个人微调菜单中手动操作。";
+                var match = live.Match;
+                if (!match.IsDuringMatch || !match.HasLiveLineupReadback || string.IsNullOrWhiteSpace(match.MatchId))
+                {
+                    return "请回到比赛画面，等待助教读到当前场上阵容后再应用个人微调。";
+                }
+
+                if (!int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var slot) || slot is < 0 or > 10)
+                {
+                    return "个人微调需要有效的场上槽位（0–10）。";
+                }
+
+                var player = match.KickoffLineup.FirstOrDefault(p => p.SelectionSlotIndex == slot);
+                if (player is null || player.HasRedCard || step.TargetPlayerId is not > 0 || player.PlayerId != step.TargetPlayerId)
+                {
+                    return "个人微调目标球员已不在该场上槽位，请刷新后重新生成。";
+                }
+
+                var tweakId = step.Parameters.GetValueOrDefault("tweakId", string.Empty);
+                if (!match.AvailablePlayerTweaks.Any(t => string.Equals(t.TweakId, tweakId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return $"当前比赛未提供个人微调项 {tweakId}。";
+                }
+
+                var pending = match.PendingPlayerTweaks.LastOrDefault(t => t.TargetPlayerIndex == slot &&
+                    string.Equals(t.TweakId, tweakId, StringComparison.OrdinalIgnoreCase));
+                var active = match.ActivePlayerTweaks.Any(t => t.TargetPlayerIndex == slot &&
+                    string.Equals(t.TweakId, tweakId, StringComparison.OrdinalIgnoreCase));
+                var isOn = pending is not null
+                    ? string.Equals(pending.Operation, "Apply", StringComparison.OrdinalIgnoreCase)
+                    : active;
+                var turnOff = string.Equals(step.Parameters.GetValueOrDefault("turnOff"), "true", StringComparison.OrdinalIgnoreCase);
+                if (turnOff != isOn)
+                {
+                    return turnOff
+                        ? $"个人微调 {tweakId} 已停用或正在取消。"
+                        : $"个人微调 {tweakId} 已启用或待生效。";
+                }
             }
         }
 
