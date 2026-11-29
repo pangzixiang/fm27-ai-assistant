@@ -245,9 +245,13 @@ internal sealed partial class AgentToolExecutor
         }
         var hiddenRisks = PlayerRiskAnalyzer.DescribeHiddenRisks(player, _english);
         var caPaNote = player.CurrentAbility is null || player.PotentialAbility is null
-            ? (_english
-                ? "Exact CA/PA is not exposed without the IGE DLC; use the full explicit/hidden/positional profile instead."
-                : "未启用 IGE DLC 时不暴露精确 CA/PA；请使用完整显性/隐藏/位置能力档案评估。")
+            ? !player.IgeReadsEnabled
+                ? (_english
+                    ? "IGE reads are disabled in Settings; enable 'IGE data' if you want hidden attributes and exact CA/PA."
+                    : "设置中已关闭 IGE 读取；如需隐藏属性与精确 CA/PA，请打开「IGE 隐藏数据」。")
+                : (_english
+                    ? "IGE is enabled but this save/player still exposes no exact CA/PA binding; use the explicit/hidden/positional profile instead."
+                    : "IGE 已开启，但该存档/球员仍未暴露精确 CA/PA 绑定；请使用显性/隐藏/位置能力档案评估。")
             : null;
         return Data(new
             {
@@ -264,7 +268,7 @@ internal sealed partial class AgentToolExecutor
                 riskNotes = hiddenRisks,
                 roleFit = PlayerRiskAnalyzer.SummarizeRoleFit(player, _english),
                 caPaNote,
-                player.HasOmniscientProfile, player.OmniscientSource,
+                player.HasOmniscientProfile, player.IgeReadsEnabled, player.IgeDataAvailable, player.OmniscientSource,
                 player.UnknownScoutFields
             },
             $"{player.Name} · {player.Attributes.Count} explicit / {player.HiddenAttributes.Count} hidden / {player.PositionalAbilities.Count} positional");

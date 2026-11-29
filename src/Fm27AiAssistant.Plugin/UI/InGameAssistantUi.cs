@@ -127,8 +127,10 @@ internal sealed class InGameAssistantUi
     private string _settingsProactiveMode = "all";
     private string _settingsProactiveThinking = "off";
     private bool _settingsProactiveToast = true;
+    private bool _settingsEnableIgeReads = true;
     private Button? _proactiveModeButton;
     private Button? _proactiveToastButton;
+    private Button? _igeReadsButton;
     private Label? _proactiveThinkingLabel;
     private readonly Dictionary<string, Button> _proactiveThinkingButtons = new(StringComparer.OrdinalIgnoreCase);
 
@@ -592,6 +594,10 @@ internal sealed class InGameAssistantUi
             {
                 return;
             }
+
+            // The dedicated UIDocument root is full-screen; let pointer input reach FM27 except on
+            // the actual assistant handle/drawer children.
+            overlayRoot.pickingMode = PickingMode.Ignore;
 
             var existing = overlayRoot.Q<VisualElement>(RootElementName);
             existing?.RemoveFromHierarchy();
@@ -1636,6 +1642,14 @@ internal sealed class InGameAssistantUi
         }, new Color(0.15f, 0.22f, 0.30f, 1f));
         _proactiveToastButton.style.fontSize = 11;
         proactiveRow.Add(_proactiveToastButton);
+
+        _igeReadsButton = CreateSmallButton(string.Empty, () =>
+        {
+            _settingsEnableIgeReads = !_settingsEnableIgeReads;
+            UpdateProactiveSettingsText();
+        }, new Color(0.20f, 0.25f, 0.38f, 1f));
+        _igeReadsButton.style.fontSize = 11;
+        proactiveRow.Add(_igeReadsButton);
         panel.Add(proactiveRow);
 
         var (proactiveThinkingRow, proactiveThinkingLbl) = BuildThinkingModeSelector(
@@ -1874,6 +1888,7 @@ internal sealed class InGameAssistantUi
         _settingsProactiveMode = AssistantConfig.NormalizeProactiveAdviceMode(cfg.ProactiveAdviceMode);
         _settingsProactiveThinking = AssistantConfig.NormalizeThinkingMode(cfg.ProactiveThinkingMode);
         _settingsProactiveToast = cfg.ProactiveToastEnabled;
+        _settingsEnableIgeReads = cfg.EnableIgeReads;
         UpdateThinkingButtonStyles(_settingsThinkingButtons, _settingsThinkingMode);
         UpdateThinkingButtonStyles(_proactiveThinkingButtons, _settingsProactiveThinking);
         UpdateLanguageButtonStyles();
@@ -1890,6 +1905,10 @@ internal sealed class InGameAssistantUi
             _proactiveToastButton.text = _settingsProactiveToast
                 ? T("浮条提醒：开", "Toast: On")
                 : T("浮条提醒：关", "Toast: Off");
+        if (_igeReadsButton is not null)
+            _igeReadsButton.text = _settingsEnableIgeReads
+                ? T("IGE 隐藏数据：开", "IGE data: On")
+                : T("IGE 隐藏数据：关", "IGE data: Off");
         if (_proactiveThinkingLabel is not null)
             _proactiveThinkingLabel.text = T("主动思考模式：", "Proactive thinking:");
     }
@@ -1932,10 +1951,13 @@ internal sealed class InGameAssistantUi
         updated.ProactiveAdviceMode = AssistantConfig.NormalizeProactiveAdviceMode(_settingsProactiveMode);
         updated.ProactiveThinkingMode = AssistantConfig.NormalizeThinkingMode(_settingsProactiveThinking);
         updated.ProactiveToastEnabled = _settingsProactiveToast;
+        updated.EnableIgeReads = _settingsEnableIgeReads;
 
         var errs = _session.UpdateConfig(updated);
         if (errs.Count == 0)
         {
+            GameStateReader.IgeReadsEnabled = updated.EnableIgeReads;
+            GameStateReader.ClearOmniscientCache();
             _chatThinkingMode = updated.EffectiveThinkingMode;
             ApplyLocalizedLabels();
         }

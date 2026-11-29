@@ -1830,6 +1830,20 @@ internal static class GameActionExecutor
         };
     }
 
+    private static bool PrepareRoleBinding(int slotIndex, bool withoutBall)
+    {
+        var bound = false;
+        var scope = $"fm27ai.g{GameStateReader.PullGen}.role.{slotIndex}.{(withoutBall ? "oop" : "ip")}";
+        BindingAccess.TryCopyNode($"{scope}.Boolean", "const.True", ref bound);
+        BindingAccess.TryCopyNode($"{scope}.InPossession", withoutBall ? "const.False" : "const.True", ref bound);
+        BindingAccess.TryCopyNode($"{scope}.team", "Human.Team", ref bound);
+        BindingAccess.TrySetIntNode($"{scope}.TeamSelectionIndex", slotIndex);
+        var path = $"{scope}.team.Tactic.PositionRole";
+        BindingAccess.TryGetOrBindValue(path, ref bound);
+        BindingAccess.TryGetOrBindValue($"{scope}.team.Tactic", ref bound);
+        return true;
+    }
+
     /// <summary>
     /// Pre-match IP/OOP role write. Gated on a visible SIDropdown whose event is RoleOption and
     /// whose bound Position carries the exact TeamSelectionIndex; the dropdown's current selection
@@ -1864,6 +1878,11 @@ internal static class GameActionExecutor
                 Message = "缺少目标角色 role/value。"
             };
         }
+
+        // A freshly-created virtual role scope is not writable until the binding tree has resolved it.
+        // Bind it first, wait one frame, then write on the same scope.
+        await MainThreadDispatcher.RunAsync(() => PrepareRoleBinding(slotIndex, withoutBall), cancellationToken);
+        await Task.Delay(320, cancellationToken);
 
         var submit = await MainThreadDispatcher.RunAsync<(bool Submitted, string? Error, string? Before, string? RoleCode)>(() =>
         {
@@ -1985,7 +2004,8 @@ internal static class GameActionExecutor
             var actual = slot is null ? null : withoutBall ? slot.OutOfPossessionRole : slot.InPossessionRole;
             var actualCode = GameStateReader.ReadNativeRoleCode(slotIndex, withoutBall);
             var matched = slot?.PlayerId == step.TargetPlayerId &&
-                (submit.RoleCode == actualCode ||
+                (RoleChoiceEquals(wantedRole, actual, submit.RoleCode ?? string.Empty, withoutBall) ||
+                 submit.RoleCode == actualCode ||
                  ulong.TryParse(submit.RoleCode, out var expectedMask) &&
                  ulong.TryParse(actualCode, out var readMask) &&
                  expectedMask == readMask);

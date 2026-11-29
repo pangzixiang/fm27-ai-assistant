@@ -28,7 +28,10 @@ internal static class GameStateReader
     private static DateTime _lastSavePreferenceWritten;
     private static string? _lastSavePreferenceValue;
     private static string _unsavedSession = Guid.NewGuid().ToString("N");
+    internal static bool IgeReadsEnabled { get; set; } = true;
     private static readonly OmniscientProfileCache OmniscientCache = new(TimeSpan.FromMinutes(10));
+
+    internal static void ClearOmniscientCache() => OmniscientCache.Clear();
     private static readonly Dictionary<int, string> SquadRowPaths = new();
 
     public static GameSnapshot CaptureLightHeaderOnMainThread()
@@ -242,7 +245,10 @@ internal static class GameStateReader
         {
             "AttributeFinishing", "AttributePassing", "Consistency", "ImportantMatches", "InjuryProneness",
             "Fatigue", "OverallInjuryRisk", "PerceivedPotentialAbility", "CurrentAbilityStarRange",
-            "PotentialAbilityStarRange", "TransferValueRange"
+            "PotentialAbilityStarRange", "TransferValueRange",
+            "PlayerCurrentAbility", "PlayerPotentialAbility", "CurrentAbilityScore", "PotentialAbilityScore",
+            "CurrentAbilityStars", "PotentialAbilityStars", "AbilityForward", "AbilityAttackingMidfielder",
+            "AbilityGoalkeeper"
         };
         var rows = new List<object>();
         foreach (var property in properties)
@@ -361,6 +367,8 @@ internal static class GameStateReader
                 BestOopRole = cached.BestOopRole ?? player.BestOopRole,
                 RiskNotes = cached.RiskNotes,
                 HasOmniscientProfile = cached.HasOmniscientProfile,
+                IgeReadsEnabled = cached.IgeReadsEnabled,
+                IgeDataAvailable = cached.IgeDataAvailable,
                 OmniscientSource = cached.OmniscientSource
             };
         }
@@ -369,6 +377,29 @@ internal static class GameStateReader
         if (string.IsNullOrWhiteSpace(personPath))
         {
             return player;
+        }
+
+        // Bind attributes on a clean PersonReference node. Reusing a list-row node can stop exposing
+        // additional dynamic child properties after the first few bindings.
+        try
+        {
+            var rowValue = BindingAccess.TryGetValue(personPath);
+            var personRef = rowValue?.Get()?.TryCast<FM.UI.PersonReference>();
+            if (personRef is not null)
+            {
+                var freshRoot = $"fm27ai.g{_pullGen}.omni.{player.PlayerId}";
+                // Keep the same node across warmup passes so its child bindings can settle.
+                if (BindingAccess.TryGetValue(freshRoot) is null &&
+                    BindingAccess.TrySetNode(freshRoot, SI.Core.TypedValue.Create(personRef)))
+                {
+                    newlyBound = true;
+                }
+
+                personPath = freshRoot;
+            }
+        }
+        catch
+        {
         }
 
         var explicitAttributes = new Dictionary<string, AttributeValue>(StringComparer.OrdinalIgnoreCase);
@@ -383,16 +414,19 @@ internal static class GameStateReader
         }
 
         var hiddenAttributes = new Dictionary<string, AttributeValue>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (property, label) in HiddenAttributeMap)
+        if (IgeReadsEnabled)
         {
-            var value = BindingAccess.TryGetOrBindValue($"{personPath}.{property}", ref newlyBound);
-            var attribute = BindingAccess.ReadAttributeValue(value, label);
-            // FM27's global binding layer exposes the hidden-attribute record, but returns 0 for every
-            // field unless the value is actually available to this manager/IGE. Treat 0 as "unknown"
-            // rather than presenting a false 0/20 risk rating.
-            if (attribute is not null && attribute.Exact is not 0)
+            foreach (var (property, label) in HiddenAttributeMap)
             {
-                hiddenAttributes[label] = attribute;
+                var value = BindingAccess.TryGetOrBindValue($"{personPath}.{property}", ref newlyBound);
+                var attribute = BindingAccess.ReadAttributeValue(value, label);
+                // FM27's global binding layer exposes the hidden-attribute record, but returns 0 for
+                // every field unless IGE/editor data is available. Treat 0 as "unknown" rather than
+                // presenting a false 0/20 risk rating.
+                if (attribute is not null && attribute.Exact is not 0)
+                {
+                    hiddenAttributes[label] = attribute;
+                }
             }
         }
 
@@ -411,8 +445,16 @@ internal static class GameStateReader
         var fatigue = BindingAccess.ReadNumericValue(BindingAccess.TryGetOrBindValue($"{personPath}.Fatigue", ref newlyBound));
         var injuryRisk = BindingAccess.ReadNumericValue(BindingAccess.TryGetOrBindValue($"{personPath}.OverallInjuryRisk", ref newlyBound));
         var perceivedPotential = BindingAccess.ReadNumericValue(BindingAccess.TryGetOrBindValue($"{personPath}.PerceivedPotentialAbility", ref newlyBound));
-        var currentAbility = BindingAccess.ReadNumericValue(BindingAccess.TryGetOrBindValue($"{personPath}.PlayerCurrentAbility", ref newlyBound));
-        var potentialAbility = BindingAccess.ReadNumericValue(BindingAccess.TryGetOrBindValue($"{personPath}.PlayerPotentialAbility", ref newlyBound));
+        var currentAbility = IgeReadsEnabled
+            ? BindingAccess.ReadNumericValue(BindingAccess.TryGetOrBindValue($"{personPath}.PlayerCurrentAbility", ref newlyBound))
+              ?? BindingAccess.ReadNumericValue(BindingAccess.TryGetOrBindValue($"{personPath}.CurrentAbilityScore", ref newlyBound))
+              ?? BindingAccess.ReadNumericValue(BindingAccess.TryGetOrBindValue($"{personPath}.CurrentAbilityStars", ref newlyBound))
+            : null;
+        var potentialAbility = IgeReadsEnabled
+            ? BindingAccess.ReadNumericValue(BindingAccess.TryGetOrBindValue($"{personPath}.PlayerPotentialAbility", ref newlyBound))
+              ?? BindingAccess.ReadNumericValue(BindingAccess.TryGetOrBindValue($"{personPath}.PotentialAbilityScore", ref newlyBound))
+              ?? BindingAccess.ReadNumericValue(BindingAccess.TryGetOrBindValue($"{personPath}.PotentialAbilityStars", ref newlyBound))
+            : null;
         var currentStar = BindingAccess.ReadAttributeValue(BindingAccess.TryGetOrBindValue($"{personPath}.CurrentAbilityStarRange", ref newlyBound), "Current Ability");
         var potentialStar = BindingAccess.ReadAttributeValue(BindingAccess.TryGetOrBindValue($"{personPath}.PotentialAbilityStarRange", ref newlyBound), "Potential Ability");
         var transferValue = BindingAccess.ReadAttributeValue(BindingAccess.TryGetOrBindValue($"{personPath}.TransferValueRange", ref newlyBound), "Transfer Value");
@@ -436,10 +478,21 @@ internal static class GameStateReader
             BestRole = string.IsNullOrWhiteSpace(bestRole) ? player.BestRole : bestRole,
             BestOopRole = bestOopRole,
             HasOmniscientProfile = explicitAttributes.Count > 0 || hiddenAttributes.Count > 0 || positionalAbilities.Count > 0,
+            IgeReadsEnabled = IgeReadsEnabled,
+            IgeDataAvailable = hiddenAttributes.Count > 0 || currentAbility is not null || potentialAbility is not null,
             OmniscientSource = $"SI.Bindable PersonReference · {personPath}"
         };
         enriched = enriched with { RiskNotes = PlayerRiskAnalyzer.DescribeHiddenRisks(enriched) };
-        OmniscientCache.Set(_lastSaveBranchKey, player.PlayerId, _lastKnownDate, enriched);
+        // Do not cache a freshly-created binding pass with only a couple of attributes; the game
+        // populates the remaining dynamic references on the next frame, and the gateway warmup
+        // already retries after 220 ms.
+        var completeEnough = explicitAttributes.Count >= 10 || positionalAbilities.Count >= 5 ||
+                             hiddenAttributes.Count >= 3 || !newlyBound;
+        if (completeEnough)
+        {
+            OmniscientCache.Set(_lastSaveBranchKey, player.PlayerId, _lastKnownDate, enriched);
+        }
+
         return enriched;
     }
 
@@ -2348,10 +2401,12 @@ internal static class GameStateReader
 
         var unreadItems = new List<InboxMessageSnapshot>();
         foreach (var row in PullDynamicRows("Human.HumanPortalUnreadMessages",
-                     new[] { "Subject", "Title", "Sender", "Preview", "Body", "Category", "Type", "IsRead" },
+                     new[] { "NewsTitleString", "DynamicTitle", "HeadlineSubTitle", "NewsBodyString",
+                         "NewsPersonSender.Name", "NewsPersonSenderTeam.Name", "MediaNewsCategory",
+                         "NewsItemIsImportant", "NewsItemIsPriority", "NewsItemHasBeenRead", "Date" },
                      ref newlyBound, maxItems: 12))
         {
-            var subject = FirstNonEmpty(row, "Subject", "Title", "Preview", "Body");
+            var subject = FirstNonEmpty(row, "NewsTitleString", "DynamicTitle", "HeadlineSubTitle", "NewsBodyString");
             if (string.IsNullOrWhiteSpace(subject))
             {
                 continue;
@@ -2360,17 +2415,40 @@ internal static class GameStateReader
             unreadItems.Add(new InboxMessageSnapshot
             {
                 Subject = subject,
-                Sender = FirstNonEmpty(row, "Sender", "From", "Author"),
-                Preview = FirstNonEmpty(row, "Preview", "Body"),
-                Category = FirstNonEmpty(row, "Category", "Type"),
+                Sender = FirstNonEmpty(row, "NewsPersonSender.Name", "NewsPersonSenderTeam.Name", "Sender", "From", "Author"),
+                Preview = FirstNonEmpty(row, "NewsBodyString", "HeadlineSubTitle", "Preview", "Body"),
+                Category = FirstNonEmpty(row, "MediaNewsCategory", "Category", "Type"),
+                IsUnread = !string.Equals(row.GetValueOrDefault("NewsItemHasBeenRead"), "True", StringComparison.OrdinalIgnoreCase)
+            });
+        }
+
+        var seenSubjects = unreadItems.Select(item => item.Subject).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in PullDynamicRows("Human.HumanPortalNewMessages",
+                     new[] { "NewsTitleString", "DynamicTitle", "HeadlineSubTitle", "NewsBodyString",
+                         "NewsPersonSender.Name", "NewsPersonSenderTeam.Name", "MediaNewsCategory", "Date" },
+                     ref newlyBound, maxItems: 12))
+        {
+            var subject = FirstNonEmpty(row, "NewsTitleString", "DynamicTitle", "HeadlineSubTitle", "NewsBodyString");
+            if (string.IsNullOrWhiteSpace(subject) || !seenSubjects.Add(subject))
+            {
+                continue;
+            }
+
+            unreadItems.Add(new InboxMessageSnapshot
+            {
+                Subject = subject,
+                Sender = FirstNonEmpty(row, "NewsPersonSender.Name", "NewsPersonSenderTeam.Name"),
+                Preview = FirstNonEmpty(row, "NewsBodyString", "HeadlineSubTitle"),
+                Category = FirstNonEmpty(row, "MediaNewsCategory"),
                 IsUnread = true
             });
         }
 
         var injuries = new List<InjuryAlertSnapshot>();
         foreach (var row in PullDynamicRows("Human.Team.CurrentInjuryList",
-                     new[] { "Player.Name", "Player.UniqueId", "Name", "UniqueId", "InjuryDescription", "Description",
-                         "Injury.Name", "Injury.Description", "ExpectedReturnDate", "ExpectedReturn", "DaysOut", "Condition" },
+                     new[] { "Player.Name", "Player.UniqueId", "Name", "UniqueId", "DisplayString", "Date",
+                         "InjuryDescription", "Description", "Injury.Name", "Injury.Description",
+                         "ExpectedReturnDate", "ExpectedReturn", "DaysOut", "Condition" },
                      ref newlyBound, maxItems: 30))
         {
             var name = FirstNonEmpty(row, "Player.Name", "Name");
@@ -2383,8 +2461,8 @@ internal static class GameStateReader
             {
                 PlayerId = ParseInt(FirstNonEmpty(row, "Player.UniqueId", "UniqueId")),
                 PlayerName = name,
-                Description = FirstNonEmpty(row, "InjuryDescription", "Description", "Injury.Description", "Injury.Name"),
-                ExpectedReturn = FirstNonEmpty(row, "ExpectedReturnDate", "ExpectedReturn"),
+                Description = FirstNonEmpty(row, "DisplayString", "InjuryDescription", "Description", "Injury.Description", "Injury.Name"),
+                ExpectedReturn = FirstNonEmpty(row, "ExpectedReturnDate", "ExpectedReturn", "Date"),
                 DaysOut = TryParseInt(FirstNonEmpty(row, "DaysOut"))
             });
         }
@@ -2392,6 +2470,8 @@ internal static class GameStateReader
         var bans = new List<BanAlertSnapshot>();
         foreach (var row in PullDynamicRows("Human.Team.AllCompsActiveBans",
                      new[] { "Player.Name", "Player.UniqueId", "Name", "UniqueId", "Competition.Name", "Competition",
+                         "ActiveBanReason", "ActiveBanMatchesRemaining", "ActiveBanTotalMatches",
+                         "ActiveBanDaysRemaining", "ActiveBanTotalDays", "BanScope.Competition.Name",
                          "Description", "BanDescription", "Reason", "MatchesRemaining", "GamesRemaining" },
                      ref newlyBound, maxItems: 20))
         {
@@ -2405,16 +2485,20 @@ internal static class GameStateReader
             {
                 PlayerId = ParseInt(FirstNonEmpty(row, "Player.UniqueId", "UniqueId")),
                 PlayerName = name,
-                Competition = FirstNonEmpty(row, "Competition.Name", "Competition"),
-                Description = FirstNonEmpty(row, "Description", "BanDescription", "Reason"),
-                MatchesRemaining = FirstNonEmpty(row, "MatchesRemaining", "GamesRemaining")
+                Competition = FirstNonEmpty(row, "BanScope.Competition.Name", "Competition.Name", "Competition"),
+                Description = FirstNonEmpty(row, "ActiveBanReason", "Description", "BanDescription", "Reason"),
+                MatchesRemaining = FirstNonEmpty(row, "ActiveBanMatchesRemaining", "MatchesRemaining", "GamesRemaining") is { Length: > 0 } remaining && remaining != "-1"
+                    ? remaining
+                    : "未知"
             });
         }
 
         var loans = new List<LoanPlayerSnapshot>();
         foreach (var row in PullDynamicRows("Human.Club.PlayersOutOnLoan",
-                     new[] { "Player.Name", "Player.UniqueId", "Name", "UniqueId", "LoanClub.Name", "Club.Name",
-                         "PositionCombinedString", "Age", "LoanReportSummary", "ReportSummary" },
+                     new[] { "Player.Name", "Player.UniqueId", "Player.Age", "Player.PositionCombinedString",
+                         "Player.LoanClub.Name", "Name", "UniqueId", "LoanClub.Name", "Club.Name",
+                         "PositionCombinedString", "Age", "LoanReportComments", "LoanAppearances",
+                         "LoanGoals", "LoanAssists", "LoanAverageRating", "LoanReportSummary", "ReportSummary" },
                      ref newlyBound, maxItems: 30))
         {
             var name = FirstNonEmpty(row, "Player.Name", "Name");
@@ -2423,14 +2507,28 @@ internal static class GameStateReader
                 continue;
             }
 
+            var loanStats = string.Join(" · ", new[]
+            {
+                FirstNonEmpty(row, "LoanAppearances") is { Length: > 0 } apps ? $"出场 {apps}" : null,
+                FirstNonEmpty(row, "LoanGoals") is { Length: > 0 } goals ? $"进球 {goals}" : null,
+                FirstNonEmpty(row, "LoanAssists") is { Length: > 0 } assists ? $"助攻 {assists}" : null,
+                FirstNonEmpty(row, "LoanAverageRating") is { Length: > 0 } rating ? $"评分 {rating}" : null
+            }.Where(value => !string.IsNullOrWhiteSpace(value)));
+            var comment = FirstNonEmpty(row, "LoanReportComments", "LoanReportSummary", "ReportSummary");
+            if (comment.Contains("System.Collections", StringComparison.OrdinalIgnoreCase) ||
+                comment.Contains("SI.Core.TypedValue", StringComparison.OrdinalIgnoreCase))
+            {
+                comment = string.Empty;
+            }
+
             loans.Add(new LoanPlayerSnapshot
             {
                 PlayerId = ParseInt(FirstNonEmpty(row, "Player.UniqueId", "UniqueId")),
                 Name = name,
-                LoanClub = FirstNonEmpty(row, "LoanClub.Name", "Club.Name"),
-                Position = FirstNonEmpty(row, "PositionCombinedString", "Position"),
-                Age = ParseInt(FirstNonEmpty(row, "Age")),
-                ReportSummary = FirstNonEmpty(row, "LoanReportSummary", "ReportSummary")
+                LoanClub = FirstNonEmpty(row, "Player.LoanClub.Name", "LoanClub.Name", "Club.Name"),
+                Position = FirstNonEmpty(row, "Player.PositionCombinedString", "PositionCombinedString", "Position"),
+                Age = ParseInt(FirstNonEmpty(row, "Player.Age", "Age")),
+                ReportSummary = string.Join(" · ", new[] { comment, loanStats }.Where(value => !string.IsNullOrWhiteSpace(value)))
             });
         }
 
@@ -2462,24 +2560,40 @@ internal static class GameStateReader
 
         var debts = new List<string>();
         foreach (var row in PullDynamicRows("Human.Club.DebtsAndLoansData",
-                     new[] { "Name", "Description", "Amount", "Value", "DisplayValue", "Type", "DebtType", "RemainingAmount" },
+                     new[] { "Title", "RemainingDebt", "OriginalDebt", "PayablePerMonth", "Interest",
+                         "StartDate", "EndDate", "Name", "Description", "Amount", "Value", "DisplayValue",
+                         "Type", "DebtType", "RemainingAmount" },
                      ref newlyBound, maxItems: 12))
         {
-            var text = FirstNonEmpty(row, "DisplayValue", "Description", "Name", "DebtType", "Type");
-            var amount = FirstNonEmpty(row, "Amount", "Value", "RemainingAmount");
-            if (!string.IsNullOrWhiteSpace(text) || !string.IsNullOrWhiteSpace(amount))
+            var text = FirstNonEmpty(row, "Title", "Name", "Description", "DebtType", "Type");
+            var remaining = FirstNonEmpty(row, "RemainingDebt", "DisplayValue", "Amount", "Value", "RemainingAmount");
+            var monthly = FirstNonEmpty(row, "PayablePerMonth");
+            var interest = FirstNonEmpty(row, "Interest");
+            var endRaw = FirstNonEmpty(row, "EndDate");
+            var end = BindingAccess.ParsePackedDate(endRaw)?.Day.ToString("yyyy-MM-dd") ?? endRaw;
+            var details = string.Join(" · ", new[]
             {
-                debts.Add(string.Join(" · ", new[] { text, amount }.Where(value => !string.IsNullOrWhiteSpace(value))));
+                text,
+                remaining is { Length: > 0 } ? $"剩余 {remaining}" : null,
+                monthly is { Length: > 0 } ? $"月付 {monthly}" : null,
+                interest is { Length: > 0 } ? $"利息 {interest}" : null,
+                end is { Length: > 0 } ? $"到期 {end}" : null
+            }.Where(value => !string.IsNullOrWhiteSpace(value)));
+            if (!string.IsNullOrWhiteSpace(details))
+            {
+                debts.Add(details);
             }
         }
 
         var targets = new List<TransferTargetSnapshot>();
         foreach (var row in PullDynamicRows("Human.Club.DofTransferTargets.DOfOffersList",
-                     new[] { "Player.Name", "Player.UniqueId", "Player.PositionCombinedString", "Name", "UniqueId",
-                         "PositionCombinedString", "TransferValueRangeString", "Priority", "DofTargetPriority" },
+                     new[] { "Person.Name", "Person.UniqueId", "Person.PositionCombinedString", "Player.Name",
+                         "Player.UniqueId", "Player.PositionCombinedString", "Name", "UniqueId",
+                         "PositionCombinedString", "PriorityString", "Priority", "MaxTransferOfferString",
+                         "TransferOfferStatusString", "TransferValueRangeString", "DofText" },
                      ref newlyBound, maxItems: 30))
         {
-            var name = FirstNonEmpty(row, "Player.Name", "Name");
+            var name = FirstNonEmpty(row, "Person.Name", "Player.Name", "Name");
             if (string.IsNullOrWhiteSpace(name))
             {
                 continue;
@@ -2487,11 +2601,11 @@ internal static class GameStateReader
 
             targets.Add(new TransferTargetSnapshot
             {
-                PlayerId = ParseInt(FirstNonEmpty(row, "Player.UniqueId", "UniqueId")),
+                PlayerId = ParseInt(FirstNonEmpty(row, "Person.UniqueId", "Player.UniqueId", "UniqueId")),
                 Name = name,
-                Position = FirstNonEmpty(row, "Player.PositionCombinedString", "PositionCombinedString"),
-                ValueText = FirstNonEmpty(row, "TransferValueRangeString"),
-                Priority = FirstNonEmpty(row, "Priority", "DofTargetPriority")
+                Position = FirstNonEmpty(row, "Person.PositionCombinedString", "Player.PositionCombinedString", "PositionCombinedString"),
+                ValueText = FirstNonEmpty(row, "MaxTransferOfferString", "TransferValueRangeString"),
+                Priority = FirstNonEmpty(row, "PriorityString", "Priority", "TransferOfferStatusString")
             });
         }
 
@@ -2559,7 +2673,12 @@ internal static class GameStateReader
     {
         var sessions = new List<TrainingSessionSlot>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var root in new[] { "Human.TrainingCalendar.TrainingScheduleWeek", "Human.TrainingCalendar.NextTrainingScheduleWeek" })
+        foreach (var root in new[]
+                 {
+                     "Human.TrainingCalendar.TrainingScheduleWeek",
+                     "Human.TrainingCalendar.NextTrainingScheduleWeek",
+                     "Human.CustomTrainingSchedule.CalendarWeek"
+                 })
         {
             foreach (var day in new[] { "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday" })
             {
@@ -2625,6 +2744,152 @@ internal static class GameStateReader
             .ThenBy(session => session.SlotIndex)
             .Take(24)
             .ToList();
+    }
+
+    internal static object DiagnoseRoleWriteOnMainThread(int slotIndex, string role, bool withoutBall, out bool newlyBound)
+    {
+        newlyBound = false;
+        var resolved = TryResolveRoleMask(role, withoutBall, out var mask);
+        var scope = $"fm27ai.g{_pullGen}.rolewrite.{slotIndex}.{(withoutBall ? "oop" : "ip")}";
+        BindingAccess.TryCopyNode($"{scope}.Boolean", "const.True", ref newlyBound);
+        BindingAccess.TryCopyNode($"{scope}.InPossession", withoutBall ? "const.False" : "const.True", ref newlyBound);
+        BindingAccess.TryCopyNode($"{scope}.team", "Human.Team", ref newlyBound);
+        BindingAccess.TrySetIntNode($"{scope}.TeamSelectionIndex", slotIndex);
+        var path = $"{scope}.team.Tactic.PositionRole";
+        var beforeValue = BindingAccess.TryGetOrBindValue(path, ref newlyBound);
+        var beforeText = beforeValue is null ? null : BindingAccess.FormatTypedValue(beforeValue);
+        var beforeCode = ReadNativeRoleCode(slotIndex, withoutBall);
+        var setOk = resolved && BindingAccess.TrySetNumericNode(path, unchecked((long)mask));
+        var afterValue = BindingAccess.TryGetValue(path);
+        var afterText = afterValue is null ? null : BindingAccess.FormatTypedValue(afterValue);
+        var afterCode = ReadNativeRoleCode(slotIndex, withoutBall);
+        return new
+        {
+            slotIndex, role, withoutBall, resolved, mask = mask.ToString(),
+            path, setOk,
+            beforeText, afterText, beforeCode, afterCode,
+            beforeType = beforeValue?.DataType?.Name, afterType = afterValue?.DataType?.Name
+        };
+    }
+
+    internal static object DiagnoseRoleEventOnMainThread(int slotIndex, string role, bool withoutBall, out bool newlyBound)
+    {
+        newlyBound = false;
+        var resolved = TryResolveRoleMask(role, withoutBall, out var mask);
+        var scope = $"fm27ai.g{_pullGen}.roleevent.{slotIndex}.{(withoutBall ? "oop" : "ip")}";
+        BindingAccess.TryCopyNode($"{scope}.Boolean", "const.True", ref newlyBound);
+        BindingAccess.TryCopyNode($"{scope}.InPossession", withoutBall ? "const.False" : "const.True", ref newlyBound);
+        BindingAccess.TryCopyNode($"{scope}.team", "Human.Team", ref newlyBound);
+        BindingAccess.TrySetIntNode($"{scope}.TeamSelectionIndex", slotIndex);
+        var tacticPath = $"{scope}.team.Tactic";
+        var tacticValue = BindingAccess.TryGetOrBindValue(tacticPath, ref newlyBound);
+        var tacticRef = tacticValue?.Get()?.TryCast<SI.Interop.InteropReference>();
+        var person = BindingAccess.TryGetOrBindValue($"{tacticPath}.PlayerFromTeamSelectionIndex", ref newlyBound);
+        var positionMask = BindingAccess.TryGetOrBindValue($"{tacticPath}.{(withoutBall ? "OOPPosition" : "IPPosition")}", ref newlyBound);
+        var beforeCode = ReadNativeRoleCode(slotIndex, withoutBall);
+        var events = BindingAccess.Events;
+        var sent = false;
+        var error = string.Empty;
+        try
+        {
+            if (resolved && tacticRef is not null && events is not null)
+            {
+                // TacticRoleHandlerModule casts Data to DynamicReference, so build the same role-option
+                // record shape the tactics role dropdown produces.
+                var data = new SI.Bindable.DynamicReference();
+                var roleKey = BindingAccess.TryGetIdentifierId("Role");
+                var labelKey = BindingAccess.TryGetIdentifierId("TacticsRoleName")
+                               ?? BindingAccess.TryGetIdentifierId("DisplayValue")
+                               ?? BindingAccess.TryGetIdentifierId("Name");
+                if (roleKey is { } roleId)
+                {
+                    data.InsertOrAssign<SI.Core.TypedValue>(roleId, SI.Core.TypedValue.Create(unchecked((long)mask)));
+                }
+
+                if (labelKey is { } labelId)
+                {
+                    data.InsertOrAssign<SI.Core.TypedValue>(labelId, SI.Core.TypedValue.Create(FormatRoleCodeName(role)));
+                }
+
+                var evt = new FM.UI.RoleOptionEvent
+                {
+                    Tactic = tacticRef,
+                    InPossession = SI.Core.TypedValue.Create(!withoutBall),
+                    SelectionIndex = SI.Core.TypedValue.Create(slotIndex),
+                    PositionMask = positionMask,
+                    Person = person,
+                    Data = SI.Core.TypedValue.Create(data)
+                };
+                events.SendEvent(evt.TryCast<SI.Core.EventBase>());
+                sent = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            error = ex.GetType().Name + ": " + ex.Message;
+        }
+
+        return new
+        {
+            slotIndex, role, withoutBall, resolved, mask = mask.ToString(), sent, error,
+            tacticType = tacticValue?.DataType?.Name,
+            tacticObjType = tacticRef?.GetType().FullName,
+            personType = person?.DataType?.Name,
+            positionMask = positionMask is null ? null : BindingAccess.FormatTypedValue(positionMask),
+            beforeCode
+        };
+    }
+
+    internal static object DiagnoseCalendarOnMainThread(out bool newlyBound)
+    {
+        newlyBound = false;
+        var root = "Human.TrainingCalendar";
+        var custom = "Human.CustomTrainingSchedule";
+        var probes = new List<object>();
+        foreach (var path in new[]
+                 {
+                     $"{root}.TrainingScheduleWeek.WeekStartDate",
+                     $"{root}.TrainingScheduleWeek.Monday.Date",
+                     $"{root}.TrainingScheduleWeek.Monday.Events",
+                     $"{root}.NextTrainingScheduleWeek.WeekStartDate",
+                     $"{root}.NextTrainingScheduleWeek.Monday.Date",
+                     $"{root}.NextTrainingScheduleWeek.Monday.Events",
+                     $"{root}.TrainingScheduleWeeks",
+                     $"{root}.TrainingSchedules",
+                     $"{root}.TrainingSessions",
+                     $"{root}.CurrentTrainingSchedule.Name",
+                     $"{custom}.Name",
+                     $"{custom}.Description",
+                     $"{custom}.FileName",
+                     $"{custom}.CalendarWeek.Monday.Date",
+                     $"{custom}.CalendarWeek.Monday.Events"
+                 })
+        {
+            var value = BindingAccess.TryGetOrBindValue(path, ref newlyBound);
+            var type = value?.DataType?.Name;
+            var text = value is null ? null : BindingAccess.FormatTypedValue(value);
+            var count = -1;
+            try
+            {
+                var list = value?.Get()?.TryCast<Il2CppSystem.Collections.Generic.List<SI.Core.TypedValue>>();
+                if (list is not null) count = list.Count;
+            }
+            catch { }
+            probes.Add(new { path, type, text = text is { Length: > 160 } ? text[..160] : text, count });
+        }
+
+        var dayRows = new List<object>();
+        foreach (var day in new[] { "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday" })
+        {
+            var eventsPath = $"{root}.TrainingScheduleWeek.{day}.Events";
+            var rows = BindingAccess.TryPullList(eventsPath, $"fm27ai.g{_pullGen}.calraw.{day}",
+                new[] { "DisplayString", "ShortString", "EventType", "FixtureName", "CanEdit", "ScheduleDateType",
+                    "Fixture.Competition.Name", "Fixture.HomeTeam.Name", "Fixture.AwayTeam.Name" },
+                ref newlyBound, maxItems: 12);
+            dayRows.Add(new { day, count = rows.Count, rows });
+        }
+
+        return new { probes, days = dayRows };
     }
 
     internal static ScreenContextSnapshot ReadScreenContext(ref bool newlyBound)

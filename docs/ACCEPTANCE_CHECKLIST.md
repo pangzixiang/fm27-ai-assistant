@@ -17,8 +17,10 @@
 - **构建与自动化测试**：`dotnet build Fm27AiAssistant.slnx -c Release` 0 代码警告/0 错误；`dotnet test ... -c Release --no-build` **51/51 通过**（41 项旧测试 + 10 项 `V040AcceptanceTests`）。
 - **免切页全知球员档案（诊断实机）**：
   - `GET /diagnostics/omniscient?player=张玉宁` 返回 `playerId=23221070`、`bestRole=站桩中锋`、`bestOopRole=中锋`、`personality=相当专业`；首次绑定后约 1 秒再次读取，显性属性 `Finishing=12`、`Passing=11` 等已填充。
+  - **IGE 开启实测**：返回 **47 项显性属性、13 项隐藏属性、14 项位置能力**，精确 `CA=111`、`PA=129`，`Consistency=13`、`ImportantMatches=13`、`InjuryProneness=12`；设置页显示「IGE 隐藏数据：开」。
+  - **IGE 关闭实测**：通过 `POST /config` 设置 `enableIgeReads=false` 后，同一球员返回 47 项显性 + 14 项位置能力，隐藏属性 0 项、CA/PA 为空，`igeReadsEnabled=false`、`igeDataAvailable=false`；重新开启后恢复 13 项隐藏属性与 CA/PA。
   - `GET /diagnostics/person-raw?player=张玉宁` 显示 `AttributeFinishing`/`Consistency` 等为 `DynamicReference`，内部字段为 `PropertyValue`/`AttributeMinValue`/`AttributeMaxValue`/`AttributeChangeValue`/`AttributeImprovementLevel`。
-  - **实测限制**：未启用 IGE 时 `Consistency`、`ImportantMatches`、`InjuryProneness` 等隐藏属性的 `PropertyValue` 全部为 `0`；当前实现将 0 视为未知并跳过，避免把隐藏属性误报为 `0/20`。若后续要满足“无 IGE 读取真实隐藏属性”，需补探球员档案页/IGE 是否填充这些记录。
+  - 未启用 IGE 时隐藏属性的 `PropertyValue` 仍为 `0`；当前实现将 0 视为未知并跳过，避免把隐藏属性误报为 `0/20`。
 - **全局免切页数据（诊断实机）**：
   - `GET /diagnostics/alerts` 返回伤病 3 人（张稀哲、韩佳奇、何宇鹏）、停赛 4 人、外租 8 人、青训重点观察 1 人（卢同赓）、可训练人数 23，并返回训练日历/招募目标缺失提示。
   - `GET /diagnostics/screen-context` 在战术/赛程页返回 `kind=None`；打开球员档案/招募/职员/训练页时应返回对应 `ScreenContext`（待实机点开页面复核）。
@@ -27,7 +29,8 @@
   - 新增「建议」页签，所有主动建议持久保留；聊天页顶部未读横幅与拉手独立数字徽章（`1–99+`）已实现；未读只在打开「建议」页签后清零。
   - 待实机点按复核：抽屉收起后触发一条建议 → 打开助手应看到聊天横幅/「建议」页签计数 → 进入「建议」可见同一条建议并可直接确认/忽略。
 - **免切页直连写入**：
-  - `ApplyPreMatchRole` 已改为原生 `PositionRole` 绑定写入；个人 `TogglePlayerTacticalTweak` 已改为 `MatchPlayerReference` 映射。代码/编译/诊断已就绪，尚缺最后一轮玩家确认后的真实写入与回读截图。
+  - `ApplyPreMatchRole` 已改为原生 `PositionRole` 绑定写入，并在写入前预绑定一帧；实机将 AML 槽位 9 从 `Winger` 改为 `Inside Forward`，`/proposals/confirm` 返回 **`Applied`**（before `Winger` / after `Inside Forward`），`/snapshot` 回读首发槽位 9 为 `Inside Forward`。
+  - 个人 `TogglePlayerTacticalTweak` 已改为 `MatchPlayerReference` 映射；尚缺比赛内最后一轮真实写入与回读。
 
 ## WP1–WP5 实机记录（2026-11-28 – 2026-11-29）
 

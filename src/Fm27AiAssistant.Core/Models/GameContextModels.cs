@@ -149,6 +149,8 @@ public sealed record PlayerSnapshot
     public string? TransferValueRange { get; init; }
     public List<string> RiskNotes { get; init; } = new();
     public bool HasOmniscientProfile { get; init; }
+    public bool IgeReadsEnabled { get; init; }
+    public bool IgeDataAvailable { get; init; }
     public string? OmniscientSource { get; init; }
 
     public List<string> UnknownScoutFields { get; init; } = new();

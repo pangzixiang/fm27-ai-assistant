@@ -28,6 +28,10 @@ public sealed class AssistantConfig
     public int ProactiveFatigueThreshold { get; set; } = 70;
     public bool ProactiveToastEnabled { get; set; } = true;
 
+    // v0.4.0: when enabled, read IGE-gated hidden attributes and exact CA/PA when available.
+    // The reader always degrades gracefully when IGE is not installed/enabled.
+    public bool EnableIgeReads { get; set; } = true;
+
     public static readonly string[] ValidThinkingModes = { "off", "low", "medium", "high", "max" };
     public static readonly string[] ValidProactiveAdviceModes = { "off", "match", "all" };
 
@@ -142,7 +146,8 @@ public sealed class AssistantConfig
         ProactiveThinkingMode = NormalizeThinkingMode(ProactiveThinkingMode),
         ProactiveCooldownSeconds = ProactiveCooldownSeconds,
         ProactiveFatigueThreshold = ProactiveFatigueThreshold,
-        ProactiveToastEnabled = ProactiveToastEnabled
+        ProactiveToastEnabled = ProactiveToastEnabled,
+        EnableIgeReads = EnableIgeReads
     };
 
     public AssistantConfig Redacted()

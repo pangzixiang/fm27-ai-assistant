@@ -32,6 +32,7 @@ public sealed class Plugin : BasePlugin
 
         var configStore = new ConfigStore();
         var config = configStore.Load();
+        GameStateReader.IgeReadsEnabled = config.EnableIgeReads;
         var memoryStore = new SaveMemoryStore();
         _llmClient = new OpenAiCompatibleLlmClient();
         var gateway = new Fm27GameGateway();

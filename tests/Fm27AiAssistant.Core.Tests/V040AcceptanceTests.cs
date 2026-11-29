@@ -309,6 +309,72 @@ public sealed class V040AcceptanceTests : IDisposable
             token => result.Content.Contains(token, StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public void IgeConfigToggle_ClonesAndDisablesHiddenDataReads()
+    {
+        var config = new AssistantConfig { EnableIgeReads = false };
+        Assert.False(config.Clone().EnableIgeReads);
+        Assert.Empty(config.Validate());
+        config.EnableIgeReads = true;
+        Assert.True(config.Clone().EnableIgeReads);
+    }
+
+    [Fact]
+    public async Task OmniscientPlayerProfile_IgeEnabled_ReturnsHiddenAndExactCaPa()
+    {
+        var player = OmniscientPlayer("张玉宁", 23221070) with
+        {
+            IgeReadsEnabled = true,
+            IgeDataAvailable = true,
+            CurrentAbility = 128,
+            PotentialAbility = 152,
+            HiddenAttributes = new Dictionary<string, AttributeValue>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Consistency"] = new() { Name = "Consistency", Exact = 13 },
+                ["Important Matches"] = new() { Name = "Important Matches", Exact = 13 },
+                ["Injury Proneness"] = new() { Name = "Injury Proneness", Exact = 12 }
+            }
+        };
+        var gateway = new TestGateway { Snapshot = SquadSnapshot(new[] { player }), Player = player };
+        var result = await Executor(gateway, gateway.Snapshot).ExecuteAsync(
+            new LlmToolCall("ige-on", "get_player_detail", """{"query":"张玉宁"}"""), CancellationToken.None);
+
+        using var json = JsonDocument.Parse(result.Json);
+        var data = json.RootElement.GetProperty("data");
+        Assert.True(data.GetProperty("igeReadsEnabled").GetBoolean());
+        Assert.True(data.GetProperty("igeDataAvailable").GetBoolean());
+        Assert.Equal(128, data.GetProperty("currentAbility").GetInt32());
+        Assert.Equal(152, data.GetProperty("potentialAbility").GetInt32());
+        Assert.Equal("13", data.GetProperty("hiddenAttributes").GetProperty("Consistency").GetString());
+        Assert.Equal("12", data.GetProperty("hiddenAttributes").GetProperty("Injury Proneness").GetString());
+        Assert.False(data.TryGetProperty("caPaNote", out _));
+    }
+
+    [Fact]
+    public async Task OmniscientPlayerProfile_IgeDisabled_DegradesToUnknownHiddenData()
+    {
+        var player = OmniscientPlayer("张玉宁", 23221070) with
+        {
+            IgeReadsEnabled = false,
+            IgeDataAvailable = false,
+            HiddenAttributes = new Dictionary<string, AttributeValue>(StringComparer.OrdinalIgnoreCase),
+            CurrentAbility = null,
+            PotentialAbility = null,
+            RiskNotes = new List<string>()
+        };
+        var gateway = new TestGateway { Snapshot = SquadSnapshot(new[] { player }), Player = player };
+        var result = await Executor(gateway, gateway.Snapshot).ExecuteAsync(
+            new LlmToolCall("ige-off", "get_player_detail", """{"query":"张玉宁"}"""), CancellationToken.None);
+
+        using var json = JsonDocument.Parse(result.Json);
+        var data = json.RootElement.GetProperty("data");
+        Assert.False(data.GetProperty("igeReadsEnabled").GetBoolean());
+        Assert.False(data.GetProperty("igeDataAvailable").GetBoolean());
+        Assert.Empty(data.GetProperty("hiddenAttributes").EnumerateObject());
+        Assert.Contains("关闭", data.GetProperty("caPaNote").GetString()!);
+        Assert.Equal("16", data.GetProperty("attributes").GetProperty("Finishing").GetString());
+    }
+
     private AgentToolExecutor Executor(TestGateway gateway, GameSnapshot snapshot) =>
         new(gateway, snapshot, new SaveMemoryStore(Path.Combine(_tempDir, "saves")), new SkillCatalog(), false,
             CancellationToken.None, string.Empty, new GlobalPreferencesStore(Path.Combine(_tempDir, "AGENTS.md")));

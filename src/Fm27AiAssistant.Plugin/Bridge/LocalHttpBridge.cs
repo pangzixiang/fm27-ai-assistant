@@ -109,6 +109,9 @@ internal sealed class LocalHttpBridge : IDisposable
                 ("POST", "/preferences/delete") => await HandleDeletePreferenceAsync(ctx.Request, ct),
                 ("GET", "/diagnostics/omniscient") => await HandleOmniscientAsync(ctx.Request, ct),
                 ("GET", "/diagnostics/person-raw") => await HandlePersonRawAsync(ctx.Request, ct),
+                ("GET", "/diagnostics/calendar") => await HandleCalendarAsync(ct),
+                ("GET", "/diagnostics/role-write") => await HandleRoleWriteAsync(ctx.Request, ct),
+                ("GET", "/diagnostics/role-event") => await HandleRoleEventAsync(ctx.Request, ct),
                 ("GET", "/diagnostics/alerts") => await HandleAlertsAsync(ct),
                 ("GET", "/diagnostics/screen-context") => await HandleScreenContextAsync(ct),
                 ("GET", "/diagnostics/role-options") => await HandleRoleOptionsAsync(ctx.Request, ct),
@@ -202,6 +205,12 @@ internal sealed class LocalHttpBridge : IDisposable
         }
 
         var errors = _session.UpdateConfig(incoming);
+        if (errors.Count == 0)
+        {
+            GameStateReader.IgeReadsEnabled = _session.GetConfig(redacted: false).EnableIgeReads;
+            GameStateReader.ClearOmniscientCache();
+        }
+
         return new { ok = errors.Count == 0, errors, config = _session.GetConfig(redacted: true) };
     }
 
@@ -295,22 +304,35 @@ internal sealed class LocalHttpBridge : IDisposable
         return new { ok = true, removed, key, scope };
     }
 
-    private static Task<object> HandleOmniscientAsync(HttpListenerRequest request, CancellationToken ct)
+    private static async Task<object> HandleOmniscientAsync(HttpListenerRequest request, CancellationToken ct)
     {
         var query = request.QueryString["player"] ?? request.QueryString["query"] ?? string.Empty;
-        return MainThreadDispatcher.RunAsync<object>(() =>
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var newlyBound = false;
+        var player = await MainThreadDispatcher.RunAsync(() =>
         {
-            var timer = System.Diagnostics.Stopwatch.StartNew();
-            var player = GameStateReader.QueryPlayerDetailOnMainThread(query, out var newlyBound);
-            return new
-            {
-                query,
-                newlyBound,
-                elapsedMs = timer.Elapsed.TotalMilliseconds,
-                found = player is not null,
-                player
-            };
+            var result = GameStateReader.QueryPlayerDetailOnMainThread(query, out var bound);
+            return (Player: result, NewlyBound: bound);
         }, ct);
+        player = (player.Player, player.NewlyBound);
+        for (var pass = 0; pass < 2 && player.NewlyBound; pass++)
+        {
+            await Task.Delay(250, ct);
+            player = await MainThreadDispatcher.RunAsync(() =>
+            {
+                var result = GameStateReader.QueryPlayerDetailOnMainThread(query, out var bound);
+                return (Player: result, NewlyBound: bound);
+            }, ct);
+        }
+
+        return new
+        {
+            query,
+            newlyBound = player.NewlyBound,
+            elapsedMs = timer.Elapsed.TotalMilliseconds,
+            found = player.Player is not null,
+            player = player.Player
+        };
     }
 
     private static Task<object> HandlePersonRawAsync(HttpListenerRequest request, CancellationToken ct)
@@ -321,6 +343,41 @@ internal sealed class LocalHttpBridge : IDisposable
             var timer = System.Diagnostics.Stopwatch.StartNew();
             var result = GameStateReader.DiagnosePersonRawOnMainThread(query, out var newlyBound);
             return new { query, newlyBound, elapsedMs = timer.Elapsed.TotalMilliseconds, result };
+        }, ct);
+    }
+
+    private static Task<object> HandleCalendarAsync(CancellationToken ct) =>
+        MainThreadDispatcher.RunAsync<object>(() =>
+        {
+            var bound = false;
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            var result = GameStateReader.DiagnoseCalendarOnMainThread(out bound);
+            return new { newlyBound = bound, elapsedMs = timer.Elapsed.TotalMilliseconds, result };
+        }, ct);
+
+    private static Task<object> HandleRoleWriteAsync(HttpListenerRequest request, CancellationToken ct)
+    {
+        var slot = int.TryParse(request.QueryString["slot"], out var parsedSlot) ? parsedSlot : 9;
+        var role = request.QueryString["role"] ?? "Inside Forward";
+        var phase = (request.QueryString["phase"] ?? "ip").Trim().ToLowerInvariant();
+        return MainThreadDispatcher.RunAsync<object>(() =>
+        {
+            var bound = false;
+            var result = GameStateReader.DiagnoseRoleWriteOnMainThread(slot, role, phase == "oop", out bound);
+            return new { newlyBound = bound, result };
+        }, ct);
+    }
+
+    private static Task<object> HandleRoleEventAsync(HttpListenerRequest request, CancellationToken ct)
+    {
+        var slot = int.TryParse(request.QueryString["slot"], out var parsedSlot) ? parsedSlot : 9;
+        var role = request.QueryString["role"] ?? "Inside Forward";
+        var phase = (request.QueryString["phase"] ?? "ip").Trim().ToLowerInvariant();
+        return MainThreadDispatcher.RunAsync<object>(() =>
+        {
+            var bound = false;
+            var result = GameStateReader.DiagnoseRoleEventOnMainThread(slot, role, phase == "oop", out bound);
+            return new { newlyBound = bound, result };
         }, ct);
     }
 
