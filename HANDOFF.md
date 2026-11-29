@@ -5,7 +5,7 @@
 - 已完成 FM27 `27.1.1.2511875` 实机只读探测（原始报告已存档至 `.local/v040-probe-report.txt`，不入库），并落盘经用户确认的 `v0.4.0` 完整方案：[docs/V0_4_0_OMNISCIENT_AND_DIRECT_OPS_PLAN.md](docs/V0_4_0_OMNISCIENT_AND_DIRECT_OPS_PLAN.md)（基线 `v0.3.0` / `beb096b`）。
 - **已确认产品决策**：
   1. 统一采用**全知模式**（无需保留「真实球探 / 全知」切换开关），全程走 FM27 原生 `SI.Bindable` / `FM.UI` 绑定层，零裸内存偏移扫描；
-  2. 能通过原生事件（`FM.UI.RoleOptionEvent`、`ToggleTacticalTweakEvent`、`TeamTrainingChangeEvent` 等）直连写入的动作**免切页直接应用**；**不开发跳页器与 UI 跳转按钮**，极少数仍依赖当前页面的场景仅保留简洁文字 `navigationHint`。
+  2. 能通过原生事件（`FM.UI.RoleOptionEvent`、`ToggleTacticalTweakEvent`、`TeamTrainingChangeEvent` 等）直连写入的动作**免切页直接应用**；**仅在确有必要且无法绕开页面控件时**，按需提供基于 `OpenSubtabEvent` / `OpenPanelEvent` 的「点一下才跳」兜底（已探测 47 个 `PanelID` 存于 `.local/v040-probe-report.txt`，绝不静默抢切）。
 - **关键实机探测结果（未切页、无 IGE DLC）**：
   - `FM.UI.PersonReference` 共暴露 `1,302` 项属性，免切页实测返回非空：**全部 40+ 项显性属性**（`AttributeFinishing` 等）、**全部 13 项隐藏属性**（`Consistency`、`ImportantMatches`、`InjuryProneness`、`Dirtiness`、`Versatility`、`AttributeProfessionalism`/`Ambition`/`Pressure`/`Loyalty`/`Adaptability`/`Temperament`/`Sportsmanship`/`Controversy`）、**15 项位置熟练度**、`PerceivedPotentialAbility`、`Fatigue`、`OverallInjuryRisk`、`Personality`、`BestRole`、`BestOOPRole`、`TransferValueRange`；（`PlayerCurrentAbility`/`PlayerPotentialAbility`/`IGE.*` 在未购 IGE DLC 时返回空，开启 IGE 时自动兼容读取）。
   - 免切页全局根实测非空：`Human.TrainingCalendar`、`Human.CustomTrainingSchedule`、`Human.NumberUnreadMessages`、`Human.HumanPortalUnreadMessages`、`Human.Team.CurrentInjuryList`（3）、`Human.Team.AllCompsActiveBans`（4）、`Human.Team.PlayersAvailableForTraining`（23）、`Human.Team.NextSquadRegistration`、`Human.Club.PlayersOutOnLoan`（8）、`Human.Club.DevelopmentPlayersOnesToWatch`（1）、`Human.Club.PlayerTargetsList`、`Human.Club.DofTransferTargets`、`Human.Club.DebtsAndLoansData`（4）。

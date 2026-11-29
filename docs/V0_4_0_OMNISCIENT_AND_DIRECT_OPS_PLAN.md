@@ -9,9 +9,9 @@
 1. **统一全知模式（默认且唯一，不增加「真实球探 / 全知」切换开关）**：
    - 不再局限于「只读当前画面球探遮蔽区间」，直接通过 FM27 原生 IL2CPP 绑定层（`SI.Bindable` + `FM.UI.PersonReference`）免切页读取球员**全部 40+ 项显性属性、全部 13 项隐藏属性、15 项位置熟练度、体能/疲劳/伤病风险、性格、最佳有球/无球角色与感知潜力**。
    - **全程零 C++ 裸内存偏移扫描**：全部走 FM27 原生属性名与强类型事件，抗补丁更新、无内存崩溃风险。
-2. **免切页直连应用，不做跳页功能**：
+2. **优先免切页直连应用；仅在确有必要时提供「点一下才跳」兜底**：
    - 优先打通 FM27 原生直连事件（如 `FM.UI.RoleOptionEvent`、`FM.UI.TeamTrainingChangeEvent`、`FM.UI.ToggleTacticalTweakEvent`、`FM.UI.QuickChangeTacticInstructionEvent`），玩家确认后**无需切页即可原地执行并回读**。
-   - 明确**不开发**跳页器（`OpenPanelEvent` / `OpenSubtabEvent` / UI 跳转按钮），避免维护脆弱的面板路由；极少数仍需特定画面（如浏览外部球员/职员总库）的场景，仅在工具返回值里带简洁的文字 `navigationHint` 提醒玩家即可。
+   - **仅在确实无法绕开原生页面控件时**（如个别仅能通过画面交互完成的写入或浏览外部招募总库），才按需使用已探测的 `SI.Bindable.Events.OpenPanelEvent` / `FM.UI.OpenSubtabEvent` 提供**「点一下才跳」**按钮（不强行铺开全套导航路由，也绝不静默抢切玩家当前画面）；其余场景用简洁文字 `navigationHint` 提示即可。
 3. **补齐工具缺页文字提示与双层主动推送**：
    - 极少数仍依赖当前页面的工具返回结构化 `navigationHint`，Agent 明确提示而绝不臆造。
    - 主动推送扩展为「**全局免切页事件**（新增收件箱未读/要闻、伤停/停赛变动、外租与青训重点观察、合同预警）+ **进页上下文轻建议**（打开外部球员档案/球员库/职员库/训练日历时按全知数据给出针对性点评）」。
@@ -105,7 +105,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | **WP1：球员全知属性 + 13 项隐藏属性免切页读回** | `Core/Models/GameContextModels.cs`（新增 `HiddenAttributes`、`PositionalAbilities`、`Personality`、`Fatigue`、`InjuryRisk`、`CurrentAbility`、`PotentialAbility`、`PerceivedPotential` 字段）、`Plugin/Runtime/GameStateReader.cs`（实现 `ReadOmniscientPersonProfile(PersonReference)` + 动态记录值解码）、`Core/Agent/AgentToolExecutor.cs`（`get_player_detail` / `get_squad` 透出全知字段） | 无 | 无需打开球员档案页，对队内任意球员（及可见候选球员）即可返回全部 40+ 显性属性、13 项隐藏属性、15 项位置熟练度、疲劳/伤病风险与性格；若 IGE 已开启则同步返回精确 CA/PA |
 | **WP2：全局免切页扩展（训练日历、收件箱、伤停禁赛、外租青训与招募）** | `Core/Models/GameContextModels.cs`、`Plugin/Runtime/GameStateReader.cs`（接入 `Human.TrainingCalendar` / `CustomTrainingSchedule`、`Human.HumanPortalUnreadMessages` / `NewMessages`、`Human.Team.CurrentInjuryList` / `AllCompsActiveBans`、`Human.Club.PlayersOutOnLoan` / `DevelopmentPlayersOnesToWatch` / `PlayerTargetsList` / `DofTransferTargets`）、`Core/Agent/AgentToolRegistry.cs` & `AgentToolExecutor.cs`（新增 `get_inbox_and_alerts` 或扩展既有工具 + 边缘空结果统一文字 `navigationHint`） | WP1 | 不切页即可读回外租 8 人、伤病/停赛名单、收件箱未读要闻、训练日历/可用人数；任何仍需特定画面的空结果带清晰文字 `navigationHint` |
-| **WP3：直连原生写入闭环（免切页直接应用）** | `Plugin/Runtime/GameActionExecutor.cs`（实机闭环 `ApplyPreMatchRole` 经 `FM.UI.RoleOptionEvent` 免切页写入、修复 `TogglePlayerTacticalTweak` 的 `TargetPlayer` 映射直至 `targetPlayerIndex == slotIndex`、验证 `TeamTrainingChangeEvent` 与 `MatchPlayerMenuEvent`）、`Core/Agent/AgentToolRegistry.cs`（仅开放 100% 实机回读通过的新动作） | 无 | 至少 `ApplyPreMatchRole`（免切页）与 `TogglePlayerTacticalTweak`（精准槽位）通过 FM27 `27.1.1` 实机写入与回读；不开发跳页器 |
+| **WP3：直连原生写入闭环（免切页为主，必要时点按跳转兜底）** | `Plugin/Runtime/GameActionExecutor.cs`（实机闭环 `ApplyPreMatchRole` 经 `FM.UI.RoleOptionEvent` 免切页写入、修复 `TogglePlayerTacticalTweak` 的 `TargetPlayer` 映射直至 `targetPlayerIndex == slotIndex`、验证 `TeamTrainingChangeEvent` 与 `MatchPlayerMenuEvent`）、`Core/Agent/AgentToolRegistry.cs`（仅开放 100% 实机回读通过的新动作）；仅当某写入实测仍强依赖目标页面时，按需补最小 `OpenSubtabEvent`/`OpenPanelEvent` 点击跳转兜底（已探测 `PanelID` 见 `.local/v040-probe-report.txt`：`TacticalPlannerTool=195478016`、`TrainingScreen=305880064`、`SquadScreen=1355920640`、`RecruitmentScreen=445212160`、`PortalScreen=989379584`、`PlayerReport=2208093440`） | 无 | 至少 `ApplyPreMatchRole`（免切页）与 `TogglePlayerTacticalTweak`（精准槽位）通过 FM27 `27.1.1` 实机写入与回读；任何跳页均须由玩家点击触发，绝不静默切页 |
 | **WP4：双层主动推送升级与全知分析融合** | `Core/Proactive/ProactiveModels.cs`、`ProactiveTriggerEngine.cs`、`ProactiveAdvisorService.cs`、`Plugin/UI/InGameAssistantUi.cs`、`Core/Domain/PromptBuilder.cs` | WP1–WP3 | 1. 新增全局主动触发器（收件箱重要/伤病/报价消息、停赛与合同倒计时预警）与进页上下文触发器（打开外部球员档案/球员库/职员库/训练日历时按全知属性推送 1 条精炼建议）；<br>2. 全知数据自动融入赛前/临场/引援/训练分析与主动建议（如识别高伤病倾向/低大赛发挥/低稳定性风险） |
 | **WP5：自动化测试、FM27 `27.1.1` 实机验收与 `v0.4.0` 发布** | `tests/Fm27AiAssistant.Core.Tests/V040AcceptanceTests.cs`、`docs/ACCEPTANCE_CHECKLIST.md`、`HANDOFF.md`、`CHANGELOG.md`、`README.md`、`README.en.md`、`Directory.Build.props`、`Plugin.cs` | WP1–WP4 | 0 警告 0 错误、现有 41 项 + ≥ 10 项 `V040AcceptanceTests` 全绿；FM27 `27.1.1` 实机全链路验收；打包并发布 `v0.4.0` |
 
