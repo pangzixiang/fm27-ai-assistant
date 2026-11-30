@@ -85,6 +85,7 @@ internal sealed class InGameAssistantUi
     private Label? _suggestionsHeaderLabel;
 
     private ScrollView? _chatScroll;
+    private VisualElement? _chatMessages;
     private bool _followChatTail = true;
     private bool _chatTailUpdateQueued;
     private float _chatScrollHigh;
@@ -984,6 +985,10 @@ internal sealed class InGameAssistantUi
         }
         chatScroll.contentContainer.RegisterCallback<GeometryChangedEvent>((Action<GeometryChangedEvent>)OnChatGeometryChanged);
         chatScroll.contentViewport.RegisterCallback<GeometryChangedEvent>((Action<GeometryChangedEvent>)OnChatGeometryChanged);
+        _chatMessages = new VisualElement();
+        chatScroll.Add(_chatMessages);
+        BuildRecommendedTopics();
+        chatScroll.Add(_recommendationsBlock);
         panel.Add(chatScroll);
 
         // Live context budget indicator strip
@@ -1045,8 +1050,8 @@ internal sealed class InGameAssistantUi
 
         AppendChatBubble(
             T("系统", "System"),
-            T("已接入 FM27 实机上下文。输入战术、阵容或训练问题即可开始，也可在「建议」页选择一个话题。游戏修改会先预览，等待你确认。",
-              "Connected to live FM27 context. Ask about tactics, squad selection or training, or pick a topic from Suggestions. Game changes await your confirmation."),
+            T("已接入 FM27 实机上下文。选择一个推荐话题，或输入战术、阵容或训练问题。游戏修改会先预览，等待你确认。",
+              "Connected to live FM27 context. Choose a suggested prompt or ask about tactics, squad selection or training. Game changes await your confirmation."),
             isUser: false);
         return panel;
     }
@@ -1109,9 +1114,6 @@ internal sealed class InGameAssistantUi
         _suggestionsList = new VisualElement();
         _suggestionsList.style.flexDirection = FlexDirection.Column;
         _suggestionsScroll.Add(_suggestionsList);
-        BuildRecommendedTopics();
-        _suggestionsScroll.Add(_recommendationsBlock);
-        RenderRecommendations();
         RenderSuggestions();
         return panel;
     }
@@ -2301,7 +2303,7 @@ internal sealed class InGameAssistantUi
         _lastLatencyMs = 0;
         _hasUserSpoken = false;
         _followChatTail = true;
-        _chatScroll?.Clear();
+        _chatMessages?.Clear();
         _memoryScroll?.Clear();
         SetBanner(string.Empty);
     }
@@ -2385,18 +2387,12 @@ internal sealed class InGameAssistantUi
             ? T($"继续聊聊 · {recSet.StageLabel}（点击直接发送）", $"Suggested Next · {recSet.StageLabel} (click to ask)")
             : T($"推荐对话 · {recSet.StageLabel}（点击直接开始）", $"Suggested Prompts · {recSet.StageLabel} (click to start)");
 
-        _recommendationsList.Clear();
-
         foreach (var rec in recSet.Prompts)
         {
             var captured = rec;
             var btn = CreateSmallButton(
                 $"{(IsEn ? ">" : "▸")} {captured.Title}",
-                () =>
-                {
-                    SwitchTab("chat");
-                    TriggerChatPrompt(captured.TopicHint, captured.Prompt);
-                },
+                () => TriggerChatPrompt(captured.TopicHint, captured.Prompt),
                 new Color(0.13f, 0.22f, 0.30f, 0.96f));
             btn.style.fontSize = 12;
             btn.style.marginRight = 0;
@@ -3006,9 +3002,9 @@ internal sealed class InGameAssistantUi
 
     private void ResetChatScrollVisuals()
     {
-        if (_chatScroll is null) return;
+        if (_chatMessages is null) return;
         _followChatTail = true;
-        _chatScroll.Clear();
+        _chatMessages.Clear();
         _hasUserSpoken = false;
         AppendChatBubble(
             T("系统", "System"),
@@ -3108,8 +3104,8 @@ internal sealed class InGameAssistantUi
 
     private void InsertIntoChatStream(VisualElement element)
     {
-        if (_chatScroll is null) return;
-        _chatScroll.Add(element);
+        if (_chatMessages is null) return;
+        _chatMessages.Add(element);
 
         ApplyFontRecursive(element);
     }
@@ -3136,7 +3132,7 @@ internal sealed class InGameAssistantUi
         IReadOnlyList<ActionProposal>? proposals = null,
         IReadOnlyList<AgentToolCallRecord>? toolTrace = null)
     {
-        if (_chatScroll is null)
+        if (_chatMessages is null)
         {
             return;
         }
