@@ -1,21 +1,14 @@
-param([string]$FM27Dir = '')
+param([string]$FM27Dir = '', [version]$ExpectedInstalledVersion)
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'fm27-directory.ps1')
+. (Join-Path $PSScriptRoot 'skills\fm27-mcp-maintenance\scripts\fm27-maintenance.ps1')
 $FM27Dir = Resolve-FM27Directory $FM27Dir
-
-if (Get-Process -Name 'fm' -ErrorAction SilentlyContinue) {
-    throw 'Close Football Manager 27 before installing the interface plugin.'
-}
+Assert-FM27Closed
 
 $loaderNames = @('winhttp.dll', 'BepInEx\core\BepInEx.Unity.IL2CPP.dll', 'dotnet\coreclr.dll')
 $bundle = Join-Path $PSScriptRoot 'bepinex'
-$files = [ordered]@{
-    'BepInEx\plugins\Fm27AiAssistant\Fm27AiAssistant.Plugin.dll' = 'plugin\Fm27AiAssistant.Plugin.dll'
-    'BepInEx\plugins\Fm27AiAssistant\Fm27AiAssistant.Core.dll' = 'plugin\Fm27AiAssistant.Core.dll'
-    'BepInEx\core\Fm27AiAssistant.Bootstrap.dll' = 'bootstrap\Fm27AiAssistant.Bootstrap.dll'
-    'BepInEx\fm27-mcp\Fm27AiAssistant.Mcp.exe' = 'mcp\Fm27AiAssistant.Mcp.exe'
-}
+$files = Get-FM27ProjectFiles
 $bundleFiles = @('doorstop_config.ini', '.doorstop_version') + $loaderNames
 foreach ($relative in @($files.Values) + @($bundleFiles | ForEach-Object { Join-Path 'bepinex' $_ })) {
     if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $relative) -PathType Leaf)) {
@@ -23,57 +16,54 @@ foreach ($relative in @($files.Values) + @($bundleFiles | ForEach-Object { Join-
     }
 }
 
-$iniPath = Join-Path $FM27Dir 'doorstop_config.ini'
-$inactiveIniPath = $iniPath + '.disabled'
-$loader = Join-Path $FM27Dir 'winhttp.dll'
-$inactiveLoader = $loader + '.disabled'
-$hasLoader = Test-Path -LiteralPath (Join-Path $FM27Dir $loaderNames[1]) -PathType Leaf
-if ($hasLoader) {
-    $active = (Test-Path -LiteralPath $loader -PathType Leaf) -and (Test-Path -LiteralPath $iniPath -PathType Leaf)
-    $inactive = (Test-Path -LiteralPath $inactiveLoader -PathType Leaf) -and (Test-Path -LiteralPath $inactiveIniPath -PathType Leaf)
-    if ($active -eq $inactive -or ($active -and ((Test-Path -LiteralPath $inactiveLoader) -or (Test-Path -LiteralPath $inactiveIniPath))) -or
-        ($inactive -and ((Test-Path -LiteralPath $loader) -or (Test-Path -LiteralPath $iniPath)))) {
-        throw 'The existing BepInEx loader has inconsistent enabled and disabled files.'
-    }
-    if ($inactive) { $iniPath = $inactiveIniPath }
-
-    foreach ($relative in $loaderNames) {
-        $existing = Join-Path $FM27Dir $relative
-        if ($relative -eq 'winhttp.dll' -and $inactive) { $existing = $inactiveLoader }
-        $bundled = Join-Path $bundle $relative
-        if (-not (Test-Path -LiteralPath $existing -PathType Leaf) -or
-            (Get-FileHash -LiteralPath $existing).Hash -ne (Get-FileHash -LiteralPath $bundled).Hash) {
-            throw "The installed $relative differs from the supported BepInEx bundle. Existing mod files were preserved."
-        }
-    }
-    $config = Get-Content -LiteralPath $iniPath -Raw
-} else {
-    foreach ($relative in @('BepInEx', 'dotnet', '.doorstop_version', 'winhttp.dll', 'winhttp.dll.disabled', 'doorstop_config.ini', 'doorstop_config.ini.disabled')) {
-        if (Test-Path -LiteralPath (Join-Path $FM27Dir $relative)) {
-            throw "A partial or different loader is already present: $relative"
-        }
-    }
-    $config = Get-Content -LiteralPath (Join-Path $bundle 'doorstop_config.ini') -Raw
-}
-
-$pattern = '(?m)^[ \t]*target_assembly[ \t]*=[ \t]*([^\r\n]+)'
-$targets = [regex]::Matches($config, $pattern)
-$bepEntry = 'BepInEx\core\BepInEx.Unity.IL2CPP.dll'
-$guardEntry = 'BepInEx\core\Fm27AiAssistant.Bootstrap.dll'
-if ($targets.Count -ne 1 -or $targets[0].Groups[1].Value.Trim().Replace('/', '\') -notin @($bepEntry, $guardEntry)) {
-    throw 'The existing startup configuration points to a different loader. Existing mod files were preserved.'
-}
-$newConfig = [regex]::Replace($config, $pattern, "target_assembly = $guardEntry")
-
-$configName = Split-Path -Leaf $iniPath
-$backup = Join-Path $FM27Dir ('BepInEx\fm27-backups\' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff'))
 $stagePrefix = Join-Path $FM27Dir '.fm27-ai-install-'
 $stage = $stagePrefix + [Guid]::NewGuid().ToString('N')
 $placed = New-Object 'System.Collections.Generic.List[string]'
-$installLock = [System.IO.FileStream]::new((Join-Path $FM27Dir '.fm27-ai-install.lock'),
-    [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None,
-    4096, [System.IO.FileOptions]::DeleteOnClose)
+$installLock = Open-FM27MaintenanceLock $FM27Dir
 try {
+    if ($null -ne $ExpectedInstalledVersion -and (Get-FM27InstalledVersion $FM27Dir) -ne $ExpectedInstalledVersion) {
+        throw 'The installed version changed while preparing the update. Check the installed version again.'
+    }
+    $iniPath = Join-Path $FM27Dir 'doorstop_config.ini'
+    $inactiveIniPath = $iniPath + '.disabled'
+    $loader = Join-Path $FM27Dir 'winhttp.dll'
+    $inactiveLoader = $loader + '.disabled'
+    $hasLoader = Test-Path -LiteralPath (Join-Path $FM27Dir $loaderNames[1]) -PathType Leaf
+    if ($hasLoader) {
+        $active = (Test-Path -LiteralPath $loader -PathType Leaf) -and (Test-Path -LiteralPath $iniPath -PathType Leaf)
+        $inactive = (Test-Path -LiteralPath $inactiveLoader -PathType Leaf) -and (Test-Path -LiteralPath $inactiveIniPath -PathType Leaf)
+        if ($active -eq $inactive -or ($active -and ((Test-Path -LiteralPath $inactiveLoader) -or (Test-Path -LiteralPath $inactiveIniPath))) -or
+            ($inactive -and ((Test-Path -LiteralPath $loader) -or (Test-Path -LiteralPath $iniPath)))) {
+            throw 'The existing BepInEx loader has inconsistent enabled and disabled files.'
+        }
+        if ($inactive) { $iniPath = $inactiveIniPath }
+
+        foreach ($relative in $loaderNames) {
+            $existing = Join-Path $FM27Dir $relative
+            if ($relative -eq 'winhttp.dll' -and $inactive) { $existing = $inactiveLoader }
+            $bundled = Join-Path $bundle $relative
+            if (-not (Test-Path -LiteralPath $existing -PathType Leaf) -or
+                (Get-FileHash -LiteralPath $existing).Hash -ne (Get-FileHash -LiteralPath $bundled).Hash) {
+                throw "The installed $relative differs from the supported BepInEx bundle. Existing mod files were preserved."
+            }
+        }
+        $config = Get-Content -LiteralPath $iniPath -Raw
+    } else {
+        foreach ($relative in @('BepInEx', 'dotnet', '.doorstop_version', 'winhttp.dll', 'winhttp.dll.disabled', 'doorstop_config.ini', 'doorstop_config.ini.disabled')) {
+            if (Test-Path -LiteralPath (Join-Path $FM27Dir $relative)) {
+                throw "A partial or different loader is already present: $relative"
+            }
+        }
+        $config = Get-Content -LiteralPath (Join-Path $bundle 'doorstop_config.ini') -Raw
+    }
+    $targets = [regex]::Matches($config, $fm27TargetPattern)
+    if ($targets.Count -ne 1 -or $targets[0].Groups[1].Value.Trim().Replace('/', '\') -notin @($fm27BepInExEntry, $fm27GuardEntry)) {
+        throw 'The existing startup configuration points to a different loader. Existing mod files were preserved.'
+    }
+    $newConfig = [regex]::Replace($config, $fm27TargetPattern, "target_assembly = $fm27GuardEntry")
+
+    $configName = Split-Path -Leaf $iniPath
+    $backup = Join-Path $FM27Dir ('BepInEx\fm27-backups\' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff'))
     New-Item -ItemType Directory -Path $stage | Out-Null
     if (-not $hasLoader) {
         foreach ($relative in @('BepInEx', 'dotnet', 'winhttp.dll', '.doorstop_version')) {
@@ -90,6 +80,7 @@ try {
     [System.IO.File]::WriteAllText((Join-Path $stage $configName), $newConfig, (New-Object System.Text.UTF8Encoding($false)))
 
     # Keep the active loader untouched until all project files are in place.
+    Assert-FM27Closed
     $items = if ($hasLoader) { @($files.Keys) + @($configName) }
              else { @('BepInEx', 'dotnet', '.doorstop_version', $configName, 'winhttp.dll') }
     foreach ($relative in $items) {
@@ -138,5 +129,6 @@ try {
 Write-Host "FM27 interface installed in $FM27Dir."
 if ($hasLoader -and (Test-Path -LiteralPath $backup -PathType Container)) { Write-Host "Backup: $backup" }
 if ($hasLoader -and $inactive) { Write-Host 'The game loader is disabled. Use enable-mod.ps1 to enable it.' }
+Write-Host "Maintenance skill: $(Join-Path $FM27Dir (Join-Path 'BepInEx\fm27-mcp' (Join-Path $fm27SkillFolder 'SKILL.md')))"
 Write-Host 'Start FM27 normally from Steam. Once the interface starts, connect your client to http://127.0.0.1:5728/mcp.'
 Write-Host 'The local bearer token is created in %LOCALAPPDATA%\FM27AiAssistant\mcp-token.txt.'

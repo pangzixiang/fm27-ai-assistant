@@ -24,7 +24,9 @@ dotnet publish src/Fm27AiAssistant.Mcp/Fm27AiAssistant.Mcp.csproj -c Release -r 
   -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o "$STAGE/publish"
 cp "$STAGE/publish/Fm27AiAssistant.Mcp.exe" "$STAGE/mcp/"
 rm -rf -- "$STAGE/publish"
-cp scripts/{install,fm27-directory,disable-mod,enable-mod}.ps1 README.md README.en.md LICENSE THIRD_PARTY_NOTICES.md "$STAGE/"
+cp scripts/{install,fm27-directory,disable-mod,enable-mod}.ps1 INSTALL.md README.md README.en.md LICENSE THIRD_PARTY_NOTICES.md "$STAGE/"
+cp -R skills "$STAGE/"
+printf '%s\n' "$VERSION" > "$STAGE/version.txt"
 
 if [ ! -s "$BEP_ZIP" ]; then
   mkdir -p "$(dirname "$BEP_ZIP")"

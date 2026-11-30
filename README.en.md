@@ -6,12 +6,16 @@ A local MCP for Football Manager 27 on Windows. Open the game from Steam and use
 
 ## Install and connect
 
-1. Save and close FM27. Extract `FM27AiAssistant-v0.5.0-win-x64-full.zip` and check its checksum against the accompanying `SHA256SUMS.txt`.
+Copy the [installation prompt](INSTALL.md) to your agent to verify and install the package on Windows.
+
+1. Save and close FM27. Check `FM27AiAssistant-v0.5.0-win-x64-full.zip` against the accompanying `SHA256SUMS.txt`, then extract it.
 2. Open PowerShell in the extracted folder and run `powershell -ExecutionPolicy Bypass -File .\install.ps1`. Pass `-FM27Dir` for a custom Steam game directory. The same installer upgrades a supported installation and backs up the files it replaces.
 3. Start FM27 from Steam and load a career. The interface plugin starts the MCP once the game interface is ready. The MCP exits when FM27 closes.
 4. Add a Streamable HTTP MCP in your chosen client at `http://127.0.0.1:5728/mcp`. Configure `Authorization: Bearer <token>` using `%LOCALAPPDATA%\FM27AiAssistant\mcp-token.txt`. Manage projects, models and conversations in the client.
 
 Startup diagnostics are in `%LOCALAPPDATA%\FM27AiAssistant\bootstrap.log` and `mcp.log`. The compatibility gate targets Windows Steam FM27 `27.1.1.2511875` (Build `26797085`). A new build starts the game and records that it is awaiting validation. With FM27 closed, `disable-mod.ps1` pauses the loader and `enable-mod.ps1` restores it.
+
+After installation, use the maintenance Skill at `BepInEx\fm27-mcp\skills\fm27-mcp-maintenance\SKILL.md` for updates or removal. You can import the entire Skill folder into your chosen Agent project and ask it to update or uninstall FM27 MCP. [Maintenance Skill](skills/fm27-mcp-maintenance/SKILL.md)
 
 ## Game tools
 

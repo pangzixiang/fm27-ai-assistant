@@ -9,6 +9,7 @@ Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATC
 - Preview, confirm and read back each game action in the player's agent session. Repeated confirmations reuse the original receipt.
 - Check the supported Steam build and file fingerprints before BepInEx initialization. Package the companion, interface plugin and loader in one Windows x64 archive.
 - Remove the in-game assistant panel, model settings, coaching memory interface and proactive suggestions.
+- Include a copyable installation prompt and a portable maintenance Skill for verified updates and removal.
 
 ## [0.4.4] - 2026-11-30
 
