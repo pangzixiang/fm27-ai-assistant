@@ -3,6 +3,13 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [0.5.0] - Pending in-game acceptance
+
+- Provide gameplay tools through one local Streamable HTTP MCP. The FM27 interface plugin starts it when ready and closes it when the game or plugin exits.
+- Preview, confirm and read back each game action in the player's agent session. Repeated confirmations reuse the original receipt.
+- Check the supported Steam build and file fingerprints before BepInEx initialization. Package the companion, interface plugin and loader in one Windows x64 archive.
+- Remove the in-game assistant panel, model settings, coaching memory interface and proactive suggestions.
+
 ## [0.4.4] - 2026-11-30
 
 - Use FM27’s native controller cursor to open, operate, and scroll the assistant. Press L3 to switch between the native cursor and assistant focus while the panel is open.

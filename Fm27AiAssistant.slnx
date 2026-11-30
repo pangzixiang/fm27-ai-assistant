@@ -2,6 +2,8 @@
   <Folder Name="/src/">
     <Project Path="src/Fm27AiAssistant.Core/Fm27AiAssistant.Core.csproj" />
     <Project Path="src/Fm27AiAssistant.Plugin/Fm27AiAssistant.Plugin.csproj" />
+    <Project Path="src/Fm27AiAssistant.Bootstrap/Fm27AiAssistant.Bootstrap.csproj" />
+    <Project Path="src/Fm27AiAssistant.Mcp/Fm27AiAssistant.Mcp.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Fm27AiAssistant.Core.Tests/Fm27AiAssistant.Core.Tests.csproj" />

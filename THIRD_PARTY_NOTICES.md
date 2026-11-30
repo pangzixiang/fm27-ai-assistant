@@ -23,6 +23,13 @@ This project builds on and learns from the following open-source projects. Each 
 - **License**: MIT License
 - **Role**: Reference for FM27 BepInEx 6 IL2CPP plugin project structure (`net6.0` on BepInEx 6.0.0-be.791), Unity main-thread dispatcher pattern, `UIDocument` inspection, and `SI.Bindable` data/property access patterns.
 
+## 4. Model Context Protocol C# SDK
+
+- **Repository**: https://github.com/modelcontextprotocol/csharp-sdk
+- **Package**: `ModelContextProtocol.AspNetCore` 2.4.0
+- **License**: MIT License
+- **Role**: Streamable HTTP transport and tool registration for the local MCP companion.
+
 ## Disclaimer
 
 FM27 AI Assistant is an independent community mod and is not affiliated with, endorsed by, or supported by Sports Interactive or SEGA.

@@ -4,12 +4,13 @@
 
 ## 通用执行前置条件
 
-所有动作均经由 `ActionExecutionEngine` 严格校验后才调用 FM27：
-1. **必须经玩家在游戏内确认**：模型只生成带前后对比（`ActionDiffItem`）的 `ActionProposal`，绝不静默写入。
+MCP 先生成带前后对比的提案，玩家在自己的 Agent 会话里确认。客户端以提案 ID 和预览版本调用 `confirm_proposal`，再由 `ActionExecutionEngine` 校验并调用 FM27。
+
+1. **核对预览**。用当前游戏数据重新计算预览，比较当时的目标与实际字段。比赛场景同时检查比分、阵容及界面状态。
 2. **存档分支隔离核对**：验证 `live.Save.SaveBranchKey == proposal.SaveBranchKey`，切换存档或分支后拒绝执行并提示刷新。
 3. **写锁与状态核对**：`game.GameProcessing == False`、`game.GameSaving == False`。
 4. **部分应用止损**：多步骤提案中任一步失败或无法确认时，立即停止余项，回读当前实际状态并返回 `PartialStopped`。
-5. **无法确认防重投**：切换类动作若返回 `Unverified`，记录状态并在下一次尝试时优先执行只读回读（`ReadbackStepAsync`），避免重复翻转开关。
+5. **无法确认防重投**。重复确认返回原回执。`get_proposal_status` 对 `PendingInGame` 或 `Unverified` 提案执行只读回读。取消仅作用于待确认阶段。
 
 ## 动作清单
 
@@ -18,15 +19,15 @@
 | `ToggleTeamTacticalTweak` | `tweakId` (`FM.UI.TacticalTweak`), `turnOff` (`true`/`false`), `displayName` | 比赛中 (`game.IsDuringMatch == True`)；需校验比分/阵容/页面指纹未漂移，否则返回 `Stale` | `EventSubsystem.SendEvent(new FM.UI.ToggleTacticalTweakEvent { Target, Tweak, TurnOff })` | 延迟 ~450ms 后回读 `MatchTacticReference.TacticActiveTweaks` 与 `TacticPendingTweakOps`，明确区分 `Applied`（已生效/已停用）、`PendingInGame`（待生效/待取消）或 `Unverified`（无法确认） |
 | `TogglePlayerTacticalTweak` | `tweakId`, `playerId`, `slotIndex`, `turnOff` | 比赛日可读实时阵容且球员仍在该槽位 | 在助教确认后发出 `FM.UI.ToggleTacticalTweakEvent`，`TargetPlayer` 使用比赛底栏的原始 `PersonReference` | 按同一球员槽位回读 `TacticActiveTweaks` 与 `TacticPendingTweakOps` 中的 `TacticTweakTargetPlayerIndex` |
 | `ApplyPreMatchLineupSlot` | `slotIndex` (`0..10` 首发 / `>=11` 替补), `playerId` | 赛前非比赛态；校验球员未受伤、未停赛、具参赛资格 | 定位 `SIDropdown`（`TacticTeamSelectionDropdown*`），调用 `UpdateDropdownSelectionBinding` + `UIEventQueue.QueueEvents` | 回读 `tacticsteamselection` / `Position` 验证槽位实际球员 ID 与姓名 |
-| `ApplyPreMatchRole` | `bindingPath`, `slotIndex`, `value` (IP/OOP Role) | 赛前战术页 | `BindingSubsystem.Set(..., Bindings.SetFlags.UpdateHandler)` | 回读对应 `Position.IPRole` / `OOPRole` 并比对变更前后值 |
-| `ApplyPreMatchTacticSlot` | `bindingPath`, `slot` (`1..3`) | 赛前战术页 | 绑定属性写回 / 原生槽位切换事件 | 回读 `Tactic.CurrentSlot` 与 `TacticSlot{1..3}Name` |
-| `ApplyPreMatchTeamInstruction` | `bindingPath`, `value` | 赛前战术页 | `BindingSubsystem.Set(..., Bindings.SetFlags.UpdateHandler)` | 回读指令路径值确认生效 |
+| `ApplyPreMatchRole` | `slotIndex`, `target_player_id`, `phase`, `role` | 赛前，目标球员仍在指定槽位 | 使用游戏返回的原生角色选项 | 回读 `Position.IPRole` / `OOPRole` 与球员 ID |
 | `ApplyTeamTrainingSession` | `date`（`yyyy-MM-dd`）、`slotIndex`（0–2）、原生 `sessionName` | 非比赛态。只允许原生日历返回的可编辑课次 | FM27 `27.1.1.2511875` 可免切页调用日历卡片的原生编辑、选课与提交事件。训练页可走可见编辑器 | 按日期和槽位回读原生日历，核对课程名称与类型；比赛、旅途、恢复和休息时段受保护 |
-| `ApplyIndividualTraining` | `playerId`, `additionalFocus` / `positionRoleFocus` / `intensity`, `bindingPath` | 非比赛态 | 写入球员个人训练对应绑定路径 | 回读球员训练页绑定字段确认生效 |
+| `ApplyIndividualTraining` | `target_player_id`, `additionalFocus` / `positionRoleFocus` / `intensityLevel` | 非比赛态 | 使用原生个人训练编辑器 | 回读球员训练字段确认生效 |
+| `ApplyTeamTrainingIntensity` | `conditionBand`, `level` | 非比赛态 | 使用原生球队强度事件 | 按体况档回读实际强度 |
 | `MakeMatchSubstitution` | `outPlayerId`, `inPlayerId` | 比赛中；校验替补健康与资格 | 比赛日换人事件（首版优先经预览核对后执行） | 回读场上阵容与替补席 |
+| `InitializeTacticAndLineup` / `InitializeSetPieces` | `target` 及适用向导参数 | 游戏显示需要初始化 | 原生初始化向导 | 回读阵型、名单或定位球初始化状态 |
 
-## 游戏内配置与数据存储边界
+## 会话与诊断
 
-- **模型配置**：`%LOCALAPPDATA%\FM27AiAssistant\config.json`（含 API Base URL、Model、API Key、超时、思考开关；界面与接口日志中密钥脱敏展示）。
-- **分存档记忆**：`%LOCALAPPDATA%\FM27AiAssistant\saves\<SaveBranchKey>.json`（按俱乐部 + 存档文件名 + 创建时间戳指纹隔离）。
-- **模组禁用恢复**：执行 `scripts/disable-mod.ps1` 将 `winhttp.dll` 与 `doorstop_config.ini` 改名为 `.disabled`，不触碰任何 `.fm` 存档或游戏原文件。
+- MCP 监听 Windows 回环地址，插件通过当前用户的命名管道提供游戏接口。模型、会话和执教资料由客户端管理。
+- 提案及回执保存在当次 MCP 进程中，客户端断线重连可继续查询。同一提案只提交一次，重开游戏后需要生成新提案。
+- `%LOCALAPPDATA%\FM27AiAssistant` 保存本机 MCP 令牌和启动日志。游戏关闭后可用 `disable-mod.ps1` 暂停加载，用 `enable-mod.ps1` 恢复。

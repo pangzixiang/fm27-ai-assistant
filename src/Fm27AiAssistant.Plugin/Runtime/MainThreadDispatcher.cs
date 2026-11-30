@@ -4,21 +4,15 @@ using UnityEngine;
 namespace Fm27AiAssistant.Plugin.Runtime;
 
 /// <summary>
-/// Marshals all Unity / IL2CPP game-tree reads, writes, and UI Toolkit updates onto FM27's main thread.
+/// Marshals Unity / IL2CPP game reads and writes onto FM27's main thread.
 /// </summary>
 public sealed class MainThreadDispatcher : MonoBehaviour
 {
     private static readonly ConcurrentQueue<Action> Queue = new();
-    private static Action? _onFrameTick;
-    private static long _lastKeepAliveMs;
+    private bool _backgroundConfigured;
 
     public MainThreadDispatcher(IntPtr pointer) : base(pointer)
     {
-    }
-
-    public static void SetFrameTick(Action? tick)
-    {
-        _onFrameTick = tick;
     }
 
     public static void Post(Action action)
@@ -47,7 +41,7 @@ public sealed class MainThreadDispatcher : MonoBehaviour
                 tcs.TrySetException(ex);
             }
         });
-        return tcs.Task;
+        return tcs.Task.WaitAsync(cancellationToken);
     }
 
     public static Task RunAsync(Action work, CancellationToken cancellationToken = default) =>
@@ -59,10 +53,9 @@ public sealed class MainThreadDispatcher : MonoBehaviour
 
     public void Update()
     {
-        var now = Environment.TickCount64;
-        if (now - _lastKeepAliveMs > 2000)
+        if (!_backgroundConfigured)
         {
-            _lastKeepAliveMs = now;
+            _backgroundConfigured = true;
             try
             {
                 if (!Application.runInBackground)
@@ -90,13 +83,5 @@ public sealed class MainThreadDispatcher : MonoBehaviour
             }
         }
 
-        try
-        {
-            _onFrameTick?.Invoke();
-        }
-        catch (Exception ex)
-        {
-            AssistantDiagnostics.Failure("main-thread.frame-failed", ex);
-        }
     }
 }

@@ -1,0 +1,157 @@
+using System.IO.Pipes;
+using System.Text.Json;
+using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Models;
+
+namespace Fm27AiAssistant.Core.Bridge;
+
+/// <summary>Same-user bridge containing only game I/O. Closing the lifetime pipe stops the companion.</summary>
+public sealed class GamePipeServer : IDisposable
+{
+    private readonly IGameGateway _game;
+    private readonly Action<Exception>? _logError;
+    private readonly CancellationTokenSource _shutdown = new();
+    private readonly NamedPipeServerStream _requests;
+    private readonly NamedPipeServerStream _lifetime;
+    private int _disposed;
+
+    public GamePipeServer(string pipeName, IGameGateway game, Action<Exception>? logError = null)
+    {
+        _game = game;
+        _logError = logError;
+        _requests = Open(pipeName);
+        try
+        {
+            _lifetime = Open(GamePipeProtocol.LifetimePipe(pipeName));
+        }
+        catch
+        {
+            _requests.Dispose();
+            _shutdown.Dispose();
+            throw;
+        }
+        Completion = Task.WhenAll(ServeRequestsAsync(_shutdown.Token), ServeLifetimeAsync(_shutdown.Token));
+    }
+
+    public Task Completion { get; }
+
+    private static NamedPipeServerStream Open(string name) => new(name, PipeDirection.InOut, 1,
+        PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+
+    private async Task ServeRequestsAsync(CancellationToken stopping)
+    {
+        try
+        {
+            while (!stopping.IsCancellationRequested)
+            {
+                await _requests.WaitForConnectionAsync(stopping).ConfigureAwait(false);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+                timeout.CancelAfter(TimeSpan.FromSeconds(25));
+                try
+                {
+                    var request = await GamePipeProtocol.ReadAsync<GamePipeRequest>(_requests, timeout.Token).ConfigureAwait(false);
+                    var value = await DispatchAsync(request, timeout.Token).ConfigureAwait(false);
+                    await GamePipeProtocol.WriteAsync(_requests, new GamePipeResponse(JsonSerializer.SerializeToElement(value)), timeout.Token)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!stopping.IsCancellationRequested)
+                {
+                    if (ex is not (IOException or OperationCanceledException)) _logError?.Invoke(ex);
+                    // The operation may have finished as a connection dropped. The caller must read back, never resubmit.
+                    if (!timeout.IsCancellationRequested && _requests.IsConnected && ex is not IOException)
+                    {
+                        try
+                        {
+                            await GamePipeProtocol.WriteAsync(_requests, new GamePipeResponse(Error: ex.Message), timeout.Token)
+                                .ConfigureAwait(false);
+                        }
+                        catch (Exception writeError) when (writeError is IOException or OperationCanceledException) { }
+                    }
+                }
+                finally
+                {
+                    if (!stopping.IsCancellationRequested) _requests.Disconnect();
+                }
+            }
+        }
+        catch (Exception ex) when (stopping.IsCancellationRequested &&
+                                   ex is OperationCanceledException or ObjectDisposedException or IOException) { }
+    }
+
+    private async Task ServeLifetimeAsync(CancellationToken stopping)
+    {
+        try
+        {
+            await _lifetime.WaitForConnectionAsync(stopping).ConfigureAwait(false);
+            await _lifetime.WriteAsync(new byte[] { 1 }, stopping).ConfigureAwait(false);
+            await _lifetime.ReadAsync(new byte[1], stopping).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
+        {
+            if (!stopping.IsCancellationRequested) _logError?.Invoke(ex);
+        }
+    }
+
+    private async Task<object?> DispatchAsync(GamePipeRequest request, CancellationToken cancellationToken)
+    {
+        switch (request.Operation)
+        {
+            case GamePipeOperation.Header:
+                return await _game.CaptureLightHeaderAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.Snapshot:
+                return await _game.CaptureSnapshotAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.Player when !string.IsNullOrWhiteSpace(request.Query):
+                return await _game.QueryPlayerDetailAsync(request.Query, cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.PlayerById when request.Number > 0 && !string.IsNullOrWhiteSpace(request.Query):
+                return await _game.QueryPlayerDetailByIdAsync(request.Number, request.Query, cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.Schedule when request.Number is >= 1 and <= 20:
+                var (fixtures, standing, lastMatch) = await _game.QueryScheduleAndStandingsAsync(request.Number, cancellationToken)
+                    .ConfigureAwait(false);
+                return new GamePipeSchedule(fixtures, standing, lastMatch);
+            case GamePipeOperation.Execute or GamePipeOperation.Readback when request.Step is { } step:
+                return await ApplyOrReadAsync(request, step, cancellationToken).ConfigureAwait(false);
+            default:
+                throw new ArgumentException("Invalid FM27 bridge operation or arguments.");
+        }
+    }
+
+    private async Task<GameActionApplyResult> ApplyOrReadAsync(GamePipeRequest request, ActionStep step, CancellationToken cancellationToken)
+    {
+        step = step with { Parameters = new Dictionary<string, string>(step.Parameters, StringComparer.OrdinalIgnoreCase) };
+        if (!Enum.IsDefined(typeof(AssistantActionKind), step.Kind) || step.Parameters.ContainsKey("bindingPath") ||
+            step.Kind is AssistantActionKind.ApplyPreMatchTacticSlot or AssistantActionKind.ApplyPreMatchTeamInstruction)
+            throw new ArgumentException("This FM27 bridge accepts only supported game actions and their semantic parameters.");
+
+        var live = await _game.CaptureSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        if (!live.Save.IsLoaded || live.Save.SaveBranchKey != request.SaveBranchKey ||
+            (step.RequiresDuringMatch && !live.Match.IsDuringMatch))
+            return new() { ObservedStatus = VerificationStatus.Stale, Message = "The active save or match has changed." };
+
+        if (request.Operation == GamePipeOperation.Readback && step.RequiresDuringMatch && live.Match.MatchId != request.MatchId)
+            return new() { ObservedStatus = VerificationStatus.Stale, Message = "The active match changed before readback." };
+        if (request.Operation == GamePipeOperation.Readback)
+            return await _game.ReadbackStepAsync(step, live, cancellationToken).ConfigureAwait(false);
+
+        if (step.RequiresDuringMatch && live.Match.StateFingerprint != request.MatchFingerprint)
+            return new() { ObservedStatus = VerificationStatus.Stale, Message = "The live match changed before submission." };
+        if (!live.CanApplyWrites || (step.RequiresOutsideMatch && live.Match.IsDuringMatch))
+            return new() { ObservedStatus = VerificationStatus.Rejected, Message = "FM27 is not ready for this change." };
+        return await _game.ExecuteStepAsync(step, live, cancellationToken).ConfigureAwait(false);
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _shutdown.Cancel();
+        _lifetime.Dispose();
+        _requests.Dispose();
+        _ = FinishShutdownAsync();
+    }
+
+    private async Task FinishShutdownAsync()
+    {
+        try { await Completion.ConfigureAwait(false); }
+        catch (Exception ex) { _logError?.Invoke(ex); }
+        finally { _shutdown.Dispose(); }
+    }
+}

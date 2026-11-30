@@ -1,13 +1,9 @@
+using System.Diagnostics;
 using BepInEx;
 using BepInEx.Logging;
 using BepInEx.Unity.IL2CPP;
-using Fm27AiAssistant.Core.Config;
-using Fm27AiAssistant.Core.Llm;
-using Fm27AiAssistant.Core.Memory;
-using Fm27AiAssistant.Core.Orchestration;
-using Fm27AiAssistant.Plugin.Bridge;
+using Fm27AiAssistant.Core.Bridge;
 using Fm27AiAssistant.Plugin.Runtime;
-using Fm27AiAssistant.Plugin.UI;
 using UnityEngine;
 
 namespace Fm27AiAssistant.Plugin;
@@ -17,69 +13,87 @@ public sealed class Plugin : BasePlugin
 {
     public const string PluginGuid = "com.fm27ai.assistant";
     public const string Name = "FM27 AI Assistant";
-    public const string Version = "0.4.4";
+    public const string Version = "0.5.0";
 
     internal static new ManualLogSource? Log { get; private set; }
 
-    private OpenAiCompatibleLlmClient? _llmClient;
-    private InGameAssistantUi? _ui;
-    private LocalHttpBridge? _bridge;
-    private bool _diagnosticsStarted;
+    private readonly object _lifecycle = new();
+    private readonly CancellationTokenSource _shutdown = new();
+    private GamePipeServer? _bridge;
+    private bool _stopping;
+    private Action? _onQuitting;
 
     public override void Load()
     {
         Log = base.Log;
-        Log.LogInfo($"[{Name}] Loading v{Version}...");
-        AssistantDiagnostics.Start(Application.version, Application.unityVersion);
-        _diagnosticsStarted = true;
+        if (AppDomain.CurrentDomain.GetData("Fm27AiAssistant.VerifiedSteamBuild") is not string)
+        {
+            Log.LogWarning("FM27 compatibility was not checked by the packaged entry point. The interface remains disabled.");
+            return;
+        }
         try
         {
-            StartAssistant();
+            AssistantDiagnostics.Start(Application.version, Application.unityVersion);
+            _onQuitting = Shutdown;
+            Application.quitting += _onQuitting;
+            AddComponent<MainThreadDispatcher>();
+            _ = StartCompanionAsync(_shutdown.Token);
         }
         catch (Exception ex)
         {
-            AssistantDiagnostics.Failure("session.load-failed", ex);
+            AssistantDiagnostics.Failure("mcp.interface-start-failed", ex);
             Shutdown();
-            throw;
         }
     }
 
-    private void StartAssistant()
+    private async Task StartCompanionAsync(CancellationToken cancellationToken)
     {
-        var configStore = new ConfigStore();
-        var config = configStore.Load();
-        GameStateReader.IgeReadsEnabled = config.EnableIgeReads;
-        var memoryStore = new SaveMemoryStore();
-        _llmClient = new OpenAiCompatibleLlmClient();
-        var gateway = new Fm27GameGateway();
-        var pluginDir = Path.GetDirectoryName(typeof(Plugin).Assembly.Location);
-        var session = new AssistantSession(configStore, memoryStore, _llmClient, gateway, Version, pluginDir);
-
-        _ui = new InGameAssistantUi(session);
-
-        AddComponent<MainThreadDispatcher>();
-        MainThreadDispatcher.SetFrameTick(() => _ui?.TickOnMainThread());
-
         try
         {
-            _bridge = new LocalHttpBridge(config.BridgePort, session, _ui);
-            _bridge.Start();
-            AssistantDiagnostics.Record("bridge.ready");
+            // The first dispatcher frame proves we can reach Unity, even when Steam starts FM in the background.
+            await MainThreadDispatcher.RunAsync(static () => { }, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            var executable = Path.Combine(Paths.BepInExRootPath, "fm27-mcp", "Fm27AiAssistant.Mcp.exe");
+            if (!File.Exists(executable)) throw new FileNotFoundException("The FM27 MCP companion is missing.", executable);
+
+            using var owner = Process.GetCurrentProcess();
+            var pipeName = $"fm27-ai-{owner.Id}-{Guid.NewGuid():N}";
+            var start = new ProcessStartInfo(executable)
+            {
+                WorkingDirectory = Path.GetDirectoryName(executable)!,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            start.ArgumentList.Add(pipeName);
+            start.ArgumentList.Add(owner.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            start.ArgumentList.Add(owner.StartTime.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+            var bridge = new GamePipeServer(pipeName, new Fm27GameGateway(),
+                ex => AssistantDiagnostics.Failure("mcp.bridge", ex));
+            lock (_lifecycle)
+            {
+                if (_stopping)
+                {
+                    bridge.Dispose();
+                    return;
+                }
+                _bridge = bridge;
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            using var companion = Process.Start(start) ?? throw new InvalidOperationException("Unable to start the FM27 MCP companion.");
+            AssistantDiagnostics.Record("mcp.started", $"pid={companion.Id}");
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            AssistantDiagnostics.Failure("bridge.start-failed", ex);
-            Log?.LogWarning($"[{Name}] Local HTTP bridge could not bind port {config.BridgePort}: {ex.GetType().Name}");
+            lock (_lifecycle)
+            {
+                _bridge?.Dispose();
+                _bridge = null;
+            }
+            AssistantDiagnostics.Failure("mcp.start-failed", ex);
+            Log?.LogWarning($"FM27 MCP could not start: {ex.Message}");
         }
-
-        Application.quitting += (Action)(() =>
-        {
-            Log?.LogInfo($"[{Name}] Application quitting; shutting down bridge and UI.");
-            Shutdown();
-        });
-
-        AssistantDiagnostics.Record("session.ready");
-        Log?.LogInfo($"[{Name}] Ready. Press F8 or click 'AI 助教 (F8)' inside FM27. Config: {configStore.ConfigPath}");
     }
 
     public override bool Unload()
@@ -90,17 +104,21 @@ public sealed class Plugin : BasePlugin
 
     private void Shutdown()
     {
-        MainThreadDispatcher.SetFrameTick(null);
-        _bridge?.Dispose();
-        _bridge = null;
-        _ui?.Dispose();
-        _ui = null;
-        _llmClient?.Dispose();
-        _llmClient = null;
-        if (_diagnosticsStarted)
+        GamePipeServer? bridge;
+        lock (_lifecycle)
         {
-            AssistantDiagnostics.Stop();
-            _diagnosticsStarted = false;
+            if (_stopping) return;
+            _stopping = true;
+            bridge = _bridge;
+            _bridge = null;
         }
+        _shutdown.Cancel();
+        bridge?.Dispose();
+        if (_onQuitting is { } handler)
+        {
+            Application.quitting -= handler;
+            _onQuitting = null;
+        }
+        AssistantDiagnostics.Stop();
     }
 }
