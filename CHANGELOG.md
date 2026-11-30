@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [0.4.2] - 2026-11-30
+
+- Remove the assistant's 2,048-token chat limit and show the full reasoning stream. Indicate when the model reports a truncated reply.
+- Keep a response open while data is arriving. Apply the configured timeout to gaps in a streaming response.
+- Fix an out-of-range selection during Backspace and Delete in the chat input. Let the Windows IME handle composition keys and reset the editor selection when replacing a draft.
+
 ## [0.4.1] - 2026-11-30
 
 - Windows installation and loader scripts detect Steam libraries on machines with only a C: drive and accept custom game directories.
