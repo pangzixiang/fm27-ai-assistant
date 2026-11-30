@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [0.4.3] - 2026-11-30
+
+- Show suggested prompts in Chat so players can send one and continue the conversation in the same tab. Open Suggestions to review proactive advice.
+
 ## [0.4.2] - 2026-11-30
 
 - Remove the assistant's 2,048-token chat limit and show the full reasoning stream. Indicate when the model reports a truncated reply.
