@@ -1018,7 +1018,10 @@ internal sealed class InGameAssistantUi
         _chatInput.style.flexGrow = 1;
         _chatInput.style.minHeight = 32;
         _chatInput.style.marginRight = 6;
-        GuardTextFieldInput(_chatInput, onEnter: () => SendCurrentChat("auto"));
+        GuardTextFieldInput(_chatInput);
+        var input = _chatInput;
+        input.RegisterCallback<KeyDownEvent>((Action<KeyDownEvent>)(evt => HandleChatInputKey(input, evt)),
+            TrickleDown.TrickleDown);
         _chatInput.style.flexShrink = 1;
         _chatInput.style.minWidth = 0;
         inputRow.Add(_chatInput);
@@ -1284,7 +1287,7 @@ internal sealed class InGameAssistantUi
         _prefKeyField.style.minWidth = 0;
         _prefKeyField.style.minHeight = 28;
         _prefKeyField.style.marginBottom = 4;
-        GuardTextFieldInput(_prefKeyField, null);
+        GuardTextFieldInput(_prefKeyField);
         _prefKeyField.style.flexShrink = 0;
         ConstrainFieldLabel(_prefKeyField, 54f);
         panel.Add(_prefKeyField);
@@ -1300,7 +1303,7 @@ internal sealed class InGameAssistantUi
         _prefValField.style.flexGrow = 1;
         _prefValField.style.minWidth = 0;
         _prefValField.style.marginRight = 6;
-        GuardTextFieldInput(_prefValField, null);
+        GuardTextFieldInput(_prefValField);
         _prefValField.style.flexShrink = 1;
         ConstrainFieldLabel(_prefValField, 54f);
         valueRow.Add(_prefValField);
@@ -1330,7 +1333,7 @@ internal sealed class InGameAssistantUi
         _globalMarkdownField.style.height = 130;
         _globalMarkdownField.style.minHeight = 130;
         _globalMarkdownField.style.whiteSpace = WhiteSpace.Normal;
-        GuardTextFieldInput(_globalMarkdownField, null);
+        GuardTextFieldInput(_globalMarkdownField);
         _globalEditorPanel.Add(_globalMarkdownField);
 
         var editorActions = new VisualElement();
@@ -1498,11 +1501,11 @@ internal sealed class InGameAssistantUi
         _timeoutField = new TextField();
         _recommendedCountField = new TextField();
 
-        GuardTextFieldInput(_baseUrlField, null);
-        GuardTextFieldInput(_modelField, null);
-        GuardTextFieldInput(_apiKeyField, null);
-        GuardTextFieldInput(_timeoutField, null);
-        GuardTextFieldInput(_recommendedCountField, null);
+        GuardTextFieldInput(_baseUrlField);
+        GuardTextFieldInput(_modelField);
+        GuardTextFieldInput(_apiKeyField);
+        GuardTextFieldInput(_timeoutField);
+        GuardTextFieldInput(_recommendedCountField);
 
         panel.Add(_baseUrlField);
         panel.Add(_modelField);
@@ -2036,19 +2039,75 @@ internal sealed class InGameAssistantUi
         });
     }
 
-    private void SendCurrentChat(string topicHint)
+    private void HandleChatInputKey(TextField input, KeyDownEvent evt)
     {
-        var text = _chatInput?.value?.Trim() ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(text) || _isBusy)
+        var submit = evt.keyCode is KeyCode.Return or KeyCode.KeypadEnter || evt.character is '\n' or '\r';
+        var delete = evt.keyCode is KeyCode.Backspace or KeyCode.Delete;
+        if (!submit && !delete) return;
+
+        var element = input.textInput.textElement;
+        if (!element.hasFocus) return;
+
+        var editor = element.editingManipulator?.editingUtilities;
+        if (HasChatComposition(element, editor))
         {
+            // Windows handles these keys in the IME. Its composition and commit events still reach Unity.
+            evt.StopImmediatePropagation();
+            evt.PreventDefault();
             return;
         }
 
-        if (_chatInput is not null)
+        if (delete && editor is not null)
         {
-            _chatInput.value = string.Empty;
+            // The native editor restores the preview caret before deleting and uses the layout to map
+            // both selection endpoints to UTF-16 offsets. The displayed text can include IME preview text.
+            editor.RestoreCursorState();
+            element.uitkTextHandle.AddToPermanentCacheAndGenerateMesh();
+            var length = editor.text.Length;
+            if ((uint)editor.stringCursorIndex <= (uint)length &&
+                (uint)editor.stringSelectIndex <= (uint)length)
+            {
+                return;
+            }
+
+            evt.StopImmediatePropagation();
+            evt.PreventDefault();
+            ReplaceChatDraft(input, editor.text);
+            AssistantDiagnostics.Record("chat.input-selection-recovered");
+            return;
         }
 
+        if (submit)
+        {
+            evt.StopImmediatePropagation();
+            evt.PreventDefault();
+            SendCurrentChat("auto");
+        }
+    }
+
+    private static bool HasChatComposition(TextElement element, TextEditingUtilities? editor) =>
+        editor?.isCompositionActive == true ||
+        (element.hasFocus && !string.IsNullOrEmpty(GUIUtility.compositionString));
+
+    private static void ReplaceChatDraft(TextField input, string draft)
+    {
+        input.textInput.textElement.editingManipulator?.editingUtilities?.RestoreCursorState();
+        input.value = draft;
+        input.SelectRange(0, 0);
+    }
+
+    private void SendCurrentChat(string topicHint)
+    {
+        if (_chatInput is not { } input || _isBusy) return;
+
+        var element = input.textInput.textElement;
+        var editor = element.editingManipulator?.editingUtilities;
+        if (HasChatComposition(element, editor)) return;
+
+        var text = (editor?.text ?? input.value)?.Trim();
+        if (string.IsNullOrWhiteSpace(text)) return;
+
+        ReplaceChatDraft(input, string.Empty);
         TriggerChatPrompt(topicHint, text);
     }
 
@@ -2712,9 +2771,9 @@ internal sealed class InGameAssistantUi
         if (_chatInput is not { } input) return;
         if (string.IsNullOrWhiteSpace(input.value))
         {
-            input.value = T(
+            ReplaceChatDraft(input, T(
                 $"请展开这条建议「{card.Signal.Headline}」：{card.Summary} 说明依据和下一步，如有可执行改动，请先给我看提案。",
-                $"Expand on this suggestion, “{card.Signal.Headline}”: {card.Summary} Explain the evidence and next step. Preview any available game action before applying it.");
+                $"Expand on this suggestion, “{card.Signal.Headline}”: {card.Summary} Explain the evidence and next step. Preview any available game action before applying it."));
         }
         input.Focus();
     }
@@ -3903,7 +3962,7 @@ internal sealed class InGameAssistantUi
         }
     }
 
-    private static void GuardTextFieldInput(TextField field, Action? onEnter)
+    private static void GuardTextFieldInput(TextField field)
     {
         field.style.color = new Color(0.92f, 0.95f, 0.99f, 1f);
         field.style.flexShrink = 0;
@@ -3935,21 +3994,7 @@ internal sealed class InGameAssistantUi
         {
         }
 
-        // 1. TrickleDown: ONLY intercept Enter so normal typing keys flow down into Unity's inner TextElement!
-        if (onEnter is not null)
-        {
-            field.RegisterCallback<KeyDownEvent>((Action<KeyDownEvent>)(evt =>
-            {
-                if (evt.keyCode is KeyCode.Return or KeyCode.KeypadEnter || evt.character is '\n' or '\r')
-                {
-                    evt.StopImmediatePropagation();
-                    evt.PreventDefault();
-                    onEnter();
-                }
-            }), TrickleDown.TrickleDown);
-        }
-
-        // 2. BubbleUp (default): AFTER TextField handles typing, stop propagation so keys never leak to FM27 hotkeys (e.g. Space).
+        // Keep keys handled by the input from propagating to FM27 shortcuts.
         field.RegisterCallback<KeyDownEvent>((Action<KeyDownEvent>)(evt =>
         {
             evt.StopPropagation();
