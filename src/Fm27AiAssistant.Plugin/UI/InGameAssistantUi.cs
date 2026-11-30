@@ -48,6 +48,8 @@ internal sealed class InGameAssistantUi
     private static readonly string[] Tabs = { "chat", "suggestions", "memory", "settings" };
     private readonly AssistantSession _session;
     private readonly AssistantGamepad _gamepad = new();
+    private SI.Input.InputType _lastGamepadMode;
+    private bool _focusGamepadOnOpen;
 
     private UIDocument? _attachedDoc;
     private UIDocument? _overlayDocument;
@@ -292,10 +294,30 @@ internal sealed class InGameAssistantUi
 
     private void TickGamepad()
     {
+        var input = SI.Input.InputManager.Instance;
+        var mode = input?.CurrentInputType ?? SI.Input.InputType.Invalid;
+        var focusMode = mode == SI.Input.InputType.GamepadFocus;
+        var enteredFocusMode = focusMode && _lastGamepadMode != mode;
+        _lastGamepadMode = mode;
+
+        var focused = Application.isFocused;
+        var pad = focused ? UnityEngine.InputSystem.Gamepad.current : null;
+        var shortcut = _gamepad.ShortcutPad(focusMode ? pad : null);
+        var captured = _gamepad.MaintainCapture(focused, mode);
         var (view, tab, scroll) = ActiveGamepadTab();
-        if (_gamepad.Captured)
+        _gamepad.TickCursor(pad, _isOpen && mode == SI.Input.InputType.MouseEmulation ? scroll : null);
+        if (_drawer?.panel is null) return;
+
+        if (view is null || tab is null) return;
+        if (shortcut is not null && (captured ||
+            input is { IsExclusiveInputActive: false } && input.m_inputBlockRequests.Count == 0))
+            ToggleDrawer();
+
+        var focusOnOpen = _focusGamepadOnOpen;
+        _focusGamepadOnOpen = false;
+        if (captured)
         {
-            if (view is not null && tab is not null)
+            if (_isOpen)
                 _gamepad.Tick(view, tab, scroll, delta =>
                 {
                     SwitchTab(Tabs[(Array.IndexOf(Tabs, _activeTab) + delta + Tabs.Length) % Tabs.Length]);
@@ -304,13 +326,10 @@ internal sealed class InGameAssistantUi
             return;
         }
 
-        if (Application.isFocused && _drawer is not null && tab is not null &&
-            _gamepad.OpeningPad() is { } pad && _gamepad.Capture(pad, _drawer, tab))
-        {
-            SetDrawerOpen(true);
-            tab.Focus();
-            AssistantDiagnostics.Record("controller.captured");
-        }
+        // FM's virtual cursor clicks the regular overlay controls. When L3 switches
+        // back to gamepad focus, the same open drawer receives directional input.
+        if (_isOpen && focusMode && (focusOnOpen || enteredFocusMode) && pad is { added: true, enabled: true })
+            _gamepad.Capture(pad, _drawer, tab);
     }
 
     private async Task CheckProactiveAsync(GameSnapshot header, bool isFullSample)
@@ -354,13 +373,12 @@ internal sealed class InGameAssistantUi
     public void SetDrawerOpen(bool open)
     {
         EnsureAttached();
-        if (!open && _gamepad.Captured)
-        {
-            _gamepad.Release();
-            AssistantDiagnostics.Record("controller.released");
-        }
+        if (!open) _gamepad.Close();
         if (open != _isOpen)
+        {
+            _focusGamepadOnOpen = open;
             AssistantDiagnostics.Record(open ? "ui.opened" : "ui.closed");
+        }
         _isOpen = open;
         if (_drawer is not null)
         {
@@ -653,6 +671,7 @@ internal sealed class InGameAssistantUi
             overlayRoot.pickingMode = PickingMode.Ignore;
 
             var existing = overlayRoot.Q<VisualElement>(RootElementName);
+            _gamepad.Release();
             existing?.RemoveFromHierarchy();
 
             _attachedDoc = _overlayDocument;
