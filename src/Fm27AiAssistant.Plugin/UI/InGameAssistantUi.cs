@@ -504,16 +504,26 @@ internal sealed class InGameAssistantUi
             _lastLatencyMs = response.LatencyMs;
             if (response.ContextMetrics is not null) _lastContextMetrics = response.ContextMetrics;
             AppendChatBubble(T("玩家", "You"), userPrompt, isUser: true);
-            var thinkLabel = AssistantConfig.FormatThinkingModeLabel(response.ThinkingModeUsed, IsEn);
-            var sender = response.Success
-                ? T($"AI 助教 ({response.ModelUsed} · 思考:{thinkLabel} · {response.LatencyMs}ms)",
-                    $"AI Assistant ({response.ModelUsed} · Think:{thinkLabel} · {response.LatencyMs}ms)")
-                : T("AI 助教 (离线保护)", "AI Assistant (Offline Fallback)");
-            AppendChatBubble(sender, response.AssistantText, isUser: false, reasoningText: response.ReasoningContent,
-                proposals: response.Proposals, toolTrace: response.ToolTrace);
+            AppendAssistantReply(response);
             UpdateContextStatsText();
             _ = RefreshContextAsync();
         });
+    }
+
+    private void AppendAssistantReply(AssistantTurnResponse response)
+    {
+        var thinkLabel = AssistantConfig.FormatThinkingModeLabel(response.ThinkingModeUsed, IsEn);
+        var sender = response.Success
+            ? T($"AI 助教 ({response.ModelUsed} · 思考:{thinkLabel} · {response.LatencyMs}ms)",
+                $"AI Assistant ({response.ModelUsed} · Think:{thinkLabel} · {response.LatencyMs}ms)")
+            : T("AI 助教 (离线保护)", "AI Assistant (Offline Fallback)");
+        if (response.OutputTruncated)
+        {
+            sender += T(" · 模型已截断", " · Truncated by model");
+        }
+
+        AppendChatBubble(sender, response.AssistantText, isUser: false, reasoningText: response.ReasoningContent,
+            proposals: response.Proposals, toolTrace: response.ToolTrace);
     }
 
     public void ResetChatDisplayFromExternal()
@@ -1745,7 +1755,7 @@ internal sealed class InGameAssistantUi
         if (_modelField is not null) _modelField.label = T("模型 ID", "Model ID");
         if (_apiKeyField is not null) _apiKeyField.label = "API Key";
         if (_pasteApiKeyBtn is not null) _pasteApiKeyBtn.text = T("粘贴密钥", "Paste key");
-        if (_timeoutField is not null) _timeoutField.label = T("超时秒数", "Timeout (s)");
+        if (_timeoutField is not null) _timeoutField.label = T("模型等待超时（秒）", "Model wait timeout (s)");
         if (_recommendedCountField is not null) _recommendedCountField.label = T("推荐对话数量 (0-8)", "Suggested Prompts (0-8)");
         if (_settingsThinkingLabel is not null) _settingsThinkingLabel.text = T("默认思考模式：", "Default Thinking:");
         if (_settingsLanguageLabel is not null) _settingsLanguageLabel.text = T("界面语言：", "Language:");
@@ -2177,8 +2187,7 @@ internal sealed class InGameAssistantUi
                             {
                                 hasStreamedText = true;
                                 liveReasonLbl.style.display = DisplayStyle.Flex;
-                                var preview = reasoningSoFar.Length > 900 ? "…" + reasoningSoFar[^900..] : reasoningSoFar;
-                                liveReasonLbl.text = T($"💭 思考过程：\n{preview}", $"💭 Reasoning:\n{preview}");
+                                liveReasonLbl.text = T($"💭 思考过程：\n{reasoningSoFar}", $"💭 Reasoning:\n{reasoningSoFar}");
                             }
 
                             if (!string.IsNullOrEmpty(contentSoFar))
@@ -2209,16 +2218,14 @@ internal sealed class InGameAssistantUi
                     }
                     _lastLatencyMs = response.LatencyMs;
                     if (response.ContextMetrics is not null) _lastContextMetrics = response.ContextMetrics;
-                    var thinkLabel = AssistantConfig.FormatThinkingModeLabel(response.ThinkingModeUsed, IsEn);
-                    var sender = response.Success
-                        ? T($"AI 助教 ({response.ModelUsed} · 思考:{thinkLabel} · {response.LatencyMs}ms)",
-                            $"AI Assistant ({response.ModelUsed} · Think:{thinkLabel} · {response.LatencyMs}ms)")
-                        : T("AI 助教 (离线保护)", "AI Assistant (Offline Fallback)");
-                    AppendChatBubble(sender, response.AssistantText, isUser: false, reasoningText: response.ReasoningContent,
-                        proposals: response.Proposals, toolTrace: response.ToolTrace);
+                    AppendAssistantReply(response);
                     UpdateContextStatsText();
 
-                    if (response.Proposals.Count > 0)
+                    if (response.OutputTruncated)
+                    {
+                        SetBanner(T("模型达到输出上限，答复可能不完整。", "The model reached its output limit. The reply may be incomplete."));
+                    }
+                    else if (response.Proposals.Count > 0)
                     {
                         SetBanner(T(
                             $"已生成 {response.Proposals.Count} 条可执行提案，可直接在本条回复下方点「确认并应用」。",

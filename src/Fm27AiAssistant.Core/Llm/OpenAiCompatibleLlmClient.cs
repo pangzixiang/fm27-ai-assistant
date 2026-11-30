@@ -21,7 +21,7 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
         }
         else
         {
-            _http = new HttpClient();
+            _http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
             _ownsHttpClient = true;
         }
     }
@@ -139,7 +139,7 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
         IReadOnlyList<LlmMessage> messages,
         Action<string, string>? onProgress,
         CancellationToken cancellationToken = default) =>
-        CompleteInternalAsync(config, messages, null, onProgress is not null, true, onProgress, cancellationToken);
+        CompleteInternalAsync(config, messages, null, true, true, onProgress, cancellationToken);
 
     public Task<LlmCompletionResult> CompleteWithToolsStreamingAsync(
         AssistantConfig config,
@@ -174,21 +174,23 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
         try
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            cts.CancelAfter(TimeSpan.FromSeconds(config.TimeoutSeconds));
+            var idleTimeout = TimeSpan.FromSeconds(config.TimeoutSeconds);
+            cts.CancelAfter(idleTimeout);
 
             var thinkingMode = config.EffectiveThinkingMode;
-            var effectiveMaxTokens = thinkingMode == "off"
-                ? config.MaxTokens
-                : Math.Max(config.MaxTokens, 2048);
 
             var payload = new Dictionary<string, object?>
             {
                 ["model"] = config.Model,
                 ["messages"] = messages.Select(SerializeMessage).ToArray(),
                 ["temperature"] = config.Temperature,
-                ["max_tokens"] = effectiveMaxTokens,
                 ["stream"] = useStream
             };
+
+            if (config.MaxTokens > 0)
+            {
+                payload["max_tokens"] = thinkingMode == "off" ? config.MaxTokens : Math.Max(config.MaxTokens, 2048);
+            }
 
             if (tools is { Count: > 0 })
             {
@@ -260,10 +262,11 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
                 long lastEmitMs = 0;
 
                 await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token);
-                using var reader = new StreamReader(stream, Encoding.UTF8);
+                cts.CancelAfter(Timeout.InfiniteTimeSpan);
+                using var reader = new StreamReader(new IdleTimeoutStream(stream, cts, idleTimeout), Encoding.UTF8);
                 while (true)
                 {
-                    var line = await reader.ReadLineAsync().WaitAsync(cts.Token);
+                    var line = await reader.ReadLineAsync();
                     if (line is null) break;
                     var trimmed = line.Trim();
                     if (!trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
@@ -459,8 +462,8 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
             {
                 Success = false,
                 ErrorMessage = isEn
-                    ? $"Model request timed out (>{config.TimeoutSeconds}s). FM27 remains responsive."
-                    : $"模型请求超时（>{config.TimeoutSeconds}s），游戏界面仍可正常操作。",
+                    ? $"Timed out waiting for model data (>{config.TimeoutSeconds}s). FM27 remains responsive."
+                    : $"等待模型数据超时（>{config.TimeoutSeconds}s），游戏界面仍可正常操作。",
                 LatencyMs = sw.ElapsedMilliseconds,
                 Model = config.Model
             };
@@ -479,6 +482,38 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
                 Model = config.Model
             };
         }
+    }
+
+    private sealed class IdleTimeoutStream(Stream inner, CancellationTokenSource deadline, TimeSpan idleTimeout) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            deadline.CancelAfter(idleTimeout);
+            try
+            {
+                return await inner.ReadAsync(buffer, deadline.Token);
+            }
+            finally
+            {
+                deadline.CancelAfter(Timeout.InfiniteTimeSpan);
+            }
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Flush() => throw new NotSupportedException();
     }
 
     private static string? ReadString(JsonElement element, string key) =>

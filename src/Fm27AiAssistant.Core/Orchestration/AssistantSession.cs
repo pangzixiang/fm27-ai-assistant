@@ -318,6 +318,7 @@ public sealed class AssistantSession
             SyncObservedMemory(snapshot);
         }
         var (preEvidence, preMissing, preWarnings) = PreMatchAnalyzer.Analyze(snapshot);
+        var outputTruncated = llm.FinishReason == "length";
         if (!llm.Success)
         {
             var fallback = BuildOfflineFallbackAdvice(snapshot, preEvidence, preMissing, preWarnings, llm.ErrorMessage, isEnglish);
@@ -333,6 +334,7 @@ public sealed class AssistantSession
                 EvidenceSummary = preEvidence,
                 MissingDataNotes = preMissing,
                 LlmUnavailableFallbackUsed = true,
+                OutputTruncated = outputTruncated,
                 ContextMetrics = built.Metrics,
                 ToolTrace = trace,
                 UsedAgentToolLoop = usedTools
@@ -393,6 +395,7 @@ public sealed class AssistantSession
                     Proposals = proposals,
                     EvidenceSummary = preEvidence,
                     MissingDataNotes = preMissing,
+                    OutputTruncated = outputTruncated,
                     ContextMetrics = built.Metrics,
                     ToolTrace = trace,
                     UsedAgentToolLoop = usedTools
@@ -450,6 +453,7 @@ public sealed class AssistantSession
             EvidenceSummary = preEvidence,
             MissingDataNotes = preMissing,
             LlmUnavailableFallbackUsed = false,
+            OutputTruncated = outputTruncated,
             ContextMetrics = built.Metrics,
             ToolTrace = trace,
             UsedAgentToolLoop = usedTools
@@ -469,9 +473,8 @@ public sealed class AssistantSession
 
     private Task<LlmCompletionResult> CompleteLegacyAsync(AssistantConfig config, List<LlmMessage> messages,
         Action<AgentStreamUpdate>? progress, CancellationToken ct) =>
-        progress is null ? _llmClient.CompleteAsync(config, messages, ct)
-            : _llmClient.CompleteStreamingAsync(config, messages,
-                (reasoning, content) => progress(new AgentStreamUpdate { ReasoningSoFar = reasoning, ContentSoFar = content }), ct);
+        _llmClient.CompleteStreamingAsync(config, messages, progress is null ? null :
+            (reasoning, content) => progress(new AgentStreamUpdate { ReasoningSoFar = reasoning, ContentSoFar = content }), ct);
 
     private async Task<LlmCompletionResult> RunAgentLoopAsync(List<LlmMessage> messages, GameSnapshot header,
         AssistantConfig config, AgentToolExecutor executor, List<AgentToolCallRecord> trace,

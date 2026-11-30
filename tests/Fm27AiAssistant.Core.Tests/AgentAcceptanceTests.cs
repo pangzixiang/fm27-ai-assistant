@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using Fm27AiAssistant.Core.Actions;
 using Fm27AiAssistant.Core.Agent;
@@ -69,6 +70,52 @@ public sealed partial class AcceptanceSuiteTests
         var sent = request.RootElement.GetProperty("messages");
         Assert.Equal("call_b", sent[1].GetProperty("tool_calls")[1].GetProperty("id").GetString());
         Assert.Equal("call_a", sent[2].GetProperty("tool_call_id").GetString());
+    }
+
+    [Theory]
+    [InlineData("tools", "high", "stop")]
+    [InlineData("legacy", "off", "length")]
+    public async Task Chat_StreamsWithoutTheSavedOutputLimit(string agentMode, string thinkingMode, string finishReason)
+    {
+        var expected = new string('x', 4096) + " End of reply.";
+        var reasoning = new string('r', 1500);
+        var eventJson = JsonSerializer.Serialize(new
+        {
+            choices = new[] { new { delta = new { content = expected, reasoning_content = reasoning }, finish_reason = finishReason } }
+        });
+        var data = Encoding.UTF8.GetBytes($"data: {eventJson}\n\ndata: [DONE]\n");
+        using var http = new HttpClient(new AgentHttpHandler((body, requestIndex) =>
+        {
+            using var request = JsonDocument.Parse(body);
+            Assert.False(request.RootElement.TryGetProperty("max_tokens", out _));
+            Assert.True(request.RootElement.GetProperty("stream").GetBoolean());
+            Assert.Equal(agentMode == "tools", request.RootElement.TryGetProperty("tools", out _));
+
+            // One SSE event takes longer than the idle timeout to arrive in full.
+            var stream = agentMode == "tools" ? new PacedModelStream(data) : new MemoryStream(data);
+            var content = new StreamContent(stream);
+            content.Headers.ContentType = new("text/event-stream");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+        }));
+        using var client = new OpenAiCompatibleLlmClient(http);
+        var configPath = Path.Combine(_tempDir, "old-agent.json");
+        Directory.CreateDirectory(_tempDir);
+        File.WriteAllText(configPath, JsonSerializer.Serialize(new
+        {
+            maxTokens = 2048,
+            timeoutSeconds = 3,
+            thinkingMode,
+            agentMode
+        }));
+        var session = new AssistantSession(new ConfigStore(configPath), new SaveMemoryStore(Path.Combine(_tempDir, "long-replies")),
+            client, new AgentGateway { Snapshot = CreateBaseSnapshot("long-reply") });
+
+        var answer = await session.AskAsync(new AssistantTurnRequest { UserMessage = "Print the full reply." });
+
+        Assert.True(answer.Success, answer.ErrorMessage);
+        Assert.Equal(expected, answer.AssistantText);
+        Assert.Equal(reasoning, answer.ReasoningContent);
+        Assert.Equal(finishReason == "length", answer.OutputTruncated);
     }
 
     [Fact]
@@ -246,6 +293,18 @@ public sealed partial class AcceptanceSuiteTests
         new() { Success = true, FinishReason = "tool_calls", ToolCalls = calls.ToList() };
 
     private static LlmCompletionResult Reply(string content) => new() { Success = true, Content = content, FinishReason = "stop" };
+
+    private sealed class PacedModelStream(byte[] data) : MemoryStream(data)
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Position < Length)
+            {
+                await Task.Delay(1250, cancellationToken);
+            }
+            return await base.ReadAsync(buffer[..Math.Min(buffer.Length, 2048)], cancellationToken);
+        }
+    }
 
     private sealed class AgentHttpHandler(Func<string, int, HttpResponseMessage> reply) : HttpMessageHandler
     {

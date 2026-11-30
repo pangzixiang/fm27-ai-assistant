@@ -50,6 +50,7 @@ public sealed record AssistantTurnResponse
     public List<string> EvidenceSummary { get; init; } = new();
     public List<string> MissingDataNotes { get; init; } = new();
     public bool LlmUnavailableFallbackUsed { get; init; }
+    public bool OutputTruncated { get; init; }
     public ContextMetrics? ContextMetrics { get; init; }
     public List<AgentToolCallRecord> ToolTrace { get; init; } = new();
     public bool UsedAgentToolLoop { get; init; }

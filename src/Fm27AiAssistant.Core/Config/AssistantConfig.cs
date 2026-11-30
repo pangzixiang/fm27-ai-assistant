@@ -9,7 +9,7 @@ public sealed class AssistantConfig
     public string Model { get; set; } = "DeepSeek-V4.1-Flash-1017";
     public string ApiKey { get; set; } = string.Empty;
     public int TimeoutSeconds { get; set; } = 45;
-    public int MaxTokens { get; set; } = 2048;
+    internal int MaxTokens { get; set; }  // Optional output budget for background requests.
     public double Temperature { get; set; } = 0.25;
     public bool EnableThinking { get; set; } = false;
     public string ThinkingMode { get; set; } = "off"; // off | low | medium | high | max
