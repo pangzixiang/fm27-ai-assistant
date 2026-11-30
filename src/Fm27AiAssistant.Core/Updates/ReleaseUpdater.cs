@@ -90,7 +90,7 @@ public sealed class ReleaseUpdater : IDisposable
         {
             var url = $"https://api.github.com/repos/{_repo}/releases/latest";
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            req.Headers.UserAgent.Add(new ProductInfoHeaderValue("FM27AiAssistant", string.IsNullOrWhiteSpace(curClean) ? "0.4.3" : curClean));
+            req.Headers.UserAgent.Add(new ProductInfoHeaderValue("FM27AiAssistant", string.IsNullOrWhiteSpace(curClean) ? "0.4.4" : curClean));
             req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
 
             using var resp = await _http.SendAsync(req, cancellationToken);
@@ -145,7 +145,7 @@ public sealed class ReleaseUpdater : IDisposable
         {
             var latestUrl = $"https://github.com/{_repo}/releases/latest";
             using var req = new HttpRequestMessage(HttpMethod.Get, latestUrl);
-            req.Headers.UserAgent.Add(new ProductInfoHeaderValue("FM27AiAssistant", string.IsNullOrWhiteSpace(currentVersion) ? "0.4.3" : currentVersion));
+            req.Headers.UserAgent.Add(new ProductInfoHeaderValue("FM27AiAssistant", string.IsNullOrWhiteSpace(currentVersion) ? "0.4.4" : currentVersion));
 
             using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             var finalUri = resp.RequestMessage?.RequestUri?.ToString() ?? string.Empty;

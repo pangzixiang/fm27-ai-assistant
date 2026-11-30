@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [0.4.4] - 2026-11-30
+
+- Use FM27’s native controller cursor to open, operate, and scroll the assistant. Press L3 to switch between the native cursor and assistant focus while the panel is open.
+- Hold R3 in focus mode to toggle the assistant where FM27 has no active R3 binding. Closing the assistant or disconnecting the controller returns input to FM27.
+
 ## [0.4.3] - 2026-11-30
 
 - Show suggested prompts in Chat so players can send one and continue the conversation in the same tab. Open Suggestions to review proactive advice.
