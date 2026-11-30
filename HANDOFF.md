@@ -1,12 +1,19 @@
 # 开发交接
 
+## 2026-12-01 安装提示与维护 Skill
+
+- 提交 `96bb65fd1616f954e88b37709debf960d7a48efb` 在 `codex/fm27-mcp-bridge` 提供 [可复制的安装提示](INSTALL.md) 和 [维护 Skill](skills/fm27-mcp-maintenance/SKILL.md)。完整包将 Skill 安装在 `BepInEx\fm27-mcp\skills\fm27-mcp-maintenance`，玩家可通过路径交给 Agent 或导入已选客户端项目。
+- 更新核对 ZIP 的 SHA-256 和版本，复用安装器。卸载将项目文件移到 `BepInEx\fm27-backups`，将原先指向项目引导程序的 Doorstop 配置恢复为共享 BepInEx 入口。保留启用或禁用状态。
+- Skill 校验通过。Codex-Ubuntu Release 构建 0 警告、0 错误，64 项离线测试通过。Windows PowerShell 临时目录从完整包首次安装后，用模拟 `0.5.1` 包验证正常更新、错误校验和、降级拒绝与同版本重试。还验证了卸载时文件被占用后的回滚、卸载重试、重装、启用和禁用状态下的 BepInEx 入口，以及其他模组与配置保留。
+- 当前候选包仍为 `dist/FM27AiAssistant-v0.5.0-win-x64-full.zip`，已包含安装提示与维护 Skill。ZIP 完整性和 SHA-256 已核对，当前散列为 `e66e0c122b83d4475fffc65db5e8b3ca4422f8f53676c4b92f11758c99ae050b`。实机验收阶段仍从真实 FM27 安装前接续。
+
 ## 2026-12-01 v0.5.0 游戏接口与 MCP
 
 - 实现提交 `13e58e94764bb6731437d2edbcf7866e7e3cf39a`，分支 `codex/fm27-mcp-bridge`，基线 `v0.4.4`。Windows Steam FM27 `27.1.1.2511875`（Build `26797085`）的启动入口先核对版本和游戏文件散列，再加载所附 BepInEx。Unity 主线程就绪后，插件通过当前用户的命名管道与 MCP 通信。正常退出和卸载关闭管道，MCP 也独立监视启动它的游戏进程。
 - 本机 Streamable HTTP MCP 地址为 `http://127.0.0.1:5728/mcp`。共提供 19 个工具，覆盖按需读数、提案、确认、取消和回读。模型、会话、偏好和执教资料由用户自己的客户端管理。直接切换战术槽和写球队指令需要补齐原生写入路径，当前工具提供战术读取、角色与阵容修改和原生初始化。
 - Codex-Ubuntu Release 构建 0 警告、0 错误，64 项离线测试通过。模拟验收覆盖版本不符、标准 MCP 握手、球员档案查询、变化后拒绝旧预览、重复确认只提交一次、待生效回读、正常退出、游戏进程被强制结束后释放端口，以及重开后的重连。
 - Windows PowerShell 临时目录验收了全新安装、旧版升级备份、文件被占用后的回滚、禁用状态保留、重新启用和不兼容加载器识别。包内的 Windows x64 MCP 在模拟管道就绪前保持端口关闭，就绪后完成带令牌的 MCP 握手，关闭管道后退出并释放端口。
-- 候选包为 `dist/FM27AiAssistant-v0.5.0-win-x64-full.zip`，ZIP 完整性和 `dist/SHA256SUMS.txt` 均已校验。SHA-256 为 `e0c4b8cd691fbe18210ce0825d56f98413e69b272bb8391e55dbcd66968c354b`。
+- 首轮候选包通过 ZIP 完整性和 SHA-256 校验，散列为 `e0c4b8cd691fbe18210ce0825d56f98413e69b272bb8391e55dbcd66968c354b`。当前同名候选包的散列见上一节。
 - 按用户要求暂停在真实 FM27 安装前。实机阶段用一个 Windows Codex 客户端和独立单机存档，验收 Steam 启动后自动连接、实际属性读取、确认写入和回读、游戏退出及重开。版本拦截的实机表现与真实存档的写入仍待验证。
 
 ## 2026-11-30 FM 原生手柄光标与助教焦点
