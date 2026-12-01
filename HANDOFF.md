@@ -1,11 +1,20 @@
 # 开发交接
 
+## 2026-12-01 v0.5.1 首次使用与局域网接入
+
+- 实现提交 `b0d1390976ce494e6907836fbb40c1190bbe154b`，分支 `codex/fm27-mcp-bridge`。[安装提示](INSTALL.md) 增加首次连接和读数的可复制提示。[使用 Skill](skills/fm27-mcp-use/SKILL.md) 覆盖连接、核对存档、查询、预览、确认、回读和重连。[维护 Skill](skills/fm27-mcp-maintenance/SKILL.md) 增加局域网授权、撤销和关闭。
+- 局域网默认关闭。MCP 在启动时读取 `%LOCALAPPDATA%\FM27AiAssistant\mcp.json`，选定网卡的私有 IPv4 使用 HTTPS。每台设备凭地址与独立令牌认证。未授权确认的设备可以读数和提案，确认与取消工具只发给有权限的客户端。LAN 绑定失败时保留本机服务。Windows 防火墙规则限定私有网络、已授权地址和安装的 MCP 可执行文件。
+- Codex-Ubuntu Release 构建 0 警告、0 错误，66 项离线测试及两个 Skill 的格式校验通过。模拟测试覆盖已授权设备读数与提案、确认权限隔离、跨凭据重用会话被拒、错误令牌和来源、端口冲突后回退，及游戏退出断开。
+- Windows PowerShell 5.1 临时目录从上一轮实际 0.5.0 ZIP 升级至 0.5.1，核对旧版备份、两份 Skill、默认关闭 LAN 和卸载。网络脚本在隔离配置中生成实际 IP 证书，验证管理员检查，并用模拟防火墙测试授权、撤销与关闭。最终包内 Windows x64 MCP 在模拟游戏管道上通过可信 HTTPS 握手及退出。
+- 候选包 `dist/FM27AiAssistant-v0.5.1-win-x64-full.zip` 已核对 ZIP 完整性、Skill 内容及 SHA-256，散列为 `5af82eb634683d82f713a8a6cc07a481376ef1de990e96761766faa224c49f2b`。
+- 按约定暂停在真实游戏安装前。真实 Windows 防火墙开通、跨电脑连接和实际存档读写留到用一个客户端的实机验收。
+
 ## 2026-12-01 安装提示与维护 Skill
 
 - 提交 `96bb65fd1616f954e88b37709debf960d7a48efb` 在 `codex/fm27-mcp-bridge` 提供 [可复制的安装提示](INSTALL.md) 和 [维护 Skill](skills/fm27-mcp-maintenance/SKILL.md)。完整包将 Skill 安装在 `BepInEx\fm27-mcp\skills\fm27-mcp-maintenance`，玩家可通过路径交给 Agent 或导入已选客户端项目。
 - 更新核对 ZIP 的 SHA-256 和版本，复用安装器。卸载将项目文件移到 `BepInEx\fm27-backups`，将原先指向项目引导程序的 Doorstop 配置恢复为共享 BepInEx 入口。保留启用或禁用状态。
 - Skill 校验通过。Codex-Ubuntu Release 构建 0 警告、0 错误，64 项离线测试通过。Windows PowerShell 临时目录从完整包首次安装后，用模拟 `0.5.1` 包验证正常更新、错误校验和、降级拒绝与同版本重试。还验证了卸载时文件被占用后的回滚、卸载重试、重装、启用和禁用状态下的 BepInEx 入口，以及其他模组与配置保留。
-- 当前候选包仍为 `dist/FM27AiAssistant-v0.5.0-win-x64-full.zip`，已包含安装提示与维护 Skill。ZIP 完整性和 SHA-256 已核对，当前散列为 `e66e0c122b83d4475fffc65db5e8b3ca4422f8f53676c4b92f11758c99ae050b`。实机验收阶段仍从真实 FM27 安装前接续。
+- 该轮候选包 `dist/FM27AiAssistant-v0.5.0-win-x64-full.zip` 包含安装提示与维护 Skill。ZIP 完整性和 SHA-256 已核对，散列为 `e66e0c122b83d4475fffc65db5e8b3ca4422f8f53676c4b92f11758c99ae050b`，用于 0.5.1 的升级验收。
 
 ## 2026-12-01 v0.5.0 游戏接口与 MCP
 
