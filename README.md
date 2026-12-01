@@ -6,7 +6,7 @@
 
 ## 安装与连接
 
-把 [INSTALL.md 里的安装提示](INSTALL.md) 复制给你的 Agent，让它校验安装包并完成安装。
+从 [v0.5.2 发行页](https://github.com/pangzixiang/fm27-ai-assistant/releases/tag/v0.5.2) 下载完整包和校验文件。把 [安装提示](INSTALL.md) 复制给你的 Agent，让它校验安装包并完成安装。
 
 1. 保存并关闭 FM27。用同批 `SHA256SUMS.txt` 核对 `FM27AiAssistant-v0.5.2-win-x64-full.zip`，然后解压。
 2. 在解压目录打开 PowerShell，运行 `powershell -ExecutionPolicy Bypass -File .\install.ps1`。自定义 Steam 安装目录可传 `-FM27Dir`。升级同样运行此安装入口，安装器会备份它替换的文件。
@@ -29,4 +29,4 @@
 
 WSL 使用 .NET SDK 10 和与目标游戏匹配的 BepInEx 6.0.0-be.791 interop 编译。`scripts/package-release.sh` 运行离线验收并生成 Windows x64 安装包及 SHA-256 校验和。模拟测试覆盖标准 MCP 握手、按需读数、提案确认、回读、重复提交、退出和重连。
 
-0.5.2 当前为待实机验收构建，先在独立单机存档中验收。交接和实际证据见 [HANDOFF.md](HANDOFF.md)。本项目为社区项目。[第三方依赖与许可证](THIRD_PARTY_NOTICES.md)
+v0.5.2 已在 Windows Steam Build `26797085` 的独立存档上实测本机连接、提案确认与回读、重复确认和游戏菜单退出。验收记录见 [HANDOFF.md](HANDOFF.md)。本项目为社区项目。[第三方依赖与许可证](THIRD_PARTY_NOTICES.md)
