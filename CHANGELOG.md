@@ -9,7 +9,7 @@ Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATC
 - Add set-piece routine read and write: `get_set_pieces` reads the routine shown on FM27's Set Pieces page; `propose_set_piece_change` stages delivery, aim and per-place duty changes.
 - Extend `propose_squad_or_training_action` with `ClearIndividualTraining` (focus, role, out-of-possession role or automatic intensity).
 - Clear/deleting a tactic requires the previewed slot name, refuses the last tactic, and confirms through FM27's native `deleteTacticConfirmation` dialog. Preview keys include the tactic-slot state so a slot change returns `Stale`.
-- Remove the MCP surface restriction that hid tactic-slot and team-instruction actions from external clients, and allow those semantic actions over the plugin pipe.
+- Remove the MCP surface restriction that hid tactic-slot and team-instruction actions from external clients, allow those semantic actions over the plugin pipe, and forward the new tactic-instruction and set-piece reads over the same pipe.
 - Port the relevant FM27 binding, menu, dialog and set-piece control logic from fm-cli (MIT); the notice is recorded in `THIRD_PARTY_NOTICES.md`.
 - Version 1.0.0. Release build, 72 offline tests and the new tool-contract suite pass.
 

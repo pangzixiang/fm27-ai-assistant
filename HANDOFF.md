@@ -10,8 +10,8 @@
 - **安全**：清空/删除要求 `expected_current` 与实时槽名一致；最后一个战术不可删除；复制校验空槽与 3 槽上限；`PreviewKey` 仍包含战术槽状态，槽位变化返回 `Stale`。
 - **验证**：`dotnet build Fm27AiAssistant.slnx -c Release` 通过；离线测试 72/72 通过（新增 `V100AcceptanceTests` 7 项，覆盖槽位读取、指令前后值、角色锁定拒绝、最后一槽/槽名漂移拒绝、定位球读改校验、个人训练清除）。未做 FM27 实机验收；新增页面向导/菜单路径仍需在实机逐项核对。
 - **后续优先**：实机验证战术页风格/心态、槽切换/复制/清空与对话框、定位球页 routine 读改、个人训练“无/None”选项；确认后再补定位球主罚者/点球/队长、整周训练风格、教练分工、师徒与习惯。
-- **发行**：实现提交 `9aa4f34`，注解标签 `v1.0.0`，GitHub Release `v1.0.0` 已发布并设为 latest。资产 `FM27AiAssistant-v1.0.0-win-x64-full.zip`（80,358,553 字节，SHA-256 `222e52e02607d1ed2cd4557780c8dd9fb7ae384c13afae9cc3f7a53922a54673`）与 `SHA256SUMS.txt`；从发行页重新下载的校验文件与本地包一致。
-- **安装**：本机 `D:\SteamLibrary\steamapps\common\Football Manager 27` 与 141 `C:\games\Steam\steamapps\common\Football Manager 27` 均安装 `1.0.0`，`version.txt` 为 `1.0.0`，两台机器的 `Fm27AiAssistant.Plugin.dll` SHA-256 均为 `6d675dd8f59aa09d43d64f92edf826b0b9104b8442df96afafedc55720dcdaad`，与发行包内文件一致。141 安装为管理员会话，已添加 `FM27AiAssistant-MCP`（TCP 5728，Any）防火墙规则；本机安装以普通权限完成，新的 Any 规则因 UAC 取消未添加，但现有 `Fm27AiAssistant.Mcp` 公用配置文件规则允许 TCP 入站，本机当前网络为 Public。
+- **发行**：实现提交 `3b82de0`（`9aa4f34` + 管道查询修复），注解标签 `v1.0.0`，GitHub Release `v1.0.0` 已发布并设为 latest。资产 `FM27AiAssistant-v1.0.0-win-x64-full.zip`（80,358,624 字节，SHA-256 `5a2aa35bbb67a22fbd09a7d36ee0ea7e7a309fbf6622b3b68ac8e5e359cef1be`）与 `SHA256SUMS.txt`；从发行页重新下载的校验文件与本地包一致。
+- **安装**：本机 `D:\SteamLibrary\steamapps\common\Football Manager 27` 与 141 `C:\games\Steam\steamapps\common\Football Manager 27` 均安装 `1.0.0`，`version.txt` 为 `1.0.0`，两台机器的 `Fm27AiAssistant.Plugin.dll` SHA-256 均为 `687c9568362ceaf92aae85fc866ba6e7cd4ced397fd08b076a406ac6821db311`，`Fm27AiAssistant.Core.dll` 均为 `a4bf0db3e0d4063b8bc8137c70e15b235eb76eba8f6721084616f4a031804340`，与发行包内文件一致。141 安装为管理员会话，已添加 `FM27AiAssistant-MCP`（TCP 5728，Any）防火墙规则；本机安装以普通权限完成，新的 Any 规则因 UAC 取消未添加，但现有 `Fm27AiAssistant.Mcp` 公用配置文件规则允许 TCP 入站，本机当前网络为 Public。
 
 ## 2026-12-01 v0.5.3 MCP 监听所有 IPv4 接口
 
