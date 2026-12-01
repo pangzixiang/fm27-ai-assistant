@@ -1,6 +1,6 @@
 ---
 name: fm27-mcp-maintenance
-description: Manage LAN access, updates, and uninstall for FM27 AI Assistant MCP on the Windows Steam game computer. Use to authorize a remote device, disable LAN access, update the package, or remove the interface.
+description: Enable or disable LAN access, update, or uninstall FM27 AI Assistant MCP on the Windows Steam game computer.
 ---
 
 # FM27 MCP maintenance
@@ -13,7 +13,7 @@ Use the scripts installed at `BepInEx\fm27-mcp\skills\fm27-mcp-maintenance\scrip
 
 ## LAN access
 
-For status, enabling LAN, changing a device's confirmation permission, revoking a device or turning LAN off, use the [LAN procedure](references/lan.md). Agents use the same MCP tools through an authorized LAN HTTPS connection. Settings take effect on the next Steam launch.
+For LAN status, enabling access or turning it off, use the [LAN procedure](references/lan.md). Agents on the selected subnet use the same MCP tools over HTTP. Settings take effect on the next Steam launch.
 
 ## Update
 
@@ -23,7 +23,7 @@ Use the player's supplied full Windows x64 ZIP and its accompanying `SHA256SUMS.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<skill>\scripts\update.ps1" -FM27Dir "<game>" -PackageZip "<full ZIP>" -ChecksumFile "<SHA256SUMS.txt>"
 ~~~
 
-The script checks the archive hash and version and uses the verified archive's installer. Report the installed version and any backup path printed by the installer. FM27 starts the updated MCP on the player's next normal Steam launch.
+The script checks the archive hash and version and uses the verified archive's installer. Report the installed version and any backup path printed by the installer. When upgrading an enabled v0.5.1 LAN setup, run the Enable command once to refresh the old firewall rule for the whole subnet. On client PCs, use the new HTTP URL with empty authentication settings. FM27 starts the updated MCP on the player's next normal Steam launch.
 
 ## Uninstall
 

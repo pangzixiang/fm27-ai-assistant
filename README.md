@@ -8,16 +8,16 @@
 
 把 [INSTALL.md 里的安装提示](INSTALL.md) 复制给你的 Agent，让它校验安装包并完成安装。
 
-1. 保存并关闭 FM27。用同批 `SHA256SUMS.txt` 核对 `FM27AiAssistant-v0.5.1-win-x64-full.zip`，然后解压。
+1. 保存并关闭 FM27。用同批 `SHA256SUMS.txt` 核对 `FM27AiAssistant-v0.5.2-win-x64-full.zip`，然后解压。
 2. 在解压目录打开 PowerShell，运行 `powershell -ExecutionPolicy Bypass -File .\install.ps1`。自定义 Steam 安装目录可传 `-FM27Dir`。升级同样运行此安装入口，安装器会备份它替换的文件。
 3. 从 Steam 正常打开 FM27，载入职业存档。游戏接口就绪时会启动本机 MCP 进程。FM27 退出后，MCP 端口随之关闭。
-4. 在你选择的客户端添加 Streamable HTTP MCP，地址为 `http://127.0.0.1:5728/mcp`。用 `%LOCALAPPDATA%\FM27AiAssistant\mcp-token.txt` 中的值配置 `Authorization: Bearer <令牌>`。客户端负责模型、项目和会话配置。
+4. 在你选择的客户端添加 Streamable HTTP MCP，填入 `http://127.0.0.1:5728/mcp` 即可连接。客户端负责模型、项目和会话配置。
 
 启动诊断在 `%LOCALAPPDATA%\FM27AiAssistant\bootstrap.log` 和 `mcp.log`。版本检查目标是 Windows Steam FM27 `27.1.1.2511875`（Build `26797085`）。遇到未验收版本，加载入口记录原因，FM27 继续启动。关闭游戏后，可用 `disable-mod.ps1` 暂停加载，用 `enable-mod.ps1` 恢复加载。
 
 安装后可把 `BepInEx\fm27-mcp\skills` 下的两个目录导入你选定的客户端项目。首次连接、查询阵容、提案确认与断线重连使用 `fm27-mcp-use`。[使用 Skill](skills/fm27-mcp-use/SKILL.md)
 
-授权其他电脑、更新或卸载使用 `fm27-mcp-maintenance`。局域网访问默认关闭，在游戏电脑的 MCP 配置和防火墙授权后，通过 HTTPS 接入。每台设备有自己的令牌，确认写入权限可单独授予。[维护 Skill](skills/fm27-mcp-maintenance/SKILL.md)
+开启局域网访问、更新或卸载使用 `fm27-mcp-maintenance`。局域网访问默认关闭。开启后，同网段的电脑填入 `http://<游戏电脑的局域网 IP>:5728/mcp` 即可使用整套工具。[维护 Skill](skills/fm27-mcp-maintenance/SKILL.md)
 
 ## 游戏工具
 
@@ -29,4 +29,4 @@
 
 WSL 使用 .NET SDK 10 和与目标游戏匹配的 BepInEx 6.0.0-be.791 interop 编译。`scripts/package-release.sh` 运行离线验收并生成 Windows x64 安装包及 SHA-256 校验和。模拟测试覆盖标准 MCP 握手、按需读数、提案确认、回读、重复提交、退出和重连。
 
-0.5.1 当前为待实机验收构建，先在独立单机存档中验收。交接和实际证据见 [HANDOFF.md](HANDOFF.md)。本项目为社区项目。[第三方依赖与许可证](THIRD_PARTY_NOTICES.md)
+0.5.2 当前为待实机验收构建，先在独立单机存档中验收。交接和实际证据见 [HANDOFF.md](HANDOFF.md)。本项目为社区项目。[第三方依赖与许可证](THIRD_PARTY_NOTICES.md)

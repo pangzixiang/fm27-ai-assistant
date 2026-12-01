@@ -5,7 +5,7 @@
 ~~~text
 请在这台 Windows 电脑上安装 FM27 AI Assistant 的 MCP 和接口插件，并核对安装结果。
 
-优先用我提供的 Windows x64 完整 ZIP 和同批 SHA256SUMS.txt。如果我没有提供文件，从 https://github.com/pangzixiang/fm27-ai-assistant/releases 选择 MCP 正式完整包 FM27AiAssistant-v*-win-x64-full.zip（v0.5.1 或更新）及同一发行版的 SHA256SUMS.txt。找不到这一对文件时，告诉我缺少哪些文件。
+优先用我提供的 Windows x64 完整 ZIP 和同批 SHA256SUMS.txt。如果我没有提供文件，从 https://github.com/pangzixiang/fm27-ai-assistant/releases 选择 MCP 正式完整包 FM27AiAssistant-v*-win-x64-full.zip（v0.5.2 或更新）及同一发行版的 SHA256SUMS.txt。找不到这一对文件时，告诉我缺少哪些文件。
 
 用 Windows PowerShell 的 Get-FileHash 核对 ZIP 的 SHA-256，匹配 ZIP 的完整文件名。校验成功后解压到临时目录，检查 install.ps1、version.txt、bootstrap/Fm27AiAssistant.Bootstrap.dll、mcp/Fm27AiAssistant.Mcp.exe，以及 skills 目录里的 fm27-mcp-use 和 fm27-mcp-maintenance。
 
@@ -13,7 +13,7 @@
 
 核对 BepInEx\plugins\Fm27AiAssistant\Fm27AiAssistant.Plugin.dll，并检查 BepInEx\fm27-mcp 里的 version.txt、Fm27AiAssistant.Mcp.exe 和 Skills 目录。报告安装目录、版本、SHA-256 校验结果和已安装的 Skill 路径。我的 Agent 项目若已有 Skills 目录，可按现有方式导入完整的 fm27-mcp-use 和 fm27-mcp-maintenance 文件夹。其他情况请给我安装后的 Skill 路径，由我选择导入位置。
 
-我会按平常的方式在 Steam 打开 FM27。MCP 地址是 http://127.0.0.1:5728/mcp，传输类型为 Streamable HTTP。只有我要求配置当前 Agent 项目时，才按该客户端的方式接入。游戏首次启动 MCP 后会生成 %LOCALAPPDATA%\FM27AiAssistant\mcp-token.txt，将其中的值用作 Authorization: Bearer 请求头。只报告令牌文件路径。
+我会按平常的方式在 Steam 打开 FM27。本机 MCP 地址是 http://127.0.0.1:5728/mcp，传输类型为 Streamable HTTP。只有我要求配置当前 Agent 项目时，才按该客户端的方式填入这个地址。
 ~~~
 
 ## 第一次连上存档
@@ -26,4 +26,4 @@
 
 之后可以说「给我看下一场比赛的阵容」，或「先预览把某位球员换上场」。[使用 Skill](skills/fm27-mcp-use/SKILL.md)
 
-要让另一台电脑连接，在游戏电脑上说「用维护 Skill 给这台电脑开启 FM27 MCP 局域网访问」。更新、关闭访问或卸载也用同一份维护 Skill。[维护 Skill](skills/fm27-mcp-maintenance/SKILL.md)
+要让同网段的电脑连接，在游戏电脑上说「用维护 Skill 开启 FM27 MCP 局域网访问」。开启后，将返回的 HTTP 地址填进来访电脑上的 Agent 客户端。更新、关闭访问或卸载也用同一份维护 Skill。[维护 Skill](skills/fm27-mcp-maintenance/SKILL.md)

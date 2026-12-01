@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.NetworkInformation;
-using System.Security.Cryptography;
 using System.Text.Json;
 using Fm27AiAssistant.Core.Bridge;
 using Fm27AiAssistant.Core.Config;
@@ -53,19 +52,18 @@ try
         await ready.Task;
         if (ownerExited.IsCompleted || lifetimeEnded.IsCompleted) return 0;
 
-        var localToken = LocalToken(dataDirectory);
         var session = new GameToolSession(gateway, stopping.Token);
-        using var lan = ReadLanConfiguration();
+        var lan = ReadLanConfiguration();
         WebApplication app;
         try
         {
-            app = await StartHostAsync(session, localToken, lan, stopping.Token);
-            if (lan is not null) Report($"LAN MCP listening at https://{lan.Address}:{port}/mcp");
+            app = await StartHostAsync(session, lan, stopping.Token);
+            if (lan is not null) Report($"LAN MCP listening at http://{lan.Address}:{port}/mcp");
         }
         catch (IOException ex) when (lan is not null && !stopping.IsCancellationRequested)
         {
             Report($"LAN MCP disabled: {ex.GetBaseException().Message}");
-            app = await StartHostAsync(session, localToken, null, stopping.Token);
+            app = await StartHostAsync(session, null, stopping.Token);
         }
         await using var host = app;
         var running = app.WaitForShutdownAsync(stopping.Token);
@@ -99,45 +97,33 @@ McpLanEndpoint? ReadLanConfiguration()
 {
     try { return McpLanEndpoint.Load(dataDirectory); }
     catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
-                               JsonException or CryptographicException or NetworkInformationException)
+                               JsonException or NetworkInformationException)
     {
         Report($"LAN MCP disabled: {ex.GetBaseException().Message}");
         return null;
     }
 }
 
-async Task<WebApplication> StartHostAsync(GameToolSession session, string localToken, McpLanEndpoint? lan, CancellationToken cancellationToken)
+async Task<WebApplication> StartHostAsync(GameToolSession session, McpLanEndpoint? lan, CancellationToken cancellationToken)
 {
-    var fullTools = new McpServerPrimitiveCollection<McpServerTool>();
-    var proposalTools = new McpServerPrimitiveCollection<McpServerTool>();
-    foreach (var definition in FmMcpTool.Definitions)
-    {
-        var tool = new FmMcpTool(definition, session);
-        fullTools.Add(tool);
-        if (!FmMcpTool.RequiresConfirmationPermission(definition.Name)) proposalTools.Add(tool);
-    }
-
     var builder = WebApplication.CreateBuilder(Array.Empty<string>());
     builder.Logging.SetMinimumLevel(LogLevel.Warning);
     builder.Services.PostConfigure<ForwardedHeadersOptions>(options => options.ForwardedHeaders = ForwardedHeaders.None);
     builder.WebHost.ConfigureKestrel(options =>
     {
         options.Listen(IPAddress.Loopback, port);
-        if (lan is not null) options.Listen(lan.Address, port, listen => listen.UseHttps(lan.Certificate));
+        if (lan is not null) options.Listen(lan.Address, port);
         options.Limits.MaxRequestBodySize = 128 * 1024;
     });
     builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(3));
-    builder.Services.AddMcpServer().WithHttpTransport(options =>
+    foreach (var definition in FmMcpTool.Definitions)
     {
-        options.SessionMode = HttpServerSessionMode.StatefulForInitializeClients;
-        options.ConfigureSessionOptions = (context, server, _) =>
-        {
-            server.ToolCollection = McpNetworkAccess.CanConfirm(context.User) ? fullTools : proposalTools;
-            return Task.CompletedTask;
-        };
-    });
+        builder.Services.AddSingleton<McpServerTool>(new FmMcpTool(definition, session));
+    }
+    builder.Services.AddMcpServer().WithHttpTransport(options =>
+        options.SessionMode = HttpServerSessionMode.StatefulForInitializeClients);
     var app = builder.Build();
-    app.Use(new McpNetworkAccess(localToken, lan).AuthenticateAsync);
+    app.Use(new McpNetworkAccess(lan).AuthorizeAsync);
     app.MapMcp("/mcp");
     try
     {
@@ -162,24 +148,4 @@ void Report(string message)
     {
         Console.Error.WriteLine(message);
     }
-}
-
-static string LocalToken(string directory)
-{
-    Directory.CreateDirectory(directory);
-    var path = Path.Combine(directory, "mcp-token.txt");
-    if (!File.Exists(path))
-    {
-        var temporary = path + "." + Guid.NewGuid().ToString("N");
-        try
-        {
-            File.WriteAllText(temporary, Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
-            File.Move(temporary, path);
-        }
-        catch (IOException) when (File.Exists(path)) { }
-        finally { File.Delete(temporary); }
-    }
-    var token = File.ReadAllText(path).Trim();
-    return token.Length == 64 && token.All(Uri.IsHexDigit)
-        ? token : throw new InvalidDataException("mcp-token.txt is invalid. Use a 64-digit hex token or remove the file to generate a new one.");
 }

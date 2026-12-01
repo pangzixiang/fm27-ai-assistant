@@ -28,7 +28,7 @@ MCP 先生成带前后对比的提案，玩家在自己的 Agent 会话里确认
 
 ## 会话与诊断
 
-- MCP 默认监听 Windows 回环地址，开启局域网访问后可授权指定设备通过 HTTPS 连接。插件通过当前用户的命名管道提供游戏接口。模型、会话和执教资料由客户端管理。
-- `get_status` 的 `canConfirmProposals` 显示当前凭据能否确认提案，`canApplyWrites` 显示游戏当下能否执行变更。只有读数与提案权限的设备可以把提案 ID 和预览版本交给有权限的客户端确认。
+- MCP 默认监听 Windows 回环地址。开启局域网访问后，同网段的电脑可通过 HTTP 使用同一套 MCP 工具。插件通过当前用户的命名管道提供游戏接口。模型、会话和执教资料由客户端管理。
+- `get_status` 的 `canApplyWrites` 显示游戏当下能否执行变更。客户端在会话中展示预览并等待玩家确认，再提交提案 ID 和预览版本。
 - 提案及回执保存在当次 MCP 进程中，客户端断线重连可继续查询。同一提案只提交一次，重开游戏后需要生成新提案。
-- `%LOCALAPPDATA%\FM27AiAssistant` 保存本机 MCP 令牌和启动日志。游戏关闭后可用 `disable-mod.ps1` 暂停加载，用 `enable-mod.ps1` 恢复。
+- `%LOCALAPPDATA%\FM27AiAssistant` 保存 MCP 网络设置和启动日志。游戏关闭后可用 `disable-mod.ps1` 暂停加载，用 `enable-mod.ps1` 恢复。

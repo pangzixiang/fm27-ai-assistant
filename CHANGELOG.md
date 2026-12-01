@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [0.5.2] - Pending in-game acceptance
+
+- Use HTTP for both loopback and opt-in LAN MCP connections. Enabling LAN gives clients on the selected IPv4 subnet access to the same tools through the server address.
+- Keep the LAN switch and listening address on upgrade. Update the install prompt and Skills for the address-only connection.
+
 ## [0.5.1] - Pending in-game acceptance
 
 - Add opt-in LAN HTTPS access in the Windows MCP companion, with device tokens and separate confirmation permissions.

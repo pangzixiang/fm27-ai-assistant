@@ -132,4 +132,3 @@ if ($hasLoader -and $inactive) { Write-Host 'The game loader is disabled. Use en
 Write-Host "Use skill: $(Join-Path $FM27Dir 'BepInEx\fm27-mcp\skills\fm27-mcp-use\SKILL.md')"
 Write-Host "Maintenance skill: $(Join-Path $FM27Dir (Join-Path 'BepInEx\fm27-mcp' (Join-Path $fm27SkillFolder 'SKILL.md')))"
 Write-Host 'Start FM27 normally from Steam. Once the interface starts, connect your client to http://127.0.0.1:5728/mcp.'
-Write-Host 'The local bearer token is created in %LOCALAPPDATA%\FM27AiAssistant\mcp-token.txt.'
