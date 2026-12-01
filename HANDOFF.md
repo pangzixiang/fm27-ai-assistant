@@ -1,5 +1,13 @@
 # 开发交接
 
+## 2026-12-01 v0.5.2 HTTP 同网段接入
+
+- 实现提交 `b92d1ab743c604e662163d8dee0598a42869857e`，分支 `codex/fm27-mcp-bridge`。本机和局域网使用 Streamable HTTP，客户端填写地址即可。局域网默认关闭，开启后绑定选定私有 IPv4，由服务按网卡子网掩码校验来源。Windows 防火墙使用私有配置文件和 `LocalSubnet` 范围。同网段可发现完整工具，变更继续走预览、玩家确认和回读。
+- 安装提示和两份 Skill 已同步。MCP 可以读取上一版的局域网开关及监听地址。已有 0.5.1 局域网规则时，维护 Skill 重跑开启命令刷新网段范围。旧版证书和令牌字段不参与新版连接。
+- Codex-Ubuntu Release 构建 0 警告、0 错误，66 项离线测试和两份 Skill 校验通过。模拟连接覆盖本机与局域网 HTTP 握手、旧设置、网段外拒绝、跨来源会话隔离、提案确认、端口冲突回退及游戏退出。
+- Windows PowerShell 5.1 临时目录从 0.5.1 ZIP 升级到 0.5.2 并卸载。模拟防火墙验证了旧地址规则更新为 `LocalSubnet`、配置写入失败后的回滚和关闭。Windows MCP 启动验证被工具策略拦截，握手验证使用 Codex-Ubuntu 模拟游戏进程。
+- 候选包 `dist/FM27AiAssistant-v0.5.2-win-x64-full.zip` 的 Windows x64 文件头、ZIP 完整性、文档字节和 SHA-256 均已核对。散列为 `4672ade2edbb5e07170c45bf0f4b31904bff0319e50f3d539bb6d5838e4cca5e`。按约定停在真实 FM27 安装前，Windows 实机启动、局域网跨机访问和独立存档读写仍待验收。
+
 ## 2026-12-01 v0.5.1 首次使用与局域网接入
 
 - 实现提交 `b0d1390976ce494e6907836fbb40c1190bbe154b`，分支 `codex/fm27-mcp-bridge`。[安装提示](INSTALL.md) 增加首次连接和读数的可复制提示。[使用 Skill](skills/fm27-mcp-use/SKILL.md) 覆盖连接、核对存档、查询、预览、确认、回读和重连。[维护 Skill](skills/fm27-mcp-maintenance/SKILL.md) 增加局域网授权、撤销和关闭。
