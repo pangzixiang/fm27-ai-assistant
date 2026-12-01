@@ -1,14 +1,14 @@
 # 开发交接
 
-## 2026-12-01 v1.0.1 进行中（141 实机闭环）
+## 2026-12-01 v1.0.1 交接（141 已停用并清理，转本机）
 
-- **当前状态**：`v1.0.0` 已发布并安装两台机器（提交 `3b82de0`，远端 `main` `0f7d50f`，Release 资产 SHA-256 `5a2aa35b...e359cef1be`）。现在按用户要求在本机/141 实机上补齐剩余功能，目标版本 `1.0.1`。
-- **1.0.1 范围**：定位球主罚者顺序、点球顺序/规则、队长/副队长；整周训练风格；教练分工（9 区指派/取消/交给助教/清空）；师徒小组；习惯学习/取消；对手指令。
-- **代码状态**：尚未开始 1.0.1 代码改动，工作树干净。已确认剩余项主要依赖 FM27 页面控件/表格（`StreamedTable`、`rowtexts`、`checkrows`、`ActionsBar` 等），需要实机逐项探测后接入；不能只靠编译/单测判定可用。
-- **141 实机环境**：FM27 已在会话 2 启动，MCP 监听 `0.0.0.0:5728`，`get_status` 返回 `MainMenu`。SSH 会话在 session 0，GUI 进程需通过 `PsExec64 -i 2` 启动；`CopyFromScreen` 抓到白屏，改用 `PrintWindow(hwnd, dc, 2)` 可抓到真实 1280×800 游戏画面（已见主菜单与“读取存档”按钮）。
-- **当前阻塞**：载入存档的点击脚本（`click.ps1`，坐标 500,540）经 PsExec 调用后未返回，`menu2.png` 未生成；本地后台命令仍在等待。下一步改为 `PsExec -d` 异步启动、先 `FindWindow/SetForegroundWindow`、再点击并单独抓图；或直接在主菜单点击“读取存档”后读取存档列表。
-- **临时文件**：本地探测脚本在 `.local/lan-fm27/`（已被 `.gitignore` 忽略）；141 上的 PSTools、脚本、截图、上传的 zip/解压目录在 `C:\Users\31322\Downloads`。用户要求最终清理 141 上这些开发脚手架；已准备 `cleanup-dev.ps1`，清理计划任务与 `PSEXESVC` 服务，保留已安装的 FM27 接口本体。
-- **下一步**：载入 141 测试存档 → 逐项实现并实机回读六类剩余功能 → `dotnet build`/离线测试 → 发布 1.0.1 并重装两台 → 执行 141 清理脚本并核对残留。
+- **当前状态**：`v1.0.0` 已发布并安装两台机器（提交 `3b82de0`，远端 `main` `0f7d50f`，Release 资产 SHA-256 `5a2aa35b...e359cef1be`）。用户决定不在 141 继续，剩余功能改在本机由接手的 Agent 完成，目标版本 `1.0.1`。
+- **141 清理**：已停止 141 的 FM27，删除 PSTools、临时脚本、截图、上传的 1.0.0 zip/解压目录、`FM27SessInfo*` 计划任务和 `PSEXESVC` 服务。141 上只保留已安装的 1.0.0 接口本体（`C:\games\Steam\steamapps\common\Football Manager 27`）与原有文件；未卸载产品。
+- **本机状态**：FM27 当前未运行；桌面会话为 `rdp-tcp#0 pangzixiang`，运行中；1.0.0 已安装于 `D:\SteamLibrary\steamapps\common\Football Manager 27`。测试存档在 `C:\Users\pangzixiang\Documents\Sports Interactive\Football Manager 27\games`。
+- **1.0.1 范围**：定位球主罚者顺序、点球顺序/规则、队长/副队长；整周训练风格；教练分工；师徒小组；习惯学习/取消；对手指令。详细接手提示词见 [docs/V1_0_1_HANDOFF_PROMPT.md](docs/V1_0_1_HANDOFF_PROMPT.md)。
+- **代码状态**：尚未开始 1.0.1 代码改动，工作树干净（本文件与提示词提交后）。剩余项主要依赖 FM27 页面控件/表格（`StreamedTable`、`rowtexts`、`checkrows`、`ActionsBar` 等），必须实机逐项探测后接入。
+- **本机GUI提示**：桌面控制 MCP 在 `http://127.0.0.1:17852/mcp`，Bearer token 在 `C:\Users\pangzixiang\AppData\Local\HermesWindowsLink\token`；若 `Screenshot`/`CopyFromScreen` 白屏，用 `PrintWindow(hwnd, dc, 2)` 抓 `UnityWndClass` / “Football Manager 27” 窗口。
+- **下一步**：按提示词在本机启动 FM27、载入测试存档、逐项闭环六类功能 → 构建/测试 → 发布 1.0.1 并只安装本机 → 更新本文件与验收清单。
 
 ## 2026-12-01 v1.0.0 战术、定位球与训练的可修改/可删除能力
 
