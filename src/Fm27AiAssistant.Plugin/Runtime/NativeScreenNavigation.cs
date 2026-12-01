@@ -68,7 +68,24 @@ internal static class NativeScreenNavigation
             case "staff":
                 return await OpenSimplePageAsync(normalized, target, StaffGuid, ct);
             case "portal":
+            case "inbox":
                 return await OpenSimplePageAsync(normalized, target, PortalGuid, ct);
+            case "registration":
+                return await OpenSimplePageAsync(normalized, target, NativeClubAndTransfers.RegistrationPageGuid, ct,
+                    () => NativeClubAndTransfers.ReadSquadRegistrationOnMainThread().IsPageOpen);
+            case "shirt_numbers":
+                return await OpenSimplePageAsync(normalized, target, NativeClubAndTransfers.ShirtNumbersPageGuid, ct,
+                    () => NativeClubAndTransfers.ReadShirtNumbersOnMainThread().IsPageOpen);
+            case "transfers":
+                return await OpenSimplePageAsync(normalized, target, NativeClubAndTransfers.TransferActivityPageGuid, ct);
+            case "responsibilities":
+                return await OpenSimplePageAsync(normalized, target, NativeClubAndTransfers.ResponsibilitiesPageGuid, ct,
+                    () => NativeClubAndTransfers.ReadStaffResponsibilitiesOnMainThread().IsPageOpen);
+            case "board":
+                return await OpenSimplePageAsync(normalized, target, NativeClubAndTransfers.BoardPageGuid, ct,
+                    () => NativeClubAndTransfers.ReadBoardAndVisionOnMainThread().IsPageOpen);
+            case "shortlists":
+                return await OpenSimplePageAsync(normalized, target, NativeClubAndTransfers.ShortlistsPageGuid, ct);
             case "training":
                 return await OpenSimplePageAsync(normalized, target, NativeV101Readers.TrainingPageGuid, ct,
                     () => NativeV101Readers.ReadTrainingWeekStyles(out _).IsPageOpen);

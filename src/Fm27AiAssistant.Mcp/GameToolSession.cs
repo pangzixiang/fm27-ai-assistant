@@ -13,6 +13,7 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
     private readonly SemaphoreSlim _gate = new(1);
     private readonly ActionExecutionEngine _engine = new(game);
     private readonly Dictionary<string, ProposalRecord> _proposals = new(StringComparer.Ordinal);
+    private AutonomyPolicyState _autonomy = new();
 
     public async Task<(JsonElement Data, bool Error)> InvokeAsync(string name, JsonElement arguments, CancellationToken requestToken)
     {
@@ -27,6 +28,7 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
                 "confirm_proposal" => await ConfirmAsync(arguments, cancellationToken),
                 "get_proposal_status" => await ReadbackAsync(arguments, cancellationToken),
                 "cancel_proposal" => Cancel(arguments),
+                "set_autonomy_policy" => SetAutonomyPolicy(arguments),
                 _ => await ReadOrStageAsync(name, arguments, cancellationToken)
             };
         }
@@ -46,12 +48,55 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
         CheckKeys(arguments);
         var status = await game.CaptureLightHeaderAsync(cancellationToken);
         return Reply(new { ok = true, status.Save.IsLoaded, status.Save.GameVersion, status.Save.SaveBranchKey,
-            status.Save.ClubName, status.CurrentDate, status.ActiveScreen, status.CanApplyWrites,
-            canConfirmProposals = true });
+            status.Save.ClubName, status.CurrentDate, status.ContinueFlowState, status.ActiveScreen, status.CanApplyWrites,
+            canConfirmProposals = true, autonomyPolicy = _autonomy.Policy,
+            autoCheckpointBeforeMatch = _autonomy.AutoCheckpointBeforeMatch,
+            lastCheckpointSave = _autonomy.LastCheckpointSave });
+    }
+
+    private (JsonElement, bool) SetAutonomyPolicy(JsonElement arguments)
+    {
+        if (arguments.ValueKind != JsonValueKind.Object)
+            throw new ArgumentException("Tool arguments must be an object.");
+        if (!arguments.TryGetProperty("policy", out var policyProp) || policyProp.ValueKind != JsonValueKind.String)
+            throw new ArgumentException("Missing policy.");
+        var policy = policyProp.GetString()!.Trim().ToLowerInvariant();
+        if (policy is not ("assisted" or "supervised" or "full_auto"))
+            throw new ArgumentException("Unsupported policy. Expected assisted, supervised, or full_auto.");
+
+        var autoCheckpoint = _autonomy.AutoCheckpointBeforeMatch;
+        if (arguments.TryGetProperty("auto_checkpoint_before_match", out var cpProp) &&
+            cpProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            autoCheckpoint = cpProp.GetBoolean();
+        else if (policy == "full_auto")
+            autoCheckpoint = true;
+
+        var prefix = _autonomy.CheckpointPrefix;
+        if (arguments.TryGetProperty("checkpoint_prefix", out var prefProp) && prefProp.ValueKind == JsonValueKind.String &&
+            !string.IsNullOrWhiteSpace(prefProp.GetString()))
+            prefix = prefProp.GetString()!.Trim();
+
+        _autonomy = _autonomy with
+        {
+            Policy = policy,
+            AutoCheckpointBeforeMatch = autoCheckpoint,
+            CheckpointPrefix = prefix
+        };
+        return Reply(new { ok = true, policy = _autonomy.Policy,
+            autoCheckpointBeforeMatch = _autonomy.AutoCheckpointBeforeMatch,
+            checkpointPrefix = _autonomy.CheckpointPrefix,
+            lastCheckpointSave = _autonomy.LastCheckpointSave });
     }
 
     private async Task<(JsonElement, bool)> ReadOrStageAsync(string name, JsonElement arguments, CancellationToken cancellationToken)
     {
+        if (name == "control_match_flow" && _autonomy.AutoCheckpointBeforeMatch &&
+            arguments.TryGetProperty("action", out var actProp) && actProp.ValueKind == JsonValueKind.String &&
+            actProp.GetString() is "submit_team" or "kick_off")
+        {
+            await TryAutoCheckpointAsync(cancellationToken);
+        }
+
         var invocation = await GameToolCatalog.ExecuteAsync(game, name, arguments, cancellationToken);
         if (invocation.Proposal is not { } proposal)
         {
@@ -61,6 +106,64 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
 
         var entry = new ProposalRecord(proposal, name, arguments.Clone(), PreviewKey(invocation));
         _proposals.Add(proposal.ProposalId, entry);
+
+        if (_autonomy.Policy == "full_auto")
+        {
+            return await AutoConfirmAsync(entry, cancellationToken);
+        }
+
+        return Show(entry);
+    }
+
+    private async Task TryAutoCheckpointAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var header = await game.CaptureLightHeaderAsync(cancellationToken);
+            if (!header.Save.IsLoaded || header.Match.IsDuringMatch) return;
+            var dateTag = string.IsNullOrWhiteSpace(header.CurrentDate)
+                ? DateTime.UtcNow.ToString("yyyyMMdd-HHmm")
+                : header.CurrentDate.Replace("/", "-").Replace(" ", "_");
+            var saveName = $"{_autonomy.CheckpointPrefix}-{dateTag}";
+            if (string.Equals(_autonomy.LastCheckpointSave, saveName, StringComparison.OrdinalIgnoreCase)) return;
+            var step = new ActionStep
+            {
+                Kind = AssistantActionKind.ManageSaveGame,
+                Title = $"Auto checkpoint {saveName}",
+                Parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["operation"] = "save_as",
+                    ["saveName"] = saveName
+                }
+            };
+            var res = await game.ExecuteStepAsync(step, header, cancellationToken);
+            if (res.ObservedStatus == VerificationStatus.Applied)
+                _autonomy = _autonomy with { LastCheckpointSave = saveName };
+        }
+        catch
+        {
+            // Auto-checkpoint is best-effort and must not block match progression if save is temporarily unavailable.
+        }
+    }
+
+    private async Task<(JsonElement, bool)> AutoConfirmAsync(ProposalRecord entry, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        entry.Result = new ActionExecutionResult
+        {
+            ProposalId = entry.Proposal.ProposalId,
+            OverallStatus = VerificationStatus.Unverified,
+            Summary = "Auto-confirm submission in progress."
+        };
+        try
+        {
+            var result = await _engine.ConfirmAndApplyAsync(entry.Proposal, gameStopping);
+            entry.Result = result with { ReadbackSnapshot = null };
+        }
+        catch (Exception ex) when (ex is IOException or TimeoutException or InvalidOperationException or OperationCanceledException)
+        {
+            // Leave receipt for readback.
+        }
         return Show(entry);
     }
 

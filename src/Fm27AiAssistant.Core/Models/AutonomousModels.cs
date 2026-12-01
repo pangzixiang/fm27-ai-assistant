@@ -1,0 +1,340 @@
+namespace Fm27AiAssistant.Core.Models;
+
+public enum AutonomyPolicy
+{
+    Assisted,
+    Supervised,
+    FullAuto
+}
+
+public sealed record AutonomyPolicyState
+{
+    public string Policy { get; init; } = "assisted";
+    public bool AutoCheckpointBeforeMatch { get; init; }
+    public string CheckpointPrefix { get; init; } = "auto-checkpoint";
+    public string? LastCheckpointSave { get; init; }
+}
+
+public sealed record ActiveDialogSnapshot
+{
+    public bool IsOpen { get; init; }
+    public string Title { get; init; } = string.Empty;
+    public string Body { get; init; } = string.Empty;
+    public string? PrimaryLabel { get; init; }
+    public string? SecondaryLabel { get; init; }
+    public string? CancelLabel { get; init; }
+    public List<string> Buttons { get; init; } = new();
+}
+
+public sealed record PendingBlockerSnapshot
+{
+    public string Kind { get; init; } = string.Empty; // Dialog, Conversation, MatchDay, MustRespondMessage, Registration, ShirtNumbers, TransferOffer, SetPieceWizard, Processing
+    public string Summary { get; init; } = string.Empty;
+    public string? GroupingCode { get; init; }
+    public string? SuggestedTool { get; init; }
+    public string? TargetId { get; init; }
+}
+
+public sealed record GameFlowStateSnapshot
+{
+    public bool IsLoaded { get; init; }
+    public string Stage { get; init; } = "MainMenu"; // MainMenu, Daily, Processing, Saving, MatchDay, Conversation, Dialog
+    public string CurrentDate { get; init; } = string.Empty;
+    public string ClubName { get; init; } = string.Empty;
+    public string SaveBranchKey { get; init; } = string.Empty;
+    public string ContinueState { get; init; } = string.Empty;
+    public string ContinueButtonText { get; init; } = string.Empty;
+    public string? MustRespondGrouping { get; init; }
+    public bool IsProcessing { get; init; }
+    public bool IsSaving { get; init; }
+    public bool IsDuringMatch { get; init; }
+    public bool CanContinue { get; init; }
+    public string ActiveScreen { get; init; } = string.Empty;
+    public string? ActiveConversationType { get; init; }
+    public ActiveDialogSnapshot? ActiveDialog { get; init; }
+    public List<PendingBlockerSnapshot> Blockers { get; init; } = new();
+    public int UnreadInboxCount { get; init; }
+    public int MustRespondCount { get; init; }
+    public string? NextMatchOpponent { get; init; }
+    public string? NextMatchDate { get; init; }
+}
+
+public sealed record InboxMessageListItem
+{
+    public string MessageId { get; init; } = string.Empty;
+    public int Index { get; init; }
+    public string Date { get; init; } = string.Empty;
+    public string Subject { get; init; } = string.Empty;
+    public string Sender { get; init; } = string.Empty;
+    public string Category { get; init; } = string.Empty;
+    public bool IsUnread { get; init; }
+    public bool MustRespond { get; init; }
+    public bool HasActionButtons { get; init; }
+}
+
+public sealed record InboxListSnapshot
+{
+    public string Filter { get; init; } = "all";
+    public int TotalUnread { get; init; }
+    public int MustRespondCount { get; init; }
+    public List<InboxMessageListItem> Messages { get; init; } = new();
+    public string? Note { get; init; }
+}
+
+public sealed record InboxActionOption
+{
+    public string ActionId { get; init; } = string.Empty;
+    public string Label { get; init; } = string.Empty;
+    public bool IsPrimary { get; init; }
+    public bool IsDestructive { get; init; }
+    public bool IsEnabled { get; init; } = true;
+}
+
+public sealed record InboxMessageDetailSnapshot
+{
+    public bool Found { get; init; }
+    public string MessageId { get; init; } = string.Empty;
+    public string Date { get; init; } = string.Empty;
+    public string Subject { get; init; } = string.Empty;
+    public string Sender { get; init; } = string.Empty;
+    public string Body { get; init; } = string.Empty;
+    public bool IsUnread { get; init; }
+    public bool MustRespond { get; init; }
+    public List<string> Attachments { get; init; } = new();
+    public List<InboxActionOption> Actions { get; init; } = new();
+    public string? Note { get; init; }
+}
+
+public sealed record ConversationOption
+{
+    public int Index { get; init; }
+    public string Text { get; init; } = string.Empty;
+    public string? Tone { get; init; }
+    public bool IsEnabled { get; init; } = true;
+}
+
+public sealed record ConversationSnapshot
+{
+    public bool IsActive { get; init; }
+    public string ConversationType { get; init; } = "None"; // None, PressConference, TeamTalk, PlayerChat, BoardMeeting
+    public string Title { get; init; } = string.Empty;
+    public string Speaker { get; init; } = string.Empty;
+    public string PromptText { get; init; } = string.Empty;
+    public List<string> TranscriptTail { get; init; } = new();
+    public List<string> AvailableGestures { get; init; } = new();
+    public string? SelectedGesture { get; init; }
+    public List<string> TargetGroups { get; init; } = new();
+    public List<ConversationOption> Options { get; init; } = new();
+    public bool CanDelegateToAssistant { get; init; }
+    public bool CanEndTalk { get; init; }
+    public string? Note { get; init; }
+}
+
+public sealed record DugoutCardSnapshot
+{
+    public int Index { get; init; }
+    public string Title { get; init; } = string.Empty;
+    public string Summary { get; init; } = string.Empty;
+    public string? Category { get; init; }
+    public bool CanApply { get; init; }
+    public bool CanDismiss { get; init; }
+}
+
+public sealed record MatchPlaybackSettingsSnapshot
+{
+    public string HighlightMode { get; init; } = string.Empty; // commentary_only, key, extended, comprehensive, full
+    public bool AnimationsDisabled { get; init; }
+    public string ReplaysMode { get; init; } = string.Empty; // off, goals, all
+    public string? MatchSpeed { get; init; }
+    public string? BetweenHighlightsSpeed { get; init; }
+}
+
+public sealed record MatchDayFlowSnapshot
+{
+    public bool IsMatchDay { get; init; }
+    public bool IsDuringMatch { get; init; }
+    public string Phase { get; init; } = "NotMatchDay"; // NotMatchDay, PreMatchLineup, PreMatchTeamTalk, KickOffReady, FirstHalf, HalfTime, SecondHalf, ExtraTime, Penalties, FullTime, PostMatchTalk, Ended
+    public bool IsPaused { get; init; }
+    public int Minute { get; init; }
+    public string Score { get; init; } = string.Empty;
+    public string? InjuryStopPlayer { get; init; }
+    public List<string> LineupIssues { get; init; } = new();
+    public List<string> AvailableFlowActions { get; init; } = new();
+    public List<DugoutCardSnapshot> DugoutCards { get; init; } = new();
+    public MatchPlaybackSettingsSnapshot Playback { get; init; } = new();
+    public ActiveDialogSnapshot? ActiveDialog { get; init; }
+    public string? Note { get; init; }
+}
+
+public sealed record RegistrationPlayerEntry
+{
+    public int PlayerId { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public string Position { get; init; } = string.Empty;
+    public int Age { get; init; }
+    public bool IsRegistered { get; init; }
+    public bool IsEligible { get; init; } = true;
+    public string? StatusTag { get; init; } // HomeGrownClub, HomeGrownNation, Foreign, U21Exempt
+}
+
+public sealed record SquadRegistrationSnapshot
+{
+    public bool IsPageOpen { get; init; }
+    public string CompetitionName { get; init; } = string.Empty;
+    public bool AllRulesMet { get; init; }
+    public bool CanConfirm { get; init; }
+    public List<string> Rules { get; init; } = new();
+    public List<RegistrationPlayerEntry> Players { get; init; } = new();
+    public string? NavigationHint { get; init; }
+    public string? Note { get; init; }
+}
+
+public sealed record ShirtNumberEntry
+{
+    public int PlayerId { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public string Position { get; init; } = string.Empty;
+    public int? CurrentNumber { get; init; }
+    public bool NeedsNumber { get; init; }
+}
+
+public sealed record ShirtNumbersSnapshot
+{
+    public bool IsPageOpen { get; init; }
+    public string CompetitionName { get; init; } = string.Empty;
+    public bool CanConfirm { get; init; }
+    public List<ShirtNumberEntry> Players { get; init; } = new();
+    public List<int> AvailableNumbers { get; init; } = new();
+    public string? NavigationHint { get; init; }
+    public string? Note { get; init; }
+}
+
+public sealed record SaveFileInfo
+{
+    public string Name { get; init; } = string.Empty;
+    public string FileName { get; init; } = string.Empty;
+    public DateTimeOffset LastModifiedUtc { get; init; }
+    public long SizeBytes { get; init; }
+    public bool IsCurrent { get; init; }
+}
+
+public sealed record SaveListSnapshot
+{
+    public bool IsSaveLoaded { get; init; }
+    public string? CurrentSaveName { get; init; }
+    public string SavesDirectory { get; init; } = string.Empty;
+    public List<SaveFileInfo> Saves { get; init; } = new();
+}
+
+public sealed record PlayerSearchResultEntry
+{
+    public int PlayerId { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public int Age { get; init; }
+    public string Position { get; init; } = string.Empty;
+    public string Club { get; init; } = string.Empty;
+    public string? ValueText { get; init; }
+    public string? WageText { get; init; }
+    public string? ContractExpiry { get; init; }
+    public string? ScoutGrade { get; init; }
+    public bool IsTransferListed { get; init; }
+    public bool IsLoanListed { get; init; }
+}
+
+public sealed record PlayerSearchSnapshot
+{
+    public bool IsPageOpen { get; init; }
+    public int TotalMatches { get; init; }
+    public List<PlayerSearchResultEntry> Results { get; init; } = new();
+    public string? NavigationHint { get; init; }
+    public string? Note { get; init; }
+}
+
+public sealed record StaffSearchResultEntry
+{
+    public int StaffId { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public string Role { get; init; } = string.Empty;
+    public string Club { get; init; } = string.Empty;
+    public string? WageText { get; init; }
+    public string? Summary { get; init; }
+}
+
+public sealed record StaffSearchSnapshot
+{
+    public bool IsPageOpen { get; init; }
+    public int TotalMatches { get; init; }
+    public List<StaffSearchResultEntry> Results { get; init; } = new();
+    public string? NavigationHint { get; init; }
+    public string? Note { get; init; }
+}
+
+public sealed record TransferOfferEntry
+{
+    public string OfferId { get; init; } = string.Empty;
+    public string Direction { get; init; } = "Incoming"; // Incoming, Outgoing
+    public string OfferType { get; init; } = "Transfer"; // Transfer, Loan
+    public int? PlayerId { get; init; }
+    public string PlayerName { get; init; } = string.Empty;
+    public string CounterpartyClub { get; init; } = string.Empty;
+    public string FeeText { get; init; } = string.Empty;
+    public string Status { get; init; } = string.Empty;
+    public bool MustRespond { get; init; }
+    public List<string> AvailableActions { get; init; } = new();
+}
+
+public sealed record TransferOffersSnapshot
+{
+    public List<TransferOfferEntry> Offers { get; init; } = new();
+    public string? TransferBudgetText { get; init; }
+    public string? WageBudgetText { get; init; }
+    public string? Note { get; init; }
+}
+
+public sealed record ContractNegotiationSnapshot
+{
+    public bool IsActive { get; init; }
+    public string Stage { get; init; } = "None"; // None, Promises, Terms, AgentFeedback, Finalized, BrokenDown
+    public int? PlayerId { get; init; }
+    public string PlayerName { get; init; } = string.Empty;
+    public string? PlayingTime { get; init; }
+    public string? WageText { get; init; }
+    public string? ContractLength { get; init; }
+    public string? AgentPatience { get; init; }
+    public string? AgentComment { get; init; }
+    public List<string> Promises { get; init; } = new();
+    public List<string> Clauses { get; init; } = new();
+    public List<string> AvailableActions { get; init; } = new();
+    public string? Note { get; init; }
+}
+
+public sealed record StaffResponsibilityEntry
+{
+    public string Category { get; init; } = string.Empty;
+    public string Duty { get; init; } = string.Empty;
+    public string AssignedTo { get; init; } = string.Empty;
+    public bool IsDelegated { get; init; }
+    public List<string> Candidates { get; init; } = new();
+}
+
+public sealed record StaffResponsibilitiesSnapshot
+{
+    public bool IsPageOpen { get; init; }
+    public List<StaffResponsibilityEntry> Duties { get; init; } = new();
+    public string? NavigationHint { get; init; }
+    public string? Note { get; init; }
+}
+
+public sealed record BoardAndVisionSnapshot
+{
+    public bool IsPageOpen { get; init; }
+    public string? BoardConfidence { get; init; }
+    public string? SupporterConfidence { get; init; }
+    public string? TransferBudgetText { get; init; }
+    public string? WageBudgetText { get; init; }
+    public string? OverallBalanceText { get; init; }
+    public List<string> VisionObjectives { get; init; } = new();
+    public List<string> AvailableRequestCategories { get; init; } = new();
+    public string? NavigationHint { get; init; }
+    public string? Note { get; init; }
+}

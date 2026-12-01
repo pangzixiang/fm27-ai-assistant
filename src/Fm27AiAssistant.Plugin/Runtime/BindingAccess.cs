@@ -447,6 +447,9 @@ internal static class BindingAccess
         }
     }
 
+    public static IEnumerable<string> EnumeratePaths(int maxNodes = 50000) =>
+        WalkTree(maxNodes).Select(entry => entry.Path);
+
     public static IEnumerable<(string Path, IReadOnlyNode Node)> WalkTree(int maxNodes = 50000)
     {
         var b = Bindings;

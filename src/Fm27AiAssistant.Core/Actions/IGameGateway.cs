@@ -68,6 +68,49 @@ public interface IGameGateway
     Task<NavigationResultSnapshot> NavigateToScreenAsync(string screen, string? target = null, CancellationToken cancellationToken = default) =>
         Task.FromResult(new NavigationResultSnapshot { Navigated = false, Screen = screen, Target = target, Message = "Navigation is not supported by this gateway." });
 
+    // v2.0.0 autonomous gameplay queries
+    Task<GameFlowStateSnapshot> QueryGameFlowStateAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new GameFlowStateSnapshot());
+
+    Task<InboxListSnapshot> QueryInboxListAsync(string? filter, int limit, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new InboxListSnapshot { Filter = filter ?? "all" });
+
+    Task<InboxMessageDetailSnapshot> QueryInboxMessageAsync(string messageId, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new InboxMessageDetailSnapshot { Found = false, MessageId = messageId });
+
+    Task<ConversationSnapshot> QueryActiveConversationAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ConversationSnapshot());
+
+    Task<MatchDayFlowSnapshot> QueryMatchDayFlowAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new MatchDayFlowSnapshot());
+
+    Task<SquadRegistrationSnapshot> QuerySquadRegistrationAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new SquadRegistrationSnapshot());
+
+    Task<ShirtNumbersSnapshot> QueryShirtNumbersAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ShirtNumbersSnapshot());
+
+    Task<SaveListSnapshot> QuerySaveListAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new SaveListSnapshot());
+
+    Task<PlayerSearchSnapshot> QuerySearchPlayersAsync(string? filterJson, int limit, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new PlayerSearchSnapshot());
+
+    Task<StaffSearchSnapshot> QuerySearchStaffAsync(string? filterJson, int limit, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new StaffSearchSnapshot());
+
+    Task<TransferOffersSnapshot> QueryTransferOffersAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new TransferOffersSnapshot());
+
+    Task<ContractNegotiationSnapshot> QueryContractNegotiationAsync(string? playerQuery, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ContractNegotiationSnapshot());
+
+    Task<StaffResponsibilitiesSnapshot> QueryStaffResponsibilitiesAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new StaffResponsibilitiesSnapshot());
+
+    Task<BoardAndVisionSnapshot> QueryBoardAndVisionAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new BoardAndVisionSnapshot());
+
     Task<GameActionApplyResult> ExecuteStepAsync(
         ActionStep step,
         GameSnapshot currentSnapshot,

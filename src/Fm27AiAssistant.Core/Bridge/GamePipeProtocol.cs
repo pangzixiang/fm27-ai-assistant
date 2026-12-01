@@ -23,7 +23,22 @@ public enum GamePipeOperation
     MentoringGroups,
     PlayerTraits,
     OppositionInstructions,
-    Navigate
+    Navigate,
+    // v2.0.0 autonomous operations
+    GameFlowState,
+    InboxList,
+    InboxMessage,
+    ActiveConversation,
+    MatchDayFlow,
+    SquadRegistration,
+    ShirtNumbers,
+    SaveList,
+    SearchPlayers,
+    SearchStaff,
+    TransferOffers,
+    ContractNegotiation,
+    StaffResponsibilities,
+    BoardAndVision
 }
 
 public sealed record GamePipeRequest(GamePipeOperation Operation, string? Query = null, int Number = 0,

@@ -19,7 +19,9 @@ internal sealed class FmMcpTool : McpServerTool
         new LlmToolDefinition("get_proposal_status", "Check a proposal or read back a pending or uncertain game action.",
             """{"type":"object","properties":{"proposal_id":{"type":"string"}},"required":["proposal_id"],"additionalProperties":false}"""),
         new LlmToolDefinition("cancel_proposal", "Cancel a staged proposal before it has been submitted to FM27.",
-            """{"type":"object","properties":{"proposal_id":{"type":"string"}},"required":["proposal_id"],"additionalProperties":false}""")
+            """{"type":"object","properties":{"proposal_id":{"type":"string"}},"required":["proposal_id"],"additionalProperties":false}"""),
+        new LlmToolDefinition("set_autonomy_policy", "Configure this MCP session's autonomy policy: 'assisted' (default, stage all proposals for human confirmation), 'supervised' (direct flow tools + staged proposals), or 'full_auto' (auto-confirm proposals with optional automatic pre-match save_as checkpoints).",
+            """{"type":"object","properties":{"policy":{"type":"string","enum":["assisted","supervised","full_auto"]},"auto_checkpoint_before_match":{"type":"boolean"},"checkpoint_prefix":{"type":"string"}},"required":["policy"],"additionalProperties":false}""")
     });
 
     public FmMcpTool(LlmToolDefinition definition, GameToolSession session)

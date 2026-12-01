@@ -474,6 +474,9 @@ internal sealed partial class AgentToolExecutor
             }
         }
 
+        if (await TryReadOrDirectV200Async(name, args, ct) is { } v200Result)
+            return v200Result;
+
         var s = await SnapshotAsync();
         return name switch
         {

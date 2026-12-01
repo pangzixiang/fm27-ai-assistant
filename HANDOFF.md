@@ -1,5 +1,19 @@
 # 开发交接
 
+## 2026-12-01 v2.0.0 纯 MCP 全自动游玩（71 工具）
+
+- **版本**：`2.0.0`（`Directory.Build.props`、`Plugin.Version` 同步）。MCP 工具总数 **40 → 71 个**（+31 个纯 MCP 全自动游玩工具；按用户要求**不开放 `instant_result` 与 `go_on_holiday`**，开放比赛日关闭 3D/2D 动画的 `set_playback` 纯解说模式、关回放与倍速控制）。
+- **核心改动**：
+  - `Core/Models/AutonomousModels.cs`、`ActionModels.cs`、`IGameGateway.cs`、`GamePipeProtocol.cs`、`GamePipeGateway.cs`、`GamePipeServer.cs`：新增 14 项查询协议、17 项 `AssistantActionKind`、主菜单无存档放行（`get_game_flow_state`、`respond_dialog`、`manage_save_game`）与长耗时推进管道超时（120s）。
+  - `Core/Agent/AgentToolRegistry.cs`、`GameToolCatalog.cs`、`AgentToolExecutor.V200.cs`、`AgentToolProposals.V200.cs`：注册全部 31 个 v2.0.0 工具与 7 个新导航白名单页面（`inbox`/`registration`/`shirt_numbers`/`transfers`/`responsibilities`/`board`/`shortlists`）。
+  - `Mcp/FmMcpTool.cs`、`GameToolSession.cs`：新增 `set_autonomy_policy`（`assisted` / `supervised` / `full_auto`）与赛前自动 `save_as` Checkpoint 保护机制，`get_status` 同步返回当前自治策略。
+  - `Plugin/Runtime/NativeGameFlow.cs`、`NativeInboxAndTalk.cs`、`NativeMatchDayFlow.cs`、`NativeClubAndTransfers.cs`：基于 FM27 27.1.1 原生 `SI.Bindable`、`EventSubsystem`、`ContinueManagerModule`、`DialogManager`/`FMDialogHandler`、`FMMatchUIComponent` 及 UI Toolkit 语义控件实现零模拟点击、零截图全流程控制。
+- **验证**：
+  - `dotnet build Fm27AiAssistant.slnx -c Release`：0 代码警告、0 错误。
+  - `dotnet test tests/Fm27AiAssistant.Core.Tests/Fm27AiAssistant.Core.Tests.csproj -c Release --no-build`：**84/84 通过**（含 `V200AutonomousAcceptanceTests` 端到端管道全自动闭环测试与 `McpBridgeAcceptanceTests` 71 工具校验）。
+  - 发行包：`dist/FM27AiAssistant-v2.0.0-win-x64-full.zip`（SHA-256 `3a32cde94f2ee6e45f7df646320debddd6270f813def30bb171de8d66c4ee787`）。
+  - **待实机复验**：各新增域（时间推进/弹窗/收件箱/发布会/比赛日播控关闭动画/报名/号码/存档/转会/合同/职责/董事会）需在本机 Windows Steam FM27 独立测试存档副本上逐项实机闭环验证并微调实际 UI 绑定细节。
+
 ## 2026-12-01 v1.0.1 8 域读写、显式切页与关闭控制台窗口
 
 - **版本**：`1.0.1`（`Directory.Build.props`、`Plugin.Version` 同步）。MCP 工具总数 **40 个**。

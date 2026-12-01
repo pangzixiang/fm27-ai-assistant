@@ -46,7 +46,7 @@ public sealed class GamePipeServer : IDisposable
             {
                 await _requests.WaitForConnectionAsync(stopping).ConfigureAwait(false);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stopping);
-                timeout.CancelAfter(TimeSpan.FromSeconds(25));
+                timeout.CancelAfter(TimeSpan.FromSeconds(115));
                 try
                 {
                     var request = await GamePipeProtocol.ReadAsync<GamePipeRequest>(_requests, timeout.Token).ConfigureAwait(false);
@@ -130,6 +130,34 @@ public sealed class GamePipeServer : IDisposable
                 return await _game.QueryOppositionInstructionsAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.Navigate when !string.IsNullOrWhiteSpace(request.Query):
                 return await _game.NavigateToScreenAsync(request.Query, request.MatchId, cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.GameFlowState:
+                return await _game.QueryGameFlowStateAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.InboxList:
+                return await _game.QueryInboxListAsync(request.Query, request.Number > 0 ? request.Number : 30, cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.InboxMessage when !string.IsNullOrWhiteSpace(request.Query):
+                return await _game.QueryInboxMessageAsync(request.Query, cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.ActiveConversation:
+                return await _game.QueryActiveConversationAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.MatchDayFlow:
+                return await _game.QueryMatchDayFlowAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.SquadRegistration:
+                return await _game.QuerySquadRegistrationAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.ShirtNumbers:
+                return await _game.QueryShirtNumbersAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.SaveList:
+                return await _game.QuerySaveListAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.SearchPlayers:
+                return await _game.QuerySearchPlayersAsync(request.Query, request.Number > 0 ? request.Number : 25, cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.SearchStaff:
+                return await _game.QuerySearchStaffAsync(request.Query, request.Number > 0 ? request.Number : 25, cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.TransferOffers:
+                return await _game.QueryTransferOffersAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.ContractNegotiation:
+                return await _game.QueryContractNegotiationAsync(request.Query, cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.StaffResponsibilities:
+                return await _game.QueryStaffResponsibilitiesAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.BoardAndVision:
+                return await _game.QueryBoardAndVisionAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.Execute or GamePipeOperation.Readback when request.Step is { } step:
                 return await ApplyOrReadAsync(request, step, cancellationToken).ConfigureAwait(false);
             default:
@@ -144,7 +172,10 @@ public sealed class GamePipeServer : IDisposable
             throw new ArgumentException("This FM27 bridge accepts only supported game actions and their semantic parameters.");
 
         var live = await _game.CaptureSnapshotAsync(cancellationToken).ConfigureAwait(false);
-        if (!live.Save.IsLoaded || live.Save.SaveBranchKey != request.SaveBranchKey ||
+        var allowWithoutSave = step.Kind is AssistantActionKind.ManageSaveGame or AssistantActionKind.RespondDialog;
+        if ((!allowWithoutSave && !live.Save.IsLoaded) ||
+            (live.Save.IsLoaded && !string.IsNullOrEmpty(request.SaveBranchKey) &&
+             request.SaveBranchKey != "no-save" && live.Save.SaveBranchKey != request.SaveBranchKey) ||
             (step.RequiresDuringMatch && !live.Match.IsDuringMatch))
             return new() { ObservedStatus = VerificationStatus.Stale, Message = "The active save or match has changed." };
 
@@ -153,9 +184,11 @@ public sealed class GamePipeServer : IDisposable
         if (request.Operation == GamePipeOperation.Readback)
             return await _game.ReadbackStepAsync(step, live, cancellationToken).ConfigureAwait(false);
 
-        if (step.RequiresDuringMatch && live.Match.StateFingerprint != request.MatchFingerprint)
+        if (step.RequiresDuringMatch && !string.IsNullOrEmpty(request.MatchFingerprint) && live.Match.StateFingerprint != request.MatchFingerprint)
             return new() { ObservedStatus = VerificationStatus.Stale, Message = "The live match changed before submission." };
-        if (!live.CanApplyWrites || (step.RequiresOutsideMatch && live.Match.IsDuringMatch))
+        var allowDuringBusyOrMenu = step.Kind is AssistantActionKind.ManageSaveGame or AssistantActionKind.RespondDialog
+            or AssistantActionKind.AdvanceGame or AssistantActionKind.RespondConversation or AssistantActionKind.ControlMatchFlow;
+        if ((!allowDuringBusyOrMenu && !live.CanApplyWrites) || (step.RequiresOutsideMatch && live.Match.IsDuringMatch))
             return new() { ObservedStatus = VerificationStatus.Rejected, Message = "FM27 is not ready for this change." };
         return await _game.ExecuteStepAsync(step, live, cancellationToken).ConfigureAwait(false);
     }

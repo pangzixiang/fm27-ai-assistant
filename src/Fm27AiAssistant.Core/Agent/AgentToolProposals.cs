@@ -17,6 +17,8 @@ internal sealed partial class AgentToolExecutor
             return await BuildSetPieceProposalAsync(args, live, cancellationToken);
         if (await TryBuildV101ProposalAsync(name, args, live, cancellationToken) is { } v101Proposal)
             return v101Proposal;
+        if (await TryBuildV200ProposalAsync(name, args, live, cancellationToken) is { } v200Proposal)
+            return v200Proposal;
         if (name == "propose_live_tweak")
         {
             var id = Required(args, "tweak_id");

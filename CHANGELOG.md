@@ -3,6 +3,18 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.0.0] - 2026-12-01
+
+- **Pure-MCP Autonomous FM27 Gameplay (71 MCP tools total, +31 new tools; zero OS mouse/keyboard simulation, zero screenshots)**:
+  - **Game Flow, Continue & Modal Dialogs**: `get_game_flow_state` (works at Main Menu too), `advance_game` (native `ContinueGameEvent` / `continue-button` with automatic blocker stops), `respond_dialog` (`FMDialogHandler` primary/secondary/cancel & panel button fallback).
+  - **Inbox & Conversations**: `list_inbox_messages`, `get_inbox_message`, `respond_inbox_message` (`SpeakToAction` & `EventFmxMarkAllHumanMessagesAsRead`); `get_active_conversation`, `respond_conversation` (press conferences, pre/half/full-time team talks, player/board meetings).
+  - **Complete Match-Day Lifecycle & Animation-Off Playback**: `get_match_day_flow`, `control_match_flow` (`quick_pick_lineup`, `submit_team`, `kick_off`, `pause`, `resume`, `proceed_stage`, `skip_replay`, `leave_match`, and `set_playback` supporting `highlight_mode="commentary_only"` to disable 3D/2D match animations, `replays="off"`, and highlight/between-highlights speed; `instant_result` and `go_on_holiday` intentionally excluded), `handle_dugout_advice`, `reset_match_tweaks`.
+  - **Mandatory Season Gates & Save Management**: `get_squad_registration`, `propose_squad_registration`, `get_shirt_numbers`, `propose_shirt_numbers`, `manage_save_game` (`list`, `save`, `save_as`, `load`, `continue_last` from Main Menu).
+  - **Transfers, Contracts, Search & Club Governance**: `search_players`, `search_staff`, `get_transfer_offers`, `propose_transfer_offer_response`, `propose_transfer_or_loan_bid`, `propose_player_transfer_status`, `get_contract_negotiation`, `propose_contract_offer`, `get_staff_responsibilities`, `propose_staff_responsibility`, `propose_staff_action`, `get_board_and_vision`, `propose_board_request`.
+  - **Autonomy Policy & Auto-Checkpoints**: `set_autonomy_policy` (`assisted` / `supervised` / `full_auto`), with automatic `save_as` checkpoints before match submission/kick-off in `full_auto` mode.
+- Extended `navigate_to_screen` with `inbox`, `registration`, `shirt_numbers`, `transfers`, `responsibilities`, `board`, and `shortlists`.
+- Version `2.0.0`. Release build passes with 0 errors and 84/84 offline tests (`V200AutonomousAcceptanceTests` + updated `McpBridgeAcceptanceTests`).
+
 ## [1.0.1] - 2026-12-01
 
 - Add 8 new read + propose/confirm/readback domains (40 MCP tools total, all 8 live-verified on Windows Steam FM27 `27.1.1.2511875` / Build `26797085`):

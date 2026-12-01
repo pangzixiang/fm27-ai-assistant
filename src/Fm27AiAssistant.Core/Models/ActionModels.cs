@@ -30,7 +30,25 @@ public enum AssistantActionKind
     ManageCoachAssignments,
     ManageMentoringGroups,
     ManagePlayerTrait,
-    ManageOppositionInstructions
+    ManageOppositionInstructions,
+    // v2.0.0 pure-MCP autonomous gameplay actions
+    AdvanceGame,
+    RespondDialog,
+    RespondInboxMessage,
+    RespondConversation,
+    ControlMatchFlow,
+    HandleDugoutAdvice,
+    ResetMatchTweaks,
+    ManageSquadRegistration,
+    ManageShirtNumbers,
+    ManageSaveGame,
+    RespondTransferOffer,
+    SubmitTransferOrLoanBid,
+    ManagePlayerTransferStatus,
+    ManageContractOffer,
+    ManageStaffResponsibility,
+    ManageStaffAction,
+    SubmitBoardRequest
 }
 
 public enum VerificationStatus

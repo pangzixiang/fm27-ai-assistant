@@ -79,6 +79,41 @@ internal static partial class GameActionExecutor
                 await ExecuteManagePlayerTraitAsync(step, cancellationToken),
             AssistantActionKind.ManageOppositionInstructions =>
                 await ExecuteManageOppositionInstructionsAsync(step, cancellationToken),
+            // v2.0.0 pure-MCP autonomous gameplay actions
+            AssistantActionKind.AdvanceGame =>
+                await NativeGameFlow.ExecuteAdvanceGameAsync(step, cancellationToken),
+            AssistantActionKind.RespondDialog =>
+                await NativeGameFlow.ExecuteRespondDialogAsync(step, cancellationToken),
+            AssistantActionKind.RespondInboxMessage =>
+                await NativeInboxAndTalk.ExecuteRespondInboxMessageAsync(step, cancellationToken),
+            AssistantActionKind.RespondConversation =>
+                await NativeInboxAndTalk.ExecuteRespondConversationAsync(step, cancellationToken),
+            AssistantActionKind.ControlMatchFlow =>
+                await NativeMatchDayFlow.ExecuteControlMatchFlowAsync(step, cancellationToken),
+            AssistantActionKind.HandleDugoutAdvice =>
+                await NativeMatchDayFlow.ExecuteHandleDugoutAdviceAsync(step, cancellationToken),
+            AssistantActionKind.ResetMatchTweaks =>
+                await NativeMatchDayFlow.ExecuteResetMatchTweaksAsync(step, cancellationToken),
+            AssistantActionKind.ManageSquadRegistration =>
+                await NativeClubAndTransfers.ExecuteManageSquadRegistrationAsync(step, cancellationToken),
+            AssistantActionKind.ManageShirtNumbers =>
+                await NativeClubAndTransfers.ExecuteManageShirtNumbersAsync(step, cancellationToken),
+            AssistantActionKind.ManageSaveGame =>
+                await NativeClubAndTransfers.ExecuteManageSaveGameAsync(step, cancellationToken),
+            AssistantActionKind.RespondTransferOffer =>
+                await NativeClubAndTransfers.ExecuteRespondTransferOfferAsync(step, cancellationToken),
+            AssistantActionKind.SubmitTransferOrLoanBid =>
+                await NativeClubAndTransfers.ExecuteSubmitTransferOrLoanBidAsync(step, cancellationToken),
+            AssistantActionKind.ManagePlayerTransferStatus =>
+                await NativeClubAndTransfers.ExecuteManagePlayerTransferStatusAsync(step, cancellationToken),
+            AssistantActionKind.ManageContractOffer =>
+                await NativeClubAndTransfers.ExecuteManageContractOfferAsync(step, cancellationToken),
+            AssistantActionKind.ManageStaffResponsibility =>
+                await NativeClubAndTransfers.ExecuteManageStaffResponsibilityAsync(step, cancellationToken),
+            AssistantActionKind.ManageStaffAction =>
+                await NativeClubAndTransfers.ExecuteManageStaffActionAsync(step, cancellationToken),
+            AssistantActionKind.SubmitBoardRequest =>
+                await NativeClubAndTransfers.ExecuteSubmitBoardRequestAsync(step, cancellationToken),
             AssistantActionKind.ApplyPreMatchTacticSlot or
             AssistantActionKind.ApplyTeamTrainingSession =>
                 await ExecuteBoundPropertyOrDropdownAsync(step, cancellationToken),

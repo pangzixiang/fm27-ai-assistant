@@ -116,6 +116,48 @@ internal sealed class Fm27GameGateway : IGameGateway
     public Task<NavigationResultSnapshot> NavigateToScreenAsync(string screen, string? target = null, CancellationToken cancellationToken = default) =>
         NativeScreenNavigation.NavigateAsync(screen, target, cancellationToken);
 
+    public Task<GameFlowStateSnapshot> QueryGameFlowStateAsync(CancellationToken cancellationToken = default) =>
+        MainThreadDispatcher.RunAsync(NativeGameFlow.ReadGameFlowStateOnMainThread, cancellationToken);
+
+    public Task<InboxListSnapshot> QueryInboxListAsync(string? filter, int limit, CancellationToken cancellationToken = default) =>
+        MainThreadDispatcher.RunAsync(() => NativeInboxAndTalk.ReadInboxListOnMainThread(filter, limit), cancellationToken);
+
+    public Task<InboxMessageDetailSnapshot> QueryInboxMessageAsync(string messageId, CancellationToken cancellationToken = default) =>
+        NativeInboxAndTalk.ReadInboxMessageAsync(messageId, cancellationToken);
+
+    public Task<ConversationSnapshot> QueryActiveConversationAsync(CancellationToken cancellationToken = default) =>
+        MainThreadDispatcher.RunAsync(NativeInboxAndTalk.ReadActiveConversationOnMainThread, cancellationToken);
+
+    public Task<MatchDayFlowSnapshot> QueryMatchDayFlowAsync(CancellationToken cancellationToken = default) =>
+        MainThreadDispatcher.RunAsync(NativeMatchDayFlow.ReadMatchDayFlowOnMainThread, cancellationToken);
+
+    public Task<SquadRegistrationSnapshot> QuerySquadRegistrationAsync(CancellationToken cancellationToken = default) =>
+        MainThreadDispatcher.RunAsync(NativeClubAndTransfers.ReadSquadRegistrationOnMainThread, cancellationToken);
+
+    public Task<ShirtNumbersSnapshot> QueryShirtNumbersAsync(CancellationToken cancellationToken = default) =>
+        MainThreadDispatcher.RunAsync(NativeClubAndTransfers.ReadShirtNumbersOnMainThread, cancellationToken);
+
+    public Task<SaveListSnapshot> QuerySaveListAsync(CancellationToken cancellationToken = default) =>
+        MainThreadDispatcher.RunAsync(NativeClubAndTransfers.ReadSaveListOnMainThread, cancellationToken);
+
+    public Task<PlayerSearchSnapshot> QuerySearchPlayersAsync(string? filterJson, int limit, CancellationToken cancellationToken = default) =>
+        MainThreadDispatcher.RunAsync(() => NativeClubAndTransfers.ReadSearchPlayersOnMainThread(filterJson, limit), cancellationToken);
+
+    public Task<StaffSearchSnapshot> QuerySearchStaffAsync(string? filterJson, int limit, CancellationToken cancellationToken = default) =>
+        MainThreadDispatcher.RunAsync(() => NativeClubAndTransfers.ReadSearchStaffOnMainThread(filterJson, limit), cancellationToken);
+
+    public Task<TransferOffersSnapshot> QueryTransferOffersAsync(CancellationToken cancellationToken = default) =>
+        MainThreadDispatcher.RunAsync(NativeClubAndTransfers.ReadTransferOffersOnMainThread, cancellationToken);
+
+    public Task<ContractNegotiationSnapshot> QueryContractNegotiationAsync(string? playerQuery, CancellationToken cancellationToken = default) =>
+        MainThreadDispatcher.RunAsync(() => NativeClubAndTransfers.ReadContractNegotiationOnMainThread(playerQuery), cancellationToken);
+
+    public Task<StaffResponsibilitiesSnapshot> QueryStaffResponsibilitiesAsync(CancellationToken cancellationToken = default) =>
+        MainThreadDispatcher.RunAsync(NativeClubAndTransfers.ReadStaffResponsibilitiesOnMainThread, cancellationToken);
+
+    public Task<BoardAndVisionSnapshot> QueryBoardAndVisionAsync(CancellationToken cancellationToken = default) =>
+        MainThreadDispatcher.RunAsync(NativeClubAndTransfers.ReadBoardAndVisionOnMainThread, cancellationToken);
+
     private delegate T ReadWithBindings<T>(out bool newlyBound);
 
     private static async Task<T> ReadWithBindingWarmupAsync<T>(ReadWithBindings<T> read, CancellationToken cancellationToken)

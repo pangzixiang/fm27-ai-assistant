@@ -25,7 +25,8 @@ public static class GameToolCatalog
         if (!ByName.TryGetValue(name, out var definition)) throw new ArgumentException("Unknown FM27 tool.");
         ValidateArguments(definition.ParametersJsonSchema, arguments);
         var header = await gateway.CaptureLightHeaderAsync(cancellationToken);
-        if (!header.Save.IsLoaded) throw new InvalidOperationException("Load a save in FM27 first.");
+        if (!header.Save.IsLoaded && !AgentToolRegistry.AllowsUnloadedSave(name))
+            throw new InvalidOperationException("Load a save in FM27 first.");
         var english = AssistantLanguage.IsEnglish("auto", header.Save.Language);
         var executor = new AgentToolExecutor(gateway, header, english, cancellationToken);
         return await executor.ExecuteGameToolAsync(name, arguments, cancellationToken);

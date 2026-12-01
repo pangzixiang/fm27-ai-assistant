@@ -81,6 +81,48 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
     public Task<NavigationResultSnapshot> NavigateToScreenAsync(string screen, string? target = null, CancellationToken cancellationToken = default) =>
         RequestAsync<NavigationResultSnapshot>(new(GamePipeOperation.Navigate, Query: screen, MatchId: target), cancellationToken);
 
+    public Task<GameFlowStateSnapshot> QueryGameFlowStateAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync<GameFlowStateSnapshot>(new(GamePipeOperation.GameFlowState), cancellationToken);
+
+    public Task<InboxListSnapshot> QueryInboxListAsync(string? filter, int limit, CancellationToken cancellationToken = default) =>
+        RequestAsync<InboxListSnapshot>(new(GamePipeOperation.InboxList, Query: filter, Number: limit), cancellationToken);
+
+    public Task<InboxMessageDetailSnapshot> QueryInboxMessageAsync(string messageId, CancellationToken cancellationToken = default) =>
+        RequestAsync<InboxMessageDetailSnapshot>(new(GamePipeOperation.InboxMessage, Query: messageId), cancellationToken);
+
+    public Task<ConversationSnapshot> QueryActiveConversationAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync<ConversationSnapshot>(new(GamePipeOperation.ActiveConversation), cancellationToken);
+
+    public Task<MatchDayFlowSnapshot> QueryMatchDayFlowAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync<MatchDayFlowSnapshot>(new(GamePipeOperation.MatchDayFlow), cancellationToken);
+
+    public Task<SquadRegistrationSnapshot> QuerySquadRegistrationAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync<SquadRegistrationSnapshot>(new(GamePipeOperation.SquadRegistration), cancellationToken);
+
+    public Task<ShirtNumbersSnapshot> QueryShirtNumbersAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync<ShirtNumbersSnapshot>(new(GamePipeOperation.ShirtNumbers), cancellationToken);
+
+    public Task<SaveListSnapshot> QuerySaveListAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync<SaveListSnapshot>(new(GamePipeOperation.SaveList), cancellationToken);
+
+    public Task<PlayerSearchSnapshot> QuerySearchPlayersAsync(string? filterJson, int limit, CancellationToken cancellationToken = default) =>
+        RequestAsync<PlayerSearchSnapshot>(new(GamePipeOperation.SearchPlayers, Query: filterJson, Number: limit), cancellationToken);
+
+    public Task<StaffSearchSnapshot> QuerySearchStaffAsync(string? filterJson, int limit, CancellationToken cancellationToken = default) =>
+        RequestAsync<StaffSearchSnapshot>(new(GamePipeOperation.SearchStaff, Query: filterJson, Number: limit), cancellationToken);
+
+    public Task<TransferOffersSnapshot> QueryTransferOffersAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync<TransferOffersSnapshot>(new(GamePipeOperation.TransferOffers), cancellationToken);
+
+    public Task<ContractNegotiationSnapshot> QueryContractNegotiationAsync(string? playerQuery, CancellationToken cancellationToken = default) =>
+        RequestAsync<ContractNegotiationSnapshot>(new(GamePipeOperation.ContractNegotiation, Query: playerQuery), cancellationToken);
+
+    public Task<StaffResponsibilitiesSnapshot> QueryStaffResponsibilitiesAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync<StaffResponsibilitiesSnapshot>(new(GamePipeOperation.StaffResponsibilities), cancellationToken);
+
+    public Task<BoardAndVisionSnapshot> QueryBoardAndVisionAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync<BoardAndVisionSnapshot>(new(GamePipeOperation.BoardAndVision), cancellationToken);
+
     public Task<GameActionApplyResult> ExecuteStepAsync(ActionStep step, GameSnapshot currentSnapshot,
         CancellationToken cancellationToken = default) => RequestAsync<GameActionApplyResult>(
         new(GamePipeOperation.Execute, Step: step, SaveBranchKey: currentSnapshot.Save.SaveBranchKey,
@@ -95,7 +137,8 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
     {
         using var pipe = CreateClient(pipeName);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        var seconds = request.Step?.Kind is AssistantActionKind.AdvanceGame or AssistantActionKind.ManageSaveGame ? 120 : 30;
+        timeout.CancelAfter(TimeSpan.FromSeconds(seconds));
         await pipe.ConnectAsync(4_000, timeout.Token);
         await GamePipeProtocol.WriteAsync(pipe, request, timeout.Token);
         var response = await GamePipeProtocol.ReadAsync<GamePipeResponse>(pipe, timeout.Token);

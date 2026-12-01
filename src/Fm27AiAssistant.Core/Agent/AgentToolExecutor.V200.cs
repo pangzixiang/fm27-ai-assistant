@@ -1,0 +1,238 @@
+using System.Text.Json;
+using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Models;
+
+namespace Fm27AiAssistant.Core.Agent;
+
+internal sealed partial class AgentToolExecutor
+{
+    private async Task<ToolValue?> TryReadOrDirectV200Async(string name, JsonElement args, CancellationToken ct)
+    {
+        switch (name)
+        {
+            case "get_game_flow_state":
+            {
+                var flow = await _gateway.QueryGameFlowStateAsync(ct);
+                return Data(flow, $"{flow.Stage} · {flow.CurrentDate} · {flow.Blockers.Count} blockers");
+            }
+            case "list_inbox_messages":
+            {
+                var filter = Read(args, "filter") ?? "all";
+                var limit = Number(args, "limit", 30, 100);
+                var inbox = await _gateway.QueryInboxListAsync(filter, limit, ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                return Data(inbox, $"{inbox.Messages.Count} messages ({inbox.MustRespondCount} must-respond)");
+            }
+            case "get_inbox_message":
+            {
+                var messageId = Required(args, "message_id");
+                var msg = await _gateway.QueryInboxMessageAsync(messageId, ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                if (!msg.Found)
+                    return new ToolValue(new { ok = false, error = msg.Note ?? $"Inbox message '{messageId}' was not found.", messageId },
+                        "Message not found", Success: false);
+                return Data(msg, $"{msg.Subject} · {msg.Actions.Count} actions");
+            }
+            case "get_active_conversation":
+            {
+                var conv = await _gateway.QueryActiveConversationAsync(ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                return Data(conv, conv.IsActive ? $"{conv.ConversationType} · {conv.Options.Count} options" : "No active conversation");
+            }
+            case "get_match_day_flow":
+            {
+                var flow = await _gateway.QueryMatchDayFlowAsync(ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                return Data(flow, $"{flow.Phase} · {flow.Score} ({flow.Minute}')");
+            }
+            case "get_squad_registration":
+            {
+                var reg = await _gateway.QuerySquadRegistrationAsync(ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                return Data(reg, reg.IsPageOpen ? $"{reg.CompetitionName} · {reg.Players.Count} players" : "Registration page closed");
+            }
+            case "get_shirt_numbers":
+            {
+                var nums = await _gateway.QueryShirtNumbersAsync(ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                return Data(nums, nums.IsPageOpen ? $"{nums.Players.Count} players" : "Shirt numbers page closed");
+            }
+            case "search_players":
+            {
+                var limit = Number(args, "limit", 25, 50);
+                var results = await _gateway.QuerySearchPlayersAsync(args.GetRawText(), limit, ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                return Data(results, $"{results.Results.Count} players");
+            }
+            case "search_staff":
+            {
+                var limit = Number(args, "limit", 25, 50);
+                var results = await _gateway.QuerySearchStaffAsync(args.GetRawText(), limit, ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                return Data(results, $"{results.Results.Count} staff");
+            }
+            case "get_transfer_offers":
+            {
+                var offers = await _gateway.QueryTransferOffersAsync(ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                return Data(offers, $"{offers.Offers.Count} transfer offers");
+            }
+            case "get_contract_negotiation":
+            {
+                var neg = await _gateway.QueryContractNegotiationAsync(Read(args, "player"), ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                return Data(neg, neg.IsActive ? $"{neg.PlayerName} ({neg.Stage})" : "No active negotiation");
+            }
+            case "get_staff_responsibilities":
+            {
+                var resp = await _gateway.QueryStaffResponsibilitiesAsync(ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                return Data(resp, resp.IsPageOpen ? $"{resp.Duties.Count} duties" : "Responsibilities page closed");
+            }
+            case "get_board_and_vision":
+            {
+                var board = await _gateway.QueryBoardAndVisionAsync(ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                return Data(board, board.BoardConfidence ?? "Board overview");
+            }
+            // Direct single-step autonomous flow actions
+            case "advance_game":
+            {
+                var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["mode"] = Read(args, "mode") ?? "step",
+                    ["maxDays"] = Number(args, "max_days", 14, 60).ToString(),
+                    ["markReadBeforeContinue"] = Flag(args, "mark_read_before_continue", false).ToString()
+                };
+                if (Read(args, "target_date") is { Length: > 0 } targetDate) parameters["targetDate"] = targetDate;
+                return await ExecuteDirectStepAsync(AssistantActionKind.AdvanceGame, "Advance game", parameters, ct, returnFlowState: true);
+            }
+            case "respond_dialog":
+            {
+                var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["action"] = Required(args, "action")
+                };
+                if (Read(args, "button_label") is { Length: > 0 } label) parameters["buttonLabel"] = label;
+                if (Read(args, "expected_title") is { Length: > 0 } title) parameters["expectedTitle"] = title;
+                return await ExecuteDirectStepAsync(AssistantActionKind.RespondDialog, "Respond to dialog", parameters, ct, returnFlowState: true);
+            }
+            case "respond_inbox_message":
+            {
+                var markAll = Flag(args, "mark_all_read", false);
+                var messageId = Read(args, "message_id");
+                var actionId = Read(args, "action_id");
+                if (!markAll && (string.IsNullOrWhiteSpace(messageId) || string.IsNullOrWhiteSpace(actionId)))
+                    throw new ArgumentException("Provide message_id and action_id, or set mark_all_read=true.");
+                var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["markAllRead"] = markAll.ToString()
+                };
+                if (!string.IsNullOrWhiteSpace(messageId)) parameters["messageId"] = messageId;
+                if (!string.IsNullOrWhiteSpace(actionId)) parameters["actionId"] = actionId;
+                if (Read(args, "expected_subject") is { Length: > 0 } subj) parameters["expectedSubject"] = subj;
+                return await ExecuteDirectStepAsync(AssistantActionKind.RespondInboxMessage, "Respond to inbox message", parameters, ct, returnFlowState: true);
+            }
+            case "respond_conversation":
+            {
+                var action = Required(args, "action");
+                var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["action"] = action
+                };
+                if (args.TryGetProperty("option_index", out var opt) && opt.ValueKind == JsonValueKind.Number)
+                    parameters["optionIndex"] = opt.GetInt32().ToString();
+                if (Read(args, "gesture") is { Length: > 0 } gesture) parameters["gesture"] = gesture;
+                if (Read(args, "target_group") is { Length: > 0 } group) parameters["targetGroup"] = group;
+                var result = await ExecuteDirectStepAsync(AssistantActionKind.RespondConversation, "Respond in conversation", parameters, ct, returnFlowState: false);
+                var conv = await _gateway.QueryActiveConversationAsync(ct);
+                var ok = result.Success;
+                return new ToolValue(new { ok, result = result.Payload, conversation = conv }, result.Summary, Success: ok);
+            }
+            case "control_match_flow":
+            {
+                var action = Required(args, "action");
+                var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["action"] = action
+                };
+                if (Read(args, "highlight_mode") is { Length: > 0 } hl) parameters["highlightMode"] = hl;
+                if (Read(args, "replays") is { Length: > 0 } rep) parameters["replays"] = rep;
+                if (args.TryGetProperty("match_speed", out var ms) && ms.ValueKind == JsonValueKind.Number)
+                    parameters["matchSpeed"] = ms.GetInt32().ToString();
+                if (args.TryGetProperty("between_highlights_speed", out var bhs) && bhs.ValueKind == JsonValueKind.Number)
+                    parameters["betweenHighlightsSpeed"] = bhs.GetInt32().ToString();
+                var result = await ExecuteDirectStepAsync(AssistantActionKind.ControlMatchFlow, $"Match flow: {action}", parameters, ct, returnFlowState: false);
+                var matchFlow = await _gateway.QueryMatchDayFlowAsync(ct);
+                var ok = result.Success;
+                return new ToolValue(new { ok, result = result.Payload, matchDayFlow = matchFlow }, result.Summary, Success: ok);
+            }
+            case "handle_dugout_advice":
+            {
+                var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["action"] = Required(args, "action")
+                };
+                if (args.TryGetProperty("card_index", out var idx) && idx.ValueKind == JsonValueKind.Number)
+                    parameters["cardIndex"] = idx.GetInt32().ToString();
+                return await ExecuteDirectStepAsync(AssistantActionKind.HandleDugoutAdvice, "Handle dugout advice", parameters, ct, returnFlowState: false);
+            }
+            case "reset_match_tweaks":
+            {
+                var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["scope"] = Read(args, "scope") ?? "all"
+                };
+                return await ExecuteDirectStepAsync(AssistantActionKind.ResetMatchTweaks, "Reset match tweaks", parameters, ct, returnFlowState: false);
+            }
+            case "manage_save_game":
+            {
+                var op = Required(args, "operation").Trim().ToLowerInvariant();
+                if (op == "list")
+                {
+                    var saves = await _gateway.QuerySaveListAsync(ct);
+                    return Data(saves, $"{saves.Saves.Count} saves");
+                }
+                var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["operation"] = op
+                };
+                if (Read(args, "save_name") is { Length: > 0 } saveName) parameters["saveName"] = saveName;
+                if (op is "save_as" or "load" && !parameters.ContainsKey("saveName"))
+                    throw new ArgumentException($"save_name is required for operation '{op}'.");
+                return await ExecuteDirectStepAsync(AssistantActionKind.ManageSaveGame, $"Save game: {op}", parameters, ct, returnFlowState: true);
+            }
+            default:
+                return null;
+        }
+    }
+
+    private async Task<ToolValue> ExecuteDirectStepAsync(
+        AssistantActionKind kind,
+        string title,
+        Dictionary<string, string> parameters,
+        CancellationToken ct,
+        bool returnFlowState)
+    {
+        var step = new ActionStep
+        {
+            Kind = kind,
+            Title = title,
+            Parameters = parameters,
+            Diff = new ActionDiffItem { Target = title, Field = kind.ToString(), After = title }
+        };
+        var outcome = await _gateway.ExecuteStepAsync(step, _header, ct);
+        var ok = outcome.ObservedStatus is VerificationStatus.Applied or VerificationStatus.PendingInGame;
+        var flow = returnFlowState ? await _gateway.QueryGameFlowStateAsync(ct) : null;
+        return new ToolValue(new
+        {
+            ok,
+            status = outcome.ObservedStatus.ToString(),
+            outcome.Submitted,
+            outcome.Message,
+            outcome.ReadbackBefore,
+            outcome.ReadbackAfter,
+            flowState = flow
+        }, $"{outcome.ObservedStatus}: {outcome.Message}", Success: ok);
+    }
+}
