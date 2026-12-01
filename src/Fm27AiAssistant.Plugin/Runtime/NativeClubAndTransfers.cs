@@ -22,6 +22,7 @@ internal static partial class NativeClubAndTransfers
     public const string ShirtNumbersPageGuid = "4b39af3b111fcfd4f84f4d1fa74ceaf9";
     public const string TransferActivityPageGuid = "ab4d79ab8c8ef994d967c50b148bacb6";
     public const string ResponsibilitiesPageGuid = "5cb9ef71c6606fd488afd48f21597843";
+    public const string ClubHomePageGuid = "92399575743a8cb4885207bb0c24e75e";
     public const string BoardPageGuid = "faf77e4c3bf09ef4c8312e637c0018a8";
     public const string ShortlistsPageGuid = "6eb3e66627a5fe7469f9d179885acaa9";
 
@@ -677,24 +678,15 @@ internal static partial class NativeClubAndTransfers
     {
         var snap = GameStateReader.CaptureOnMainThread(out _);
         var isPageOpen = false;
-        var categories = new List<string>();
+        var requests = new List<string>();
         try
         {
-            foreach (var el in NativeUiTableHelper.AllElements())
+            var dd = FindMakeBoardRequestDropdownOnMainThread();
+            if (dd is not null)
             {
-                if (!NativeUiTableHelper.IsShown(el)) continue;
-                if (el.name == "MakeBoardRequestButton")
-                {
-                    isPageOpen = true;
-                    if (el.TryCast<SIDropdown>() is { } dd && dd.m_choices is not null)
-                    {
-                        for (var i = 0; i < dd.m_choices.Count; i++)
-                        {
-                            var label = BindingAccess.CleanRichText(dd.m_choices[i]?.ToString() ?? string.Empty);
-                            if (!string.IsNullOrWhiteSpace(label)) categories.Add(label);
-                        }
-                    }
-                }
+                isPageOpen = true;
+                foreach (var (fullLabel, _, _) in WalkCascadingDropdownChoices(dd))
+                    requests.Add(fullLabel);
             }
         }
         catch { }
@@ -704,47 +696,166 @@ internal static partial class NativeClubAndTransfers
             IsPageOpen = isPageOpen,
             TransferBudgetText = snap.Scouting.TransferBudgetText,
             WageBudgetText = snap.Scouting.WageBudgetRemainingText,
-            AvailableRequestCategories = categories,
+            AvailableRequestCategories = requests,
             NavigationHint = isPageOpen ? null : "Navigate to 'board' via navigate_to_screen first."
         };
     }
 
     public static async Task<GameActionApplyResult> ExecuteSubmitBoardRequestAsync(ActionStep step, CancellationToken ct)
     {
-        var request = step.Parameters.GetValueOrDefault("request", string.Empty);
-        if (!await MainThreadDispatcher.RunAsync(() => ReadBoardAndVisionOnMainThread().IsPageOpen, ct))
+        var category = step.Parameters.GetValueOrDefault("category", string.Empty).Trim();
+        var request = step.Parameters.GetValueOrDefault("request", string.Empty).Trim();
+        if (!await MainThreadDispatcher.RunAsync(() => FindMakeBoardRequestDropdownOnMainThread() is not null, ct))
         {
             await NativeScreenNavigation.NavigateAsync("board", null, ct);
-            await Task.Delay(500, ct);
+            await Task.Delay(700, ct);
         }
 
-        var ok = await MainThreadDispatcher.RunAsync(() =>
+        var (submitted, matchedLabel) = await MainThreadDispatcher.RunAsync(() =>
         {
-            foreach (var el in NativeUiTableHelper.AllElements())
+            var dd = FindMakeBoardRequestDropdownOnMainThread();
+            if (dd is null) return (false, "MakeBoardRequestButton dropdown not found on Board screen.");
+            var items = WalkCascadingDropdownChoices(dd);
+            var hit = items.FirstOrDefault(x =>
+                (!string.IsNullOrEmpty(category) && !string.IsNullOrEmpty(request) &&
+                 x.FullLabel.Contains(category, StringComparison.OrdinalIgnoreCase) &&
+                 x.FullLabel.Contains(request, StringComparison.OrdinalIgnoreCase)));
+            if (hit.LeafValue is null)
             {
-                if (el.name != "MakeBoardRequestButton" || !NativeUiTableHelper.IsShown(el)) continue;
-                if (el.TryCast<SIDropdown>() is not { } dd || dd.m_choices is null) continue;
-                for (var i = 0; i < dd.m_choices.Count; i++)
+                hit = items.FirstOrDefault(x =>
+                    x.FullLabel.Equals(request, StringComparison.OrdinalIgnoreCase) ||
+                    x.FullLabel.Contains(request, StringComparison.OrdinalIgnoreCase));
+            }
+            if (hit.LeafValue is null)
+            {
+                var sample = string.Join(" | ", items.Take(12).Select(x => x.FullLabel));
+                return (false, $"Request '{category} / {request}' not found. Available: {sample}");
+            }
+
+            try
+            {
+                var toWrite = hit.LeafValue;
+                if (toWrite.Get()?.TryCast<DynamicReference>() is { } dyn &&
+                    BindingAccess.TryGetDynamicProperty(dyn, "RowData") is { } rowData && !rowData.IsNull)
                 {
-                    var label = BindingAccess.CleanRichText(dd.m_choices[i]?.ToString() ?? string.Empty);
-                    if (label.Contains(request, StringComparison.OrdinalIgnoreCase))
+                    toWrite = rowData;
+                }
+                dd.UpdateDropdownSelectionBinding(toWrite);
+                if (dd.SelectionEvents is { Count: > 0 } sel && BindingAccess.UiEvents is { } q)
+                    q.QueueEvents(sel);
+                return (true, hit.FullLabel);
+            }
+            catch (Exception ex)
+            {
+                return (false, ex.Message);
+            }
+        }, ct);
+
+        if (!submitted)
+            return Fail($"Could not submit board request: {matchedLabel}");
+
+        // Wait for board response (either board_request_ok dialog or conversation)
+        await Task.Delay(900, ct);
+        var responseSummary = await MainThreadDispatcher.RunAsync(() =>
+        {
+            var dlg = NativeGameFlow.ReadActiveDialogOnMainThread();
+            if (dlg is { IsOpen: true })
+            {
+                var msg = string.IsNullOrWhiteSpace(dlg.Body) ? dlg.Title : $"{dlg.Title}: {dlg.Body}";
+                FMDialogHandler.Instance?.PressPrimaryButton(null);
+                return $"Dialog acknowledged ({msg})";
+            }
+            var conv = NativeInboxAndTalk.ReadActiveConversationOnMainThread();
+            if (conv.IsActive)
+                return $"Board conversation opened ({conv.Options.Count} reply options; call get_active_conversation/respond_conversation).";
+            return "Board request submitted.";
+        }, ct);
+
+        return new GameActionApplyResult
+        {
+            Submitted = true,
+            ObservedStatus = VerificationStatus.Applied,
+            Message = $"Submitted board request '{matchedLabel}'. {responseSummary}",
+            ReadbackAfter = responseSummary
+        };
+    }
+
+    private static SIDropdown? FindMakeBoardRequestDropdownOnMainThread()
+    {
+        foreach (var el in NativeUiTableHelper.AllElements())
+        {
+            if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+            if (el.TryCast<SIDropdown>() is not { } dd) continue;
+            for (var p = (VisualElement?)el; p is not null; p = p.parent)
+            {
+                if (string.Equals(p.name, "MakeBoardRequestButton", StringComparison.OrdinalIgnoreCase))
+                    return dd;
+            }
+        }
+        return null;
+    }
+
+    private static List<(string FullLabel, string Path, TypedValue? LeafValue)> WalkCascadingDropdownChoices(SIDropdown dd)
+    {
+        var results = new List<(string, string, TypedValue?)>();
+        if (dd.m_choices is null) return results;
+
+        void Walk(Il2CppSystem.Collections.Generic.List<TypedValue> level, string prefixLabel, string prefixPath, int depth)
+        {
+            if (depth > 5) return;
+            for (var i = 0; i < level.Count && results.Count < 150; i++)
+            {
+                var item = level[i];
+                if (item is null || item.IsNull) continue;
+                var label = ExtractMenuChoiceLabel(item);
+                var fullLabel = string.IsNullOrEmpty(prefixLabel) ? label : $"{prefixLabel} > {label}";
+                var path = string.IsNullOrEmpty(prefixPath) ? i.ToString() : $"{prefixPath},{i}";
+
+                Il2CppSystem.Collections.Generic.List<TypedValue>? children = null;
+                try
+                {
+                    if (item.Get()?.TryCast<DynamicReference>() is { } dyn &&
+                        BindingAccess.TryGetDynamicProperty(dyn, "ChildList") is { } cl && !cl.IsNull)
                     {
-                        dd.OnSelectionChangedInternal(i);
-                        if (dd.SelectionEvents is not null) BindingAccess.UiEvents?.QueueEvents(dd.SelectionEvents);
-                        return true;
+                        var list = cl.Get()?.TryCast<Il2CppSystem.Collections.Generic.List<TypedValue>>();
+                        if (list is { Count: > 0 }) children = list;
+                    }
+                }
+                catch { }
+
+                if (children is not null)
+                    Walk(children, fullLabel, path, depth + 1);
+                else if (!string.IsNullOrWhiteSpace(fullLabel))
+                    results.Add((fullLabel, path, item));
+            }
+        }
+
+        Walk(dd.m_choices, string.Empty, string.Empty, 0);
+        return results;
+    }
+
+    private static string ExtractMenuChoiceLabel(TypedValue? choice)
+    {
+        if (choice is null || choice.IsNull) return string.Empty;
+        try
+        {
+            if (choice.Get()?.TryCast<DynamicReference>() is { } dyn)
+            {
+                if (BindingAccess.TryGetDynamicProperty(dyn, "RowData") is { } rowData && !rowData.IsNull)
+                    return ExtractMenuChoiceLabel(rowData);
+
+                foreach (var propName in new[] { "DisplayValue", "ActionTitle", "Text", "Name", "PanelTitle", "Title" })
+                {
+                    if (BindingAccess.TryGetDynamicProperty(dyn, propName) is { } val && !val.IsNull)
+                    {
+                        var text = BindingAccess.CleanRichText(BindingAccess.FormatTypedValue(val)).Replace(" ›", "").Trim();
+                        if (!string.IsNullOrWhiteSpace(text)) return text;
                     }
                 }
             }
-            return false;
-        }, ct);
-
-        await Task.Delay(500, ct);
-        return new GameActionApplyResult
-        {
-            Submitted = ok,
-            ObservedStatus = ok ? VerificationStatus.Applied : VerificationStatus.Failed,
-            Message = ok ? $"Submitted board request '{request}'." : $"Could not find board request '{request}' in MakeBoardRequestButton."
-        };
+            return BindingAccess.CleanRichText(GameActionExecutor.ExtractChoiceText(choice)).Replace(" ›", "").Trim();
+        }
+        catch { return string.Empty; }
     }
 
     // ==================== Helpers ====================

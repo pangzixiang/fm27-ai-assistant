@@ -84,7 +84,7 @@ internal static class NativeScreenNavigation
                 return await OpenSimplePageAsync(normalized, target, NativeClubAndTransfers.ResponsibilitiesPageGuid, ct,
                     () => NativeClubAndTransfers.ReadStaffResponsibilitiesOnMainThread().IsPageOpen);
             case "board":
-                return await OpenSimplePageAsync(normalized, target, NativeClubAndTransfers.BoardPageGuid, ct,
+                return await OpenSubpageAsync(normalized, target, NativeClubAndTransfers.ClubHomePageGuid, NativeClubAndTransfers.BoardPageGuid, ct,
                     () => NativeClubAndTransfers.ReadBoardAndVisionOnMainThread().IsPageOpen);
             case "shortlists":
                 return await OpenSimplePageAsync(normalized, target, NativeClubAndTransfers.ShortlistsPageGuid, ct);
