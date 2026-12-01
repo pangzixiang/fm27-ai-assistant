@@ -18,6 +18,9 @@
 - **构建、测试与打包**：
   - `scripts/package-release.sh` 通过：Release 构建 0 错误，离线测试 **78/78 通过**（含 `V101AcceptanceTests` 与 40 工具端到端管道测试）。
   - 发行包：`dist/FM27AiAssistant-v1.0.1-win-x64-full.zip`（80,515,433 字节，SHA-256 `86bd9eb4fa69c505b6fcc39c8c5f249a6efc195e49b5f471fbe0809c7673a53d`）；`Fm27AiAssistant.Plugin.dll` SHA-256 `4c8332a066afec044ae07877d524e765669c1ba44dd71c064b545509c57d3129`，`Fm27AiAssistant.Core.dll` SHA-256 `24ae77f58e34cd9fcb8c4ecde5efb44ffe7ea4f886aca09b402f179b554b32ea`。
+- **发行与安装**：
+  - 注解标签 `v1.0.1` 指向 `48a5fc30f576e3be394d3485b661e6332e528089`，GitHub Release `https://github.com/pangzixiang/fm27-ai-assistant/releases/tag/v1.0.1` 已发布并设为 latest。
+  - **本机**（`D:\SteamLibrary\steamapps\common\Football Manager 27`）与 **141**（`C:\games\Steam\steamapps\common\Football Manager 27`）均已通过正式 ZIP `install.ps1` 安装 `1.0.1`，两台机器的 `version.txt` 均为 `1.0.1`，`Plugin.dll` / `Core.dll` SHA-256 与发行包一致，`BepInEx\config\BepInEx.cfg` 均为 `[Logging.Console] Enabled = false`；141 已添加 `FM27AiAssistant-MCP`（TCP 5728，Any）防火墙规则，未在 141 执行任何测试。
 
 ## 2026-12-01 v1.0.1 交接（141 已停用并清理，转本机）
 
