@@ -60,7 +60,7 @@ internal sealed partial class AgentToolExecutor
         if (AgentToolRegistry.IsProposal(name))
         {
             var live = await SnapshotAsync();
-            var proposal = BuildProposal(name, args, live);
+            var proposal = await BuildProposal(name, args, live, cancellationToken);
             ValidateProposal(proposal, live);
             return new GameToolResult(null, proposal, live);
         }
@@ -108,7 +108,7 @@ internal sealed partial class AgentToolExecutor
             {
                 var live = await _gateway.CaptureSnapshotAsync(ct);
                 VerifyBranch(live);
-                var proposal = BuildProposal(call.Name, args, live);
+                var proposal = await BuildProposal(call.Name, args, live, ct);
                 ValidateProposal(proposal, live);
                 var intensityPreview = proposal.Steps.Any(step => step.Kind == AssistantActionKind.ApplyIndividualTraining &&
                     step.Parameters.GetValueOrDefault("part") == "intensity");
@@ -188,6 +188,61 @@ internal sealed partial class AgentToolExecutor
                     lastMatch = last is null ? null : new { last.MatchId, last.MatchDate, last.OpponentName, last.FinalScore,
                         last.DataHubSummary, last.OfficialAnalysisNotes, timeline = timeline?.Timeline } },
                     $"{schedule.UpcomingFixtures.Count} fixtures · {last?.FinalScore}");
+            case "get_tactic_instructions":
+            {
+                var detail = await _gateway.QueryTacticDetailAsync(ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                if (detail is null || !string.IsNullOrWhiteSpace(detail.Error))
+                    return new ToolValue(new { ok = false, error = detail?.Error ?? (_english
+                        ? "FM27 did not return the tactic's instructions."
+                        : "FM27 没有返回战术指令。"), navigationHint = ToolNavigationHints.Tactics(_english) },
+                        "Instructions unavailable", Success: false);
+                var scope = Read(args, "scope") ?? "all";
+                if (scope is not ("team" or "players" or "all")) throw new ArgumentException("Invalid instruction scope.");
+                var phase = Read(args, "phase") ?? "both";
+                if (phase is not ("ip" or "oop" or "both")) throw new ArgumentException("Invalid instruction phase.");
+                int? slotFilter = args.TryGetProperty("slot_index", out var slotValue) && slotValue.ValueKind == JsonValueKind.Number
+                    ? slotValue.GetInt32() : null;
+                var team = scope is "team" or "all"
+                    ? detail.TeamInstructions.Select(i => new { i.Id, i.Name, i.Phase, i.Value, i.ValueId, i.Locked,
+                        options = i.Options.Select(o => new { o.Id, o.Name }).ToList() }).ToList() : null;
+                var players = scope is "players" or "all"
+                    ? detail.Players.Where(p => slotFilter is null || p.SlotIndex == slotFilter.Value).Select(p => new
+                    {
+                        slot = p.SlotIndex, player = p.PlayerName, p.Position,
+                        instructions = p.Instructions.Where(i => phase == "both" || i.Phase == phase)
+                            .Select(i => new { i.Id, i.Name, i.Phase, i.Value, i.ValueId, i.Locked,
+                                options = i.Options.Select(o => new { o.Id, o.Name }).ToList() }).ToList()
+                    }).ToList() : null;
+                return Data(new { team, players, navigationHint = detail.NavigationHint }, _english
+                    ? $"{detail.TeamInstructions.Count} team instructions · {detail.Players.Count} players"
+                    : $"{detail.TeamInstructions.Count} 条球队指令 · {detail.Players.Count} 名球员");
+            }
+            case "get_set_pieces":
+            {
+                var requestedKind = Read(args, "kind");
+                var overview = await _gateway.QuerySetPiecesAsync(requestedKind, ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                if (overview is null)
+                    return new ToolValue(new { ok = false, error = _english
+                        ? "FM27 did not return set-piece routines."
+                        : "FM27 没有返回定位球 routine。", navigationHint = ToolNavigationHints.SetPieces(_english) },
+                        "Set pieces unavailable", Success: false);
+                if (!string.IsNullOrWhiteSpace(overview.Error))
+                    return new ToolValue(new { ok = false, error = overview.Error,
+                        navigationHint = ToolNavigationHints.SetPieces(_english) }, "Set pieces unavailable", Success: false);
+                var kind = requestedKind;
+                var routines = overview.Routines
+                    .Where(r => string.IsNullOrWhiteSpace(kind) || kind.Equals("all", StringComparison.OrdinalIgnoreCase) ||
+                                r.Kind.Equals(kind, StringComparison.OrdinalIgnoreCase))
+                    .Select(r => new
+                    {
+                        r.Kind, r.Delivery, r.Aim, r.AimChoices, r.Taker,
+                        duties = r.Duties.Select(d => new { d.Place, d.Group, d.Task, d.Otherwise, d.Choices }).ToList()
+                    }).ToList();
+                return Data(new { routines, navigationHint = overview.NavigationHint },
+                    $"{routines.Count} set-piece routines");
+            }
         }
 
         var s = await SnapshotAsync();
@@ -329,7 +384,9 @@ internal sealed partial class AgentToolExecutor
     {
         var tactic = s.Tactic;
         var players = s.Squad.GroupBy(p => p.PlayerId).ToDictionary(group => group.Key, group => group.First());
-        return Data(new { tactic.ActiveSlot, tactic.TacticName, style = tactic.TacticalStyle, tactic.Mentality, tactic.TeamInstructions,
+        return Data(new { tactic.ActiveSlot, tactic.TacticCount,
+            slots = tactic.TacticSlots.Select(s => new { s.Slot, s.Name, s.Valid, s.Active }).ToList(),
+            tactic.TacticName, style = tactic.TacticalStyle, tactic.Mentality, tactic.TeamInstructions,
             ip = tactic.InPossessionFormation, oop = tactic.OutOfPossessionFormation, effectiveness = tactic.OverallEffectiveness,
             tactic.NeedsSetPieceSetup, starterFields = "slot,position,id,name,IP role,OOP role",
             ipRoleOptions = tactic.InPossessionRoleOptions.Select(o => new object[] { o.Code, o.Label }).ToList(),

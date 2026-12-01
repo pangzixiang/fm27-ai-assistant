@@ -12,7 +12,9 @@ public enum GamePipeOperation
     PlayerById,
     Schedule,
     Execute,
-    Readback
+    Readback,
+    TacticDetail,
+    SetPieces
 }
 
 public sealed record GamePipeRequest(GamePipeOperation Operation, string? Query = null, int Number = 0,

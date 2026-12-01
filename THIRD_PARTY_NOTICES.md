@@ -14,7 +14,7 @@ This project builds on and learns from the following open-source projects. Each 
 - **Repository**: https://github.com/farukkavlak/fm-cli
 - **Copyright**: Copyright (c) 2026 Ömer Faruk Kavlak
 - **License**: MIT License
-- **Role**: Reference for FM27 `SI.Bindable` FNV-1a/fmix64 `PathKey` derivation, `FM.UI.ToggleTacticalTweakEvent` in-match tweak dispatch, `TacticActiveTweaks`/`TacticPendingTweakOps` readback, `27.1` match period binding, and `TacticTeamSelectionDropdown` selection mechanics.
+- **Role**: Reference for FM27 `SI.Bindable` FNV-1a/fmix64 `PathKey` derivation, `FM.UI.ToggleTacticalTweakEvent` in-match tweak dispatch, `TacticActiveTweaks`/`TacticPendingTweakOps` readback, `27.1` match period binding, and `TacticTeamSelectionDropdown` selection mechanics. The v1.0.0 tactic lifecycle (slot switch/copy/clear and saved-file deletion), team and player instruction bindings, set-piece routine controls, and native confirmation-dialog handling are ported from fm-cli's MIT-licensed plugin and CLI logic and adapted to this project's `BindingAccess` runtime.
 
 ## 3. FootballManagerMCP (MCPFM)
 

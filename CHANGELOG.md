@@ -3,6 +3,16 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [1.0.0] - 2026-12-01
+
+- Add read and write support for the existing tactic: `get_tactic_instructions` exposes team and player instructions with option IDs; `propose_tactic_change` stages style, mentality, team instruction, player instruction, tactic-slot switching, copying, clearing/deleting a slot and deleting a saved `.fmf` tactic file. `get_tactics` now reports all three slots and the tactic count.
+- Add set-piece routine read and write: `get_set_pieces` reads the routine shown on FM27's Set Pieces page; `propose_set_piece_change` stages delivery, aim and per-place duty changes.
+- Extend `propose_squad_or_training_action` with `ClearIndividualTraining` (focus, role, out-of-possession role or automatic intensity).
+- Clear/deleting a tactic requires the previewed slot name, refuses the last tactic, and confirms through FM27's native `deleteTacticConfirmation` dialog. Preview keys include the tactic-slot state so a slot change returns `Stale`.
+- Remove the MCP surface restriction that hid tactic-slot and team-instruction actions from external clients, and allow those semantic actions over the plugin pipe.
+- Port the relevant FM27 binding, menu, dialog and set-piece control logic from fm-cli (MIT); the notice is recorded in `THIRD_PARTY_NOTICES.md`.
+- Version 1.0.0. Release build, 72 offline tests and the new tool-contract suite pass.
+
 ## [0.5.3] - 2026-12-01
 
 - Listen on all IPv4 interfaces (`0.0.0.0:5728`) by default. Remove the LAN switch, `mcp.json`, private-address and subnet checks, Host/Origin checks, and per-peer session authorization.

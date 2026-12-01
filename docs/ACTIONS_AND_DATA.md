@@ -24,7 +24,25 @@ MCP 先生成带前后对比的提案，玩家在自己的 Agent 会话里确认
 | `ApplyIndividualTraining` | `target_player_id`, `additionalFocus` / `positionRoleFocus` / `intensityLevel` | 非比赛态 | 使用原生个人训练编辑器 | 回读球员训练字段确认生效 |
 | `ApplyTeamTrainingIntensity` | `conditionBand`, `level` | 非比赛态 | 使用原生球队强度事件 | 按体况档回读实际强度 |
 | `MakeMatchSubstitution` | `outPlayerId`, `inPlayerId` | 比赛中；校验替补健康与资格 | 比赛日换人事件（首版优先经预览核对后执行） | 回读场上阵容与替补席 |
+| `SetTacticStyle` / `SetTacticMentality` | `style` / `mentality` | 非比赛态；需打开战术页 | 战术页原生下拉（`TacticalStyleDropdown` / `MentalityDropdown`） | 回读 `Human.Team.Tactic` 的风格/心态字段 |
+| `ApplyPreMatchTeamInstruction` | `instructionId`, `optionId` | 非比赛态 | 免切页绑定写 `SelectedTeamInstructionOption`（虚拟 scope + `TeamInstructionID`） | 重建 scope 回读同一字段 |
+| `ApplyPlayerInstruction` | `slotIndex`, `instructionId`, `optionId` | 非比赛态；角色锁定的指令拒绝 | 免切页绑定写 `SelectedPlayerInstruction`（`TeamSelectionIndex` + `PlayerInstructionGroupID` + 相位） | 同字段回读；角色锁定项不可写 |
+| `SwitchTacticSlot` | `slot` (1–3) | 非比赛态；目标槽有效且非当前槽 | 战术页 `EventFmxSetTacticSlot` 按钮真实点击 | `CurrentTacticSlot` 回读 |
+| `CopyTacticSlot` | `sourceSlot`, `targetSlot` | 非比赛态；目标槽为空、总槽位 < 3 | 战术页 `add-data` 复制战术子菜单 | `TacticCount` 与目标槽名称回读 |
+| `ClearTacticSlot` | `slot`, `expectedCurrent` | 非比赛态；不能清空最后一个战术；槽名必须与预览一致 | 战术页 `modify-data` 第 9 行 + `deleteTacticConfirmation` 原生对话框 | `TacticCount` 减少、目标槽失效 |
+| `DeleteSavedTactic` | `fileName` | 任意非只读状态 | 删除游戏 `Documents\Sports Interactive\Football Manager 27\tactics` 下的 `.fmf` | 文件不存在 |
+| `ApplySetPieceRoutine` | `kind`, `operation` (`set_delivery`/`set_aim`/`set_duty`), `delivery`/`aim`/`place`/`duty`/`otherwise` | 非比赛态；需打开定位球页 | 定位球页原生 delivery/aim/duty 控件 | 重读页面 routine |
+| `ClearIndividualTraining` | `target_player_id`, `part` (`focus`/`role`/`oop`/`intensity`) | 非比赛态；需打开个人训练/训练强度页 | 原生下拉选择“无/None”；强度走 `-1` 自动 | 球员训练字段回读 |
 | `InitializeTacticAndLineup` / `InitializeSetPieces` | `target` 及适用向导参数 | 游戏显示需要初始化 | 原生初始化向导 | 回读阵型、名单或定位球初始化状态 |
+
+## v1.0.0 新增只读工具
+
+| 工具 | 关键参数 | 数据来源 | 说明 |
+| --- | --- | --- | --- |
+| `get_tactic_instructions` | `scope` (`team`/`players`/`all`), `slot_index?`, `phase` (`ip`/`oop`/`both`) | 免切页绑定：`data.TacticTeamInstruction` / `data.TacticPlayerInstructionGroup` 与 `Human.Team.Tactic` | 返回指令 ID、当前值、可选值 ID 与角色锁定标记；`propose_tactic_change` 使用这些 ID |
+| `get_set_pieces` | `kind` (`corner`/`freekick`/`wide`/`deep`/`throw`) | 定位球页可见控件（delivery 按钮、aim 按钮/下拉、duty 下拉） | 页面未打开时返回 `navigationHint`；`propose_set_piece_change` 使用返回的 kind/place/duty |
+
+`get_tactics` 同时新增 `tacticCount` 与 `slots: [{slot, name, valid, active}]`，供切换、复制和删除前核对。
 
 ## 会话与诊断
 

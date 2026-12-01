@@ -6,9 +6,9 @@ An MCP server for Football Manager 27 on Windows. Open the game from Steam and u
 
 ## Install and connect
 
-Download the full package and checksum from the [v0.5.3 release](https://github.com/pangzixiang/fm27-ai-assistant/releases/tag/v0.5.3). Copy the [installation prompt](INSTALL.md) to your agent to verify and install the package on Windows.
+Download the full package and checksum from the [v1.0.0 release](https://github.com/pangzixiang/fm27-ai-assistant/releases/tag/v1.0.0). Copy the [installation prompt](INSTALL.md) to your agent to verify and install the package on Windows.
 
-1. Save and close FM27. Check `FM27AiAssistant-v0.5.3-win-x64-full.zip` against the accompanying `SHA256SUMS.txt`, then extract it.
+1. Save and close FM27. Check `FM27AiAssistant-v1.0.0-win-x64-full.zip` against the accompanying `SHA256SUMS.txt`, then extract it.
 2. Open PowerShell in the extracted folder and run `powershell -ExecutionPolicy Bypass -File .\install.ps1`. Pass `-FM27Dir` for a custom Steam game directory. The same installer upgrades a supported installation and backs up the files it replaces.
 3. Start FM27 from Steam and load a career. The interface plugin starts the MCP once the game interface is ready. The MCP exits when FM27 closes.
 4. Add a Streamable HTTP MCP in your chosen client at `http://127.0.0.1:5728/mcp`. Manage projects, models and conversations in the client.
@@ -23,6 +23,7 @@ The MCP listens on all IPv4 interfaces (`0.0.0.0:5728`). Agents on the network u
 
 - Read the current save, squad, tactics, player profiles, live match, training, opponents, fixtures, scouting, registration, staff, budgets and inbox on demand. Player profiles include hidden fields when FM27 exposes them through the In-Game Editor.
 - Preview lineup, role, tactic or set-piece initialization, substitution, tweak and training changes with `propose_*`. After reviewing the change with the player, call `confirm_proposal` with its proposal ID and preview version.
+- Read and change the existing tactic: style, mentality, team instructions, player instructions, switching, copying and clearing/deleting slots and saved `.fmf` files; read and change set-piece routines (delivery, aim, duties); clear individual training focus/role or restore automatic intensity. Use `get_tactic_instructions`, `get_set_pieces`, `propose_tactic_change`, `propose_set_piece_change` and the extended `propose_squad_or_training_action`.
 - `get_proposal_status` reads back pending or uncertain results. `cancel_proposal` cancels an action before submission. A repeated confirmation returns the existing result. Previews and receipts belong to the current FM27 process. Changes to the save or match can require a new preview.
 
 ## Build and validation

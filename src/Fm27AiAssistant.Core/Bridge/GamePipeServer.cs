@@ -108,6 +108,10 @@ public sealed class GamePipeServer : IDisposable
                 var (fixtures, standing, lastMatch) = await _game.QueryScheduleAndStandingsAsync(request.Number, cancellationToken)
                     .ConfigureAwait(false);
                 return new GamePipeSchedule(fixtures, standing, lastMatch);
+            case GamePipeOperation.TacticDetail:
+                return await _game.QueryTacticDetailAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.SetPieces:
+                return await _game.QuerySetPiecesAsync(request.Query, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.Execute or GamePipeOperation.Readback when request.Step is { } step:
                 return await ApplyOrReadAsync(request, step, cancellationToken).ConfigureAwait(false);
             default:
@@ -118,8 +122,7 @@ public sealed class GamePipeServer : IDisposable
     private async Task<GameActionApplyResult> ApplyOrReadAsync(GamePipeRequest request, ActionStep step, CancellationToken cancellationToken)
     {
         step = step with { Parameters = new Dictionary<string, string>(step.Parameters, StringComparer.OrdinalIgnoreCase) };
-        if (!Enum.IsDefined(typeof(AssistantActionKind), step.Kind) || step.Parameters.ContainsKey("bindingPath") ||
-            step.Kind is AssistantActionKind.ApplyPreMatchTacticSlot or AssistantActionKind.ApplyPreMatchTeamInstruction)
+        if (!Enum.IsDefined(typeof(AssistantActionKind), step.Kind) || step.Parameters.ContainsKey("bindingPath"))
             throw new ArgumentException("This FM27 bridge accepts only supported game actions and their semantic parameters.");
 
         var live = await _game.CaptureSnapshotAsync(cancellationToken).ConfigureAwait(false);

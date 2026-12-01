@@ -75,6 +75,13 @@ internal sealed class Fm27GameGateway : IGameGateway
     public Task<GameSnapshot> CaptureSnapshotAsync(CancellationToken cancellationToken = default) =>
         ReadWithBindingWarmupAsync<GameSnapshot>(GameStateReader.CaptureOnMainThread, cancellationToken);
 
+    public Task<TacticDetailSnapshot?> QueryTacticDetailAsync(CancellationToken cancellationToken = default) =>
+        ReadWithBindingWarmupAsync<TacticDetailSnapshot?>(GameStateReader.ReadTacticDetailOnMainThread, cancellationToken);
+
+    public Task<SetPieceOverviewSnapshot?> QuerySetPiecesAsync(string? kind, CancellationToken cancellationToken = default) =>
+        ReadWithBindingWarmupAsync<SetPieceOverviewSnapshot?>((out bool newlyBound) =>
+            GameStateReader.ReadSetPiecesOnMainThread(kind, out newlyBound), cancellationToken);
+
     private delegate T ReadWithBindings<T>(out bool newlyBound);
 
     private static async Task<T> ReadWithBindingWarmupAsync<T>(ReadWithBindings<T> read, CancellationToken cancellationToken)

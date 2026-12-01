@@ -1944,6 +1944,7 @@ internal static class GameStateReader
         }
 
         var availableSlots = new Dictionary<int, string>();
+        var validSlots = new HashSet<int>();
         string? overallEffectiveness = null;
         var style = header.GetValueOrDefault("TacticalStyle", string.Empty);
         if (!string.IsNullOrWhiteSpace(headerPath))
@@ -1951,6 +1952,9 @@ internal static class GameStateReader
             for (var n = 1; n <= 3; n++)
             {
                 var slotName = BindingAccess.TryReadOrBindString($"{headerPath}.TacticSlot{n}Name", ref newlyBound);
+                var slotValid = BindingAccess.TryReadOrBindString($"{headerPath}.TacticSlot{n}Valid", ref newlyBound);
+                if (string.Equals(slotValid, "True", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(slotName))
+                    validSlots.Add(n);
                 if (!string.IsNullOrWhiteSpace(slotName))
                 {
                     availableSlots[n] = slotName;
@@ -1966,9 +1970,18 @@ internal static class GameStateReader
             overallEffectiveness = BindingAccess.TryReadOrBindString($"{headerPath}.TacticalEffectiveness.OverallEffectiveness.MinValue", ref newlyBound);
         }
 
+        var activeSlot = int.TryParse(header.GetValueOrDefault("CurrentSlot"), out var parsedActiveSlot) ? parsedActiveSlot : 0;
         return new TacticSnapshot
         {
-            ActiveSlot = int.TryParse(header.GetValueOrDefault("CurrentSlot"), out var activeSlot) ? activeSlot : 1,
+            ActiveSlot = activeSlot,
+            TacticCount = validSlots.Count > 0 ? validSlots.Count : availableSlots.Count,
+            TacticSlots = Enumerable.Range(1, 3).Select(n => new TacticSlotInfo
+            {
+                Slot = n,
+                Name = availableSlots.GetValueOrDefault(n, string.Empty),
+                Valid = validSlots.Count > 0 ? validSlots.Contains(n) : availableSlots.ContainsKey(n),
+                Active = n - 1 == activeSlot
+            }).ToList(),
             TacticName = header.GetValueOrDefault("TacticName", header.GetValueOrDefault("Name", "当前战术")),
             TacticalStyle = style,
             Mentality = header.GetValueOrDefault("MentalityString", string.Empty),
@@ -2030,9 +2043,13 @@ internal static class GameStateReader
         var header = ReadGlobalTacticHeader(ref newlyBound);
         var ipTac = $"fm27ai.g{_pullGen}.tactic.ip.team.Tactic";
         var availableSlots = new Dictionary<int, string>();
+        var validSlots = new HashSet<int>();
         for (var n = 1; n <= 3; n++)
         {
             var slotName = BindingAccess.TryReadOrBindString($"{ipTac}.TacticSlot{n}Name", ref newlyBound);
+            var slotValid = BindingAccess.TryReadOrBindString($"{ipTac}.TacticSlot{n}Valid", ref newlyBound);
+            if (string.Equals(slotValid, "True", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(slotName))
+                validSlots.Add(n);
             if (!string.IsNullOrWhiteSpace(slotName))
             {
                 availableSlots[n] = slotName;
@@ -2098,6 +2115,14 @@ internal static class GameStateReader
         return header with
         {
             AvailableSlots = availableSlots,
+            TacticCount = validSlots.Count > 0 ? validSlots.Count : availableSlots.Count,
+            TacticSlots = Enumerable.Range(1, 3).Select(n => new TacticSlotInfo
+            {
+                Slot = n,
+                Name = availableSlots.GetValueOrDefault(n, string.Empty),
+                Valid = validSlots.Count > 0 ? validSlots.Contains(n) : availableSlots.ContainsKey(n),
+                Active = n - 1 == header.ActiveSlot
+            }).ToList(),
             Starters = starters,
             Bench = bench,
             InPossessionRoleOptions = ReadRoleOptions(withoutBall: false),
@@ -3644,5 +3669,20 @@ internal static class GameStateReader
 
         var m = Regex.Match(matchTime, @"\d+");
         return m.Success && int.TryParse(m.Value, out var min) ? min : 0;
+    }
+
+    public static TacticDetailSnapshot ReadTacticDetailOnMainThread(out bool newlyBound)
+    {
+        newlyBound = false;
+        var tactic = ReadGlobalTeamTactic(ref newlyBound);
+        var detail = NativeTacticReader.Read(tactic, out var innerBound);
+        newlyBound |= innerBound;
+        return detail;
+    }
+
+    public static SetPieceOverviewSnapshot ReadSetPiecesOnMainThread(string? kind, out bool newlyBound)
+    {
+        var overview = NativeSetPieceReader.Read(kind, out newlyBound);
+        return overview;
     }
 }

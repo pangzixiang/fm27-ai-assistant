@@ -659,7 +659,7 @@ public static class PromptBuilder
             system.AppendLine("2. When scouted player attributes are masked ranges (e.g., 11-14) or staff ratings are text descriptions, preserve that exact granularity and list missing scouting items.");
             system.AppendLine("3. Pre-match plans must separate In Possession (IP) and Out of Possession (OOP) roles and include at least 1 live tactical contingency.");
             system.AppendLine("4. You cannot directly edit the game; whenever recommending actionable in-game changes, append a fenced ```fm27-proposals JSON block so an interactive Confirm & Apply card renders directly under your reply in chat.");
-            system.AppendLine("5. Supported step kinds: ToggleTeamTacticalTweak, ApplyPreMatchLineupSlot, ApplyPreMatchRole, ApplyPreMatchTacticSlot, ApplyPreMatchTeamInstruction, ApplyTeamTrainingSession, ApplyIndividualTraining, InitializeTacticAndLineup, InitializeSetPieces.");
+            system.AppendLine("5. Supported step kinds: ToggleTeamTacticalTweak, ApplyPreMatchLineupSlot, ApplyPreMatchRole, ApplyPreMatchTacticSlot, ApplyPreMatchTeamInstruction, ApplyPlayerInstruction, SetTacticStyle, SetTacticMentality, SwitchTacticSlot, CopyTacticSlot, ClearTacticSlot, DeleteSavedTactic, ApplySetPieceRoutine, ApplyTeamTrainingSession, ApplyIndividualTraining, ClearIndividualTraining, InitializeTacticAndLineup, InitializeSetPieces.");
             system.AppendLine("6. Respond clearly and concisely in English, formatted for an in-game side drawer: use short headings, concise bullet points, and compact tables (max 3-4 short columns) rather than walls of text.");
             system.AppendLine("7. Treat [LIVE FM27 CONTEXT] as the authoritative current state; if older conversation turns carry an earlier date/stage marker, do not confuse them with the live state.");
             system.AppendLine("8. Only update assistant memory when the player explicitly asks to remember a preference, note or watch item. Use scope=global only for global/all-save wording and scope=save for this-save wording.");
@@ -677,7 +677,7 @@ public static class PromptBuilder
             system.AppendLine("2. 若球探属性为区间（如 11-14）或职员属性为文字描述，必须原样保留粒度并标出待补查项。");
             system.AppendLine("3. 赛前排阵必须区分有球（In Possession）与无球（Out of Possession）职责，并给出至少 1 条临场变阵预案。");
             system.AppendLine("4. 你不能直接改写游戏；如需建议具体游戏内修改，请在回答末尾附加一个 ```fm27-proposals JSON 代码块，界面会在你的回复下方直接渲染可一键点击「确认并应用」的提案卡片（玩家无需切换标签页）。");
-            system.AppendLine("5. 支持的 proposal step kind 值：ToggleTeamTacticalTweak, ApplyPreMatchLineupSlot, ApplyPreMatchRole, ApplyPreMatchTacticSlot, ApplyPreMatchTeamInstruction, ApplyTeamTrainingSession, ApplyIndividualTraining, InitializeTacticAndLineup（新档自动建战术与快捷选人）, InitializeSetPieces（自动走完定位球创建向导）。");
+            system.AppendLine("5. 支持的 proposal step kind 值：ToggleTeamTacticalTweak, ApplyPreMatchLineupSlot, ApplyPreMatchRole, ApplyPreMatchTacticSlot, ApplyPreMatchTeamInstruction, ApplyPlayerInstruction, SetTacticStyle, SetTacticMentality, SwitchTacticSlot, CopyTacticSlot, ClearTacticSlot, DeleteSavedTactic, ApplySetPieceRoutine, ApplyTeamTrainingSession, ApplyIndividualTraining, ClearIndividualTraining, InitializeTacticAndLineup（新档自动建战术与快捷选人）, InitializeSetPieces（自动走完定位球创建向导）。");
             system.AppendLine("6. 输出面向游戏内侧边栏阅读：请保持简洁分点、小标题清晰，表格最多 3-4 个简短列，避免冗长铺陈。");
             system.AppendLine("7. 以【当前 FM27 实机上下文】为最新权威状态；若历史对话带有更早日期/阶段标记，切勿与当前实机状态混淆。");
             system.AppendLine("8. 仅在玩家明确要求记住偏好、备注或跟踪事项时才更新助教记忆。玩家说「全局 / 所有存档 / 以后通用」用 scope=global；说「当前档 / 这支球队 / 本档」用 scope=save。");

@@ -173,9 +173,80 @@ public sealed record TacticSlotSnapshot
     public string? Effectiveness { get; init; }
 }
 
+public sealed record TacticSlotInfo
+{
+    public int Slot { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public bool Valid { get; init; }
+    public bool Active { get; init; }
+}
+
+public sealed record InstructionOptionSnapshot
+{
+    public int Id { get; init; }
+    public string Name { get; init; } = string.Empty;
+}
+
+public sealed record InstructionSettingSnapshot
+{
+    public int Id { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public string Phase { get; init; } = string.Empty;
+    public string Value { get; init; } = string.Empty;
+    public int? ValueId { get; init; }
+    public bool Locked { get; init; }
+    public List<InstructionOptionSnapshot> Options { get; init; } = new();
+}
+
+public sealed record PlayerInstructionsSnapshot
+{
+    public int SlotIndex { get; init; }
+    public string PlayerName { get; init; } = string.Empty;
+    public string Position { get; init; } = string.Empty;
+    public List<InstructionSettingSnapshot> Instructions { get; init; } = new();
+}
+
+public sealed record TacticDetailSnapshot
+{
+    public List<InstructionSettingSnapshot> TeamInstructions { get; init; } = new();
+    public List<PlayerInstructionsSnapshot> Players { get; init; } = new();
+    public string? NavigationHint { get; init; }
+    public string? Error { get; init; }
+}
+
+public sealed record SetPieceDutySnapshot
+{
+    public string Place { get; init; } = string.Empty;
+    public string Group { get; init; } = string.Empty;
+    public string Task { get; init; } = string.Empty;
+    public string? Otherwise { get; init; }
+    public List<string> Choices { get; init; } = new();
+    public List<string> OtherwiseChoices { get; init; } = new();
+}
+
+public sealed record SetPieceRoutineSnapshot
+{
+    public string Kind { get; init; } = string.Empty;
+    public string? Delivery { get; init; }
+    public string? Aim { get; init; }
+    public List<string> AimChoices { get; init; } = new();
+    public string? Taker { get; init; }
+    public List<SetPieceDutySnapshot> Duties { get; init; } = new();
+    public string? NavigationHint { get; init; }
+}
+
+public sealed record SetPieceOverviewSnapshot
+{
+    public List<SetPieceRoutineSnapshot> Routines { get; init; } = new();
+    public string? NavigationHint { get; init; }
+    public string? Error { get; init; }
+}
+
 public sealed record TacticSnapshot
 {
     public int ActiveSlot { get; init; } = 1;
+    public int TacticCount { get; init; }
+    public List<TacticSlotInfo> TacticSlots { get; init; } = new();
     public string TacticName { get; init; } = string.Empty;
     public string TacticalStyle { get; init; } = string.Empty;
     public string Mentality { get; init; } = string.Empty;

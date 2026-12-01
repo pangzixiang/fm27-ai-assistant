@@ -14,7 +14,7 @@ namespace Fm27AiAssistant.Plugin.Runtime;
 /// <summary>
 /// Executes confirmed FM27 game actions on the main thread and verifies the result by reading back live game state.
 /// </summary>
-internal static class GameActionExecutor
+internal static partial class GameActionExecutor
 {
     private const int SettleDelayMs = 450;
 
@@ -45,8 +45,25 @@ internal static class GameActionExecutor
                 await ExecutePreMatchRoleAsync(step, cancellationToken),
             AssistantActionKind.ApplyTeamTrainingSession when !step.Parameters.ContainsKey("bindingPath") =>
                 await ExecuteTeamTrainingAsync(step, currentSnapshot, cancellationToken),
+            AssistantActionKind.SetTacticStyle or AssistantActionKind.SetTacticMentality =>
+                await ExecuteTacticSettingAsync(step, cancellationToken),
+            AssistantActionKind.ApplyPreMatchTeamInstruction =>
+                await ExecuteTeamInstructionAsync(step, cancellationToken),
+            AssistantActionKind.ApplyPlayerInstruction =>
+                await ExecutePlayerInstructionAsync(step, cancellationToken),
+            AssistantActionKind.SwitchTacticSlot =>
+                await ExecuteSwitchTacticSlotAsync(step, cancellationToken),
+            AssistantActionKind.CopyTacticSlot =>
+                await ExecuteCopyTacticSlotAsync(step, cancellationToken),
+            AssistantActionKind.ClearTacticSlot =>
+                await ExecuteClearTacticSlotAsync(step, cancellationToken),
+            AssistantActionKind.DeleteSavedTactic =>
+                await ExecuteDeleteSavedTacticAsync(step, cancellationToken),
+            AssistantActionKind.ApplySetPieceRoutine =>
+                await ExecuteSetPieceRoutineAsync(step, cancellationToken),
+            AssistantActionKind.ClearIndividualTraining =>
+                await ExecuteClearIndividualTrainingAsync(step, cancellationToken),
             AssistantActionKind.ApplyPreMatchTacticSlot or
-            AssistantActionKind.ApplyPreMatchTeamInstruction or
             AssistantActionKind.ApplyTeamTrainingSession =>
                 await ExecuteBoundPropertyOrDropdownAsync(step, cancellationToken),
             _ => new GameActionApplyResult
@@ -180,6 +197,25 @@ internal static class GameActionExecutor
         {
             var plan = currentSnapshot.Training.IndividualPlans.FirstOrDefault(p => p.PlayerId == id);
             return VerifyIndividualTraining(step, plan, before: null, submitted: false);
+        }
+
+        if (step.Kind is AssistantActionKind.SetTacticStyle or AssistantActionKind.SetTacticMentality
+            or AssistantActionKind.SwitchTacticSlot or AssistantActionKind.CopyTacticSlot or AssistantActionKind.ClearTacticSlot)
+            return await ReadbackTacticAsync(step, cancellationToken);
+
+        if (step.Kind is AssistantActionKind.ApplyPreMatchTeamInstruction or AssistantActionKind.ApplyPlayerInstruction)
+            return await ReadbackInstructionAsync(step, cancellationToken);
+
+        if (step.Kind == AssistantActionKind.DeleteSavedTactic)
+            return await MainThreadDispatcher.RunAsync(() => VerifyDeletedTacticFile(step), cancellationToken);
+
+        if (step.Kind == AssistantActionKind.ApplySetPieceRoutine)
+            return await ReadbackSetPieceAsync(step, cancellationToken);
+
+        if (step.Kind == AssistantActionKind.ClearIndividualTraining && step.TargetPlayerId is { } clearId)
+        {
+            var plan = currentSnapshot.Training.IndividualPlans.FirstOrDefault(p => p.PlayerId == clearId);
+            return VerifyClearedIndividualTraining(step, plan, before: null, submitted: false);
         }
 
         return new GameActionApplyResult
@@ -907,7 +943,7 @@ internal static class GameActionExecutor
         return string.Empty;
     }
 
-    private static bool TryOpenNavPageByGuid(string targetGuid)
+    internal static bool TryOpenNavPageByGuid(string targetGuid)
     {
         var queue = BindingAccess.UiEvents;
         if (queue is null || string.IsNullOrWhiteSpace(targetGuid))
@@ -1406,7 +1442,7 @@ internal static class GameActionExecutor
         return 0;
     }
 
-    private static string ReadVisualElementLabel(VisualElement? root)
+    internal static string ReadVisualElementLabel(VisualElement? root)
     {
         if (root is null)
         {
@@ -1501,10 +1537,10 @@ internal static class GameActionExecutor
         }
     }
 
-    private static string? ReadEventContextId(EventContextBase ctx)
+    internal static string? ReadEventContextId(EventContextBase ctx)
         => ReadEventProperty(ctx, "m_id")?.ToString() is { Length: > 0 } value && value != "None" ? value : null;
 
-    private static object? ReadEventProperty(EventContextBase ctx, string property)
+    internal static object? ReadEventProperty(EventContextBase ctx, string property)
     {
         try
         {
@@ -1637,7 +1673,7 @@ internal static class GameActionExecutor
         return null;
     }
 
-    private static IEnumerable<T> VisibleElements<T>() where T : VisualElement
+    internal static IEnumerable<T> VisibleElements<T>() where T : VisualElement
     {
         foreach (var doc in Resources.FindObjectsOfTypeAll<UIDocument>())
         {
@@ -2309,7 +2345,7 @@ internal static class GameActionExecutor
             ? code : null;
     }
 
-    private static string ExtractChoiceText(TypedValue? row, int depth = 0)
+    internal static string ExtractChoiceText(TypedValue? row, int depth = 0)
     {
         if (row is null || row.IsNull || depth > 5)
         {

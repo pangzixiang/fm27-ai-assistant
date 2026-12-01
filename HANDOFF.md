@@ -1,5 +1,16 @@
 # 开发交接
 
+## 2026-12-01 v1.0.0 战术、定位球与训练的可修改/可删除能力
+
+- 版本统一为 `1.0.0`（`Directory.Build.props`、`Plugin.Version`）。本条目记录代码、测试与发行过程；按用户要求，1.0.0 未在 FM27 实机执行新增写操作。
+- **战术**：`get_tactics` 新增 `tacticCount` 与三槽 `slots`；新增 `get_tactic_instructions`（球队/球员指令、选项 ID、角色锁定）与 `propose_tactic_change`（风格、心态、球队指令、球员指令、槽切换、复制、清空/删除、删除 `.fmf`）。球队/球员指令免切页写 `SelectedTeamInstructionOption` / `SelectedPlayerInstruction`；风格/心态、槽生命周期走战术页原生控件；清空经 `deleteTacticConfirmation` 对话框（`FMDialogHandler.PressPrimaryButton`）。
+- **定位球**：新增 `get_set_pieces` 与 `propose_set_piece_change`，读改定位球页的 delivery/aim/duty；页面未打开时返回 `navigationHint`。
+- **训练**：`propose_squad_or_training_action` 新增 `ClearIndividualTraining`，可清除个人训练重点/角色或恢复强度自动。
+- **MCP 表面**：移除 `GameToolCatalog.ForExternalClient` 对 TacticSlot/TeamInstruction 的剥离；`GamePipeServer` 允许这些语义步骤；工具总数 19 → 23。
+- **安全**：清空/删除要求 `expected_current` 与实时槽名一致；最后一个战术不可删除；复制校验空槽与 3 槽上限；`PreviewKey` 仍包含战术槽状态，槽位变化返回 `Stale`。
+- **验证**：`dotnet build Fm27AiAssistant.slnx -c Release` 通过；离线测试 72/72 通过（新增 `V100AcceptanceTests` 7 项，覆盖槽位读取、指令前后值、角色锁定拒绝、最后一槽/槽名漂移拒绝、定位球读改校验、个人训练清除）。未做 FM27 实机验收；新增页面向导/菜单路径仍需在实机逐项核对。
+- **后续优先**：实机验证战术页风格/心态、槽切换/复制/清空与对话框、定位球页 routine 读改、个人训练“无/None”选项；确认后再补定位球主罚者/点球/队长、整周训练风格、教练分工、师徒与习惯。
+
 ## 2026-12-01 v0.5.3 MCP 监听所有 IPv4 接口
 
 - 实现提交 `d06fa87` 已推送 `origin/main`；注解标签 `v0.5.3`，GitHub Release `v0.5.3` 已发布并设为 latest。资产 `FM27AiAssistant-v0.5.3-win-x64-full.zip`（80,303,347 字节，SHA-256 `fd5a8dd0dc6cc2e34df251105e659b363b38121abdc5699c798427b755de0fce`）和 `SHA256SUMS.txt`，发行页重新下载后校验一致。

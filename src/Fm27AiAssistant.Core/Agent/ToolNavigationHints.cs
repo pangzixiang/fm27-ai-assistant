@@ -11,6 +11,8 @@ public static class ToolNavigationHints
     public const string StaffScreen = "Staff";
     public const string PortalScreen = "Portal";
     public const string PlayerReportScreen = "PlayerReport";
+    public const string TacticsScreen = "Tactics";
+    public const string SetPiecesScreen = "SetPieces";
 
     public static object ForMissingScreen(string screen, string message) => new
     {
@@ -35,6 +37,14 @@ public static class ToolNavigationHints
     public static object Portal(bool isEnglish) => ForMissingScreen(PortalScreen, isEnglish
         ? "Open the Portal inbox to read message bodies. Unread counts and alert lists are read globally without switching pages."
         : "需要阅读消息正文时，由玩家点击打开「门户收件箱」。未读计数与预警名单已可免切页读取。");
+
+    public static object Tactics(bool isEnglish) => ForMissingScreen(TacticsScreen, isEnglish
+        ? "Open Tactics to read or change the tactic's style, mentality, slot lifecycle or saved tactic files."
+        : "需要修改战术风格、心态、战术槽或战术文件时，由玩家打开「战术」页面。");
+
+    public static object SetPieces(bool isEnglish) => ForMissingScreen(SetPiecesScreen, isEnglish
+        ? "Open Match Day > Set Pieces (or the match tactics panel) to read or change set-piece routines."
+        : "需要读取或修改定位球 routine 时，由玩家打开「比赛日 > 定位球」（或比赛内战术面板）。");
 
     public static object PlayerReport(bool isEnglish) => ForMissingScreen(PlayerReportScreen, isEnglish
         ? "Open a player report only for scouted ranges that the game hides from the global binding layer. Omniscient squad attributes already work without opening a card."

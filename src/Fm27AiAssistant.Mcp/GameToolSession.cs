@@ -177,6 +177,8 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
         {
             proposal.SaveBranchKey, proposal.ExpectedMatchFingerprint, snapshot.CurrentDate,
             tacticSlot = proposal.Category == "PreMatch" ? snapshot.Tactic.ActiveSlot : 0,
+            tacticCount = snapshot.Tactic.TacticCount,
+            tacticSlots = snapshot.Tactic.TacticSlots.Select(s => new { s.Slot, s.Name, s.Valid, s.Active }),
             steps = proposal.Steps.Select(step => new { step.Kind, step.TargetPlayerId, step.Parameters, step.Diff })
         }, Json);
     }

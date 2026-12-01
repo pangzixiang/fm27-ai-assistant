@@ -8,8 +8,13 @@ namespace Fm27AiAssistant.Core.Agent;
 
 internal sealed partial class AgentToolExecutor
 {
-    private ActionProposal BuildProposal(string name, JsonElement args, GameSnapshot live)
+    private async Task<ActionProposal> BuildProposal(string name, JsonElement args, GameSnapshot live,
+        CancellationToken cancellationToken)
     {
+        if (name == "propose_tactic_change")
+            return await BuildTacticProposalAsync(args, live, cancellationToken);
+        if (name == "propose_set_piece_change")
+            return await BuildSetPieceProposalAsync(args, live, cancellationToken);
         if (name == "propose_live_tweak")
         {
             var id = Required(args, "tweak_id");
@@ -98,7 +103,8 @@ internal sealed partial class AgentToolExecutor
             action.ToString().Equals(proposedKind, StringComparison.OrdinalIgnoreCase) == false ||
             action is not (AssistantActionKind.ApplyPreMatchLineupSlot or AssistantActionKind.ApplyPreMatchRole
                 or AssistantActionKind.ApplyPreMatchTacticSlot or AssistantActionKind.ApplyPreMatchTeamInstruction
-                or AssistantActionKind.ApplyTeamTrainingSession or AssistantActionKind.ApplyIndividualTraining or AssistantActionKind.ApplyTeamTrainingIntensity))
+                or AssistantActionKind.ApplyTeamTrainingSession or AssistantActionKind.ApplyIndividualTraining
+                or AssistantActionKind.ApplyTeamTrainingIntensity or AssistantActionKind.ClearIndividualTraining))
         {
             throw new ArgumentException("Unsupported action_kind.");
         }
@@ -162,6 +168,23 @@ internal sealed partial class AgentToolExecutor
             before = setting?.DisplayName ?? before;
             afterValue = TeamIntensityName(level);
         }
+        if (action == AssistantActionKind.ClearIndividualTraining)
+        {
+            var plan = live.Training.IndividualPlans.FirstOrDefault(p => p.PlayerId == playerId);
+            var part = (parameters.GetValueOrDefault("part") ?? "focus").Trim().ToLowerInvariant();
+            before = part switch
+            {
+                "intensity" => plan?.IsIntensityAutomatic == true ? (_english ? "Automatic" : "自动") : plan?.Intensity,
+                "role" => plan?.PositionRoleFocus,
+                "oop" => plan?.PositionRoleFocus,
+                _ => plan?.AdditionalFocus
+            };
+            afterValue = part switch
+            {
+                "intensity" => _english ? "Automatic" : "自动",
+                _ => _english ? "None" : "无"
+            };
+        }
         if (action == AssistantActionKind.ApplyPreMatchLineupSlot && int.TryParse(parameters.GetValueOrDefault("slotIndex"), out var slotIndex))
         {
             var slot = live.Tactic.Starters.Concat(live.Tactic.Bench).FirstOrDefault(s => s.SlotIndex == slotIndex);
@@ -174,28 +197,265 @@ internal sealed partial class AgentToolExecutor
             before = parameters.GetValueOrDefault("phase") == "oop" ? slot?.OutOfPossessionRole : slot?.InPossessionRole;
             afterValue = parameters.GetValueOrDefault("role") ?? parameters.GetValueOrDefault("value");
         }
+        var outsideMatch = action is not (AssistantActionKind.ApplyPreMatchTeamInstruction
+            or AssistantActionKind.ApplyPlayerInstruction);
         return Single(live, action, Required(args, "title"), Required(args, "rationale"), parameters, playerId,
-            before ?? (_english ? "Current setting" : "当前设置"), afterValue ?? (_english ? "Proposed setting" : "拟改设置"));
+            before ?? (_english ? "Current setting" : "当前设置"), afterValue ?? (_english ? "Proposed setting" : "拟改设置"),
+            outsideMatch);
     }
 
     private static ActionProposal Single(GameSnapshot live, AssistantActionKind action, string title, string rationale,
-        Dictionary<string, string> parameters, int? player, string before, string after) =>
+        Dictionary<string, string> parameters, int? player, string before, string after, bool outsideMatch = true) =>
         new()
         {
             SaveBranchKey = live.Save.SaveBranchKey,
             Category = action is AssistantActionKind.ApplyTeamTrainingSession or AssistantActionKind.ApplyIndividualTraining
-                or AssistantActionKind.ApplyTeamTrainingIntensity ? "Training" : "PreMatch",
+                or AssistantActionKind.ApplyTeamTrainingIntensity or AssistantActionKind.ClearIndividualTraining
+                ? "Training" : "PreMatch",
             Title = title,
             Rationale = rationale,
             Steps = new List<ActionStep>
             {
                 new()
                 {
-                    Kind = action, Title = title, RequiresOutsideMatch = true, Parameters = parameters, TargetPlayerId = player,
+                    Kind = action, Title = title, RequiresOutsideMatch = outsideMatch, Parameters = parameters, TargetPlayerId = player,
                     Diff = new ActionDiffItem { Target = "FM27", Field = title, Before = before, After = after, Reason = rationale }
                 }
             }
         };
+
+    private async Task<ActionProposal> BuildTacticProposalAsync(JsonElement args, GameSnapshot live,
+        CancellationToken cancellationToken)
+    {
+        var operation = Required(args, "operation");
+        var title = Required(args, "title");
+        var rationale = Required(args, "rationale");
+        var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        AssistantActionKind kind;
+        string before;
+        string after;
+
+        TacticSlotInfo Slot(int number) => live.Tactic.TacticSlots.FirstOrDefault(s => s.Slot == number)
+            ?? throw new InvalidOperationException($"FM27 has no tactic slot {number}.");
+
+        switch (operation)
+        {
+            case "set_style":
+            {
+                if (string.IsNullOrWhiteSpace(live.Tactic.InPossessionFormation))
+                    throw new InvalidOperationException("This save has no tactic to change.");
+                var style = Required(args, "style");
+                kind = AssistantActionKind.SetTacticStyle;
+                parameters["style"] = style;
+                before = live.Tactic.TacticalStyle;
+                after = style;
+                break;
+            }
+            case "set_mentality":
+            {
+                if (string.IsNullOrWhiteSpace(live.Tactic.InPossessionFormation))
+                    throw new InvalidOperationException("This save has no tactic to change.");
+                var mentality = Required(args, "mentality");
+                kind = AssistantActionKind.SetTacticMentality;
+                parameters["mentality"] = mentality;
+                before = live.Tactic.Mentality;
+                after = mentality;
+                break;
+            }
+            case "set_team_instruction":
+            {
+                if (string.IsNullOrWhiteSpace(live.Tactic.InPossessionFormation))
+                    throw new InvalidOperationException("This save has no tactic to change.");
+                var instructionId = RequiredInt(args, "instruction_id");
+                var optionId = RequiredInt(args, "option_id");
+                var detail = await _gateway.QueryTacticDetailAsync(cancellationToken)
+                    ?? throw new InvalidOperationException("FM27 did not return the team instructions. Open the tactics page and retry.");
+                if (!string.IsNullOrWhiteSpace(detail.Error)) throw new InvalidOperationException(detail.Error);
+                var setting = detail.TeamInstructions.FirstOrDefault(i => i.Id == instructionId)
+                    ?? throw new InvalidOperationException($"FM27 has no team instruction {instructionId}.");
+                if (setting.Options.Count > 0 && setting.Options.All(o => o.Id != optionId))
+                    throw new InvalidOperationException($"Instruction {setting.Name} has no option {optionId}.");
+                kind = AssistantActionKind.ApplyPreMatchTeamInstruction;
+                parameters["instructionId"] = instructionId.ToString();
+                parameters["optionId"] = optionId.ToString();
+                parameters["instructionName"] = setting.Name;
+                before = setting.Value;
+                after = setting.Options.FirstOrDefault(o => o.Id == optionId)?.Name ?? optionId.ToString();
+                break;
+            }
+            case "set_player_instruction":
+            {
+                if (string.IsNullOrWhiteSpace(live.Tactic.InPossessionFormation))
+                    throw new InvalidOperationException("This save has no tactic to change.");
+                var slotIndex = RequiredInt(args, "slot_index");
+                var instructionId = RequiredInt(args, "instruction_id");
+                var optionId = RequiredInt(args, "option_id");
+                if (slotIndex is < 0 or > 10)
+                    throw new ArgumentException("slot_index must be 0-10.");
+                var detail = await _gateway.QueryTacticDetailAsync(cancellationToken)
+                    ?? throw new InvalidOperationException("FM27 did not return the player instructions. Open the tactics page and retry.");
+                if (!string.IsNullOrWhiteSpace(detail.Error)) throw new InvalidOperationException(detail.Error);
+                var slot = detail.Players.FirstOrDefault(p => p.SlotIndex == slotIndex)
+                    ?? throw new InvalidOperationException($"FM27 returned no player instructions for slot {slotIndex}.");
+                var setting = slot.Instructions.FirstOrDefault(i => i.Id == instructionId)
+                    ?? throw new InvalidOperationException($"FM27 has no player instruction {instructionId}.");
+                if (setting.Locked)
+                    throw new InvalidOperationException($"{setting.Name} is fixed by the role; change the role instead.");
+                if (setting.Options.Count > 0 && setting.Options.All(o => o.Id != optionId))
+                    throw new InvalidOperationException($"Instruction {setting.Name} has no option {optionId}.");
+                kind = AssistantActionKind.ApplyPlayerInstruction;
+                parameters["slotIndex"] = slotIndex.ToString();
+                parameters["instructionId"] = instructionId.ToString();
+                parameters["optionId"] = optionId.ToString();
+                parameters["instructionName"] = setting.Name;
+                before = setting.Value;
+                after = setting.Options.FirstOrDefault(o => o.Id == optionId)?.Name ?? optionId.ToString();
+                break;
+            }
+            case "switch_slot":
+            {
+                var number = RequiredInt(args, "slot");
+                var target = Slot(number);
+                if (!target.Valid)
+                    throw new InvalidOperationException($"Tactic slot {number} is empty.");
+                if (target.Active)
+                    throw new InvalidOperationException($"Tactic slot {number} is already active.");
+                var active = live.Tactic.TacticSlots.FirstOrDefault(s => s.Active);
+                kind = AssistantActionKind.SwitchTacticSlot;
+                parameters["slot"] = number.ToString();
+                before = active?.Name ?? live.Tactic.TacticName;
+                after = target.Name;
+                break;
+            }
+            case "copy_slot":
+            {
+                var sourceNumber = RequiredInt(args, "source_slot");
+                var targetNumber = RequiredInt(args, "target_slot");
+                var source = Slot(sourceNumber);
+                if (!source.Valid)
+                    throw new InvalidOperationException($"Tactic slot {sourceNumber} is empty.");
+                if (Slot(targetNumber).Valid)
+                    throw new InvalidOperationException($"Tactic slot {targetNumber} already holds a tactic.");
+                if (live.Tactic.TacticCount is > 0 and >= 3)
+                    throw new InvalidOperationException("All three tactic slots are taken; clear one first.");
+                kind = AssistantActionKind.CopyTacticSlot;
+                parameters["sourceSlot"] = sourceNumber.ToString();
+                parameters["targetSlot"] = targetNumber.ToString();
+                before = $"Slot {targetNumber}: empty";
+                after = $"Slot {targetNumber}: copy of {source.Name}";
+                break;
+            }
+            case "clear_slot":
+            {
+                var number = RequiredInt(args, "slot");
+                var target = Slot(number);
+                if (!target.Valid)
+                    throw new InvalidOperationException($"Tactic slot {number} is empty.");
+                if (live.Tactic.TacticCount is > 0 and <= 1)
+                    throw new InvalidOperationException("The last tactic cannot be cleared.");
+                var expected = Required(args, "expected_current");
+                if (!target.Name.Equals(expected.Trim(), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException($"Tactic slot {number} now holds '{target.Name}', not '{expected}'.");
+                kind = AssistantActionKind.ClearTacticSlot;
+                parameters["slot"] = number.ToString();
+                parameters["expectedCurrent"] = expected.Trim();
+                before = target.Name;
+                after = "Empty";
+                break;
+            }
+            case "delete_file":
+            {
+                var fileName = Required(args, "file_name").Trim();
+                if (fileName.Length == 0 || fileName.IndexOfAny(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) >= 0 ||
+                    fileName.Contains("..", StringComparison.Ordinal))
+                    throw new ArgumentException("file_name must be a plain .fmf file name.");
+                if (!fileName.EndsWith(".fmf", StringComparison.OrdinalIgnoreCase))
+                    fileName += ".fmf";
+                kind = AssistantActionKind.DeleteSavedTactic;
+                parameters["fileName"] = fileName;
+                before = fileName;
+                after = "Deleted from the game's tactics folder";
+                break;
+            }
+            default:
+                throw new ArgumentException("Unsupported tactic operation.");
+        }
+
+        return Single(live, kind, title, rationale, parameters, null, before, after);
+    }
+
+    private async Task<ActionProposal> BuildSetPieceProposalAsync(JsonElement args, GameSnapshot live,
+        CancellationToken cancellationToken)
+    {
+        var kindName = Required(args, "kind").Trim();
+        var operation = Required(args, "operation");
+        var title = Required(args, "title");
+        var rationale = Required(args, "rationale");
+        var overview = await _gateway.QuerySetPiecesAsync(kindName, cancellationToken)
+            ?? throw new InvalidOperationException("Open FM27's Set Pieces page first; set-piece routines are read from it.");
+        if (!string.IsNullOrWhiteSpace(overview.Error))
+            throw new InvalidOperationException(overview.Error);
+        var routine = overview.Routines.FirstOrDefault(r => r.Kind.Equals(kindName, StringComparison.OrdinalIgnoreCase))
+            ?? throw new InvalidOperationException(overview.NavigationHint ??
+                $"FM27 did not return a '{kindName}' routine. Open the Set Pieces page and retry.");
+
+        var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["kind"] = routine.Kind,
+            ["operation"] = operation
+        };
+        string before;
+        string after;
+        switch (operation)
+        {
+            case "set_delivery":
+            {
+                var delivery = Required(args, "delivery").Trim().ToLowerInvariant();
+                if (delivery is not ("in" or "out"))
+                    throw new ArgumentException("delivery must be in or out.");
+                parameters["delivery"] = delivery;
+                before = routine.Delivery ?? "Not readable";
+                after = delivery == "in" ? "Inswinging" : "Outswinging";
+                break;
+            }
+            case "set_aim":
+            {
+                var aim = Required(args, "aim").Trim();
+                if (routine.AimChoices.Count > 0 &&
+                    !routine.AimChoices.Any(choice => choice.Equals(aim, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidOperationException($"'{aim}' is not an aim for {routine.Kind}. Options: {string.Join(" · ", routine.AimChoices)}");
+                parameters["aim"] = aim;
+                before = routine.Aim ?? "Not readable";
+                after = aim;
+                break;
+            }
+            case "set_duty":
+            {
+                var place = Required(args, "place").Trim();
+                var duty = Required(args, "duty").Trim();
+                var dutySlot = routine.Duties.FirstOrDefault(d => d.Place.Equals(place, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new InvalidOperationException($"'{place}' is not a place in the {routine.Kind} routine. Places: {string.Join(", ", routine.Duties.Select(d => d.Place))}");
+                if (dutySlot.Choices.Count > 0 &&
+                    !dutySlot.Choices.Any(choice => choice.Equals(duty, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidOperationException($"'{duty}' is not a duty for {place}. Options: {string.Join(" · ", dutySlot.Choices)}");
+                parameters["place"] = dutySlot.Place;
+                parameters["duty"] = duty;
+                var otherwise = Read(args, "otherwise");
+                if (!string.IsNullOrWhiteSpace(otherwise)) parameters["otherwise"] = otherwise.Trim();
+                before = $"{dutySlot.Task}{(string.IsNullOrWhiteSpace(dutySlot.Otherwise) ? string.Empty : " / " + dutySlot.Otherwise)}";
+                after = $"{duty}{(string.IsNullOrWhiteSpace(otherwise) ? string.Empty : " / " + otherwise)}";
+                break;
+            }
+            default:
+                throw new ArgumentException("Unsupported set-piece operation.");
+        }
+
+        return Single(live, AssistantActionKind.ApplySetPieceRoutine, title, rationale, parameters, null, before, after);
+    }
+
+    private static int RequiredInt(JsonElement args, string key) =>
+        args.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number)
+            ? number : throw new ArgumentException($"Missing {key}.");
 
     internal static void ValidateProposal(ActionProposal proposal, GameSnapshot live)
     {
@@ -234,7 +494,8 @@ internal sealed partial class AgentToolExecutor
             if (live.Match.IsDuringMatch)
                 throw new InvalidOperationException("The action is unavailable in the current match state.");
 
-            if (step.Kind is AssistantActionKind.ApplyPreMatchLineupSlot or AssistantActionKind.ApplyIndividualTraining &&
+            if (step.Kind is AssistantActionKind.ApplyPreMatchLineupSlot or AssistantActionKind.ApplyIndividualTraining
+                    or AssistantActionKind.ClearIndividualTraining &&
                 (step.TargetPlayerId is not > 0 || !live.Squad.Any(p => p.PlayerId == step.TargetPlayerId)))
                 throw new InvalidOperationException("A current squad player ID is required.");
             switch (step.Kind)
@@ -278,6 +539,86 @@ internal sealed partial class AgentToolExecutor
                     if (training is null || training.IsLocked || training.IsMatchSlot || training.IsRecoverySlot ||
                         string.IsNullOrWhiteSpace(parameters.GetValueOrDefault("sessionName")))
                         throw new InvalidOperationException("Select a native editable training slot and preserve match, recovery and locked slots.");
+                    break;
+                case AssistantActionKind.ClearIndividualTraining:
+                {
+                    var part = (parameters.GetValueOrDefault("part") ?? "focus").Trim().ToLowerInvariant();
+                    if (part is not ("focus" or "role" or "oop" or "intensity"))
+                        throw new ArgumentException("part must be focus, role, oop or intensity.");
+                    if (live.Training.IndividualPlans.All(p => p.PlayerId != step.TargetPlayerId))
+                        throw new InvalidOperationException("FM27 does not expose this player's individual training.");
+                    break;
+                }
+                case AssistantActionKind.SetTacticStyle:
+                    if (string.IsNullOrWhiteSpace(live.Tactic.InPossessionFormation) ||
+                        string.IsNullOrWhiteSpace(parameters.GetValueOrDefault("style")))
+                        throw new InvalidOperationException("A tactic and a target style are required.");
+                    break;
+                case AssistantActionKind.SetTacticMentality:
+                    if (string.IsNullOrWhiteSpace(live.Tactic.InPossessionFormation) ||
+                        string.IsNullOrWhiteSpace(parameters.GetValueOrDefault("mentality")))
+                        throw new InvalidOperationException("A tactic and a target mentality are required.");
+                    break;
+                case AssistantActionKind.ApplyPreMatchTeamInstruction:
+                    if (!int.TryParse(parameters.GetValueOrDefault("instructionId"), out var teamInstruction) ||
+                        teamInstruction <= 0 ||
+                        !int.TryParse(parameters.GetValueOrDefault("optionId"), out var teamOption) || teamOption < 0)
+                        throw new ArgumentException("instructionId and optionId are required.");
+                    break;
+                case AssistantActionKind.ApplyPlayerInstruction:
+                    if (!int.TryParse(parameters.GetValueOrDefault("slotIndex"), out var playerSlot) ||
+                        playerSlot is < 0 or > 10 ||
+                        !int.TryParse(parameters.GetValueOrDefault("instructionId"), out var playerInstruction) ||
+                        playerInstruction <= 0 ||
+                        !int.TryParse(parameters.GetValueOrDefault("optionId"), out var playerOption) || playerOption < 0)
+                        throw new ArgumentException("slotIndex, instructionId and optionId are required.");
+                    break;
+                case AssistantActionKind.SwitchTacticSlot:
+                {
+                    if (!int.TryParse(parameters.GetValueOrDefault("slot"), out var switchSlot) || switchSlot is < 1 or > 3)
+                        throw new ArgumentException("slot must be 1-3.");
+                    var target = live.Tactic.TacticSlots.FirstOrDefault(s => s.Slot == switchSlot)
+                        ?? throw new InvalidOperationException($"FM27 has no tactic slot {switchSlot}.");
+                    if (!target.Valid || target.Active)
+                        throw new InvalidOperationException("The target tactic slot is empty or already active.");
+                    break;
+                }
+                case AssistantActionKind.CopyTacticSlot:
+                {
+                    if (!int.TryParse(parameters.GetValueOrDefault("sourceSlot"), out var copySource) || copySource is < 1 or > 3 ||
+                        !int.TryParse(parameters.GetValueOrDefault("targetSlot"), out var copyTarget) || copyTarget is < 1 or > 3 ||
+                        copySource == copyTarget)
+                        throw new ArgumentException("sourceSlot and targetSlot must differ and be 1-3.");
+                    if (live.Tactic.TacticCount is > 0 and >= 3)
+                        throw new InvalidOperationException("All three tactic slots are taken; clear one first.");
+                    var source = live.Tactic.TacticSlots.FirstOrDefault(s => s.Slot == copySource && s.Valid)
+                        ?? throw new InvalidOperationException($"Tactic slot {copySource} is empty.");
+                    if (live.Tactic.TacticSlots.Any(s => s.Slot == copyTarget && s.Valid))
+                        throw new InvalidOperationException($"Tactic slot {copyTarget} already holds a tactic.");
+                    break;
+                }
+                case AssistantActionKind.ClearTacticSlot:
+                {
+                    if (!int.TryParse(parameters.GetValueOrDefault("slot"), out var clearSlot) || clearSlot is < 1 or > 3)
+                        throw new ArgumentException("slot must be 1-3.");
+                    var target = live.Tactic.TacticSlots.FirstOrDefault(s => s.Slot == clearSlot && s.Valid)
+                        ?? throw new InvalidOperationException($"Tactic slot {clearSlot} is empty.");
+                    if (live.Tactic.TacticCount is > 0 and <= 1)
+                        throw new InvalidOperationException("The last tactic cannot be cleared.");
+                    if (!target.Name.Equals(parameters.GetValueOrDefault("expectedCurrent") ?? string.Empty,
+                            StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException($"Tactic slot {clearSlot} no longer holds the previewed tactic.");
+                    break;
+                }
+                case AssistantActionKind.DeleteSavedTactic:
+                    if (string.IsNullOrWhiteSpace(parameters.GetValueOrDefault("fileName")) ||
+                        parameters.GetValueOrDefault("fileName")!.Contains("..", StringComparison.Ordinal))
+                        throw new ArgumentException("A plain .fmf file name is required.");
+                    break;
+                case AssistantActionKind.ApplySetPieceRoutine:
+                    if (string.IsNullOrWhiteSpace(parameters.GetValueOrDefault("kind")) ||
+                        string.IsNullOrWhiteSpace(parameters.GetValueOrDefault("operation")))
+                        throw new ArgumentException("kind and operation are required.");
                     break;
                 case AssistantActionKind.InitializeTacticAndLineup when live.Tactic.Starters.Count > 0 &&
                     !string.IsNullOrWhiteSpace(live.Tactic.InPossessionFormation):

@@ -13,7 +13,16 @@ public enum AssistantActionKind
     MakeMatchSubstitution,
     InitializeTacticAndLineup,
     InitializeSetPieces,
-    ApplyTeamTrainingIntensity
+    ApplyTeamTrainingIntensity,
+    SetTacticStyle,
+    SetTacticMentality,
+    ApplyPlayerInstruction,
+    SwitchTacticSlot,
+    CopyTacticSlot,
+    ClearTacticSlot,
+    DeleteSavedTactic,
+    ApplySetPieceRoutine,
+    ClearIndividualTraining
 }
 
 public enum VerificationStatus

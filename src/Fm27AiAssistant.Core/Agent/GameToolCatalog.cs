@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Fm27AiAssistant.Core.Actions;
 using Fm27AiAssistant.Core.Llm;
 using Fm27AiAssistant.Core.Localization;
@@ -37,20 +36,7 @@ public static class GameToolCatalog
         if (tool.Name == "get_player_detail")
             return tool with { Description = "Game player profile by name or ID, including attributes, positional ability and contract data. Includes hidden attributes and exact CA/PA when the game's In-Game Editor exposes them. For an external ID also supply player_name to verify the exact name and ID." };
 
-        if (tool.Name != "propose_squad_or_training_action") return tool;
-        var schema = JsonNode.Parse(tool.ParametersJsonSchema)!.AsObject();
-        var properties = schema["properties"]!.AsObject();
-        var actionKinds = properties["action_kind"]!["enum"]!.AsArray();
-        foreach (var kind in actionKinds.Where(value => value!.GetValue<string>() is
-                     "ApplyPreMatchTacticSlot" or "ApplyPreMatchTeamInstruction").ToList())
-            actionKinds.Remove(kind);
-        properties.Remove("before");
-        properties.Remove("after");
-        return tool with
-        {
-            Description = tool.Description.Replace("Tactic slot: tacticSlot. ", string.Empty, StringComparison.Ordinal),
-            ParametersJsonSchema = schema.ToJsonString()
-        };
+        return tool;
     }
 
     private static void ValidateArguments(string schemaJson, JsonElement arguments)

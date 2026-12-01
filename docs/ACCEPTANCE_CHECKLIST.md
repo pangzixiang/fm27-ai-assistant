@@ -80,3 +80,17 @@
   - 比赛日底部球员条实机回读 `hasLiveLineupReadback: true`、`subsRemaining: 15`、11 名首发真实实时体能 `99`、`MatchFrame.CommentaryEvents` 红黄牌，且 `ActivePlayerTweaks` / `PendingPlayerTweaks` 与团队微调彻底拆分不互相污染；
   - 招募页实机回读球员数据库 14 名可见候选（真实 ID、年龄、身价区间、周薪区间与未侦察项）与职员数据库 23 名可见候选，并修复 `.nonplayertable` 误匹配 `.playertable`、数字 `ScoutedBestPosition` 位掩码解码及 `MultiColumnListView` 同行 Y 坐标文字单元格采集；
   - 严格遵守「未 100% 实机回读验证通过的写入不向 Agent 开放」红线：`TogglePlayerTacticalTweak`（实机入队但 `TargetPlayer` 原生槽位映射仍返回 `-1`）、`MakeMatchSubstitution`（需专用菜单行派发器）暂未开放至 `AgentToolRegistry`；`ApplyPreMatchRole` 保留严格安全门控（无精确绑定上下文时拒绝提交，不误改游戏）。
+
+## v1.0.0 战术/定位球/训练可修改与删除
+
+| 项目 | 自动化/构建证据 | FM27 实机状态 |
+| --- | --- | --- |
+| 战术槽读取（数量、名称、当前槽） | `V100AcceptanceTests.TacticReadIncludesSlotsAndInstructionCatalogue` 通过 | 未执行 |
+| 球队/球员指令读取与前后值 | 同名测试与 `TacticProposalReadsBeforeAfterAndDispatchesTheSemanticStep` 通过 | 未执行 |
+| 角色锁定指令拒绝 | `PlayerInstructionLockedByRoleIsRejected` 通过 | 未执行 |
+| 清空最后战术/槽名漂移拒绝 | `ClearSlotRejectsLastTacticAndMismatchedPreview` 通过 | 未执行 |
+| 当前槽/空槽切换校验 | `SwitchSlotRejectsTheActiveSlotAndAcceptsAnEmptyOneOnlyWhenValid` 通过 | 未执行 |
+| 定位球 routine 读取与目标/职责校验 | `SetPieceReadAndProposalValidateAgainstTheRoutine` 通过 | 未执行 |
+| 个人训练清除提案 | `ClearIndividualTrainingProposesTheNativeNoneValue` 通过 | 未执行 |
+
+发布检查：`dotnet build Fm27AiAssistant.slnx -c Release` 通过；离线测试 72/72 通过。1.0.0 未做 FM27 实机写入验收，新增战术页/定位球页/个人训练页路径需要后续按上表逐项核对。

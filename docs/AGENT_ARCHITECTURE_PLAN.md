@@ -336,3 +336,12 @@ dotnet test tests/Fm27AiAssistant.Core.Tests/Fm27AiAssistant.Core.Tests.csproj -
 3. **端到端自主取数**：在游戏内提问「帮我查一下当前首发与替补、对手富川情况，以及张玉宁的合同和个人训练」，确认气泡实时显示工具调用轨迹，且首发 11 人位置与有球/无球角色、9 名替补、对手基础情报与球员详情均准确读回。
 4. **纯对话内联确认与 3 页签 UI**：抽屉顶部仅有「对话 / 存档记忆 / 模型设置」3 个页签；模型调 `propose_*` 后直接在气泡底部点击「✓ 确认并应用」，无需切页即完成写入与实机回读。
 5. **剩余核心验收项收尾**：推进 `2026-02-07` 对阵 `富川` 的比赛，按 [ACCEPTANCE_CHECKLIST.md](ACCEPTANCE_CHECKLIST.md) 补齐验收项 3（临场微调/取消/比分漂移 `Stale`）、验收项 4（训练写入回读）、验收项 6（赛后复盘时间线）与验收项 7（双分支存档隔离），并更新 `HANDOFF.md`、提交并推送到 `origin/main`。
+
+## v1.0.0 追加：战术、定位球与训练的可修改/可删除能力
+
+- **新增只读工具**：`get_tactic_instructions`（球队/球员指令与选项 ID）、`get_set_pieces`（定位球 routine）。`get_tactics` 增加 `tacticCount` 与三槽 `slots`。
+- **新增写入工具**：`propose_tactic_change`（风格、心态、球队指令、球员指令、槽切换、复制、清空/删除、删除 `.fmf` 文件）、`propose_set_piece_change`（传球方式、目标、职责）。
+- **扩展** `propose_squad_or_training_action`：新增 `ClearIndividualTraining`。
+- **底层**：球队/球员指令走免切页绑定；风格/心态、槽生命周期走战术页原生控件；清空战术经 `deleteTacticConfirmation` 原生对话框；定位球走定位球页原生控件；个人训练清除选择原生“无/None”。
+- **安全**：清空/删除要求 `expected_current` 与实时值一致；最后一个战术不可删除；复制前校验空槽与 3 槽上限；预览键包含战术槽状态，槽位变化返回 `Stale`。
+- **未实机验收**：本次 1.0.0 仅完成 Release 构建、离线单测与工具契约测试，未在 FM27 实机执行上述写操作。
