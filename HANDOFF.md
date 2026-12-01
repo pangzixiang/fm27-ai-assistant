@@ -3,7 +3,7 @@
 ## 2026-12-01 v1.0.1 交接（141 已停用并清理，转本机）
 
 - **当前状态**：`v1.0.0` 已发布并安装两台机器（提交 `3b82de0`，远端 `main` `0f7d50f`，Release 资产 SHA-256 `5a2aa35b...e359cef1be`）。用户决定不在 141 继续，剩余功能改在本机由接手的 Agent 完成，目标版本 `1.0.1`。
-- **141 清理**：已停止 141 的 FM27，删除 PSTools、临时脚本、截图、上传的 1.0.0 zip/解压目录、`FM27SessInfo*` 计划任务和 `PSEXESVC` 服务。141 上只保留已安装的 1.0.0 接口本体（`C:\games\Steam\steamapps\common\Football Manager 27`）与原有文件；未卸载产品。
+- **141 清理**：已停止 141 的 FM27，删除 PSTools、临时脚本、截图、上传的 1.0.0/0.4.0 zip/解压目录、`FM27SessInfo*` 计划任务和 `PSEXESVC` 服务。随后执行官方卸载脚本并手动清理残留：删除 `BepInEx`、`dotnet`、`winhttp.dll`、`doorstop_config.ini`、`.doorstop_version`、插件/MCP/备份目录、`%LOCALAPPDATA%\FM27AiAssistant` 和 `FM27AiAssistant-MCP` 防火墙规则。141 游戏目录只剩原版文件，旧版本已完全移除。
 - **本机状态**：FM27 当前未运行；桌面会话为 `rdp-tcp#0 pangzixiang`，运行中；1.0.0 已安装于 `D:\SteamLibrary\steamapps\common\Football Manager 27`。测试存档在 `C:\Users\pangzixiang\Documents\Sports Interactive\Football Manager 27\games`。
 - **1.0.1 范围**：定位球主罚者顺序、点球顺序/规则、队长/副队长；整周训练风格；教练分工；师徒小组；习惯学习/取消；对手指令。详细接手提示词见 [docs/V1_0_1_HANDOFF_PROMPT.md](docs/V1_0_1_HANDOFF_PROMPT.md)。
 - **代码状态**：尚未开始 1.0.1 代码改动，工作树干净（本文件与提示词提交后）。剩余项主要依赖 FM27 页面控件/表格（`StreamedTable`、`rowtexts`、`checkrows`、`ActionsBar` 等），必须实机逐项探测后接入。
