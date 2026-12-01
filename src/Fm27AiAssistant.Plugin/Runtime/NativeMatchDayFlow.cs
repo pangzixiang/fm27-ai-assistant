@@ -175,11 +175,27 @@ internal static class NativeMatchDayFlow
 
         if (changed is null)
         {
-            // Open Preferences or in-match settings gear and retry
+            // Open in-match settings gear or Preferences and retry
             await MainThreadDispatcher.RunAsync(TryOpenMatchSettingsOrPreferencesOnMainThread, ct);
-            await Task.Delay(500, ct);
+            await Task.Delay(700, ct);
             changed = await MainThreadDispatcher.RunAsync(
                 () => TryApplyPlaybackSettingsOnMainThread(highlightMode, replays, matchSpeed, betweenSpeed, out var detail) ? detail : null, ct);
+
+            if (changed is null)
+            {
+                // Expand Preferences "View All / 查看全部" if shown, then switch to Match tab and retry
+                var expanded = await MainThreadDispatcher.RunAsync(TryExpandPreferencesViewAllOnMainThread, ct);
+                if (expanded) await Task.Delay(500, ct);
+
+                var switchedTab = await MainThreadDispatcher.RunAsync(TrySelectPreferencesMatchTabOnMainThread, ct);
+                if (switchedTab)
+                {
+                    await Task.Delay(600, ct);
+                    changed = await MainThreadDispatcher.RunAsync(
+                        () => TryApplyPlaybackSettingsOnMainThread(highlightMode, replays, matchSpeed, betweenSpeed, out var detail) ? detail : null, ct);
+                }
+            }
+
             await Task.Delay(300, ct);
             await MainThreadDispatcher.RunAsync(TryConfirmPreferencesOnMainThread, ct);
         }
@@ -192,7 +208,9 @@ internal static class NativeMatchDayFlow
             ObservedStatus = changed is not null ? VerificationStatus.Applied : VerificationStatus.Unverified,
             Message = changed is not null
                 ? $"Updated match playback settings ({changed})."
-                : "Match playback controls were not currently bound; open Match Settings or Preferences and retry.",
+                : (after.IsDuringMatch
+                    ? "Match playback controls were not bound; open the in-match settings gear and retry."
+                    : "Match playback controls are only bound inside the live match screen; call set_playback again after entering the match (isDuringMatch=true)."),
             ReadbackAfter = $"highlight={after.Playback.HighlightMode}, animOff={after.Playback.AnimationsDisabled}, speed={after.Playback.MatchSpeed}"
         };
     }
@@ -287,7 +305,7 @@ internal static class NativeMatchDayFlow
                 // Radio group for settings.MatchHighlightMode (Commentary Only disables 3D/2D match animations)
                 if (!string.IsNullOrWhiteSpace(highlightMode) && el.TryCast<SIRadioGroup>() is { } rg)
                 {
-                    var key = rg.m_selectionKey.ToString() ?? string.Empty;
+                    var key = ResolveBindingKeyPath(rg.m_selectionKey);
                     if (key.Contains("MatchHighlightMode", StringComparison.OrdinalIgnoreCase))
                     {
                         var targetIndex = highlightMode.ToLowerInvariant() switch
@@ -307,11 +325,47 @@ internal static class NativeMatchDayFlow
                     }
                 }
 
+                // Dropdown fallback for highlight mode or replay mode in Preferences
+                if ((!string.IsNullOrWhiteSpace(highlightMode) || !string.IsNullOrWhiteSpace(replays)) && el.TryCast<SIDropdown>() is { } dd)
+                {
+                    var key = ReadDropdownBindingPath(dd);
+                    if (!string.IsNullOrWhiteSpace(highlightMode) && key.Contains("MatchHighlightMode", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var targetIndex = highlightMode.ToLowerInvariant() switch
+                        {
+                            "commentary_only" => 0,
+                            "key" => 1,
+                            "extended" => 2,
+                            "comprehensive" => 3,
+                            "full" => 4,
+                            _ => -1
+                        };
+                        if (targetIndex >= 0 && dd.m_choices is not null && targetIndex < dd.m_choices.Count)
+                        {
+                            dd.OnSelectionChangedInternal(targetIndex);
+                            if (dd.SelectionEvents is not null) BindingAccess.UiEvents?.QueueEvents(dd.SelectionEvents);
+                            applied.Add($"highlightMode={highlightMode}");
+                        }
+                    }
+                    else if (!string.IsNullOrWhiteSpace(replays) &&
+                             (key.Contains("Replay", StringComparison.OrdinalIgnoreCase) || key.Contains("ShowReplays", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        var targetIndex = replays.Equals("off", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+                        if (dd.m_choices is not null && targetIndex < dd.m_choices.Count)
+                        {
+                            dd.OnSelectionChangedInternal(targetIndex);
+                            if (dd.SelectionEvents is not null) BindingAccess.UiEvents?.QueueEvents(dd.SelectionEvents);
+                            applied.Add($"replays={replays}");
+                        }
+                    }
+                }
+
                 // Checkbox for dynamic highlights / replays
                 if (!string.IsNullOrWhiteSpace(replays) && el.TryCast<SICheckBox>() is { } cb)
                 {
-                    var key = cb.m_valueKey.ToString() ?? string.Empty;
-                    if (key.Contains("MatchDynamicHighlightMode", StringComparison.OrdinalIgnoreCase))
+                    var key = ResolveBindingKeyPath(cb.m_valueKey);
+                    if (key.Contains("MatchDynamicHighlightMode", StringComparison.OrdinalIgnoreCase) ||
+                        key.Contains("ShowReplays", StringComparison.OrdinalIgnoreCase))
                     {
                         var wantOn = replays != "off";
                         if (cb.value != wantOn) cb.SimulateCheckboxClick();
@@ -322,7 +376,7 @@ internal static class NativeMatchDayFlow
                 // Sliders for highlight speed and between-highlights speed
                 if ((matchSpeed.HasValue || betweenSpeed.HasValue) && el.TryCast<SISlider>() is { } sl)
                 {
-                    var key = sl.m_bindingKey.ToString() ?? string.Empty;
+                    var key = ResolveBindingKeyPath(sl.m_bindingKey);
                     if (matchSpeed.HasValue && key.Contains("LiveMatchSpeedDuringHighlightsIndex", StringComparison.OrdinalIgnoreCase))
                     {
                         sl.value = Math.Clamp(matchSpeed.Value, 0, 10);
@@ -340,6 +394,97 @@ internal static class NativeMatchDayFlow
 
         summary = string.Join(", ", applied);
         return applied.Count > 0;
+    }
+
+    private static string ReadDropdownBindingPath(SIDropdown dd)
+    {
+        try
+        {
+            var direct = dd.SelectionValueBinding?.Path;
+            if (!string.IsNullOrWhiteSpace(direct)) return direct;
+        }
+        catch { }
+        var resolved = ResolveBindingKeyPath(dd.m_selectionValueBindingKey);
+        return !string.IsNullOrWhiteSpace(resolved) ? resolved : (dd.name ?? string.Empty);
+    }
+
+    private static string ResolveBindingKeyPath(Bindings.Key key)
+    {
+        try
+        {
+            var b = BindingAccess.Bindings;
+            if (b is null) return string.Empty;
+            var node = b.GetNode(ref key);
+            if (node is null) return string.Empty;
+            var parts = new List<string>();
+            for (var cur = node; cur is not null && parts.Count < 12; cur = cur.Parent)
+            {
+                if (!string.IsNullOrWhiteSpace(cur.Name))
+                    parts.Add(cur.Name);
+            }
+            parts.Reverse();
+            return string.Join(".", parts);
+        }
+        catch { return string.Empty; }
+    }
+
+    private static bool TryExpandPreferencesViewAllOnMainThread()
+    {
+        try
+        {
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (el.TryCast<SIButton>() is not { } btn) continue;
+                var label = NativeGameFlow.ReadButtonText(btn);
+                var ev = NativeGameFlow.DescribeButtonEvents(btn);
+                if (!ev.Contains("SetDatastoreValue", StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.Equals(label, "查看全部", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(label, "View All", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(label, "All", StringComparison.OrdinalIgnoreCase))
+                {
+                    btn.SimulateButtonClick(false);
+                    return true;
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool TrySelectPreferencesMatchTabOnMainThread()
+    {
+        try
+        {
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (el.TryCast<SIButton>() is not { } btn) continue;
+                var label = NativeGameFlow.ReadButtonText(btn);
+                var ev = NativeGameFlow.DescribeButtonEvents(btn);
+                if (ev.Contains("ContinueGame", StringComparison.OrdinalIgnoreCase)) continue;
+                if (el.name is not null && el.name.Contains("layout-tile", StringComparison.OrdinalIgnoreCase)) continue;
+
+                var isTabLike = ev.Contains("SetDatastoreValue", StringComparison.OrdinalIgnoreCase) ||
+                                ev.Contains("Subtab", StringComparison.OrdinalIgnoreCase) ||
+                                ev.Contains("OpenPanel", StringComparison.OrdinalIgnoreCase);
+
+                if (string.Equals(label, "比赛", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(label, "Match", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(label, "比赛画面", StringComparison.OrdinalIgnoreCase) ||
+                    (isTabLike &&
+                     (label.StartsWith("比赛", StringComparison.OrdinalIgnoreCase) ||
+                      label.StartsWith("Match", StringComparison.OrdinalIgnoreCase) ||
+                      label.StartsWith("详细", StringComparison.OrdinalIgnoreCase) ||
+                      label.StartsWith("Detailed", StringComparison.OrdinalIgnoreCase))))
+                {
+                    btn.SimulateButtonClick(false);
+                    return true;
+                }
+            }
+        }
+        catch { }
+        return false;
     }
 
     private static void TryOpenMatchSettingsOrPreferencesOnMainThread()
@@ -444,7 +589,7 @@ internal static class NativeMatchDayFlow
             {
                 if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
                 if (el.TryCast<SIDropdown>() is not { } dd) continue;
-                var key = dd.m_selectionValueBindingKey.ToString() ?? el.name ?? string.Empty;
+                var key = ReadDropdownBindingPath(dd);
                 if (!key.Contains("resetscope", StringComparison.OrdinalIgnoreCase)) continue;
                 dd.OnSelectionChangedInternal(scopeIndex);
                 if (dd.SelectionEvents is not null) BindingAccess.UiEvents?.QueueEvents(dd.SelectionEvents);

@@ -1,5 +1,19 @@
 # 开发交接
 
+## 2026-12-02 v2.0.2 修复 `set_playback` / `reset_match_tweaks` 的 BindingKey 哈希匹配并分发
+
+- **实机根因**：
+  - 在本机 FM27 实机探测 `control_match_flow(set_playback)` 时发现，原 `NativeMatchDayFlow.cs` 对 `SIRadioGroup.m_selectionKey`、`SICheckBox.m_valueKey`、`SISlider.m_bindingKey`、`SIDropdown.m_selectionValueBindingKey` 直接调用 `.ToString()`，返回的是 `Bindings.Key` 的 64 位整数哈希（如 `17028559503924187209`）而非路径字符串，导致所有 `Contains("MatchHighlightMode")` / `Contains("LiveMatchSpeedDuringHighlightsIndex")` / `Contains("resetscope")` 匹配恒为假。
+  - 同时确认 FM27 偏好设置默认打开精简概览页（含「查看全部」按钮），比赛集锦/倍速控件需展开详细偏好或进入比赛画面后通过齿轮设置弹窗绑定。
+- **代码改动（版本 `2.0.1` → `2.0.2`）**：
+  - `Directory.Build.props`、`src/Fm27AiAssistant.Plugin/Plugin.cs`：版本号同步升至 `2.0.2`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeMatchDayFlow.cs`：新增 `ResolveBindingKeyPath(Bindings.Key)` 与 `ReadDropdownBindingPath(SIDropdown)`，通过 `BindingAccess.Bindings.GetNode(ref key)` 与 `SelectionValueBinding?.Path` 还原真实绑定路径，同步修复 `TryApplyPlaybackSettingsOnMainThread` 与 `TryTriggerResetTweaksOnMainThread`；补充 `SIDropdown` 集锦/回放匹配；打开偏好设置后自动尝试点击「查看全部 / View All」并切换「比赛 / Match」分类，并在非比赛画面未绑定时返回明确指引（提示进入比赛后 `isDuringMatch=true` 再调用 `set_playback`）。
+- **构建、测试与发行包**：
+  - `scripts/package-release.sh` 通过：Release 构建 0 代码警告、0 错误，离线测试 **81/81 通过**。
+  - 发行包：`dist/FM27AiAssistant-v2.0.2-win-x64-full.zip`（SHA-256 `3d12fdde7a6174857f7c6d16536e320eedcf8d7d0e2f490cb919b1f0d09bfd2e`）。
+  - 核心二进制 SHA-256：`Fm27AiAssistant.Plugin.dll` `e52d7e6bf217096d1de84a4a905375831d4c4b4cad76618f280ab4c464647c0f`、`Fm27AiAssistant.Core.dll` `6f6bbc9c5e56cdc42bed479b770bf0d624269c69b4571f6e8ffb9a0305f918f6`、`Fm27AiAssistant.Bootstrap.dll` `145bdbe6b5388a26c2db5eac541d880873961869a80a0bf9e45ec6083c4264c5`、`Fm27AiAssistant.Mcp.exe` `70373251ca7c4b8286d4a8abfd57905e63975f0903457f40547685f1fb1e28f7`。
+- **部署**：141（`C:\games\Steam\steamapps\common\Football Manager 27`）与本机（`D:\SteamLibrary\steamapps\common\Football Manager 27`）均已通过官方 `install.ps1` 升级至 `2.0.2`，四件核心二进制 SHA-256 与 `version.txt=2.0.2` 校验一致，临时包与备份目录已清理。
+
 ## 2026-12-02 v2.0.1 141 赛前确认弹窗阻塞修复与分发
 
 - **问题根因（141 工单 `e3382f1a0d`）**：
