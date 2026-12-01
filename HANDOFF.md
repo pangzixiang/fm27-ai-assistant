@@ -1,5 +1,13 @@
 # 开发交接
 
+## 2026-12-01 v0.5.2 推送与 GitHub 发行
+
+- `codex/fm27-mcp-bridge` 已通过合并提交 `65a0e4794b461eb0a3c9ea7d8ccd4d150cf0bc2f` 进入 `origin/main`。注解标签 `v0.5.2` 指向该提交，远端标签对象为 `e8a64324d698d2c7e25146547344f88304bb3e36`。
+- 在 Codex-Ubuntu 对 `65a0e47` 重跑 Release 构建：0 错误，4 条 `NU1900`（本机当前无法访问 NuGet 漏洞元数据源）。离线测试 66/66 通过。
+- GitHub Release `v0.5.2` 已发布并设为 latest。资产为 `FM27AiAssistant-v0.5.2-win-x64-full.zip`（80,302,782 字节，SHA-256 `4672ade2edbb5e07170c45bf0f4b31904bff0319e50f3d539bb6d5838e4cca5e`，与 Windows 实机验收所用包相同）和 `SHA256SUMS.txt`。发行页重新下载 ZIP 后校验散列一致。
+- 包内 README 仍保留构建时的“待实机验收”状态句（ZIP 生成早于发布文档提交 `7eb0366`），发行页与仓库 README 已是正式发布文案；安装入口、`INSTALL.md` 和两份 Skill 与仓库一致。
+- 仍待补：开启局域网后的跨机连接实机验收，Windows 关窗异常根因及禁用模组对照。若需包内文案与发布文案完全一致，可在下次发版时用发布后的文档重新打包并复验。
+
 ## 2026-12-01 v0.5.2 Windows 本机首次使用验收
 
 - 按 `INSTALL.md` 用完整 ZIP 从干净状态安装。包的 SHA-256 为 `4672ade2edbb5e07170c45bf0f4b31904bff0319e50f3d539bb6d5838e4cca5e`。插件、MCP 和两份 Skill 的安装文件均与包内散列一致。Steam AppID `4530370`、Build `26797085` 正常启动 FM27 `27.1.1.2511875`，bootstrap 通过指纹校验，BepInEx 加载 `0.5.2`，游戏启动 MCP 并仅监听 `127.0.0.1:5728`。
