@@ -6,9 +6,9 @@
 
 ## 安装与连接
 
-从 [v1.0.0 发行页](https://github.com/pangzixiang/fm27-ai-assistant/releases/tag/v1.0.0) 下载完整包和校验文件。把 [安装提示](INSTALL.md) 复制给你的 Agent，让它校验安装包并完成安装。
+从 [v1.0.1 发行页](https://github.com/pangzixiang/fm27-ai-assistant/releases/tag/v1.0.1) 下载完整包和校验文件。把 [安装提示](INSTALL.md) 复制给你的 Agent，让它校验安装包并完成安装。
 
-1. 保存并关闭 FM27。用同批 `SHA256SUMS.txt` 核对 `FM27AiAssistant-v1.0.0-win-x64-full.zip`，然后解压。
+1. 保存并关闭 FM27。用同批 `SHA256SUMS.txt` 核对 `FM27AiAssistant-v1.0.1-win-x64-full.zip`，然后解压。
 2. 在解压目录打开 PowerShell，运行 `powershell -ExecutionPolicy Bypass -File .\install.ps1`。自定义 Steam 安装目录可传 `-FM27Dir`。升级同样运行此安装入口，安装器会备份它替换的文件。
 3. 从 Steam 正常打开 FM27，载入职业存档。游戏接口就绪时会启动本机 MCP 进程。FM27 退出后，MCP 端口随之关闭。
 4. 在你选择的客户端添加 Streamable HTTP MCP，填入 `http://127.0.0.1:5728/mcp` 即可连接。客户端负责模型、项目和会话配置。
@@ -23,7 +23,8 @@ MCP 默认监听所有 IPv4 接口（`0.0.0.0:5728`），同网段的电脑直�
 
 - 按需查询当前存档、阵容与战术、球员档案、实时比赛、训练、对手、赛程、球探、报名、职员、预算和收件箱。游戏内编辑器可提供隐藏字段时，球员档案包含相应数据。
 - 提案可覆盖赛前选人、角色、战术或定位球初始化、临场换人和微调，以及球队训练课表和个人训练。`propose_*` 返回预览。你在会话里确认后，客户端使用 `confirm_proposal` 提交具体提案与预览版本。
-- 可读取并修改现有战术：风格、心态、球队指令、球员指令、三槽切换、复制、清空/删除和 `.fmf` 文件删除；可读取并修改定位球 routine（传球方式、目标、职责）；可清除个人训练重点/角色或恢复强度自动。对应工具为 `get_tactic_instructions`、`get_set_pieces`、`propose_tactic_change`、`propose_set_piece_change` 和扩展后的 `propose_squad_or_training_action`。
+- 可读取并修改现有战术：风格、心态、球队指令、球员指令、三槽切换、复制、清空/删除和 `.fmf` 文件删除；可读取并修改定位球 routine（传球方式、目标、职责）与定位球/点球主罚者顺序及点球规则；可修改正/副队长及顺位替补队长；可切换整周训练风格、调整 9 个训练区教练分工、管理师徒小组、安排/取消球员习惯训练，以及管理赛前对手指令；提供显式 `navigate_to_screen` 切页工具（只读 `get_*` 工具绝不静默切页）。
+- 安装脚本会自动关闭 BepInEx 控制台窗口（`[Logging.Console] Enabled = false`），启动 FM27 时不再额外弹出终端窗口。
 - `get_proposal_status` 回读待生效或无法确认的动作，`cancel_proposal` 撤销待提交提案。重复确认返回已有结果。提案和回执属于当前游戏进程。切档或提案相关的游戏状态变化时，接口会提示重新预览。
 
 ## 构建与验收

@@ -82,6 +82,40 @@ internal sealed class Fm27GameGateway : IGameGateway
         ReadWithBindingWarmupAsync<SetPieceOverviewSnapshot?>((out bool newlyBound) =>
             GameStateReader.ReadSetPiecesOnMainThread(kind, out newlyBound), cancellationToken);
 
+    public Task<SetPieceTakersSnapshot?> QuerySetPieceTakersAsync(string? kind, CancellationToken cancellationToken = default) =>
+        ReadWithBindingWarmupAsync<SetPieceTakersSnapshot?>((out bool newlyBound) =>
+            NativeV101Readers.ReadSetPieceTakers(kind, out newlyBound), cancellationToken);
+
+    public Task<PenaltiesSnapshot?> QueryPenaltiesAsync(CancellationToken cancellationToken = default) =>
+        ReadWithBindingWarmupAsync<PenaltiesSnapshot?>((out bool newlyBound) =>
+            NativeV101Readers.ReadPenalties(out newlyBound), cancellationToken);
+
+    public Task<CaptainsSnapshot?> QueryCaptainsAsync(CancellationToken cancellationToken = default) =>
+        ReadWithBindingWarmupAsync<CaptainsSnapshot?>((out bool newlyBound) =>
+            NativeV101Readers.ReadCaptains(out newlyBound), cancellationToken);
+
+    public Task<TrainingWeekStylesSnapshot?> QueryTrainingWeekStylesAsync(CancellationToken cancellationToken = default) =>
+        ReadWithBindingWarmupAsync<TrainingWeekStylesSnapshot?>((out bool newlyBound) =>
+            NativeV101Readers.ReadTrainingWeekStyles(out newlyBound), cancellationToken);
+
+    public Task<CoachAssignmentsSnapshot?> QueryCoachAssignmentsAsync(CancellationToken cancellationToken = default) =>
+        ReadWithBindingWarmupAsync<CoachAssignmentsSnapshot?>((out bool newlyBound) =>
+            NativeV101Readers.ReadCoachAssignments(out newlyBound), cancellationToken);
+
+    public Task<MentoringGroupsSnapshot?> QueryMentoringGroupsAsync(CancellationToken cancellationToken = default) =>
+        ReadWithBindingWarmupAsync<MentoringGroupsSnapshot?>((out bool newlyBound) =>
+            NativeV101Readers.ReadMentoringGroups(out newlyBound), cancellationToken);
+
+    public async Task<PlayerTraitsSnapshot?> QueryPlayerTraitsAsync(string? playerQuery, CancellationToken cancellationToken = default) =>
+        await NativeV101Readers.ReadPlayerTraitsAsync(playerQuery, cancellationToken);
+
+    public Task<OppositionInstructionsSnapshot?> QueryOppositionInstructionsAsync(CancellationToken cancellationToken = default) =>
+        ReadWithBindingWarmupAsync<OppositionInstructionsSnapshot?>((out bool newlyBound) =>
+            NativeV101Readers.ReadOppositionInstructions(out newlyBound), cancellationToken);
+
+    public Task<NavigationResultSnapshot> NavigateToScreenAsync(string screen, string? target = null, CancellationToken cancellationToken = default) =>
+        NativeScreenNavigation.NavigateAsync(screen, target, cancellationToken);
+
     private delegate T ReadWithBindings<T>(out bool newlyBound);
 
     private static async Task<T> ReadWithBindingWarmupAsync<T>(ReadWithBindings<T> read, CancellationToken cancellationToken)

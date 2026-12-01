@@ -243,6 +243,235 @@ internal sealed partial class AgentToolExecutor
                 return Data(new { routines, navigationHint = overview.NavigationHint },
                     $"{routines.Count} set-piece routines");
             }
+            case "get_set_piece_takers":
+            {
+                var requestedKind = Read(args, "kind");
+                var takers = await _gateway.QuerySetPieceTakersAsync(requestedKind, ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                if (takers is null || !takers.IsOpen || !string.IsNullOrWhiteSpace(takers.Error))
+                    return new ToolValue(new
+                    {
+                        ok = false,
+                        error = takers?.Error ?? (_english
+                            ? "FM27's Set Piece Takers lists are not open."
+                            : "FM27 当前未打开定位球主罚者列表。"),
+                        activeKind = takers?.ActiveKind,
+                        navigationHint = ToolNavigationHints.SetPieceTakers(_english)
+                    }, "Set piece takers unavailable", Success: false);
+                return Data(new
+                {
+                    takers.ActiveKind,
+                    takers.IsOpen,
+                    sides = takers.Sides.Select(side => new
+                    {
+                        side.Side,
+                        takers = side.Takers.Select(t => new { t.Order, t.Name, t.PlayerId }).ToList()
+                    }).ToList()
+                }, $"{takers.ActiveKind ?? "set-piece"} takers · {takers.Sides.Sum(x => x.Takers.Count)} entries");
+            }
+            case "get_penalties":
+            {
+                var penalties = await _gateway.QueryPenaltiesAsync(ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                if (penalties is null || !penalties.IsOpen || !string.IsNullOrWhiteSpace(penalties.Error))
+                    return new ToolValue(new
+                    {
+                        ok = false,
+                        error = penalties?.Error ?? (_english
+                            ? "FM27's Penalties page is not open."
+                            : "FM27 当前未打开点球页面。"),
+                        navigationHint = ToolNavigationHints.Penalties(_english)
+                    }, "Penalties unavailable", Success: false);
+                return Data(new
+                {
+                    penalties.IsOpen,
+                    takers = penalties.Takers.Select(t => new { t.Order, t.Name, t.PlayerId, t.LineupStatus }).ToList(),
+                    rules = penalties.Rules.Select(r => new { r.Key, r.Label, r.Enabled }).ToList()
+                }, $"{penalties.Takers.Count} penalty takers · {penalties.Rules.Count} rules");
+            }
+            case "get_captains":
+            {
+                var captains = await _gateway.QueryCaptainsAsync(ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                if (captains is null || !string.IsNullOrWhiteSpace(captains.Error))
+                    return new ToolValue(new
+                    {
+                        ok = false,
+                        error = captains?.Error ?? (_english
+                            ? "FM27 did not return captain information."
+                            : "FM27 未返回队长信息。"),
+                        navigationHint = ToolNavigationHints.Captains(_english)
+                    }, "Captains unavailable", Success: false);
+                return Data(new
+                {
+                    captain = new { name = captains.CaptainName, id = captains.CaptainId },
+                    viceCaptain = new { name = captains.ViceCaptainName, id = captains.ViceCaptainId },
+                    standIns = captains.StandIns.Select(st => new { st.Rank, st.Name, st.PlayerId }).ToList(),
+                    captains.IsPageOpen,
+                    captains.CanChangeCaptain,
+                    captains.CanChangeViceCaptain,
+                    captains.CanQuickPickStandIns,
+                    captains.CaptainCandidates,
+                    captains.ViceCaptainCandidates,
+                    navigationHint = captains.IsPageOpen ? null : ToolNavigationHints.Captains(_english)
+                }, $"Captain: {captains.CaptainName ?? "-"} · Vice: {captains.ViceCaptainName ?? "-"}");
+            }
+            case "get_training_week_styles":
+            {
+                var styles = await _gateway.QueryTrainingWeekStylesAsync(ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                if (styles is null || !styles.IsPageOpen || !string.IsNullOrWhiteSpace(styles.Error))
+                    return new ToolValue(new
+                    {
+                        ok = false,
+                        error = styles?.Error ?? (_english
+                            ? "FM27's Training Overview page is not open."
+                            : "FM27 当前未打开训练总览页面。"),
+                        navigationHint = ToolNavigationHints.Training(_english)
+                    }, "Training week styles unavailable", Success: false);
+                return Data(new
+                {
+                    styles.IsPageOpen,
+                    weeks = styles.Weeks.Select(w => new { w.WeekStartDate, w.CurrentStyle, w.Editable }).ToList(),
+                    visibleCatalogOptions = styles.VisibleCatalogOptions.Select(o => new
+                    {
+                        o.Id, o.Category, o.Name, o.Description, o.Recommended
+                    }).ToList()
+                }, $"{styles.Weeks.Count} training weeks");
+            }
+            case "get_coach_assignments":
+            {
+                var coaches = await _gateway.QueryCoachAssignmentsAsync(ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                if (coaches is null || !coaches.IsPageOpen || !string.IsNullOrWhiteSpace(coaches.Error))
+                    return new ToolValue(new
+                    {
+                        ok = false,
+                        error = coaches?.Error ?? (_english
+                            ? "FM27's Coach Assignments page is not open."
+                            : "FM27 当前未打开教练分工页面。"),
+                        navigationHint = ToolNavigationHints.CoachAssignments(_english)
+                    }, "Coach assignments unavailable", Success: false);
+                return Data(new
+                {
+                    coaches.IsPageOpen,
+                    coaches.CanAutoAssign,
+                    coaches.CanClearAll,
+                    areas = coaches.Areas.Select(a => new { a.Key, a.Label, a.Workload, a.WorkloadCode, a.LeadStars }).ToList(),
+                    coaches = coaches.Coaches.Select(c => new
+                    {
+                        c.Name, c.Role,
+                        areas = c.Areas.Select(cell => new { cell.AreaKey, cell.Assigned, cell.Enabled, cell.Stars }).ToList()
+                    }).ToList()
+                }, $"{coaches.Coaches.Count} coaches · {coaches.Areas.Count} areas");
+            }
+            case "get_mentoring_groups":
+            {
+                var mentoring = await _gateway.QueryMentoringGroupsAsync(ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                if (mentoring is null || !string.IsNullOrWhiteSpace(mentoring.Error))
+                    return new ToolValue(new
+                    {
+                        ok = false,
+                        error = mentoring?.Error ?? (_english
+                            ? "FM27 did not return mentoring groups."
+                            : "FM27 未返回师徒小组。"),
+                        navigationHint = ToolNavigationHints.Mentoring(_english)
+                    }, "Mentoring groups unavailable", Success: false);
+                return Data(new
+                {
+                    groups = mentoring.Groups.Select(g => new
+                    {
+                        g.Index, g.Name,
+                        members = g.Members.Select(m => new { m.PlayerId, m.Name, m.Personality }).ToList()
+                    }).ToList(),
+                    mentoring.IsPageOpen,
+                    mentoring.CanAddGroup,
+                    mentoring.CanAutoAssign,
+                    navigationHint = mentoring.IsPageOpen ? null : ToolNavigationHints.Mentoring(_english)
+                }, $"{mentoring.Groups.Count} mentoring groups");
+            }
+            case "get_player_traits":
+            {
+                var playerQuery = Read(args, "player");
+                var traits = await _gateway.QueryPlayerTraitsAsync(playerQuery, ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                if (traits is null || !traits.IsPageOpen || !string.IsNullOrWhiteSpace(traits.Error))
+                    return new ToolValue(new
+                    {
+                        ok = false,
+                        error = traits?.Error ?? (_english
+                            ? "FM27's Player Development > Training page is not open."
+                            : "FM27 当前未打开球员的「发展 > 训练」页面。"),
+                        navigationHint = ToolNavigationHints.PlayerTraining(_english)
+                    }, "Player traits unavailable", Success: false);
+                return Data(new
+                {
+                    traits.PlayerName,
+                    traits.PlayerId,
+                    traits.CurrentTraining,
+                    removableTraits = traits.RemovableTraits.Select(t => new { t.Name, t.Shown, t.Path }).ToList(),
+                    teachableTraits = traits.TeachableTraits.Select(t => new { t.Name, t.Shown, t.Category, t.Path }).ToList(),
+                    traits.IsPageOpen
+                }, $"{traits.PlayerName ?? "player"} · {traits.RemovableTraits.Count} removable / {traits.TeachableTraits.Count} teachable");
+            }
+            case "get_opposition_instructions":
+            {
+                var opp = await _gateway.QueryOppositionInstructionsAsync(ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                if (opp is null)
+                    return new ToolValue(new
+                    {
+                        ok = false,
+                        error = _english ? "FM27 did not return opposition instructions." : "FM27 未返回对手指令。",
+                        navigationHint = ToolNavigationHints.OppositionInstructions(_english)
+                    }, "Opposition instructions unavailable", Success: false);
+                if (!opp.HasNextMatch || opp.IsFriendly)
+                    return Data(new
+                    {
+                        opp.HasNextMatch, opp.IsFriendly, opp.NextCompetition, opp.NextOpponent,
+                        players = new List<object>(), opp.IsPageOpen,
+                        note = !opp.HasNextMatch
+                            ? (_english ? "No upcoming match." : "当前没有下一场比赛。")
+                            : (_english ? "Next match is a friendly; FM27 has no opposition instructions for friendlies." : "下一场是友谊赛，FM27 对友谊赛不提供对手指令。")
+                    }, opp.IsFriendly ? "Friendly match (no opposition instructions)" : "No upcoming match");
+                if (!opp.IsPageOpen || !string.IsNullOrWhiteSpace(opp.Error))
+                    return new ToolValue(new
+                    {
+                        ok = false,
+                        error = opp.Error ?? (_english
+                            ? "FM27's Opposition Instructions page is not open."
+                            : "FM27 当前未打开对手指令页面。"),
+                        opp.NextCompetition, opp.NextOpponent,
+                        navigationHint = ToolNavigationHints.OppositionInstructions(_english)
+                    }, "Opposition instructions unavailable", Success: false);
+                return Data(new
+                {
+                    opp.NextCompetition, opp.NextOpponent, opp.IsFriendly, opp.HasNextMatch,
+                    opp.IsPageOpen, opp.CanApplyAdvice, opp.CanClear,
+                    players = opp.Players.Select(p => new
+                    {
+                        p.Name,
+                        marking = new { p.Marking.Value, p.Marking.Choices },
+                        pressing = new { p.Pressing.Value, p.Pressing.Choices },
+                        tackling = new { p.Tackling.Value, p.Tackling.Choices },
+                        foot = new { p.Foot.Value, p.Foot.Choices }
+                    }).ToList()
+                }, $"{opp.Players.Count} opposition players");
+            }
+            case "navigate_to_screen":
+            {
+                var screen = Required(args, "screen").Trim().ToLowerInvariant();
+                var target = screen == "player_training" ? Read(args, "player") : Read(args, "kind");
+                if (screen == "player_training" && string.IsNullOrWhiteSpace(target))
+                    throw new ArgumentException("player is required when screen is player_training.");
+                var nav = await _gateway.NavigateToScreenAsync(screen, target, ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                if (!nav.Navigated)
+                    return new ToolValue(new { ok = false, nav.Navigated, nav.Screen, nav.Target, error = nav.Message },
+                        nav.Message, Success: false);
+                return Data(new { nav.Navigated, nav.Screen, nav.Target, nav.Message }, nav.Message);
+            }
         }
 
         var s = await SnapshotAsync();

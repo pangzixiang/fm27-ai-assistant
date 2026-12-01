@@ -14,7 +14,16 @@ public enum GamePipeOperation
     Execute,
     Readback,
     TacticDetail,
-    SetPieces
+    SetPieces,
+    SetPieceTakers,
+    Penalties,
+    Captains,
+    TrainingWeekStyles,
+    CoachAssignments,
+    MentoringGroups,
+    PlayerTraits,
+    OppositionInstructions,
+    Navigate
 }
 
 public sealed record GamePipeRequest(GamePipeOperation Operation, string? Query = null, int Number = 0,

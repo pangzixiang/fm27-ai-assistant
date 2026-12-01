@@ -63,6 +63,22 @@ internal static partial class GameActionExecutor
                 await ExecuteSetPieceRoutineAsync(step, cancellationToken),
             AssistantActionKind.ClearIndividualTraining =>
                 await ExecuteClearIndividualTrainingAsync(step, cancellationToken),
+            AssistantActionKind.ManageSetPieceTakers =>
+                await ExecuteManageSetPieceTakersAsync(step, cancellationToken),
+            AssistantActionKind.ManagePenalties =>
+                await ExecuteManagePenaltiesAsync(step, cancellationToken),
+            AssistantActionKind.ManageCaptains =>
+                await ExecuteManageCaptainsAsync(step, cancellationToken),
+            AssistantActionKind.SetTrainingWeekStyle =>
+                await ExecuteSetTrainingWeekStyleAsync(step, cancellationToken),
+            AssistantActionKind.ManageCoachAssignments =>
+                await ExecuteManageCoachAssignmentsAsync(step, cancellationToken),
+            AssistantActionKind.ManageMentoringGroups =>
+                await ExecuteManageMentoringGroupsAsync(step, cancellationToken),
+            AssistantActionKind.ManagePlayerTrait =>
+                await ExecuteManagePlayerTraitAsync(step, cancellationToken),
+            AssistantActionKind.ManageOppositionInstructions =>
+                await ExecuteManageOppositionInstructionsAsync(step, cancellationToken),
             AssistantActionKind.ApplyPreMatchTacticSlot or
             AssistantActionKind.ApplyTeamTrainingSession =>
                 await ExecuteBoundPropertyOrDropdownAsync(step, cancellationToken),
@@ -217,6 +233,23 @@ internal static partial class GameActionExecutor
             var plan = currentSnapshot.Training.IndividualPlans.FirstOrDefault(p => p.PlayerId == clearId);
             return VerifyClearedIndividualTraining(step, plan, before: null, submitted: false);
         }
+
+        if (step.Kind == AssistantActionKind.ManageSetPieceTakers)
+            return await ReadbackSetPieceTakersAsync(step, beforeText: null, submitted: false, cancellationToken);
+        if (step.Kind == AssistantActionKind.ManagePenalties)
+            return await ReadbackPenaltiesAsync(step, beforeText: null, submitted: false, cancellationToken);
+        if (step.Kind == AssistantActionKind.ManageCaptains)
+            return await ReadbackCaptainsAsync(step, beforeText: null, expectedName: null, submitted: false, cancellationToken);
+        if (step.Kind == AssistantActionKind.SetTrainingWeekStyle)
+            return await ReadbackTrainingWeekStyleAsync(step, beforeTitle: null, expectedName: null, submitted: false, cancellationToken);
+        if (step.Kind == AssistantActionKind.ManageCoachAssignments)
+            return await ReadbackCoachAssignmentsAsync(step, beforeText: null, submitted: false, cancellationToken);
+        if (step.Kind == AssistantActionKind.ManageMentoringGroups)
+            return await ReadbackMentoringGroupsAsync(step, beforeText: null, submitted: false, cancellationToken);
+        if (step.Kind == AssistantActionKind.ManagePlayerTrait)
+            return await ReadbackPlayerTraitAsync(step, beforeText: null, chosenTrait: null, submitted: false, cancellationToken);
+        if (step.Kind == AssistantActionKind.ManageOppositionInstructions)
+            return await ReadbackOppositionInstructionsAsync(step, beforeText: null, submitted: false, cancellationToken);
 
         return new GameActionApplyResult
         {

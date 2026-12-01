@@ -129,6 +129,27 @@ try {
 Write-Host "FM27 interface installed in $FM27Dir."
 if ($hasLoader -and (Test-Path -LiteralPath $backup -PathType Container)) { Write-Host "Backup: $backup" }
 if ($hasLoader -and $inactive) { Write-Host 'The game loader is disabled. Use enable-mod.ps1 to enable it.' }
+
+# Disable BepInEx console window on game startup so launching FM27 stays clean.
+$bepCfgPath = Join-Path $FM27Dir 'BepInEx\config\BepInEx.cfg'
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $bepCfgPath) | Out-Null
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+if (Test-Path -LiteralPath $bepCfgPath -PathType Leaf) {
+    $cfgText = [System.IO.File]::ReadAllText($bepCfgPath)
+    if ($cfgText -match '(?m)^\[Logging\.Console\]') {
+        $cfgText = [regex]::Replace(
+            $cfgText,
+            '(?ms)(^\[Logging\.Console\][^\[]*?^\s*Enabled\s*=\s*)true\b',
+            '${1}false',
+            [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+        )
+    } else {
+        $cfgText = $cfgText.TrimEnd() + "`r`n`r`n[Logging.Console]`r`nEnabled = false`r`n"
+    }
+    [System.IO.File]::WriteAllText($bepCfgPath, $cfgText, $utf8NoBom)
+} else {
+    [System.IO.File]::WriteAllText($bepCfgPath, "[Logging.Console]`r`nEnabled = false`r`n", $utf8NoBom)
+}
 Write-Host "Use skill: $(Join-Path $FM27Dir 'BepInEx\fm27-mcp\skills\fm27-mcp-use\SKILL.md')"
 Write-Host "Maintenance skill: $(Join-Path $FM27Dir (Join-Path 'BepInEx\fm27-mcp' (Join-Path $fm27SkillFolder 'SKILL.md')))"
 $legacyMcpConfig = Join-Path (Get-FM27McpDirectory) 'mcp.json'

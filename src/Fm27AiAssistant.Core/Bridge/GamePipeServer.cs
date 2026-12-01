@@ -112,6 +112,24 @@ public sealed class GamePipeServer : IDisposable
                 return await _game.QueryTacticDetailAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.SetPieces:
                 return await _game.QuerySetPiecesAsync(request.Query, cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.SetPieceTakers:
+                return await _game.QuerySetPieceTakersAsync(request.Query, cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.Penalties:
+                return await _game.QueryPenaltiesAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.Captains:
+                return await _game.QueryCaptainsAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.TrainingWeekStyles:
+                return await _game.QueryTrainingWeekStylesAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.CoachAssignments:
+                return await _game.QueryCoachAssignmentsAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.MentoringGroups:
+                return await _game.QueryMentoringGroupsAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.PlayerTraits:
+                return await _game.QueryPlayerTraitsAsync(request.Query, cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.OppositionInstructions:
+                return await _game.QueryOppositionInstructionsAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.Navigate when !string.IsNullOrWhiteSpace(request.Query):
+                return await _game.NavigateToScreenAsync(request.Query, request.MatchId, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.Execute or GamePipeOperation.Readback when request.Step is { } step:
                 return await ApplyOrReadAsync(request, step, cancellationToken).ConfigureAwait(false);
             default:

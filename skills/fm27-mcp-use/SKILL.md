@@ -15,7 +15,8 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 
 - 根据问题按需取数。阵容与赛前战术用 `get_squad` 和 `get_tactics`，球员档案用 `get_player_detail`，比赛中用 `get_live_match_state`，训练用 `get_training_overview`。使用游戏返回的球员 ID、槽位和选项。
 - 修改现有战术用 `get_tactic_instructions` 取球队/球员指令 ID，再用 `propose_tactic_change`；风格/心态、槽切换/复制/清空使用同一工具。删除战术必须带 `expected_current`，最后一个战术不可删除。
-- 修改定位球先打开 FM27 的定位球页，用 `get_set_pieces` 读取现有 routine，再用 `propose_set_piece_change`。页面未打开时按 `navigationHint` 请玩家打开，不要编造 routine。
+- 修改定位球先打开 FM27 的定位球页，用 `get_set_pieces` 读取现有 routine，再用 `propose_set_piece_change`。页面未打开时可显式调用 `navigate_to_screen` 切到目标页面，或按 `navigationHint` 请玩家打开；只读 `get_*` 工具绝不静默切页。
+- 定位球/点球主罚者顺序与规则用 `get_set_piece_takers` / `propose_set_piece_takers_change` 与 `get_penalties` / `propose_penalties_change`；队长/副队长/顺位替补用 `get_captains` / `propose_captains_change`；整周训练风格用 `get_training_week_styles` / `propose_training_week_style`；9 区教练分工用 `get_coach_assignments` / `propose_coach_assignments_change`；师徒小组用 `get_mentoring_groups` / `propose_mentoring_change`；球员习惯训练用 `get_player_traits` / `propose_player_trait_change`；正式比赛赛前对手指令用 `get_opposition_instructions` / `propose_opposition_instructions_change`。
 - 清除个人训练重点/角色用 `propose_squad_or_training_action` 的 `ClearIndividualTraining`；恢复强度自动把 `part` 设为 `intensity`。
 - 玩家要改游戏时，先调用相应的 `propose_*`，展示变更前后、目标和提醒。等玩家明确确认这份预览后，用返回的 `proposalId` 和 `previewVersion` 调用 `confirm_proposal`。
 - `Applied` 表示已核对生效。`PendingInGame` 或 `Unverified` 用 `get_proposal_status` 回读。`Stale` 时重新取数、生成预览并等待新的确认。断线时先查询原提案的结果。

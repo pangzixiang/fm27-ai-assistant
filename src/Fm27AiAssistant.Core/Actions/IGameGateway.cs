@@ -41,6 +41,33 @@ public interface IGameGateway
     Task<SetPieceOverviewSnapshot?> QuerySetPiecesAsync(string? kind, CancellationToken cancellationToken = default) =>
         Task.FromResult<SetPieceOverviewSnapshot?>(null);
 
+    Task<SetPieceTakersSnapshot?> QuerySetPieceTakersAsync(string? kind, CancellationToken cancellationToken = default) =>
+        Task.FromResult<SetPieceTakersSnapshot?>(null);
+
+    Task<PenaltiesSnapshot?> QueryPenaltiesAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<PenaltiesSnapshot?>(null);
+
+    Task<CaptainsSnapshot?> QueryCaptainsAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<CaptainsSnapshot?>(null);
+
+    Task<TrainingWeekStylesSnapshot?> QueryTrainingWeekStylesAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<TrainingWeekStylesSnapshot?>(null);
+
+    Task<CoachAssignmentsSnapshot?> QueryCoachAssignmentsAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<CoachAssignmentsSnapshot?>(null);
+
+    Task<MentoringGroupsSnapshot?> QueryMentoringGroupsAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<MentoringGroupsSnapshot?>(null);
+
+    Task<PlayerTraitsSnapshot?> QueryPlayerTraitsAsync(string? playerQuery, CancellationToken cancellationToken = default) =>
+        Task.FromResult<PlayerTraitsSnapshot?>(null);
+
+    Task<OppositionInstructionsSnapshot?> QueryOppositionInstructionsAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<OppositionInstructionsSnapshot?>(null);
+
+    Task<NavigationResultSnapshot> NavigateToScreenAsync(string screen, string? target = null, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new NavigationResultSnapshot { Navigated = false, Screen = screen, Target = target, Message = "Navigation is not supported by this gateway." });
+
     Task<GameActionApplyResult> ExecuteStepAsync(
         ActionStep step,
         GameSnapshot currentSnapshot,

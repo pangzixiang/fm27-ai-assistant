@@ -63,10 +63,27 @@ public sealed class McpBridgeAcceptanceTests
             Assert.False(File.Exists(Path.Combine(directory.FullName, "mcp-token.txt")));
             var list = await client.CallAsync("tools/list", new { });
             var names = list.GetProperty("tools").EnumerateArray().Select(tool => tool.GetProperty("name").GetString()).ToArray();
-            Assert.Equal(23, names.Length);
+            Assert.Equal(40, names.Length);
             Assert.Contains("get_player_detail", names);
             Assert.Contains("get_tactic_instructions", names);
             Assert.Contains("get_set_pieces", names);
+            Assert.Contains("get_set_piece_takers", names);
+            Assert.Contains("get_penalties", names);
+            Assert.Contains("get_captains", names);
+            Assert.Contains("get_training_week_styles", names);
+            Assert.Contains("get_coach_assignments", names);
+            Assert.Contains("get_mentoring_groups", names);
+            Assert.Contains("get_player_traits", names);
+            Assert.Contains("get_opposition_instructions", names);
+            Assert.Contains("navigate_to_screen", names);
+            Assert.Contains("propose_set_piece_takers_change", names);
+            Assert.Contains("propose_penalties_change", names);
+            Assert.Contains("propose_captains_change", names);
+            Assert.Contains("propose_training_week_style", names);
+            Assert.Contains("propose_coach_assignments_change", names);
+            Assert.Contains("propose_mentoring_change", names);
+            Assert.Contains("propose_player_trait_change", names);
+            Assert.Contains("propose_opposition_instructions_change", names);
             Assert.Contains("propose_tactic_change", names);
             Assert.Contains("propose_set_piece_change", names);
             Assert.Contains("confirm_proposal", names);
@@ -81,6 +98,24 @@ public sealed class McpBridgeAcceptanceTests
             Assert.Equal(1, instructions.GetProperty("data").GetProperty("team").GetArrayLength());
             var setPieces = await client.ToolAsync("get_set_pieces", new { kind = "corner" });
             Assert.Equal("corner", setPieces.GetProperty("data").GetProperty("routines")[0].GetProperty("kind").GetString());
+            var spTakers = await client.ToolAsync("get_set_piece_takers", new { kind = "corner" });
+            Assert.Equal("corner", spTakers.GetProperty("data").GetProperty("activeKind").GetString());
+            var penalties = await client.ToolAsync("get_penalties", new { });
+            Assert.Equal("Striker", penalties.GetProperty("data").GetProperty("takers")[0].GetProperty("name").GetString());
+            var captains = await client.ToolAsync("get_captains", new { });
+            Assert.Equal("Skipper", captains.GetProperty("data").GetProperty("captain").GetProperty("name").GetString());
+            var weekStyles = await client.ToolAsync("get_training_week_styles", new { });
+            Assert.Equal("General", weekStyles.GetProperty("data").GetProperty("weeks")[0].GetProperty("currentStyle").GetString());
+            var coaches = await client.ToolAsync("get_coach_assignments", new { });
+            Assert.Equal("Coach A", coaches.GetProperty("data").GetProperty("coaches")[0].GetProperty("name").GetString());
+            var mentoring = await client.ToolAsync("get_mentoring_groups", new { });
+            Assert.Equal("Group 1", mentoring.GetProperty("data").GetProperty("groups")[0].GetProperty("name").GetString());
+            var traits = await client.ToolAsync("get_player_traits", new { });
+            Assert.Equal("Test Player", traits.GetProperty("data").GetProperty("playerName").GetString());
+            var opp = await client.ToolAsync("get_opposition_instructions", new { });
+            Assert.Equal("Opp Wing", opp.GetProperty("data").GetProperty("players")[0].GetProperty("name").GetString());
+            var nav = await client.ToolAsync("navigate_to_screen", new { screen = "penalties" });
+            Assert.True(nav.GetProperty("data").GetProperty("navigated").GetBoolean());
 
             var invalid = await client.ToolAsync("propose_live_tweak", new { tweak_id = "EaseOffPressing", turn_off = "false", rationale = "Test" });
             Assert.False(invalid.GetProperty("ok").GetBoolean());
@@ -397,6 +432,79 @@ public sealed class McpBridgeAcceptanceTests
                     }
                 ]
             });
+
+        public Task<SetPieceTakersSnapshot?> QuerySetPieceTakersAsync(string? kind, CancellationToken cancellationToken = default) =>
+            Task.FromResult<SetPieceTakersSnapshot?>(new SetPieceTakersSnapshot
+            {
+                ActiveKind = "corner",
+                IsOpen = true,
+                Sides = [new SetPieceTakerSideSnapshot { Side = "right", Takers = [new SetPieceTakerItemSnapshot { Order = 1, Name = "Midfielder", PlayerId = 10 }] }]
+            });
+
+        public Task<PenaltiesSnapshot?> QueryPenaltiesAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<PenaltiesSnapshot?>(new PenaltiesSnapshot
+            {
+                IsOpen = true,
+                Takers = [new PenaltyTakerSnapshot { Order = 1, Name = "Striker", PlayerId = 9 }],
+                Rules = [new PenaltyRuleSnapshot { Key = "allow_two_goals", Label = "Allow two goals", Enabled = true }]
+            });
+
+        public Task<CaptainsSnapshot?> QueryCaptainsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<CaptainsSnapshot?>(new CaptainsSnapshot
+            {
+                CaptainName = "Skipper", CaptainId = 4, ViceCaptainName = "Deputy", ViceCaptainId = 5,
+                IsPageOpen = true, CanChangeCaptain = true, CanChangeViceCaptain = true
+            });
+
+        public Task<TrainingWeekStylesSnapshot?> QueryTrainingWeekStylesAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<TrainingWeekStylesSnapshot?>(new TrainingWeekStylesSnapshot
+            {
+                IsPageOpen = true,
+                Weeks = [new TrainingWeekStyleItemSnapshot { WeekStartDate = "2026-12-07", CurrentStyle = "General", Editable = true }]
+            });
+
+        public Task<CoachAssignmentsSnapshot?> QueryCoachAssignmentsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<CoachAssignmentsSnapshot?>(new CoachAssignmentsSnapshot
+            {
+                IsPageOpen = true, CanAutoAssign = true, CanClearAll = true,
+                Areas = [new CoachAreaSummarySnapshot { Key = "att_tact", RecordName = "AttackingTacticalCategory", Label = "Attacking Tactical", Workload = "Light", WorkloadCode = 1, LeadStars = 4.0 }],
+                Coaches = [new CoachAssignmentRowSnapshot { Name = "Coach A", Role = "Coach", Areas = [new CoachAssignmentCellSnapshot { AreaKey = "att_tact", Assigned = true, Enabled = true, Stars = 4.0 }] }]
+            });
+
+        public Task<MentoringGroupsSnapshot?> QueryMentoringGroupsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<MentoringGroupsSnapshot?>(new MentoringGroupsSnapshot
+            {
+                IsPageOpen = true, CanAddGroup = true, CanAutoAssign = true,
+                Groups = [new MentoringGroupSnapshot { Index = 0, Name = "Group 1", Members = [new MentoringMemberSnapshot { PlayerId = 4, Name = "Skipper", Personality = "Model Citizen" }] }]
+            });
+
+        public Task<PlayerTraitsSnapshot?> QueryPlayerTraitsAsync(string? playerQuery, CancellationToken cancellationToken = default) =>
+            Task.FromResult<PlayerTraitsSnapshot?>(new PlayerTraitsSnapshot
+            {
+                PlayerName = "Test Player", PlayerId = 7, IsPageOpen = true,
+                TeachableTraits = [new PlayerTraitOptionSnapshot { Name = "Places Shots", Shown = "Places Shots", Category = "Finishing", Path = "Train>Finishing>Places Shots" }]
+            });
+
+        public Task<OppositionInstructionsSnapshot?> QueryOppositionInstructionsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<OppositionInstructionsSnapshot?>(new OppositionInstructionsSnapshot
+            {
+                HasNextMatch = true, IsFriendly = false, NextCompetition = "League", NextOpponent = "Rivals",
+                IsPageOpen = true, CanApplyAdvice = true, CanClear = true,
+                Players =
+                [
+                    new OppositionPlayerInstructionsSnapshot
+                    {
+                        Name = "Opp Wing",
+                        Marking = new OppositionInstructionFieldSnapshot { Value = "Always", Choices = ["-", "Always"] },
+                        Pressing = new OppositionInstructionFieldSnapshot { Value = "-", Choices = ["-", "Always"] },
+                        Tackling = new OppositionInstructionFieldSnapshot { Value = "-", Choices = ["-", "Hard"] },
+                        Foot = new OppositionInstructionFieldSnapshot { Value = "Weaker Foot", Choices = ["-", "Weaker Foot"] }
+                    }
+                ]
+            });
+
+        public Task<NavigationResultSnapshot> NavigateToScreenAsync(string screen, string? target = null, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new NavigationResultSnapshot { Navigated = true, Screen = screen, Target = target, Message = $"Navigated to {screen}." });
 
         public Task<GameActionApplyResult> ExecuteStepAsync(ActionStep step, GameSnapshot currentSnapshot,
             CancellationToken cancellationToken = default)

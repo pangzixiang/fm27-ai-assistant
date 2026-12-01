@@ -13,6 +13,12 @@ public static class ToolNavigationHints
     public const string PlayerReportScreen = "PlayerReport";
     public const string TacticsScreen = "Tactics";
     public const string SetPiecesScreen = "SetPieces";
+    public const string PenaltiesScreen = "Penalties";
+    public const string CaptainsScreen = "Captains";
+    public const string CoachAssignmentsScreen = "CoachAssignments";
+    public const string MentoringScreen = "Mentoring";
+    public const string PlayerTrainingScreen = "PlayerTraining";
+    public const string OppositionInstructionsScreen = "OppositionInstructions";
 
     public static object ForMissingScreen(string screen, string message) => new
     {
@@ -49,4 +55,32 @@ public static class ToolNavigationHints
     public static object PlayerReport(bool isEnglish) => ForMissingScreen(PlayerReportScreen, isEnglish
         ? "Open a player report only for scouted ranges that the game hides from the global binding layer. Omniscient squad attributes already work without opening a card."
         : "仅在需要查看游戏全局绑定层未开放的球探区间时，由玩家点击打开球员档案。队内球员全知属性无需打开档案即可读取。");
+
+    public static object SetPieceTakers(bool isEnglish) => ForMissingScreen(SetPiecesScreen, isEnglish
+        ? "Open Match Day > Set Pieces and click the Takers button for the set-piece type to read or reorder its left/right takers."
+        : "请先在 FM27 打开「比赛日 > 定位球」，选择对应定位球类型后点击主罚者按钮，再重试读取。");
+
+    public static object Penalties(bool isEnglish) => ForMissingScreen(PenaltiesScreen, isEnglish
+        ? "Open Match Day > Penalties to read penalty takers and the three penalty rules."
+        : "请先在 FM27 打开「比赛日 > 点球」页面，再重试读取点球主罚顺序与规则。");
+
+    public static object Captains(bool isEnglish) => ForMissingScreen(CaptainsScreen, isEnglish
+        ? "Captain and vice-captain are read globally; open Squad > Dynamics > Captains to read stand-ins or change captains."
+        : "队长与副队长已全局读取；如需查看顺位替补队长或调整人选，请打开「阵容 > 团队凝聚力 > 队长」。");
+
+    public static object CoachAssignments(bool isEnglish) => ForMissingScreen(CoachAssignmentsScreen, isEnglish
+        ? "Open Squad > Training > Coach Assignments to read the 9-area coach assignment matrix, workload and star ratings."
+        : "请先在 FM27 打开「训练 > 教练分工」页面，再重试读取 9 个训练区分配与星级。");
+
+    public static object Mentoring(bool isEnglish) => ForMissingScreen(MentoringScreen, isEnglish
+        ? "Mentoring groups are read globally; open Squad > Training > Mentoring to create, disband or auto-assign groups."
+        : "师徒小组已全局读取；如需新建、解散或让助教分配小组，请打开「训练 > 师徒指导」。");
+
+    public static object PlayerTraining(bool isEnglish) => ForMissingScreen(PlayerTrainingScreen, isEnglish
+        ? "Open the target player's Development > Training page so FM27 exposes the Actions menu for trait training."
+        : "请先在 FM27 打开目标球员的「发展 > 训练」页面，以便读取习惯训练操作菜单。");
+
+    public static object OppositionInstructions(bool isEnglish) => ForMissingScreen(OppositionInstructionsScreen, isEnglish
+        ? "Open Match Day > Opposition Instructions for the next competitive match to read player instructions."
+        : "请先在 FM27 打开下一场正式比赛的「比赛日 > 对手指令」页面，再重试读取。");
 }

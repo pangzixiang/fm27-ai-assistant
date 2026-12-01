@@ -15,6 +15,8 @@ internal sealed partial class AgentToolExecutor
             return await BuildTacticProposalAsync(args, live, cancellationToken);
         if (name == "propose_set_piece_change")
             return await BuildSetPieceProposalAsync(args, live, cancellationToken);
+        if (await TryBuildV101ProposalAsync(name, args, live, cancellationToken) is { } v101Proposal)
+            return v101Proposal;
         if (name == "propose_live_tweak")
         {
             var id = Required(args, "tweak_id");
@@ -211,6 +213,8 @@ internal sealed partial class AgentToolExecutor
             SaveBranchKey = live.Save.SaveBranchKey,
             Category = action is AssistantActionKind.ApplyTeamTrainingSession or AssistantActionKind.ApplyIndividualTraining
                 or AssistantActionKind.ApplyTeamTrainingIntensity or AssistantActionKind.ClearIndividualTraining
+                or AssistantActionKind.SetTrainingWeekStyle or AssistantActionKind.ManageCoachAssignments
+                or AssistantActionKind.ManageMentoringGroups or AssistantActionKind.ManagePlayerTrait
                 ? "Training" : "PreMatch",
             Title = title,
             Rationale = rationale,

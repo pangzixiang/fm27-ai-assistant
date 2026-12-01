@@ -94,3 +94,19 @@
 | 个人训练清除提案 | `ClearIndividualTrainingProposesTheNativeNoneValue` 通过 | 未执行 |
 
 发布检查：`dotnet build Fm27AiAssistant.slnx -c Release` 通过；离线测试 72/72 通过。1.0.0 未做 FM27 实机写入验收，新增战术页/定位球页/个人训练页路径需要后续按上表逐项核对。
+
+## v1.0.1 8 域读写与显式切页实机验收（2026-12-01）
+
+测试环境：本机 Windows Steam FM27 `27.1.1.2511875`（Build `26797085`，中文界面），独立测试存档 `v040-takeover-test.fm`（北京国安 `2026-02-07`）与 `v040-gap-contract-test.fm`（北京国安 `2026-07-04` 推进至 `2026-07-10` 对阵武汉三镇赛前，均未保存）。
+
+| 域 | 实机只读验证 | 实机写入与回读验证（`propose_*` → `confirm_proposal` → 回读） |
+| --- | --- | --- |
+| 1. 定位球主罚者 | `get_set_piece_takers("corner")` 读回右路 3 人、左路 3 人 | `move`（池忠国→#1 并还原张稀哲→#1）、`add`（林良铭）、`remove`（林良铭）全部 **`Applied`** |
+| 2. 点球顺序与规则 | `get_penalties` 读回 3 名主罚者与 3 条规则开关 | `set_rule`（`allow_two_goals` 开→关）、`move`（张玉宁→#1 并还原法比奥）、`add`（李磊）、`remove`（李磊）全部 **`Applied`** |
+| 3. 队长 / 副队长 / 顺位替补 | `get_captains` 全局+开页读回正副队长、顺位与候选名单 | `set_captain`（张稀哲→张玉宁）、`set_vice_captain`（法比奥→李磊）、`quick_pick_standins`、`remove_standin` 全部 **`Applied`** |
+| 4. 整周训练风格 | `get_training_week_styles` 读回 4 周（含不可编辑周与 3 个可编辑周） | `propose_training_week_style` 将 `2026-02-09` 改写为「季前 - 中期」返回 **`Applied`** |
+| 5. 教练分工（9 区） | `get_coach_assignments` 读回 9 区工作量/星级与全部教练×9 格 | `assign`（郝海智 `def_tact` 2.5★）、`unassign`、`clear_all`（0 项）、`auto_assign`（13 项）全部 **`Applied`** |
+| 6. 师徒小组 | `get_mentoring_groups` 全局+开页读回分组及成员性格 | `create`（新建「辅导小组1：林良铭、张稀哲、张玉宁」）、`disband`（解散回读 `0 groups`）全部 **`Applied`** |
+| 7. 球员习惯训练 | `get_player_traits("23221070")` 读回可忘掉与 30+ 可学习惯 | `learn`（背身拿球）、`cancel`、`unlearn`（第一时间射门）、`cancel` 全部 **`Applied`** |
+| 8. 对手指令 | 友谊赛 `v040-takeover-test.fm` 正确标记 `isFriendly=true`；正式比赛（中超 vs 武汉三镇赛前）读回全部 11 名首发与 4 项指令选项 | `apply_advice`（生效 1 项）、`set_player`（郭嘉宇 `marking=从不`）、`clear`（回读 `0 active`）全部 **`Applied`** |
+| 显式切页 & 控制台 | `navigate_to_screen` 成功切换全部受支持页面；`BepInEx.cfg` 关闭控制台后启动无终端弹窗 | 40 个 MCP 工具全量通过 `V101AcceptanceTests` + `McpBridgeAcceptanceTests`（78/78 离线测试通过） |

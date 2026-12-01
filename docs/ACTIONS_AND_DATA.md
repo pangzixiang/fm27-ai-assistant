@@ -33,14 +33,31 @@ MCP 先生成带前后对比的提案，玩家在自己的 Agent 会话里确认
 | `DeleteSavedTactic` | `fileName` | 任意非只读状态 | 删除游戏 `Documents\Sports Interactive\Football Manager 27\tactics` 下的 `.fmf` | 文件不存在 |
 | `ApplySetPieceRoutine` | `kind`, `operation` (`set_delivery`/`set_aim`/`set_duty`), `delivery`/`aim`/`place`/`duty`/`otherwise` | 非比赛态；需打开定位球页 | 定位球页原生 delivery/aim/duty 控件 | 重读页面 routine |
 | `ClearIndividualTraining` | `target_player_id`, `part` (`focus`/`role`/`oop`/`intensity`) | 非比赛态；需打开个人训练/训练强度页 | 原生下拉选择“无/None”；强度走 `-1` 自动 | 球员训练字段回读 |
+| `ManageSetPieceTakers` | `kind`, `side` (`right`/`left`), `operation` (`move`/`add`/`remove`), `player`, `fromOrder`, `toOrder`, `expectedCurrent` | 非比赛态；需定位球主罚者页 | `StreamedTable.OnMoveItemInternal` / `OnRemoveItemInternal` 与候选勾选 + `EventFmxAddSetPieceRightFooter`/`LeftFooter` | 延迟后重读左右侧主罚者列表验证顺序与成员 |
+| `ManagePenalties` | `operation` (`set_rule`/`move`/`add`/`remove`), `rule`, `enabled`, `player`, `fromOrder`, `toOrder`, `expectedCurrent` | 非比赛态；需点球页 | `SICheckBox.SimulateCheckboxClick`、`StreamedTable` 移动/删除与 `EventFmxAddPenaltyTakersToArea` | 重读点球顺序与 3 条规则开关状态 |
+| `ManageCaptains` | `operation` (`set_captain`/`set_vice_captain`/`quick_pick_standins`/`add_standin`/`remove_standin`/`clear_standins`), `player`, `expectedCurrent` | 非比赛态；需队长页 | `.ChangeCaptain`/`.ChangeViceCaptain` 下拉 + 确认对话框；`EventFmxCaptainQuickPick` / `EventFmxAddCandidatesToCaptainStandin` / `TableRemoveElement` | 回读 `Human.Team.Captain` / `ViceCaptain` 与 `StandInTable` |
+| `SetTrainingWeekStyle` | `weekDate` (`yyyy-MM-dd`), `style` | 非比赛态；需训练概要页且目标周可编辑 | `TrainingScheduleSelectorPopup` 浮层选择风格 | 重读目标周的 `TrainingScheduleSelectorPopup` 标题 |
+| `ManageCoachAssignments` | `operation` (`assign`/`unassign`/`auto_assign`/`clear_all`), `coach`, `area` | 非比赛态；需教练分配页 | 教练×9 区复选框点击、`EventFmxAssistantAssignCoaches`、`EventFmxClearCoaches` | 回读目标教练单元格、星级与工作量 |
+| `ManageMentoringGroups` | `operation` (`create`/`disband`/`auto_assign`), `player1`/`player2`/`player3`, `groupName`, `expectedCurrent` | 非比赛态；需师徒指导页 | `EventFmxAddMentoringGroup` + 候选表勾选 + `EventFmxEditMentoringGroup`；`EventFmxDeleteMentoringGroup`；`SpeakToAction` | 回读 `Human.Team.MentoringGroups` 成员与分组数 |
+| `ManagePlayerTrait` | `player`, `operation` (`learn`/`unlearn`/`cancel`), `trait`, `expectedCurrent` | 非比赛态；需球员训练页 | `#ActionsBar` 上下文菜单（学习/忘掉/取消习惯训练） | 重开 `#ActionsBar` 回读当前习惯训练状态 |
+| `ManageOppositionInstructions` | `operation` (`apply_advice`/`set_player`/`clear`), `player`, `field` (`marking`/`pressing`/`tackling`/`foot`), `value`, `expectedCurrent` | 正式比赛赛前；需对手指令页 | `ApplyAllAdviceButton`、`EventFmxOppositionInstructionsClear`、对手球员 `tactic.oppositionplayer*` 下拉 | 回读对手球员 4 项指令状态 |
 | `InitializeTacticAndLineup` / `InitializeSetPieces` | `target` 及适用向导参数 | 游戏显示需要初始化 | 原生初始化向导 | 回读阵型、名单或定位球初始化状态 |
 
-## v1.0.0 新增只读工具
+## v1.0.0–v1.0.1 新增只读与导航工具
 
 | 工具 | 关键参数 | 数据来源 | 说明 |
 | --- | --- | --- | --- |
 | `get_tactic_instructions` | `scope` (`team`/`players`/`all`), `slot_index?`, `phase` (`ip`/`oop`/`both`) | 免切页绑定：`data.TacticTeamInstruction` / `data.TacticPlayerInstructionGroup` 与 `Human.Team.Tactic` | 返回指令 ID、当前值、可选值 ID 与角色锁定标记；`propose_tactic_change` 使用这些 ID |
 | `get_set_pieces` | `kind` (`corner`/`freekick`/`wide`/`deep`/`throw`) | 定位球页可见控件（delivery 按钮、aim 按钮/下拉、duty 下拉） | 页面未打开时返回 `navigationHint`；`propose_set_piece_change` 使用返回的 kind/place/duty |
+| `get_set_piece_takers` | `kind` (`corner`/`freekick`/`wide`/`deep`/`throw`) | 定位球主罚者双侧 `StreamedTable` | 页面未打开时返回 `navigationHint` |
+| `get_penalties` | 无 | 点球页 `StreamedTable` 与 3 个规则 `SICheckBox` | 页面未打开时返回 `navigationHint` |
+| `get_captains` | 无 | 全局 `Human.Team.Captain`/`ViceCaptain` + 队长页下拉与顺位表 | 免切页可读正副队长，开页可读顺位替补与候选列表 |
+| `get_training_week_styles` | 无 | 训练概要页各周 `TrainingScheduleSelectorPopup` | 页面未打开时返回 `navigationHint` |
+| `get_coach_assignments` | 无 | 教练分配页 9 区工作量/星级与教练×9 区网格 | 页面未打开时返回 `navigationHint` |
+| `get_mentoring_groups` | 无 | 全局 `Human.Team.MentoringGroups` + 师徒指导页操作状态 | 免切页可读分组与成员 |
+| `get_player_traits` | `player` | 球员训练页 `#ActionsBar` 菜单 | 页面未打开时返回 `navigationHint` |
+| `get_opposition_instructions` | 无 | 赛前对手指令页对手球员 4 项 `SIDropdown` | 友谊赛自动标记 `isFriendly=true`；页面未打开时返回 `navigationHint` |
+| `navigate_to_screen` | `screen`, `kind?`, `player?` | 原生导航菜单、子页签与球员训练入口 | 显式切页工具（允许白名单页面；比赛中禁止切主页面）；只读 `get_*` 工具绝不静默切页 |
 
 `get_tactics` 同时新增 `tacticCount` 与 `slots: [{slot, name, valid, active}]`，供切换、复制和删除前核对。
 

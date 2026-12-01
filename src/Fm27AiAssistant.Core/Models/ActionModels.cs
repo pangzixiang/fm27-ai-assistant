@@ -22,7 +22,15 @@ public enum AssistantActionKind
     ClearTacticSlot,
     DeleteSavedTactic,
     ApplySetPieceRoutine,
-    ClearIndividualTraining
+    ClearIndividualTraining,
+    ManageSetPieceTakers,
+    ManagePenalties,
+    ManageCaptains,
+    SetTrainingWeekStyle,
+    ManageCoachAssignments,
+    ManageMentoringGroups,
+    ManagePlayerTrait,
+    ManageOppositionInstructions
 }
 
 public enum VerificationStatus

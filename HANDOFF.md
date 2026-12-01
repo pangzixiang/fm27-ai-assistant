@@ -1,5 +1,24 @@
 # 开发交接
 
+## 2026-12-01 v1.0.1 8 域读写、显式切页与关闭控制台窗口
+
+- **版本**：`1.0.1`（`Directory.Build.props`、`Plugin.Version` 同步）。MCP 工具总数 **40 个**。
+- **8 个新域实机闭环（本机 Windows Steam FM27 `27.1.1.2511875` / Build `26797085`，独立测试存档 `v040-takeover-test.fm` & `v040-gap-contract-test.fm`，均未保存）**：
+  1. **定位球主罚者**：`get_set_piece_takers` + `propose_set_piece_takers_change`（`move` / `add` / `remove` 全部 `Applied` + 回读确认）。
+  2. **点球顺序与规则**：`get_penalties` + `propose_penalties_change`（`set_rule` 开/关、`move`、`add`、`remove` 全部 `Applied` + 回读确认）。
+  3. **队长 / 副队长 / 顺位替补**：`get_captains` + `propose_captains_change`（`set_captain`、`set_vice_captain`、`quick_pick_standins`、`remove_standin` 全部 `Applied` + 回读确认）。
+  4. **整周训练风格**：`get_training_week_styles` + `propose_training_week_style`（`2026-02-09` 改写为「季前 - 中期」`Applied` + 回读确认）。
+  5. **教练分工（9 区）**：`get_coach_assignments` + `propose_coach_assignments_change`（`assign`、`unassign`、`clear_all`、`auto_assign` 全部 `Applied` + 回读确认）。
+  6. **师徒小组**：`get_mentoring_groups` + `propose_mentoring_change`（`create` 新建 3 人小组、`disband` 解散回读 `0 groups` 全部 `Applied` + 回读确认）。
+  7. **球员习惯训练**：`get_player_traits` + `propose_player_trait_change`（`learn`、`unlearn`、`cancel` 全部 `Applied` + 回读确认）。
+  8. **对手指令**：友谊赛自动识别 `isFriendly=true`；正式比赛（中超 vs 武汉三镇赛前）读回 11 名首发与 4 项指令，`apply_advice`、`set_player`、`clear` 全部 `Applied` + 回读确认。
+- **显式切页与控制台窗口**：
+  - 新增显式 `navigate_to_screen` 工具（含日常页面、子页签与赛前比赛日子页签），所有只读 `get_*` 工具保持不静默切页。
+  - `scripts/install.ps1` 自动将 `BepInEx\config\BepInEx.cfg` 中 `[Logging.Console] Enabled` 设为 `false`，启动 FM27 不再弹出 BepInEx 终端窗口。
+- **构建、测试与打包**：
+  - `scripts/package-release.sh` 通过：Release 构建 0 错误，离线测试 **78/78 通过**（含 `V101AcceptanceTests` 与 40 工具端到端管道测试）。
+  - 发行包：`dist/FM27AiAssistant-v1.0.1-win-x64-full.zip`（80,515,433 字节，SHA-256 `86bd9eb4fa69c505b6fcc39c8c5f249a6efc195e49b5f471fbe0809c7673a53d`）；`Fm27AiAssistant.Plugin.dll` SHA-256 `4c8332a066afec044ae07877d524e765669c1ba44dd71c064b545509c57d3129`，`Fm27AiAssistant.Core.dll` SHA-256 `24ae77f58e34cd9fcb8c4ecde5efb44ffe7ea4f886aca09b402f179b554b32ea`。
+
 ## 2026-12-01 v1.0.1 交接（141 已停用并清理，转本机）
 
 - **当前状态**：`v1.0.0` 已发布并安装两台机器（提交 `3b82de0`，远端 `main` `0f7d50f`，Release 资产 SHA-256 `5a2aa35b...e359cef1be`）。用户决定不在 141 继续，剩余功能改在本机由接手的 Agent 完成，目标版本 `1.0.1`。

@@ -54,6 +54,33 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
     public Task<SetPieceOverviewSnapshot?> QuerySetPiecesAsync(string? kind, CancellationToken cancellationToken = default) =>
         RequestAsync<SetPieceOverviewSnapshot?>(new(GamePipeOperation.SetPieces, Query: kind), cancellationToken);
 
+    public Task<SetPieceTakersSnapshot?> QuerySetPieceTakersAsync(string? kind, CancellationToken cancellationToken = default) =>
+        RequestAsync<SetPieceTakersSnapshot?>(new(GamePipeOperation.SetPieceTakers, Query: kind), cancellationToken);
+
+    public Task<PenaltiesSnapshot?> QueryPenaltiesAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync<PenaltiesSnapshot?>(new(GamePipeOperation.Penalties), cancellationToken);
+
+    public Task<CaptainsSnapshot?> QueryCaptainsAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync<CaptainsSnapshot?>(new(GamePipeOperation.Captains), cancellationToken);
+
+    public Task<TrainingWeekStylesSnapshot?> QueryTrainingWeekStylesAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync<TrainingWeekStylesSnapshot?>(new(GamePipeOperation.TrainingWeekStyles), cancellationToken);
+
+    public Task<CoachAssignmentsSnapshot?> QueryCoachAssignmentsAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync<CoachAssignmentsSnapshot?>(new(GamePipeOperation.CoachAssignments), cancellationToken);
+
+    public Task<MentoringGroupsSnapshot?> QueryMentoringGroupsAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync<MentoringGroupsSnapshot?>(new(GamePipeOperation.MentoringGroups), cancellationToken);
+
+    public Task<PlayerTraitsSnapshot?> QueryPlayerTraitsAsync(string? playerQuery, CancellationToken cancellationToken = default) =>
+        RequestAsync<PlayerTraitsSnapshot?>(new(GamePipeOperation.PlayerTraits, Query: playerQuery), cancellationToken);
+
+    public Task<OppositionInstructionsSnapshot?> QueryOppositionInstructionsAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync<OppositionInstructionsSnapshot?>(new(GamePipeOperation.OppositionInstructions), cancellationToken);
+
+    public Task<NavigationResultSnapshot> NavigateToScreenAsync(string screen, string? target = null, CancellationToken cancellationToken = default) =>
+        RequestAsync<NavigationResultSnapshot>(new(GamePipeOperation.Navigate, Query: screen, MatchId: target), cancellationToken);
+
     public Task<GameActionApplyResult> ExecuteStepAsync(ActionStep step, GameSnapshot currentSnapshot,
         CancellationToken cancellationToken = default) => RequestAsync<GameActionApplyResult>(
         new(GamePipeOperation.Execute, Step: step, SaveBranchKey: currentSnapshot.Save.SaveBranchKey,

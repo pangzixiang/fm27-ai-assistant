@@ -3,6 +3,21 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [1.0.1] - 2026-12-01
+
+- Add 8 new read + propose/confirm/readback domains (40 MCP tools total, all 8 live-verified on Windows Steam FM27 `27.1.1.2511875` / Build `26797085`):
+  - **Set-piece takers**: `get_set_piece_takers` & `propose_set_piece_takers_change` (`corner`, `freekick`, `wide`, `deep`, `throw`; right/left lists; `move`, `add`, `remove`).
+  - **Penalties**: `get_penalties` & `propose_penalties_change` (taker order `move`/`add`/`remove` + 3 rules `allow_two_goals`, `change_already_taken`, `change_if_missed`).
+  - **Captains & stand-ins**: `get_captains` & `propose_captains_change` (`set_captain`, `set_vice_captain`, `quick_pick_standins`, `add_standin`, `remove_standin`, `clear_standins`).
+  - **Full-week training schedule style**: `get_training_week_styles` & `propose_training_week_style` (change an editable week's schedule style via `TrainingScheduleSelectorPopup`).
+  - **Coach assignments**: `get_coach_assignments` & `propose_coach_assignments_change` (all 9 training areas with workload & lead stars; `assign`, `unassign`, `auto_assign`, `clear_all`).
+  - **Mentoring groups**: `get_mentoring_groups` & `propose_mentoring_change` (`create` with 3 players, `disband`, `auto_assign`).
+  - **Player trait training**: `get_player_traits` & `propose_player_trait_change` (`learn`, `unlearn`, `cancel` via `#ActionsBar`).
+  - **Opposition instructions**: `get_opposition_instructions` & `propose_opposition_instructions_change` (`apply_advice`, `set_player` for marking/pressing/tackling/foot, `clear`).
+- Add explicit `navigate_to_screen` MCP tool so read-only `get_*` tools never silently switch pages, while the Agent can explicitly switch to supported FM27 screens (including subtabs and matchday tabs) when needed.
+- Disable the BepInEx console window (`[Logging.Console] Enabled = false` in `BepInEx\config\BepInEx.cfg`) during installation in `scripts/install.ps1` so starting FM27 from Steam no longer opens an extra terminal window.
+- Version `1.0.1`. Release build passes with 0 errors and 78/78 offline tests (`V101AcceptanceTests` + updated `McpBridgeAcceptanceTests`).
+
 ## [1.0.0] - 2026-12-01
 
 - Add read and write support for the existing tactic: `get_tactic_instructions` exposes team and player instructions with option IDs; `propose_tactic_change` stages style, mentality, team instruction, player instruction, tactic-slot switching, copying, clearing/deleting a slot and deleting a saved `.fmf` tactic file. `get_tactics` now reports all three slots and the tactic count.
