@@ -1,5 +1,14 @@
 # 开发交接
 
+## 2026-12-01 v0.5.3 MCP 监听所有 IPv4 接口
+
+- 实现提交 `d06fa87` 已推送 `origin/main`；注解标签 `v0.5.3`，GitHub Release `v0.5.3` 已发布并设为 latest。资产 `FM27AiAssistant-v0.5.3-win-x64-full.zip`（80,303,347 字节，SHA-256 `fd5a8dd0dc6cc2e34df251105e659b363b38121abdc5699c798427b755de0fce`）和 `SHA256SUMS.txt`，发行页重新下载后校验一致。
+- MCP 改为监听 `0.0.0.0:5728`；删除 `McpNetworkAccess.cs` 中的 LAN 开关、`mcp.json`、私有地址/子网、Host/Origin 和按客户端会话隔离逻辑。安装脚本新增 `FM27AiAssistant-MCP` 防火墙规则（TCP 5728，任意地址），并移除旧 `FM27AiAssistant-MCP-LAN` 规则与 `mcp.json`。维护/使用 Skill、README、INSTALL 和测试已同步。
+- Codex-Ubuntu Release 构建通过，10 条 `NU1900`（NuGet 漏洞元数据源不可达），65/65 离线测试通过。
+- 本机 `D:\SteamLibrary\...\Football Manager 27` 与 141 `C:\games\Steam\...\Football Manager 27` 均已安装 v0.5.3；本机按用户要求未做功能测试；141 已停止 FM27，等待用户启动后验证本机/跨机连接。
+- Hermes 现有 `fm27` profile 保持 `http://192.168.1.141:5728/mcp`；新增 `fm27-local` profile 指向 `http://192.168.1.220:5728/mcp`，两者均由现有 multiplex gateway 提供。
+- 141 安装后 `mcp.json` 已删除，防火墙规则为 `FM27AiAssistant-MCP`（Profile Any、Address Any），旧 LAN 规则不存在。
+
 ## 2026-12-01 v0.5.2 推送与 GitHub 发行
 
 - `codex/fm27-mcp-bridge` 已通过合并提交 `65a0e4794b461eb0a3c9ea7d8ccd4d150cf0bc2f` 进入 `origin/main`。注解标签 `v0.5.2` 指向该提交，远端标签对象为 `e8a64324d698d2c7e25146547344f88304bb3e36`。
