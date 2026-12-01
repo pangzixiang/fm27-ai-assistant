@@ -536,14 +536,14 @@ internal static class NativeGameFlow
         {
             var list = button.Events;
             if (list is null || list.Count == 0) return string.Empty;
-            var parts = new List<string>(list.Count);
+            var parts = new List<string>(list.Count * 2);
             for (var i = 0; i < list.Count; i++)
             {
                 var ev = list[i];
                 if (ev is null) continue;
                 parts.Add(ev.GetIl2CppType().Name);
-                if (ev.TryCast<FM.GamePlugin.EventToPlugin>() is { } pEv)
-                    parts.Add(pEv.ID.ToString());
+                var ctxId = GameActionExecutor.ReadEventContextId(ev);
+                if (!string.IsNullOrWhiteSpace(ctxId)) parts.Add(ctxId);
             }
             return string.Join(",", parts);
         }

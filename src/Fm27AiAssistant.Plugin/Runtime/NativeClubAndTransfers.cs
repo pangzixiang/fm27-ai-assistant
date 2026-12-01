@@ -801,30 +801,85 @@ internal static class NativeClubAndTransfers
         return false;
     }
 
-    private static bool TriggerFmMenuOptionOnMainThread(string optionName)
+    private static readonly Dictionary<string, SI.Core.DataCollection> FmMenuTables = new(StringComparer.Ordinal);
+
+    internal static bool TriggerFmMenuOptionOnMainThread(string optionName)
     {
+        if (!Enum.TryParse<FMMenuOptionEvent.FMMenuOption>(optionName, ignoreCase: true, out var targetOption))
+            return false;
+
         try
         {
             foreach (var el in NativeUiTableHelper.AllElements())
             {
                 if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
-                if (el.TryCast<SIDropdown>() is not { } dd || dd.m_choices is null) continue;
-                for (var i = 0; i < dd.m_choices.Count; i++)
+                if (el.TryCast<SIDropdown>() is not { } dd || dd.SelectionEvents is not { Count: > 0 } selEvents) continue;
+
+                FMMenuOptionQuantiseAndMapEventContext? mapCtx = null;
+                for (var i = 0; i < selEvents.Count; i++)
                 {
-                    var text = BindingAccess.CleanRichText(dd.m_choices[i]?.ToString() ?? string.Empty);
-                    if (text.Contains("另存为", StringComparison.OrdinalIgnoreCase) ||
-                        text.Contains("Save Game As", StringComparison.OrdinalIgnoreCase) ||
-                        text.Contains(optionName, StringComparison.OrdinalIgnoreCase))
+                    mapCtx = selEvents[i]?.TryCast<FMMenuOptionQuantiseAndMapEventContext>();
+                    if (mapCtx is not null) break;
+                }
+                if (mapCtx is null) continue;
+
+                var table = mapCtx.m_loadedDataCollection ?? LoadMenuTable(mapCtx.m_dataCollection?.AssetGUID);
+                if (table is null || string.IsNullOrEmpty(mapCtx.m_menuOptionIDColumn)) continue;
+
+                int? rowKey = null;
+                var keyColumn = table.KeyColumn?.Name;
+                for (var row = 0; row < table.Rows && rowKey is null; row++)
+                {
+                    try
                     {
-                        dd.OnSelectionChangedInternal(i);
-                        if (dd.SelectionEvents is not null) BindingAccess.UiEvents?.QueueEvents(dd.SelectionEvents);
-                        return true;
+                        var cellStr = BindingAccess.FormatTypedValue(table.Get(mapCtx.m_menuOptionIDColumn, row));
+                        var optName = int.TryParse(cellStr, out var num) &&
+                                      Enum.GetName(typeof(FMMenuOptionEvent.FMMenuOption), Enum.ToObject(typeof(FMMenuOptionEvent.FMMenuOption), num)) is { } n
+                            ? n : cellStr;
+                        if (string.Equals(optName, targetOption.ToString(), StringComparison.OrdinalIgnoreCase))
+                        {
+                            var rawKey = keyColumn is null ? row.ToString() : BindingAccess.FormatTypedValue(table.Get(keyColumn, row));
+                            if (int.TryParse(rawKey, out var k)) rowKey = k;
+                        }
+                    }
+                    catch { }
+                }
+                if (rowKey is null || dd.m_choices is null) continue;
+
+                var choiceIdx = -1;
+                for (var c = 0; c < dd.m_choices.Count; c++)
+                {
+                    var text = BindingAccess.FormatTypedValue(dd.m_choices[c]);
+                    if (string.Equals(text, rowKey.Value.ToString(), StringComparison.Ordinal))
+                    {
+                        choiceIdx = c;
+                        break;
                     }
                 }
+                if (choiceIdx < 0 || BindingAccess.UiEvents is null) continue;
+
+                dd.OnSelectionChangedInternal(choiceIdx);
+                BindingAccess.UiEvents.QueueEvents(selEvents);
+                return true;
             }
         }
         catch { }
         return false;
+    }
+
+    private static SI.Core.DataCollection? LoadMenuTable(string? guid)
+    {
+        if (string.IsNullOrWhiteSpace(guid)) return null;
+        if (FmMenuTables.TryGetValue(guid, out var cached) && cached is not null && !cached.WasCollected && cached.Rows > 0)
+            return cached;
+        try
+        {
+            var key = new Il2CppSystem.Object(Il2CppInterop.Runtime.IL2CPP.ManagedStringToIl2Cpp(guid));
+            var table = UnityEngine.AddressableAssets.Addressables.LoadAssetAsync<SI.Core.DataCollection>(key).WaitForCompletion();
+            if (table is not null) FmMenuTables[guid] = table;
+            return table;
+        }
+        catch { return null; }
     }
 
     private static string ResolveSavesDirectory()

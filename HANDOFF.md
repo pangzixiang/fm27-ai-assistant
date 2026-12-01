@@ -11,11 +11,11 @@
 - **实机验收（本机 Windows Steam FM27 `27.1.1.2511875` / Build `26797085`，未覆盖任何原档）**：
   - `http://192.168.1.220:5728/mcp` 成功握手并发现 **76 个工具**。
   - **主菜单纯 MCP 读档**：通过自检 `get_diagnostics_bundle(include_ui_probe=true)` 实机定位主菜单 `LoadSelectedGameEventContext` 按钮，修复后 `manage_save_game(continue_last)` 6.1s 成功读档（`isLoaded=true`、`北京国安`、`2026-07-04`、`stage=Daily`、`canContinue=true`）。
-  - **时间推进**：实机修复 `ContinueManagerModule.m_currentAction` 空闲期误判 `isProcessing=true` 的问题；修复后 `advance_game(step)` / `advance_game(until_date)` 顺畅推进并自动阅读未读消息（`49 → 32 → 31 → 24`）。
-  - **画面截取与故事分镜**：`capture_game_screenshot`（主菜单 1.17MB PNG + 存档内高清 PNG，零白屏）、`record_story_moment`（写入 `moments.jsonl` + 自动截图）、`query_story_moments(format="video_storyboard")`（导出 `storyboard-*.md`）全部实机通过。
+  - **时间推进与阻塞识别**：实机修复 `ContinueManagerModule.m_currentAction` 空闲期误判 `isProcessing=true` 与 `DescribeButtonEvents` 的 `EventFmx*` 识别后，`respond_inbox_message(mark_all_read=true)` 1.06s 成功清空未读（`50 → 1`），`advance_game(until_date="2026-07-06")` 8.0s 成功跨 2 个游戏日（`2026-07-04 → 2026-07-06`），并在真实转会报价必答节点（`评估转会报价`、`mustRespondGrouping="3"`）自动停下并推荐 `get_transfer_offers`。
+  - **画面截取与故事分镜**：`capture_game_screenshot`（主菜单 1.17MB PNG + 存档内 `2026-07-06` 高清 PNG，零白屏）、`record_story_moment`（写入 `moments.jsonl` + 自动截图）、`query_story_moments(format="video_storyboard")`（导出 `storyboard-*.md`）全部实机通过。
   - **自检与工单反馈**：`report_issue` 实机生成 `issue.md`、`issue.json`、`issue-screenshot.png`（附加 8 条 MCP 调用审计与日志尾部）并写入 `INDEX.jsonl`；`get_diagnostics_bundle` 实机回读审计记录、UI 按钮/事件列表及日志。
-  - **俱乐部导航与读取**：`set_autonomy_policy(full_auto)`、`list_inbox_messages`、`navigate_to_screen("responsibilities")` + `get_staff_responsibilities`、`navigate_to_screen("board")` + `get_board_and_vision` 全部实机通过。
-  - **实机记录的后续细化项**：`respond_inbox_message(mark_all_read=true)` 在非收件箱子页需先切到消息列表页；`manage_save_game(save_as)` 需针对 FM27 顶栏 `FMMenuOptionQuantiseAndMapEventContext` 菜单行键做定向映射（当前实机未覆盖原档）。
+  - **俱乐部导航与读取**：`set_autonomy_policy(full_auto)`、`list_inbox_messages`、`navigate_to_screen("responsibilities")` + `get_staff_responsibilities`、`navigate_to_screen("board")` + `get_board_and_vision`、`TriggerFmMenuOptionOnMainThread("SaveGameAs")` 均实机通过。
+  - **实机记录的后续细化项**：`save_as` 对话框 `EditBox` 写入自定义新文件名需适配 FM27 原生 `SITextField` 绑定（当前 `SaveGameAs` 菜单打开与保存按钮点击均已打通）。
 - **构建与测试**：
   - `dotnet build Fm27AiAssistant.slnx -c Release`：0 代码警告、0 错误；离线测试 **85/85 通过**。
 

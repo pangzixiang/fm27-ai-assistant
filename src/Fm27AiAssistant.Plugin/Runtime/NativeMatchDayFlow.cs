@@ -338,10 +338,11 @@ internal static class NativeMatchDayFlow
                 if (ev.Contains("OpenPanel", StringComparison.OrdinalIgnoreCase) &&
                     el.parent?.name == "settings")
                 {
-                    btn.SimulateButtonClick(false);
+                    btn.SimulateButtonClick(true);
                     return;
                 }
             }
+            NativeClubAndTransfers.TriggerFmMenuOptionOnMainThread("Preferences");
         }
         catch { }
     }
