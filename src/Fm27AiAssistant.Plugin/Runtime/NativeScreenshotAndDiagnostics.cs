@@ -100,10 +100,25 @@ internal static class NativeScreenshotAndDiagnostics
         {
             var seenBtn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var seenDd = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // Always capture active modal dialog buttons first so they are never truncated by background screen buttons
+            var dialogRoot = NativeGameFlow.FindActiveUiDialogRootOnMainThread();
+            if (dialogRoot is not null)
+            {
+                NativeGameFlow.CollectButtonsUnder(dialogRoot, btn =>
+                {
+                    if (!NativeUiTableHelper.IsShown(btn) || !btn.enabledInHierarchy) return;
+                    var text = NativeGameFlow.ReadButtonText(btn);
+                    var ev = NativeGameFlow.DescribeButtonEvents(btn);
+                    var entry = $"[DIALOG]{(string.IsNullOrWhiteSpace(btn.name) ? "SIButton" : btn.name)}[{text}]({ev})";
+                    if (seenBtn.Add(entry)) buttons.Add(entry);
+                });
+            }
+
             foreach (var el in NativeUiTableHelper.AllElements())
             {
                 if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
-                if (buttons.Count < 40 && el.TryCast<SIButton>() is { } btn)
+                if (buttons.Count < 60 && el.TryCast<SIButton>() is { } btn)
                 {
                     var text = NativeGameFlow.ReadButtonText(btn);
                     var ev = NativeGameFlow.DescribeButtonEvents(btn);

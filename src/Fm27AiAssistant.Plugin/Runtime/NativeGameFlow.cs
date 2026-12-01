@@ -168,6 +168,7 @@ internal static class NativeGameFlow
 
     public static ActiveDialogSnapshot? ReadActiveDialogOnMainThread()
     {
+        ActiveDialogSnapshot? managerDialog = null;
         try
         {
             var mgr = DialogManager.Instance;
@@ -189,7 +190,7 @@ internal static class NativeGameFlow
                         else if (slot == "tertiary") tertiary = label;
                     }
 
-                    return new ActiveDialogSnapshot
+                    managerDialog = new ActiveDialogSnapshot
                     {
                         IsOpen = true,
                         Title = BindingAccess.CleanRichText(current.Title ?? current.Type ?? string.Empty),
@@ -199,47 +200,40 @@ internal static class NativeGameFlow
                         CancelLabel = tertiary ?? secondary,
                         Buttons = buttons
                     };
+
+                    if (buttons.Count > 0)
+                        return managerDialog;
                 }
             }
         }
         catch { }
 
-        // UI Toolkit fallback for panel-based dialogs (e.g. TeamSelectionInfoDialog)
+        // UI Toolkit fallback for panel-based dialogs (e.g. TeamSelectionInfoDialog) or when DialogManager exposes no buttons
         try
         {
-            foreach (var el in NativeUiTableHelper.AllElements())
+            if (TryFindUiDialogOnMainThread(out var root, out var titleText, out var descText, out var candidates) && root is not null)
             {
-                if (el.name != "dialog-title" || !NativeUiTableHelper.IsShown(el)) continue;
-                var titleText = el.TryCast<TextElement>()?.text ?? string.Empty;
-                VisualElement? root = el;
-                for (var depth = 0; depth < 8 && root?.parent is not null; depth++)
-                {
-                    root = root.parent;
-                    if (root.Q<TextElement>("dialog-description") is not null) break;
-                }
-                if (root is null) continue;
-                var desc = root.Q<TextElement>("dialog-description")?.text ?? string.Empty;
                 var buttons = new List<string>();
                 string? primary = null;
                 string? secondary = null;
-                CollectButtonsUnder(root, btn =>
+                foreach (var btn in candidates)
                 {
-                    if (!NativeUiTableHelper.IsShown(btn) || !btn.enabledInHierarchy) return;
                     var label = ReadButtonText(btn);
-                    if (string.IsNullOrWhiteSpace(label)) return;
+                    if (string.IsNullOrWhiteSpace(label)) continue;
                     buttons.Add(label);
-                    if (primary is null && (btn.name?.Contains("-primary-", StringComparison.OrdinalIgnoreCase) ?? false))
+                    if (primary is null && IsPrimaryDialogButtonName(btn.name))
                         primary = label;
-                    else if (secondary is null && (btn.name?.Contains("-secondary-", StringComparison.OrdinalIgnoreCase) ?? false))
+                    else if (secondary is null && IsSecondaryDialogButtonName(btn.name))
                         secondary = label;
-                });
+                }
+
                 return new ActiveDialogSnapshot
                 {
                     IsOpen = true,
-                    Title = BindingAccess.CleanRichText(titleText),
-                    Body = BindingAccess.CleanRichText(desc),
+                    Title = !string.IsNullOrWhiteSpace(titleText) ? BindingAccess.CleanRichText(titleText) : (managerDialog?.Title ?? string.Empty),
+                    Body = !string.IsNullOrWhiteSpace(descText) ? BindingAccess.CleanRichText(descText) : (managerDialog?.Body ?? string.Empty),
                     PrimaryLabel = primary ?? buttons.FirstOrDefault(),
-                    SecondaryLabel = secondary ?? (buttons.Count > 1 ? buttons[1] : null),
+                    SecondaryLabel = secondary ?? (buttons.Count > 1 ? buttons[^1] : null),
                     CancelLabel = secondary ?? (buttons.Count > 1 ? buttons[^1] : null),
                     Buttons = buttons
                 };
@@ -247,8 +241,83 @@ internal static class NativeGameFlow
         }
         catch { }
 
-        return null;
+        return managerDialog;
     }
+
+    internal static VisualElement? FindActiveUiDialogRootOnMainThread()
+    {
+        return TryFindUiDialogOnMainThread(out var root, out _, out _, out _) ? root : null;
+    }
+
+    private static bool TryFindUiDialogOnMainThread(
+        out VisualElement? dialogRoot,
+        out string titleText,
+        out string descText,
+        out List<SIButton> buttons)
+    {
+        dialogRoot = null;
+        titleText = string.Empty;
+        descText = string.Empty;
+        buttons = new List<SIButton>();
+
+        foreach (var el in NativeUiTableHelper.AllElements())
+        {
+            if (el.name != "dialog-title" || !NativeUiTableHelper.IsShown(el)) continue;
+            titleText = el.TryCast<TextElement>()?.text ?? string.Empty;
+
+            VisualElement? descContainer = null;
+            VisualElement? buttonContainer = null;
+            List<SIButton>? foundButtons = null;
+
+            VisualElement? cur = el;
+            for (var depth = 0; depth < 12 && cur?.parent is not null; depth++)
+            {
+                cur = cur.parent;
+                if (cur.parent is null) break; // do not climb to the whole screen root
+
+                if (descContainer is null && cur.Q<TextElement>("dialog-description") is not null)
+                    descContainer = cur;
+
+                var candidateButtons = new List<SIButton>();
+                CollectButtonsUnder(cur, b =>
+                {
+                    if (NativeUiTableHelper.IsShown(b) && b.enabledInHierarchy && !string.IsNullOrWhiteSpace(ReadButtonText(b)))
+                        candidateButtons.Add(b);
+                });
+
+                if (candidateButtons.Count is >= 1 and <= 10)
+                {
+                    buttonContainer = cur;
+                    foundButtons = candidateButtons;
+                    break;
+                }
+            }
+
+            dialogRoot = buttonContainer ?? descContainer ?? el.parent;
+            if (dialogRoot is null) continue;
+            descText = dialogRoot.Q<TextElement>("dialog-description")?.text
+                       ?? descContainer?.Q<TextElement>("dialog-description")?.text
+                       ?? string.Empty;
+            buttons = foundButtons ?? new List<SIButton>();
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsPrimaryDialogButtonName(string? name) =>
+        !string.IsNullOrWhiteSpace(name) &&
+        (name.Contains("-primary-", StringComparison.OrdinalIgnoreCase) ||
+         name.Contains("primary", StringComparison.OrdinalIgnoreCase) ||
+         name.Contains("confirm", StringComparison.OrdinalIgnoreCase) ||
+         name.Contains("accept", StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsSecondaryDialogButtonName(string? name) =>
+        !string.IsNullOrWhiteSpace(name) &&
+        (name.Contains("-secondary-", StringComparison.OrdinalIgnoreCase) ||
+         name.Contains("secondary", StringComparison.OrdinalIgnoreCase) ||
+         name.Contains("cancel", StringComparison.OrdinalIgnoreCase) ||
+         name.Contains("decline", StringComparison.OrdinalIgnoreCase));
 
     public static async Task<GameActionApplyResult> ExecuteAdvanceGameAsync(ActionStep step, CancellationToken ct)
     {
@@ -475,15 +544,16 @@ internal static class NativeGameFlow
         try
         {
             var handler = FMDialogHandler.Instance;
-            if (handler is not null && DialogManager.Instance is { m_isDialogVisible: true })
+            var mgr = DialogManager.Instance;
+            var current = mgr is { m_isDialogVisible: true } ? mgr.m_currentDialog?.Value : null;
+            if (handler is not null && current is not null)
             {
                 switch (action)
                 {
-                    case "primary":
+                    case "primary" when current.PrimaryButton is { IsVisible: true }:
                         handler.PressPrimaryButton(null);
                         return true;
-                    case "secondary":
-                    case "cancel":
+                    case "secondary" or "cancel" when current.SecondaryButton is { IsVisible: true }:
                         handler.PressSecondaryButton(null);
                         return true;
                 }
@@ -494,26 +564,12 @@ internal static class NativeGameFlow
         // Fallback to visible dialog UI buttons (or exact button_label match)
         try
         {
-            foreach (var el in NativeUiTableHelper.AllElements())
+            if (TryFindUiDialogOnMainThread(out _, out _, out _, out var candidates) && candidates.Count > 0)
             {
-                if (el.name != "dialog-title" || !NativeUiTableHelper.IsShown(el)) continue;
-                VisualElement? root = el;
-                for (var depth = 0; depth < 8 && root?.parent is not null; depth++)
-                {
-                    root = root.parent;
-                    if (root.Q<TextElement>("dialog-description") is not null) break;
-                }
-                if (root is null) continue;
-                var candidates = new List<SIButton>();
-                CollectButtonsUnder(root, b =>
-                {
-                    if (NativeUiTableHelper.IsShown(b) && b.enabledInHierarchy)
-                        candidates.Add(b);
-                });
                 SIButton? target = action switch
                 {
-                    "primary" => candidates.FirstOrDefault(b => b.name?.Contains("-primary-", StringComparison.OrdinalIgnoreCase) ?? false) ?? candidates.FirstOrDefault(),
-                    "secondary" or "cancel" => candidates.FirstOrDefault(b => b.name?.Contains("-secondary-", StringComparison.OrdinalIgnoreCase) ?? false) ?? (candidates.Count > 1 ? candidates[^1] : null),
+                    "primary" => candidates.FirstOrDefault(b => IsPrimaryDialogButtonName(b.name)) ?? candidates.FirstOrDefault(),
+                    "secondary" or "cancel" => candidates.FirstOrDefault(b => IsSecondaryDialogButtonName(b.name)) ?? (candidates.Count > 1 ? candidates[^1] : null),
                     "button_label" when !string.IsNullOrWhiteSpace(buttonLabel) =>
                         candidates.FirstOrDefault(b => ReadButtonText(b).Equals(buttonLabel.Trim(), StringComparison.OrdinalIgnoreCase)) ??
                         candidates.FirstOrDefault(b => ReadButtonText(b).Contains(buttonLabel.Trim(), StringComparison.OrdinalIgnoreCase)),

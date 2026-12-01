@@ -49,44 +49,47 @@ internal static class NativeMatchDayFlow
         var available = new List<string>();
         var dugoutCards = new List<DugoutCardSnapshot>();
 
-        try
+        if (dialog is not { IsOpen: true })
         {
-            foreach (var el in NativeUiTableHelper.AllElements())
+            try
             {
-                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
-                if (el.TryCast<SIButton>() is not { } btn) continue;
-                var ev = NativeGameFlow.DescribeButtonEvents(btn);
+                foreach (var el in NativeUiTableHelper.AllElements())
+                {
+                    if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                    if (el.TryCast<SIButton>() is not { } btn) continue;
+                    var ev = NativeGameFlow.DescribeButtonEvents(btn);
 
-                if (ev.Contains("EventFmxQuickPick", StringComparison.OrdinalIgnoreCase))
-                    AddUnique(available, "quick_pick_lineup");
-                if (ev.Contains("MatchTogglePlayPause", StringComparison.OrdinalIgnoreCase))
-                    AddUnique(available, isPaused ? "resume" : "pause");
-                if (ev.Contains("MatchSkipReplay", StringComparison.OrdinalIgnoreCase))
-                    AddUnique(available, "skip_replay");
-                if (el.name == "continue-button" && !ev.Contains("ClosePanel", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (phase == "PreMatchLineup") AddUnique(available, "submit_team");
-                    else if (phase is "KickOffReady" or "PreMatchTeamTalk") AddUnique(available, "kick_off");
-                    else if (phase is "FullTime" or "PostMatchTalk") AddUnique(available, "leave_match");
-                    else AddUnique(available, "proceed_stage");
-                }
-                if (el.name == "DoItDugoutEvent" || (el.name is not null && DugoutEventRegex.IsMatch(el.name)))
-                {
-                    var label = NativeGameFlow.ReadButtonText(btn);
-                    dugoutCards.Add(new DugoutCardSnapshot
+                    if (ev.Contains("EventFmxQuickPick", StringComparison.OrdinalIgnoreCase))
+                        AddUnique(available, "quick_pick_lineup");
+                    if (ev.Contains("MatchTogglePlayPause", StringComparison.OrdinalIgnoreCase))
+                        AddUnique(available, isPaused ? "resume" : "pause");
+                    if (ev.Contains("MatchSkipReplay", StringComparison.OrdinalIgnoreCase))
+                        AddUnique(available, "skip_replay");
+                    if (el.name == "continue-button" && !ev.Contains("ClosePanel", StringComparison.OrdinalIgnoreCase))
                     {
-                        Index = dugoutCards.Count,
-                        Title = string.IsNullOrWhiteSpace(label) ? (el.name ?? "Dugout") : label,
-                        Summary = BindingAccess.CleanRichText(header.Match.DugoutHint ?? string.Empty),
-                        CanApply = true,
-                        CanDismiss = true
-                    });
+                        if (phase == "PreMatchLineup") AddUnique(available, "submit_team");
+                        else if (phase is "KickOffReady" or "PreMatchTeamTalk") AddUnique(available, "kick_off");
+                        else if (phase is "FullTime" or "PostMatchTalk") AddUnique(available, "leave_match");
+                        else AddUnique(available, "proceed_stage");
+                    }
+                    if (el.name == "DoItDugoutEvent" || (el.name is not null && DugoutEventRegex.IsMatch(el.name)))
+                    {
+                        var label = NativeGameFlow.ReadButtonText(btn);
+                        dugoutCards.Add(new DugoutCardSnapshot
+                        {
+                            Index = dugoutCards.Count,
+                            Title = string.IsNullOrWhiteSpace(label) ? (el.name ?? "Dugout") : label,
+                            Summary = BindingAccess.CleanRichText(header.Match.DugoutHint ?? string.Empty),
+                            CanApply = true,
+                            CanDismiss = true
+                        });
+                    }
                 }
             }
-        }
-        catch { }
+            catch { }
 
-        AddUnique(available, "set_playback");
+            AddUnique(available, "set_playback");
+        }
 
         var highlightRaw = BindingAccess.TryReadString("settings.MatchHighlightMode") ?? string.Empty;
         var animOff = highlightRaw.Contains("Commentary", StringComparison.OrdinalIgnoreCase) ||
@@ -123,6 +126,19 @@ internal static class NativeMatchDayFlow
             return await ExecuteSetPlaybackAsync(step, ct);
 
         var before = await MainThreadDispatcher.RunAsync(ReadMatchDayFlowOnMainThread, ct);
+        if (before.ActiveDialog is { IsOpen: true } openDialog)
+        {
+            var btns = openDialog.Buttons.Count > 0 ? $" (buttons: {string.Join(", ", openDialog.Buttons)})" : string.Empty;
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Rejected,
+                Message = $"Blocked by open modal dialog '{openDialog.Title}'{btns}; call respond_dialog first.",
+                ReadbackBefore = $"{before.Phase} (dialog={openDialog.Title})",
+                ReadbackAfter = $"{before.Phase} (dialog={openDialog.Title})"
+            };
+        }
+
         var submitted = await MainThreadDispatcher.RunAsync(() => TryExecuteMatchFlowActionOnMainThread(action), ct);
         if (!submitted)
         {

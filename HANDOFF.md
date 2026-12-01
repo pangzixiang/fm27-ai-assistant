@@ -1,5 +1,25 @@
 # 开发交接
 
+## 2026-12-02 v2.0.1 141 赛前确认弹窗阻塞修复与分发
+
+- **问题根因（141 工单 `e3382f1a0d`）**：
+  - 141（`31322@192.168.1.141`）克鲁足球俱乐部 `2026-07-15` 赛前触发原生确认弹窗（标题「阵容选择」、正文「进入比赛?」、按钮「好的」/「稍等」），`get_game_flow_state` 返回 `activeDialog.buttons: []`，`respond_dialog` 四种动作全部 `Failed`。
+  - 根因在 `Plugin/Runtime/NativeGameFlow.cs` 的 UI Toolkit fallback：`dialog-title` 向上查找父容器时，一遇到含 `dialog-description` 的文本容器就 `break`，未继续上溯到包含兄弟按钮栏的弹窗外层容器，导致 `CollectButtonsUnder` 漏掉「好的」「稍等」按钮。
+  - 同时发现三项关联问题：(1) 模态弹窗打开期间 `NativeMatchDayFlow.ExecuteControlMatchFlowAsync` 未拦截底层按钮点击，误报 `Applied`；(2) `NativeScreenshotAndDiagnostics.ReadUiDiagnosticsProbeOnMainThread` 仅采集前 40 个 `SIButton`，导致顶层弹窗按钮被底层战术页按钮截断；(3) 赛前战术页调用 `set_playback` 因偏好设置未停留在比赛设置页返回 `Unverified`（仍待后续补齐自动切至比赛设置子页）。
+- **代码改动（版本 `2.0.0` → `2.0.1`）**：
+  - `Directory.Build.props`、`src/Fm27AiAssistant.Plugin/Plugin.cs`：版本号同步升至 `2.0.1`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeGameFlow.cs`：新增 `TryFindUiDialogOnMainThread` 共享容器查找，向上遍历至包含 `1..10` 个可见启用 `SIButton` 的弹窗容器（不爬到整屏根）；`DialogManager` 按钮为空时自动回退 UI Toolkit 补全；`TryAnswerDialogOnMainThread` 仅在 `DialogManager` 对应按钮可见时走 `FMDialogHandler`，否则回退点击真实 UI 按钮。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeMatchDayFlow.cs`：活动弹窗打开时不暴露底层比赛流动作，且 `ExecuteControlMatchFlowAsync`（非 `set_playback`）直接返回 `Rejected` 并提示先调用 `respond_dialog`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeScreenshotAndDiagnostics.cs`：优先采集活动弹窗子树内可见按钮（带 `[DIALOG]` 标记），上限升至 60。
+- **构建、测试与发行包**：
+  - `scripts/package-release.sh` 通过：Release 构建 0 代码警告、0 错误，离线测试 **81/81 通过**。
+  - 发行包：`dist/FM27AiAssistant-v2.0.1-win-x64-full.zip`（SHA-256 `9acfe0ba0510c5be3ea13763fd80c5c31bfc9412a4aa8dfdb7907a2fd23d1412`）。
+  - 核心二进制 SHA-256：`Fm27AiAssistant.Plugin.dll` `80e2531c1deee651eb948daa4abb448951dbbbbe4a7a8eba4d21a7b5fc635064`、`Fm27AiAssistant.Core.dll` `2e8db7b6693ec00f80fa17ade146277b372ebb3bf7146075bdb169d80e20c51c`、`Fm27AiAssistant.Bootstrap.dll` `951ce91e633319fc13671097f50a52142b66d870f382a5c1293e5cd33fa423b1`、`Fm27AiAssistant.Mcp.exe` `72812cfd75d978887834e820b57a10c460d2a2ed653441c24326765b9a05f328`。
+- **部署与验证**：
+  - **141（`C:\games\Steam\steamapps\common\Football Manager 27`）**：通过官方 `install.ps1` 从 `2.0.0` 升级至 `2.0.1`，四件二进制 SHA-256 与 `version.txt=2.0.1` 全部校验一致，`BepInEx.cfg` 保持 `[Logging.Console] Enabled = false`，防火墙规则 `FM27AiAssistant-MCP`（TCP 5728，Any）正常，已清理临时安装包与备份目录。
+  - **本机（`D:\SteamLibrary\steamapps\common\Football Manager 27`）**：已先实机加载 `FM27 AI Assistant 2.0.1` 确认无异常后，同样通过官方 `install.ps1` 升级至 `2.0.1` 并清理备份。
+  - **待复验**：在 141 启动 FM27 并载入克鲁足球俱乐部赛前存档，直接验证「阵容选择 / 进入比赛?」弹窗的 `respond_dialog` 一次点过；以及后续补齐 `set_playback` 在非比赛画面自动切至偏好设置「比赛」分页。
+
 ## 2026-12-01 v2.0.0 分发：Hermes 两个 FM bot 技能升级与 141 安装
 
 - **Hermes 两个 FM bot（Orange Pi `shawn@192.168.1.7`）**：`fm27`（指向 `192.168.1.141`）与 `fm27-local`（指向 `192.168.1.220`）的 `skills/fm27-mcp-use/SKILL.md` 已升级为 v2.0.0 版本，SHA-256 `1e2108f9f9467410141aa5d6ea03e5a12baadaa5342eaa5101650933b3cdd713cd`，与 `dist/FM27AiAssistant-v2.0.0-win-x64-full.zip` 内同名技能一致。旧文件未保留备份（按用户要求删除）。`hermes -p fm27 skills list` 与 `hermes -p fm27-local skills list` 均显示 `fm27-mcp-use` 为 `local / enabled`。技能扫描缓存 TTL 30 秒，运行中的 gateway 在下一次扫描读取新内容，无需重启。仅改 profile 内技能文件，未改 Hermes 容器或 `server-config` 仓库。
