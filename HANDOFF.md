@@ -1,5 +1,11 @@
 # 开发交接
 
+## 2026-12-01 v2.0.0 分发：Hermes 两个 FM bot 技能升级与 141 安装
+
+- **Hermes 两个 FM bot（Orange Pi `shawn@192.168.1.7`）**：`fm27`（指向 `192.168.1.141`）与 `fm27-local`（指向 `192.168.1.220`）的 `skills/fm27-mcp-use/SKILL.md` 已升级为 v2.0.0 版本，SHA-256 `1e2108f9f9467410141aa5d6ea03e5a12baadaa5342eaa5101650933b3cdd713cd`，与 `dist/FM27AiAssistant-v2.0.0-win-x64-full.zip` 内同名技能一致。旧文件分别备份为 `SKILL.md.bak-20261201-235802`（`fm27` 4315 字节、`fm27-local` 2128 字节）。`hermes -p fm27 skills list` 与 `hermes -p fm27-local skills list` 均显示 `fm27-mcp-use` 为 `local / enabled`。技能扫描缓存 TTL 30 秒，运行中的 gateway 在下一次扫描读取新内容，无需重启。仅改 profile 内技能文件，未改 Hermes 容器或 `server-config` 仓库。
+- **141（`31322@192.168.1.141`，`C:\games\Steam\steamapps\common\Football Manager 27`）**：用官方 `dist/FM27AiAssistant-v2.0.0-win-x64-full.zip`（SHA-256 `08ed4b750d160c53060b1d34207edd69e835cf99620a27375b5c7fbb4cdb84f5`）从 `1.0.1` 升级到 `2.0.0`。`version.txt=2.0.0`；`Fm27AiAssistant.Plugin.dll` `fd5d7f29f7b76668f1324a5ef5b0fab0061128cc1255cf55bf73bf4afd00874b`、`Fm27AiAssistant.Core.dll` `c7e94616b4a1b00cfd8756f866dfced5c2b468d02aabea50f597aa0de5b943aa`、`Fm27AiAssistant.Mcp.exe` `2a7db288253f69b072c9f8e3dbfcec8652271ebe18e21fa8afa8a44c3a79cfc3`、`BepInEx\core\Fm27AiAssistant.Bootstrap.dll` `dabb1db49bbf803387c369f14485797caeff9184387d127d27e53906596357ee`、`skills/fm27-mcp-use/SKILL.md` `1e2108f9...` 均与发行包一致；`BepInEx.cfg` 的 `[Logging.Console] Enabled=false`；防火墙规则 `FM27AiAssistant-MCP`（DisplayName `FM27 MCP`，TCP 5728，Any/Any，Program 指向 MCP exe）已重建；安装备份在 `BepInEx\fm27-backups\20261201-155825-545`。安装时 FM27 未运行，未在 141 启动游戏或执行 MCP 握手。
+- **验证方式**：SCP 上传 ZIP 后在 141 校验 ZIP SHA-256，安装后用脚本回读版本、四个二进制/技能散列、防火墙与 BepInEx 配置；两个 bot 用 `hermes skills list` 核对技能来源与启用状态。141 的 SSH 使用 `.local/lan-fm27/identity`（用户 `31322`），该会话具备管理员权限。
+
 ## 2026-12-01 v2.0.0 纯 MCP 全自动游玩、失业求职、官方核武（IGE）、画面素材记录与自检反馈（85 工具 + Windows 实机验收）
 
 - **版本**：`2.0.0`（`Directory.Build.props`、`Plugin.Version` 同步）。MCP 工具总数 **40 → 85 个**（+34 个纯 MCP 全自动游玩与俱乐部经营工具 + 2 个失业求职/工作中心与主帅生涯工具 + 4 个官方核武 IGE 独立工具 + 3 个画面截取/故事素材工具 + 2 个自检/工单反馈工具；按用户要求**不开放 `instant_result` 与 `go_on_holiday`**，开放比赛日关闭 3D/2D 动画的 `set_playback` 纯解说模式、关回放与倍速控制；所有需切页的读/写工具均支持自动导航；非核武玩家完全不受影响）。
