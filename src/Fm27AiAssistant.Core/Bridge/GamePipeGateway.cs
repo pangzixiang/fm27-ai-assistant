@@ -132,6 +132,9 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
     public Task<IgePanelStateSnapshot> QueryIgePanelStateAsync(string? requestJson, CancellationToken cancellationToken = default) =>
         RequestAsync<IgePanelStateSnapshot>(new(GamePipeOperation.IgePanelState, Query: requestJson), cancellationToken);
 
+    public Task<JobCentreSnapshot> QueryJobCentreAsync(string? requestJson, CancellationToken cancellationToken = default) =>
+        RequestAsync<JobCentreSnapshot>(new(GamePipeOperation.JobCentre, Query: requestJson), cancellationToken);
+
     public Task<GameActionApplyResult> ExecuteStepAsync(ActionStep step, GameSnapshot currentSnapshot,
         CancellationToken cancellationToken = default) => RequestAsync<GameActionApplyResult>(
         new(GamePipeOperation.Execute, Step: step, SaveBranchKey: currentSnapshot.Save.SaveBranchKey,

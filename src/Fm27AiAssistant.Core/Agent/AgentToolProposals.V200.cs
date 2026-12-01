@@ -22,6 +22,7 @@ internal sealed partial class AgentToolExecutor
             "propose_player_interaction" => BuildPlayerInteractionProposal(args, live),
             "propose_ige_edit" => BuildIgeEditProposal(args, live),
             "propose_ige_quick_action" => BuildIgeQuickActionProposal(args, live),
+            "propose_manager_career_action" => BuildManagerCareerActionProposal(args, live),
             _ => null
         };
         return Task.FromResult(proposal);
@@ -78,6 +79,27 @@ internal sealed partial class AgentToolExecutor
             parameters["enabled"] = en.GetBoolean().ToString();
         return SingleOutsideMatchProposal(live, "IGE", title, rationale, AssistantActionKind.ApplyIgeQuickAction,
             playerName ?? "Club", "IGE", action, parameters, playerId);
+    }
+
+    private ActionProposal BuildManagerCareerActionProposal(JsonElement args, GameSnapshot live)
+    {
+        var op = Required(args, "operation").Trim().ToLowerInvariant();
+        var title = Required(args, "title");
+        var rationale = Required(args, "rationale");
+        var clubName = Read(args, "club_name");
+        var expectedCurrent = Read(args, "expected_current");
+        if (op is "resign_club" or "resign_nation" && string.IsNullOrWhiteSpace(expectedCurrent))
+            throw new ArgumentException("resign_club and resign_nation require expected_current matching the current club/nation name.");
+
+        var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["operation"] = op };
+        if (!string.IsNullOrWhiteSpace(clubName)) parameters["clubName"] = clubName;
+        if (args.TryGetProperty("job_index", out var idx) && idx.ValueKind == JsonValueKind.Number)
+            parameters["jobIndex"] = idx.GetInt32().ToString();
+        if (!string.IsNullOrWhiteSpace(expectedCurrent)) parameters["expectedCurrent"] = expectedCurrent;
+
+        var targetLabel = clubName ?? expectedCurrent ?? (string.IsNullOrWhiteSpace(live.Save.ClubName) ? "Manager" : live.Save.ClubName);
+        return SingleOutsideMatchProposal(live, "Career", title, rationale, AssistantActionKind.ApplyManagerCareerAction,
+            targetLabel, "career", op, parameters);
     }
 
     private ActionProposal BuildPlayerInteractionProposal(JsonElement args, GameSnapshot live)

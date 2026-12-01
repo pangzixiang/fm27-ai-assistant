@@ -124,6 +124,8 @@ internal static partial class GameActionExecutor
                 await NativeIgeController.ExecuteIgeEditAsync(step, cancellationToken),
             AssistantActionKind.ApplyIgeQuickAction =>
                 await NativeIgeController.ExecuteIgeQuickActionAsync(step, cancellationToken),
+            AssistantActionKind.ApplyManagerCareerAction =>
+                await NativeJobCentreController.ExecuteManagerCareerActionAsync(step, cancellationToken),
             AssistantActionKind.ApplyPreMatchTacticSlot or
             AssistantActionKind.ApplyTeamTrainingSession =>
                 await ExecuteBoundPropertyOrDropdownAsync(step, cancellationToken),

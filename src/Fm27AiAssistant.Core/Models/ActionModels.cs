@@ -53,7 +53,8 @@ public enum AssistantActionKind
     ManageShortlistAndScouting,
     MovePlayerSquad,
     ApplyIgeEdit,
-    ApplyIgeQuickAction
+    ApplyIgeQuickAction,
+    ApplyManagerCareerAction
 }
 
 public enum VerificationStatus

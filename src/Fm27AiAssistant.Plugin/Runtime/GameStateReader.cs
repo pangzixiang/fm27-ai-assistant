@@ -825,7 +825,9 @@ internal static class GameStateReader
         return new SaveIdentity
         {
             ClubId = clubId,
-            ClubName = string.IsNullOrWhiteSpace(clubName) && inSave ? "已加载存档（读取俱乐部中）" : clubName,
+            ClubName = string.IsNullOrWhiteSpace(clubName) && inSave
+                ? (!string.IsNullOrWhiteSpace(managerName) ? "Unemployed" : "已加载存档（读取俱乐部中）")
+                : clubName,
             ManagerName = managerName,
             SaveFileName = saveFileName,
             SaveBranchFingerprint = branchFingerprint,

@@ -88,6 +88,13 @@ internal static class NativeScreenNavigation
                     () => NativeClubAndTransfers.ReadBoardAndVisionOnMainThread().IsPageOpen);
             case "shortlists":
                 return await OpenSimplePageAsync(normalized, target, NativeClubAndTransfers.ShortlistsPageGuid, ct);
+            case "job_centre":
+            case "job_security":
+            {
+                var view = normalized == "job_security" ? "security" : "vacancies";
+                var ok = await NativeJobCentreController.NavigateToJobCentreAsync(view, ct);
+                return ok ? Ok(normalized, target, $"Opened {normalized}.") : Fail(normalized, target, $"Could not find navigation entry for {normalized}.");
+            }
             case "training":
                 return await OpenSimplePageAsync(normalized, target, NativeV101Readers.TrainingPageGuid, ct,
                     () => NativeV101Readers.ReadTrainingWeekStyles(out _).IsPageOpen);
@@ -577,7 +584,7 @@ internal static class NativeScreenNavigation
         }
     }
 
-    private static string? PageGuid(TypedValue? choice)
+    internal static string? PageGuid(TypedValue? choice)
     {
         var entry = choice?.Get()?.TryCast<DynamicReference>();
         if (entry is null) return null;

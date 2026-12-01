@@ -38,6 +38,7 @@ public sealed record PendingBlockerSnapshot
 public sealed record GameFlowStateSnapshot
 {
     public bool IsLoaded { get; init; }
+    public bool IsUnemployed { get; init; }
     public string Stage { get; init; } = "MainMenu"; // MainMenu, Daily, Processing, Saving, MatchDay, Conversation, Dialog
     public string CurrentDate { get; init; } = string.Empty;
     public string ClubName { get; init; } = string.Empty;
@@ -446,5 +447,28 @@ public sealed record IgePanelStateSnapshot
     public List<string> Tabs { get; init; } = new();
     public List<string> Actions { get; init; } = new();
     public List<IgeFieldEntry> Fields { get; init; } = new();
+    public string? Note { get; init; }
+}
+
+// ==================== Job Centre & Manager Career (失业/求职/辞职) ====================
+
+public sealed record JobVacancyEntry
+{
+    public int Index { get; init; }
+    public string ClubOrNation { get; init; } = string.Empty;
+    public string Role { get; init; } = string.Empty;
+    public string LeagueOrStatus { get; init; } = string.Empty;
+    public string RawRow { get; init; } = string.Empty;
+}
+
+public sealed record JobCentreSnapshot
+{
+    public bool IsUnemployed { get; init; }
+    public string ManagerName { get; init; } = string.Empty;
+    public string CurrentClub { get; init; } = string.Empty;
+    public bool IsPageOpen { get; init; }
+    public string View { get; init; } = "vacancies"; // vacancies | security
+    public List<JobVacancyEntry> Vacancies { get; init; } = new();
+    public List<string> AvailableActions { get; init; } = new();
     public string? Note { get; init; }
 }

@@ -144,6 +144,7 @@ internal static class NativeGameFlow
         return new GameFlowStateSnapshot
         {
             IsLoaded = header.Save.IsLoaded,
+            IsUnemployed = NativeJobCentreController.IsUnemployed(header),
             Stage = stage,
             CurrentDate = header.CurrentDate,
             ClubName = header.Save.ClubName,

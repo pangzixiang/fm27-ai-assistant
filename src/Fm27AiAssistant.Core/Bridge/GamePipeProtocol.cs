@@ -41,7 +41,8 @@ public enum GamePipeOperation
     BoardAndVision,
     CaptureScreenshot,
     UiDiagnosticsProbe,
-    IgePanelState
+    IgePanelState,
+    JobCentre
 }
 
 public sealed record GamePipeRequest(GamePipeOperation Operation, string? Query = null, int Number = 0,

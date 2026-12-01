@@ -103,6 +103,14 @@ internal sealed partial class AgentToolExecutor
                     ? $"IGE open={ige.IsIgePanelOpen} · {ige.Actions.Count} actions · {ige.Fields.Count} fields"
                     : "Official IGE not enabled in this save");
             }
+            case "get_job_centre":
+            {
+                var jc = await _gateway.QueryJobCentreAsync(args.GetRawText(), ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                return Data(jc, jc.IsPageOpen
+                    ? $"{(jc.IsUnemployed ? "Unemployed · " : "")}{jc.Vacancies.Count} jobs ({jc.View})"
+                    : "Job Centre page closed");
+            }
             case "get_ige_player_hidden_profile":
             {
                 var query = Required(args, "query").Trim();

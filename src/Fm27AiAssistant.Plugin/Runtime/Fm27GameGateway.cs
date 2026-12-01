@@ -167,6 +167,9 @@ internal sealed class Fm27GameGateway : IGameGateway
     public Task<IgePanelStateSnapshot> QueryIgePanelStateAsync(string? requestJson, CancellationToken cancellationToken = default) =>
         NativeIgeController.QueryIgePanelStateAsync(requestJson, cancellationToken);
 
+    public Task<JobCentreSnapshot> QueryJobCentreAsync(string? requestJson, CancellationToken cancellationToken = default) =>
+        NativeJobCentreController.QueryJobCentreAsync(requestJson, cancellationToken);
+
     private delegate T ReadWithBindings<T>(out bool newlyBound);
 
     private static async Task<T> ReadWithBindingWarmupAsync<T>(ReadWithBindings<T> read, CancellationToken cancellationToken)
