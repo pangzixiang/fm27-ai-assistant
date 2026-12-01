@@ -1,18 +1,23 @@
 # 开发交接
 
-## 2026-12-01 v2.0.0 纯 MCP 全自动游玩（71 工具）
+## 2026-12-01 v2.0.0 纯 MCP 全自动游玩、画面素材记录与自检反馈（76 工具 + Windows 实机验收）
 
-- **版本**：`2.0.0`（`Directory.Build.props`、`Plugin.Version` 同步）。MCP 工具总数 **40 → 71 个**（+31 个纯 MCP 全自动游玩工具；按用户要求**不开放 `instant_result` 与 `go_on_holiday`**，开放比赛日关闭 3D/2D 动画的 `set_playback` 纯解说模式、关回放与倍速控制）。
+- **版本**：`2.0.0`（`Directory.Build.props`、`Plugin.Version` 同步）。MCP 工具总数 **40 → 76 个**（+31 个纯 MCP 全自动游玩工具 + 3 个画面截取/故事素材工具 + 2 个自检/工单反馈工具；按用户要求**不开放 `instant_result` 与 `go_on_holiday`**，开放比赛日关闭 3D/2D 动画的 `set_playback` 纯解说模式、关回放与倍速控制）。
 - **核心改动**：
-  - `Core/Models/AutonomousModels.cs`、`ActionModels.cs`、`IGameGateway.cs`、`GamePipeProtocol.cs`、`GamePipeGateway.cs`、`GamePipeServer.cs`：新增 14 项查询协议、17 项 `AssistantActionKind`、主菜单无存档放行（`get_game_flow_state`、`respond_dialog`、`manage_save_game`）与长耗时推进管道超时（120s）。
-  - `Core/Agent/AgentToolRegistry.cs`、`GameToolCatalog.cs`、`AgentToolExecutor.V200.cs`、`AgentToolProposals.V200.cs`：注册全部 31 个 v2.0.0 工具与 7 个新导航白名单页面（`inbox`/`registration`/`shirt_numbers`/`transfers`/`responsibilities`/`board`/`shortlists`）。
-  - `Mcp/FmMcpTool.cs`、`GameToolSession.cs`：新增 `set_autonomy_policy`（`assisted` / `supervised` / `full_auto`）与赛前自动 `save_as` Checkpoint 保护机制，`get_status` 同步返回当前自治策略。
-  - `Plugin/Runtime/NativeGameFlow.cs`、`NativeInboxAndTalk.cs`、`NativeMatchDayFlow.cs`、`NativeClubAndTransfers.cs`：基于 FM27 27.1.1 原生 `SI.Bindable`、`EventSubsystem`、`ContinueManagerModule`、`DialogManager`/`FMDialogHandler`、`FMMatchUIComponent` 及 UI Toolkit 语义控件实现零模拟点击、零截图全流程控制。
-- **验证**：
-  - `dotnet build Fm27AiAssistant.slnx -c Release`：0 代码警告、0 错误。
-  - `dotnet test tests/Fm27AiAssistant.Core.Tests/Fm27AiAssistant.Core.Tests.csproj -c Release --no-build`：**84/84 通过**（含 `V200AutonomousAcceptanceTests` 端到端管道全自动闭环测试与 `McpBridgeAcceptanceTests` 71 工具校验）。
-  - 发行包：`dist/FM27AiAssistant-v2.0.0-win-x64-full.zip`（SHA-256 `3a32cde94f2ee6e45f7df646320debddd6270f813def30bb171de8d66c4ee787`）。
-  - **待实机复验**：各新增域（时间推进/弹窗/收件箱/发布会/比赛日播控关闭动画/报名/号码/存档/转会/合同/职责/董事会）需在本机 Windows Steam FM27 独立测试存档副本上逐项实机闭环验证并微调实际 UI 绑定细节。
+  - `Core/Models/AutonomousModels.cs`、`Core/Memory/StoryChronicleStore.cs`、`Core/Memory/IssueReportStore.cs`、`ActionModels.cs`、`IGameGateway.cs`、`GamePipeProtocol.cs`、`GamePipeGateway.cs`、`GamePipeServer.cs`：新增 16 项查询协议、17 项 `AssistantActionKind`、主菜单无存档放行与 120s 推进超时。
+  - `Core/Agent/AgentToolRegistry.cs`、`GameToolCatalog.cs`、`AgentToolExecutor.V200.cs`、`AgentToolProposals.V200.cs`：注册 30 个游戏工具 + 7 个新导航白名单页面（`inbox`/`registration`/`shirt_numbers`/`transfers`/`responsibilities`/`board`/`shortlists`）。
+  - `Mcp/FmMcpTool.cs`、`GameToolSession.cs`：新增 `set_autonomy_policy`（`assisted` / `supervised` / `full_auto` + 赛前自动 `save_as` Checkpoint）、`capture_game_screenshot`、`record_story_moment`、`query_story_moments`（支持 `video_storyboard` 分镜导出）、`report_issue`、`get_diagnostics_bundle` 及 60 条 MCP 调用审计环形缓存。
+  - `Plugin/Runtime/NativeGameFlow.cs`、`NativeInboxAndTalk.cs`、`NativeMatchDayFlow.cs`、`NativeClubAndTransfers.cs`、`NativeScreenshotAndDiagnostics.cs`：全部基于 FM27 `27.1.1` 原生 `SI.Bindable`、`EventSubsystem`、`ContinueManagerModule`、`DialogManager`/`FMDialogHandler`、`FMMatchUIComponent` 与 `UnityEngine.ScreenCapture`。
+- **实机验收（本机 Windows Steam FM27 `27.1.1.2511875` / Build `26797085`，未覆盖任何原档）**：
+  - `http://192.168.1.220:5728/mcp` 成功握手并发现 **76 个工具**。
+  - **主菜单纯 MCP 读档**：通过自检 `get_diagnostics_bundle(include_ui_probe=true)` 实机定位主菜单 `LoadSelectedGameEventContext` 按钮，修复后 `manage_save_game(continue_last)` 6.1s 成功读档（`isLoaded=true`、`北京国安`、`2026-07-04`、`stage=Daily`、`canContinue=true`）。
+  - **时间推进**：实机修复 `ContinueManagerModule.m_currentAction` 空闲期误判 `isProcessing=true` 的问题；修复后 `advance_game(step)` / `advance_game(until_date)` 顺畅推进并自动阅读未读消息（`49 → 32 → 31 → 24`）。
+  - **画面截取与故事分镜**：`capture_game_screenshot`（主菜单 1.17MB PNG + 存档内高清 PNG，零白屏）、`record_story_moment`（写入 `moments.jsonl` + 自动截图）、`query_story_moments(format="video_storyboard")`（导出 `storyboard-*.md`）全部实机通过。
+  - **自检与工单反馈**：`report_issue` 实机生成 `issue.md`、`issue.json`、`issue-screenshot.png`（附加 8 条 MCP 调用审计与日志尾部）并写入 `INDEX.jsonl`；`get_diagnostics_bundle` 实机回读审计记录、UI 按钮/事件列表及日志。
+  - **俱乐部导航与读取**：`set_autonomy_policy(full_auto)`、`list_inbox_messages`、`navigate_to_screen("responsibilities")` + `get_staff_responsibilities`、`navigate_to_screen("board")` + `get_board_and_vision` 全部实机通过。
+  - **实机记录的后续细化项**：`respond_inbox_message(mark_all_read=true)` 在非收件箱子页需先切到消息列表页；`manage_save_game(save_as)` 需针对 FM27 顶栏 `FMMenuOptionQuantiseAndMapEventContext` 菜单行键做定向映射（当前实机未覆盖原档）。
+- **构建与测试**：
+  - `dotnet build Fm27AiAssistant.slnx -c Release`：0 代码警告、0 错误；离线测试 **85/85 通过**。
 
 ## 2026-12-01 v1.0.1 8 域读写、显式切页与关闭控制台窗口
 

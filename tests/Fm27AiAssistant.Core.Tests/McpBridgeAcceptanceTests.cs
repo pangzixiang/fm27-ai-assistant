@@ -63,12 +63,17 @@ public sealed class McpBridgeAcceptanceTests
             Assert.False(File.Exists(Path.Combine(directory.FullName, "mcp-token.txt")));
             var list = await client.CallAsync("tools/list", new { });
             var names = list.GetProperty("tools").EnumerateArray().Select(tool => tool.GetProperty("name").GetString()).ToArray();
-            Assert.Equal(71, names.Length);
+            Assert.Equal(76, names.Length);
             Assert.Contains("get_game_flow_state", names);
             Assert.Contains("advance_game", names);
             Assert.Contains("respond_dialog", names);
             Assert.Contains("control_match_flow", names);
             Assert.Contains("set_autonomy_policy", names);
+            Assert.Contains("capture_game_screenshot", names);
+            Assert.Contains("record_story_moment", names);
+            Assert.Contains("query_story_moments", names);
+            Assert.Contains("report_issue", names);
+            Assert.Contains("get_diagnostics_bundle", names);
             Assert.DoesNotContain("go_on_holiday", names);
             Assert.DoesNotContain("instant_result", names);
             Assert.Contains("get_player_detail", names);

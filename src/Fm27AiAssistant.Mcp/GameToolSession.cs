@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Fm27AiAssistant.Core.Actions;
 using Fm27AiAssistant.Core.Agent;
+using Fm27AiAssistant.Core.Memory;
 using Fm27AiAssistant.Core.Models;
 
 namespace Fm27AiAssistant.Mcp;
@@ -9,10 +11,14 @@ namespace Fm27AiAssistant.Mcp;
 internal sealed class GameToolSession(IGameGateway game, CancellationToken gameStopping)
 {
     private const int PreviewVersion = 1;
+    private const int MaxAuditEntries = 60;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly SemaphoreSlim _gate = new(1);
     private readonly ActionExecutionEngine _engine = new(game);
     private readonly Dictionary<string, ProposalRecord> _proposals = new(StringComparer.Ordinal);
+    private readonly Queue<McpToolAuditEntry> _auditTrail = new(MaxAuditEntries + 1);
+    private readonly StoryChronicleStore _chronicle = new();
+    private readonly IssueReportStore _issues = new();
     private AutonomyPolicyState _autonomy = new();
 
     public async Task<(JsonElement Data, bool Error)> InvokeAsync(string name, JsonElement arguments, CancellationToken requestToken)
@@ -20,15 +26,22 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
         using var requestStop = CancellationTokenSource.CreateLinkedTokenSource(requestToken, gameStopping);
         var cancellationToken = requestStop.Token;
         await _gate.WaitAsync(cancellationToken);
+        var sw = Stopwatch.StartNew();
+        (JsonElement Data, bool Error) outcome;
         try
         {
-            return name switch
+            outcome = name switch
             {
                 "get_status" => await StatusAsync(arguments, cancellationToken),
                 "confirm_proposal" => await ConfirmAsync(arguments, cancellationToken),
                 "get_proposal_status" => await ReadbackAsync(arguments, cancellationToken),
                 "cancel_proposal" => Cancel(arguments),
                 "set_autonomy_policy" => SetAutonomyPolicy(arguments),
+                "capture_game_screenshot" => await CaptureScreenshotToolAsync(arguments, cancellationToken),
+                "record_story_moment" => await RecordStoryMomentAsync(arguments, cancellationToken),
+                "query_story_moments" => await QueryStoryMomentsAsync(arguments, cancellationToken),
+                "report_issue" => await ReportIssueAsync(arguments, cancellationToken),
+                "get_diagnostics_bundle" => await GetDiagnosticsBundleAsync(arguments, cancellationToken),
                 _ => await ReadOrStageAsync(name, arguments, cancellationToken)
             };
         }
@@ -38,9 +51,16 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
             var message = ex is OperationCanceledException or TimeoutException or IOException
                 ? "The FM27 interface did not respond. Check that the game is running."
                 : ex.Message;
-            return Reply(new { ok = false, error = message }, error: true);
+            outcome = Reply(new { ok = false, error = message }, error: true);
         }
-        finally { _gate.Release(); }
+        finally
+        {
+            _gate.Release();
+        }
+
+        if (name != "get_diagnostics_bundle")
+            RecordAudit(name, arguments, outcome.Data, outcome.Error, sw.ElapsedMilliseconds);
+        return outcome;
     }
 
     private async Task<(JsonElement, bool)> StatusAsync(JsonElement arguments, CancellationToken cancellationToken)
@@ -312,6 +332,278 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
     };
 
     private static (JsonElement, bool) Reply(object payload, bool error = false) => (JsonSerializer.SerializeToElement(payload, Json), error);
+
+    private async Task<(JsonElement, bool)> CaptureScreenshotToolAsync(JsonElement arguments, CancellationToken ct)
+    {
+        var label = ReadString(arguments, "label");
+        var category = ReadString(arguments, "category") ?? "general";
+        var header = await game.CaptureLightHeaderAsync(ct);
+        var path = _chronicle.BuildScreenshotPath(header.Save.SaveBranchKey, header.CurrentDate, category, label);
+        var shot = await game.CaptureScreenshotAsync(path, ct);
+        return Reply(new
+        {
+            ok = shot.Captured,
+            shot.FilePath,
+            shot.SizeBytes,
+            shot.Width,
+            shot.Height,
+            shot.CaptureMethod,
+            shot.GameDate,
+            shot.ClubName,
+            shot.SaveBranchKey,
+            shot.ActiveScreen,
+            shot.MatchScore,
+            shot.MatchMinute,
+            shot.Error
+        }, error: !shot.Captured);
+    }
+
+    private async Task<(JsonElement, bool)> RecordStoryMomentAsync(JsonElement arguments, CancellationToken ct)
+    {
+        var title = ReadString(arguments, "title");
+        var summary = ReadString(arguments, "summary");
+        if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(summary))
+            throw new ArgumentException("title and summary are required.");
+
+        var category = ReadString(arguments, "category") ?? "other";
+        var importance = ReadInt(arguments, "importance", 3, 1, 5);
+        var quote = ReadString(arguments, "quote");
+        var takeScreenshot = ReadBool(arguments, "take_screenshot", true);
+        var tags = SplitCsv(ReadString(arguments, "tags"));
+        var players = SplitCsv(ReadString(arguments, "players"));
+
+        var header = await game.CaptureLightHeaderAsync(ct);
+        string? screenshotPath = null;
+        if (takeScreenshot)
+        {
+            var path = _chronicle.BuildScreenshotPath(header.Save.SaveBranchKey, header.CurrentDate, category, title);
+            var shot = await game.CaptureScreenshotAsync(path, ct);
+            if (shot.Captured) screenshotPath = shot.FilePath;
+        }
+
+        var moment = new StoryMomentRecord
+        {
+            SaveBranchKey = header.Save.SaveBranchKey,
+            ClubName = header.Save.ClubName,
+            GameDate = header.CurrentDate,
+            Category = category,
+            Importance = importance,
+            Title = title.Trim(),
+            Summary = summary.Trim(),
+            Quote = string.IsNullOrWhiteSpace(quote) ? null : quote.Trim(),
+            Tags = tags,
+            Players = players,
+            ActiveScreen = header.ActiveScreen,
+            Opponent = header.NextOpponent?.OpponentName,
+            MatchScore = header.Match.IsDuringMatch ? $"{header.Match.HomeTeam} {header.Match.HomeScore}-{header.Match.AwayScore} {header.Match.AwayTeam}" : null,
+            MatchMinute = header.Match.IsDuringMatch ? header.Match.Minute : null,
+            ScreenshotPath = screenshotPath
+        };
+        _chronicle.AppendMoment(moment);
+        return Reply(new
+        {
+            ok = true,
+            moment,
+            chronicleDirectory = _chronicle.GetSaveDirectory(header.Save.SaveBranchKey)
+        });
+    }
+
+    private async Task<(JsonElement, bool)> QueryStoryMomentsAsync(JsonElement arguments, CancellationToken ct)
+    {
+        var header = await game.CaptureLightHeaderAsync(ct);
+        var category = ReadString(arguments, "category");
+        var minImportance = arguments.TryGetProperty("min_importance", out var mi) && mi.ValueKind == JsonValueKind.Number
+            ? (int?)mi.GetInt32() : null;
+        var tag = ReadString(arguments, "tag");
+        var player = ReadString(arguments, "player");
+        var dateFrom = ReadString(arguments, "date_from");
+        var dateTo = ReadString(arguments, "date_to");
+        var limit = ReadInt(arguments, "limit", 30, 1, 200);
+        var format = ReadString(arguments, "format") ?? "list";
+
+        var moments = _chronicle.QueryMoments(header.Save.SaveBranchKey, category, minImportance, tag, player, dateFrom, dateTo, limit);
+        if (string.Equals(format, "video_storyboard", StringComparison.OrdinalIgnoreCase))
+        {
+            var storyboardPath = _chronicle.ExportVideoStoryboard(header.Save.SaveBranchKey, moments);
+            var scenes = moments.Select((m, i) => new
+            {
+                sceneIndex = i + 1,
+                m.GameDate,
+                headline = m.Title,
+                m.Category,
+                m.Importance,
+                narrationBeat = m.Summary,
+                m.Quote,
+                m.Players,
+                m.Tags,
+                m.MatchScore,
+                m.MatchMinute,
+                m.ScreenshotPath
+            }).ToList();
+            return Reply(new
+            {
+                ok = true,
+                format = "video_storyboard",
+                saveBranchKey = header.Save.SaveBranchKey,
+                totalScenes = scenes.Count,
+                storyboardPath,
+                chronicleDirectory = _chronicle.GetSaveDirectory(header.Save.SaveBranchKey),
+                scenes
+            });
+        }
+
+        return Reply(new
+        {
+            ok = true,
+            format = "list",
+            saveBranchKey = header.Save.SaveBranchKey,
+            total = moments.Count,
+            chronicleDirectory = _chronicle.GetSaveDirectory(header.Save.SaveBranchKey),
+            moments
+        });
+    }
+
+    private async Task<(JsonElement, bool)> ReportIssueAsync(JsonElement arguments, CancellationToken ct)
+    {
+        var category = ReadString(arguments, "category");
+        var title = ReadString(arguments, "title");
+        var description = ReadString(arguments, "description");
+        if (string.IsNullOrWhiteSpace(category) || string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(description))
+            throw new ArgumentException("category, title, and description are required.");
+
+        var severity = ReadString(arguments, "severity") ?? "medium";
+        var toolName = ReadString(arguments, "tool_name");
+        var reproSteps = ReadString(arguments, "repro_steps");
+        var includeScreenshot = ReadBool(arguments, "include_screenshot", true);
+        var includeDiagnostics = ReadBool(arguments, "include_diagnostics", true);
+
+        var header = await game.CaptureLightHeaderAsync(ct);
+        var issueId = Guid.NewGuid().ToString("N")[..10];
+        var bundleDir = _issues.PrepareBundleDirectory(header.Save.SaveBranchKey, issueId);
+
+        GameFlowStateSnapshot? flow = null;
+        UiDiagnosticsProbeSnapshot? uiProbe = null;
+        if (includeDiagnostics)
+        {
+            try { flow = await game.QueryGameFlowStateAsync(ct); } catch { }
+            try { uiProbe = await game.QueryUiDiagnosticsProbeAsync(ct); } catch { }
+        }
+
+        string? screenshotPath = null;
+        if (includeScreenshot)
+        {
+            try
+            {
+                var targetPng = Path.Combine(bundleDir, "issue-screenshot.png");
+                var shot = await game.CaptureScreenshotAsync(targetPng, ct);
+                if (shot.Captured) screenshotPath = shot.FilePath;
+            }
+            catch { }
+        }
+
+        var logTails = includeDiagnostics
+            ? _issues.ReadLogTails(uiProbe?.BepInExLogPath, maxLines: 80)
+            : new Dictionary<string, List<string>>();
+
+        var recentCalls = _auditTrail.TakeLast(25).ToList();
+        var record = new IssueReportRecord
+        {
+            IssueId = issueId,
+            SaveBranchKey = header.Save.SaveBranchKey,
+            ClubName = header.Save.ClubName,
+            GameDate = header.CurrentDate,
+            GameVersion = header.Save.GameVersion,
+            Category = category,
+            Severity = severity,
+            Title = title.Trim(),
+            Description = description.Trim(),
+            ToolName = toolName,
+            ReproSteps = reproSteps,
+            BundleDirectory = bundleDir,
+            ScreenshotPath = screenshotPath,
+            FlowState = flow,
+            UiProbe = uiProbe,
+            RecentToolCalls = recentCalls
+        };
+
+        var saved = _issues.SaveIssueBundle(record, logTails);
+        return Reply(new
+        {
+            ok = true,
+            saved.IssueId,
+            saved.Category,
+            saved.Severity,
+            saved.Title,
+            bundleDir = saved.BundleDirectory,
+            markdownPath = saved.MarkdownPath,
+            screenshotPath = saved.ScreenshotPath,
+            recentToolCallsAttached = recentCalls.Count,
+            logsAttached = logTails.Keys.ToList()
+        });
+    }
+
+    private async Task<(JsonElement, bool)> GetDiagnosticsBundleAsync(JsonElement arguments, CancellationToken ct)
+    {
+        var recentCount = ReadInt(arguments, "recent_tool_calls", 20, 1, 50);
+        var logLines = ReadInt(arguments, "log_lines", 50, 1, 200);
+        var includeUiProbe = ReadBool(arguments, "include_ui_probe", false);
+        var includeIssues = ReadBool(arguments, "include_issues", true);
+
+        UiDiagnosticsProbeSnapshot? uiProbe = null;
+        if (includeUiProbe)
+        {
+            try { uiProbe = await game.QueryUiDiagnosticsProbeAsync(ct); } catch { }
+        }
+
+        var logTails = _issues.ReadLogTails(uiProbe?.BepInExLogPath, logLines);
+        var issues = includeIssues ? _issues.ListRecentIssues(20) : new List<JsonElement>();
+
+        return Reply(new
+        {
+            ok = true,
+            autonomyPolicy = _autonomy.Policy,
+            recentToolCalls = _auditTrail.TakeLast(recentCount).ToList(),
+            uiProbe,
+            logTails,
+            recentIssues = issues
+        });
+    }
+
+    private void RecordAudit(string toolName, JsonElement arguments, JsonElement result, bool isError, long durationMs)
+    {
+        if (_auditTrail.Count >= MaxAuditEntries) _auditTrail.Dequeue();
+        var argsText = arguments.GetRawText();
+        if (argsText.Length > 180) argsText = argsText[..180] + "...";
+        var resText = result.GetRawText();
+        if (resText.Length > 200) resText = resText[..200] + "...";
+        _auditTrail.Enqueue(new McpToolAuditEntry
+        {
+            ToolName = toolName,
+            ArgumentsSummary = argsText,
+            IsError = isError,
+            DurationMs = durationMs,
+            ResultSummary = resText
+        });
+    }
+
+    private static string? ReadString(JsonElement args, string key) =>
+        args.ValueKind == JsonValueKind.Object && args.TryGetProperty(key, out var prop) && prop.ValueKind == JsonValueKind.String
+            ? prop.GetString() : null;
+
+    private static bool ReadBool(JsonElement args, string key, bool defaultValue) =>
+        args.ValueKind == JsonValueKind.Object && args.TryGetProperty(key, out var prop) &&
+        prop.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? prop.GetBoolean() : defaultValue;
+
+    private static int ReadInt(JsonElement args, string key, int defaultValue, int min, int max) =>
+        args.ValueKind == JsonValueKind.Object && args.TryGetProperty(key, out var prop) &&
+        prop.ValueKind == JsonValueKind.Number && prop.TryGetInt32(out var v)
+            ? Math.Clamp(v, min, max) : defaultValue;
+
+    private static List<string> SplitCsv(string? value) =>
+        string.IsNullOrWhiteSpace(value)
+            ? new List<string>()
+            : value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
 
     private sealed record ProposalRecord(ActionProposal Proposal, string Name, JsonElement Arguments, string PreviewKey)
     {

@@ -2,6 +2,7 @@ using System.Text.Json;
 using Fm27AiAssistant.Core.Actions;
 using Fm27AiAssistant.Core.Agent;
 using Fm27AiAssistant.Core.Bridge;
+using Fm27AiAssistant.Core.Memory;
 using Fm27AiAssistant.Core.Models;
 using Xunit;
 
@@ -136,6 +137,72 @@ public sealed class V200AutonomousAcceptanceTests
             Parse("""{"category":"Finances","request":"Increase Transfer Budget","title":"Request budget","rationale":"Title push"}"""), CancellationToken.None);
         Assert.NotNull(boardProposal.Proposal);
         Assert.Equal(AssistantActionKind.SubmitBoardRequest, boardProposal.Proposal!.Steps[0].Kind);
+    }
+
+    [Fact]
+    public void StoryChronicleAndIssueReportStoresPersistStoryboardAndDiagnosticBundles()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"fm27-v200-stores-{Guid.NewGuid():N}");
+        try
+        {
+            var chronicle = new StoryChronicleStore(Path.Combine(tempDir, "chronicle"));
+            var shotPath = chronicle.BuildScreenshotPath("test-save-1", "2026-03-10", "goal", "90min-winner");
+            Assert.EndsWith(".png", shotPath, StringComparison.OrdinalIgnoreCase);
+
+            chronicle.AppendMoment(new StoryMomentRecord
+            {
+                SaveBranchKey = "test-save-1",
+                ClubName = "Beijing Guoan",
+                GameDate = "2026-03-10",
+                Category = "comeback",
+                Importance = 5,
+                Title = "90th-Minute Derby Winner",
+                Summary = "Zhang Yuning scored in stoppage time to complete a 3-2 comeback.",
+                Quote = "What a night at Workers' Stadium!",
+                Players = new List<string> { "Zhang Yuning" },
+                Tags = new List<string> { "derby", "comeback" },
+                MatchScore = "Beijing Guoan 3-2 Shanghai Port",
+                MatchMinute = 90,
+                ScreenshotPath = shotPath
+            });
+
+            var found = chronicle.QueryMoments("test-save-1", category: "comeback", minImportance: 4, player: "Zhang");
+            Assert.Single(found);
+            var storyboardPath = chronicle.ExportVideoStoryboard("test-save-1", found);
+            Assert.True(File.Exists(storyboardPath));
+            var sbText = File.ReadAllText(storyboardPath);
+            Assert.Contains("90th-Minute Derby Winner", sbText);
+            Assert.Contains("Zhang Yuning", sbText);
+
+            var issues = new IssueReportStore(tempDir);
+            var bundleDir = issues.PrepareBundleDirectory("test-save-1", "iss001");
+            var saved = issues.SaveIssueBundle(new IssueReportRecord
+            {
+                IssueId = "iss001",
+                SaveBranchKey = "test-save-1",
+                ClubName = "Beijing Guoan",
+                GameDate = "2026-03-10",
+                GameVersion = "27.1.1",
+                Category = "stuck",
+                Severity = "high",
+                Title = "Unknown popup after cup draw",
+                Description = "Continue stayed blocked on a custom popup.",
+                ToolName = "advance_game",
+                BundleDirectory = bundleDir,
+                RecentToolCalls = new List<McpToolAuditEntry>
+                {
+                    new() { ToolName = "advance_game", DurationMs = 420, IsError = false, ResultSummary = "Stopped" }
+                }
+            }, new Dictionary<string, List<string>> { ["mcp.log"] = new() { "INFO test line" } });
+
+            Assert.True(File.Exists(saved.MarkdownPath));
+            Assert.Contains("Unknown popup after cup draw", File.ReadAllText(saved.MarkdownPath));
+            Assert.Single(issues.ListRecentIssues(10));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
     }
 
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement.Clone();

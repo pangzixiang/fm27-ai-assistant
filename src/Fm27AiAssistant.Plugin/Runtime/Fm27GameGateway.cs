@@ -158,6 +158,12 @@ internal sealed class Fm27GameGateway : IGameGateway
     public Task<BoardAndVisionSnapshot> QueryBoardAndVisionAsync(CancellationToken cancellationToken = default) =>
         MainThreadDispatcher.RunAsync(NativeClubAndTransfers.ReadBoardAndVisionOnMainThread, cancellationToken);
 
+    public Task<ScreenshotResultSnapshot> CaptureScreenshotAsync(string filePath, CancellationToken cancellationToken = default) =>
+        NativeScreenshotAndDiagnostics.CaptureScreenshotAsync(filePath, cancellationToken);
+
+    public Task<UiDiagnosticsProbeSnapshot> QueryUiDiagnosticsProbeAsync(CancellationToken cancellationToken = default) =>
+        MainThreadDispatcher.RunAsync(NativeScreenshotAndDiagnostics.ReadUiDiagnosticsProbeOnMainThread, cancellationToken);
+
     private delegate T ReadWithBindings<T>(out bool newlyBound);
 
     private static async Task<T> ReadWithBindingWarmupAsync<T>(ReadWithBindings<T> read, CancellationToken cancellationToken)

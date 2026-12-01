@@ -111,6 +111,12 @@ public interface IGameGateway
     Task<BoardAndVisionSnapshot> QueryBoardAndVisionAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(new BoardAndVisionSnapshot());
 
+    Task<ScreenshotResultSnapshot> CaptureScreenshotAsync(string filePath, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ScreenshotResultSnapshot { Captured = false, FilePath = filePath, Error = "Screenshot capture is not supported by this gateway." });
+
+    Task<UiDiagnosticsProbeSnapshot> QueryUiDiagnosticsProbeAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new UiDiagnosticsProbeSnapshot());
+
     Task<GameActionApplyResult> ExecuteStepAsync(
         ActionStep step,
         GameSnapshot currentSnapshot,

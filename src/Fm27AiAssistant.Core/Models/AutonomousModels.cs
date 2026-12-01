@@ -338,3 +338,90 @@ public sealed record BoardAndVisionSnapshot
     public string? NavigationHint { get; init; }
     public string? Note { get; init; }
 }
+
+// ==================== Media Capture, Story Chronicle & Issue Feedback ====================
+
+public sealed record ScreenshotResultSnapshot
+{
+    public bool Captured { get; init; }
+    public string FilePath { get; init; } = string.Empty;
+    public long SizeBytes { get; init; }
+    public int Width { get; init; }
+    public int Height { get; init; }
+    public string CaptureMethod { get; init; } = "UnityScreenCapture";
+    public string GameDate { get; init; } = string.Empty;
+    public string ClubName { get; init; } = string.Empty;
+    public string SaveBranchKey { get; init; } = string.Empty;
+    public string ActiveScreen { get; init; } = string.Empty;
+    public string? MatchScore { get; init; }
+    public int? MatchMinute { get; init; }
+    public string? Error { get; init; }
+}
+
+public sealed record StoryMomentRecord
+{
+    public string MomentId { get; init; } = Guid.NewGuid().ToString("N")[..10];
+    public DateTimeOffset RecordedAtUtc { get; init; } = DateTimeOffset.UtcNow;
+    public string SaveBranchKey { get; init; } = string.Empty;
+    public string ClubName { get; init; } = string.Empty;
+    public string GameDate { get; init; } = string.Empty;
+    public string Category { get; init; } = "other";
+    public int Importance { get; init; } = 3;
+    public string Title { get; init; } = string.Empty;
+    public string Summary { get; init; } = string.Empty;
+    public string? Quote { get; init; }
+    public List<string> Tags { get; init; } = new();
+    public List<string> Players { get; init; } = new();
+    public string ActiveScreen { get; init; } = string.Empty;
+    public string? Opponent { get; init; }
+    public string? MatchScore { get; init; }
+    public int? MatchMinute { get; init; }
+    public string? ScreenshotPath { get; init; }
+}
+
+public sealed record UiDiagnosticsProbeSnapshot
+{
+    public string ActiveScreen { get; init; } = string.Empty;
+    public string ContinueState { get; init; } = string.Empty;
+    public string? MustRespondGrouping { get; init; }
+    public bool IsProcessing { get; init; }
+    public bool IsDuringMatch { get; init; }
+    public int ScreenWidth { get; init; }
+    public int ScreenHeight { get; init; }
+    public ActiveDialogSnapshot? ActiveDialog { get; init; }
+    public List<string> VisibleButtons { get; init; } = new();
+    public List<string> VisibleDropdowns { get; init; } = new();
+    public string? BepInExLogPath { get; init; }
+}
+
+public sealed record McpToolAuditEntry
+{
+    public DateTimeOffset TimestampUtc { get; init; } = DateTimeOffset.UtcNow;
+    public string ToolName { get; init; } = string.Empty;
+    public string ArgumentsSummary { get; init; } = string.Empty;
+    public bool IsError { get; init; }
+    public long DurationMs { get; init; }
+    public string ResultSummary { get; init; } = string.Empty;
+}
+
+public sealed record IssueReportRecord
+{
+    public string IssueId { get; init; } = Guid.NewGuid().ToString("N")[..10];
+    public DateTimeOffset ReportedAtUtc { get; init; } = DateTimeOffset.UtcNow;
+    public string SaveBranchKey { get; init; } = string.Empty;
+    public string ClubName { get; init; } = string.Empty;
+    public string GameDate { get; init; } = string.Empty;
+    public string GameVersion { get; init; } = string.Empty;
+    public string Category { get; init; } = "bug";
+    public string Severity { get; init; } = "medium";
+    public string Title { get; init; } = string.Empty;
+    public string Description { get; init; } = string.Empty;
+    public string? ToolName { get; init; }
+    public string? ReproSteps { get; init; }
+    public string BundleDirectory { get; init; } = string.Empty;
+    public string MarkdownPath { get; init; } = string.Empty;
+    public string? ScreenshotPath { get; init; }
+    public GameFlowStateSnapshot? FlowState { get; init; }
+    public UiDiagnosticsProbeSnapshot? UiProbe { get; init; }
+    public List<McpToolAuditEntry> RecentToolCalls { get; init; } = new();
+}

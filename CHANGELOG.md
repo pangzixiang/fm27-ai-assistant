@@ -5,15 +5,17 @@ Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATC
 
 ## [2.0.0] - 2026-12-01
 
-- **Pure-MCP Autonomous FM27 Gameplay (71 MCP tools total, +31 new tools; zero OS mouse/keyboard simulation, zero screenshots)**:
+- **Pure-MCP Autonomous FM27 Gameplay + Media Chronicle & Self-Diagnostics (76 MCP tools total, +36 new tools; zero OS mouse/keyboard simulation)**:
   - **Game Flow, Continue & Modal Dialogs**: `get_game_flow_state` (works at Main Menu too), `advance_game` (native `ContinueGameEvent` / `continue-button` with automatic blocker stops), `respond_dialog` (`FMDialogHandler` primary/secondary/cancel & panel button fallback).
   - **Inbox & Conversations**: `list_inbox_messages`, `get_inbox_message`, `respond_inbox_message` (`SpeakToAction` & `EventFmxMarkAllHumanMessagesAsRead`); `get_active_conversation`, `respond_conversation` (press conferences, pre/half/full-time team talks, player/board meetings).
   - **Complete Match-Day Lifecycle & Animation-Off Playback**: `get_match_day_flow`, `control_match_flow` (`quick_pick_lineup`, `submit_team`, `kick_off`, `pause`, `resume`, `proceed_stage`, `skip_replay`, `leave_match`, and `set_playback` supporting `highlight_mode="commentary_only"` to disable 3D/2D match animations, `replays="off"`, and highlight/between-highlights speed; `instant_result` and `go_on_holiday` intentionally excluded), `handle_dugout_advice`, `reset_match_tweaks`.
   - **Mandatory Season Gates & Save Management**: `get_squad_registration`, `propose_squad_registration`, `get_shirt_numbers`, `propose_shirt_numbers`, `manage_save_game` (`list`, `save`, `save_as`, `load`, `continue_last` from Main Menu).
   - **Transfers, Contracts, Search & Club Governance**: `search_players`, `search_staff`, `get_transfer_offers`, `propose_transfer_offer_response`, `propose_transfer_or_loan_bid`, `propose_player_transfer_status`, `get_contract_negotiation`, `propose_contract_offer`, `get_staff_responsibilities`, `propose_staff_responsibility`, `propose_staff_action`, `get_board_and_vision`, `propose_board_request`.
   - **Autonomy Policy & Auto-Checkpoints**: `set_autonomy_policy` (`assisted` / `supervised` / `full_auto`), with automatic `save_as` checkpoints before match submission/kick-off in `full_auto` mode.
+  - **Media Capture & Story Chronicle (for live recall & short-video production)**: `capture_game_screenshot` (native `UnityEngine.ScreenCapture` PNG), `record_story_moment` (structured `moments.jsonl` with automatic live metadata & screenshot), `query_story_moments` (filtered list or chronological `video_storyboard` Markdown export).
+  - **AI Self-Diagnostics & Bug/Feature Feedback**: `report_issue` (auto-attaches game flow state, visible UI probe, last 25 MCP tool call audit trail, `mcp.log`/`bootstrap.log`/`BepInEx/LogOutput.log` tails, and screenshot into `%LOCALAPPDATA%\FM27AiAssistant\issues\` + `INDEX.jsonl`), `get_diagnostics_bundle`.
 - Extended `navigate_to_screen` with `inbox`, `registration`, `shirt_numbers`, `transfers`, `responsibilities`, `board`, and `shortlists`.
-- Version `2.0.0`. Release build passes with 0 errors and 84/84 offline tests (`V200AutonomousAcceptanceTests` + updated `McpBridgeAcceptanceTests`).
+- Version `2.0.0`. Release build passes with 0 errors and 85/85 offline tests (`V200AutonomousAcceptanceTests` + updated `McpBridgeAcceptanceTests`), plus Windows Steam FM27 `27.1.1.2511875` live verification.
 
 ## [1.0.1] - 2026-12-01
 

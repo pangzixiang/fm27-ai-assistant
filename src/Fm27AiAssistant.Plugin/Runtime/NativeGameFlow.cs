@@ -400,8 +400,7 @@ internal static class NativeGameFlow
             foreach (var mod in Resources.FindObjectsOfTypeAll<ContinueManagerModule>())
             {
                 if (mod is null || !mod.isActiveAndEnabled) continue;
-                if (mod.IsProcessing || mod.m_isProcessingInstantResult ||
-                    mod.m_processingCardTimerCoroutine is not null || mod.m_currentAction is not null)
+                if (mod.IsProcessing || mod.m_isProcessingInstantResult)
                     return true;
             }
         }
@@ -535,21 +534,16 @@ internal static class NativeGameFlow
     {
         try
         {
-            var parts = new List<string>();
-            foreach (var prop in button.GetType().GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+            var list = button.Events;
+            if (list is null || list.Count == 0) return string.Empty;
+            var parts = new List<string>(list.Count);
+            for (var i = 0; i < list.Count; i++)
             {
-                if (prop.PropertyType != typeof(EventList)) continue;
-                var list = prop.GetValue(button) as EventList;
-                if (list is null || list.Count == 0) continue;
-                for (var i = 0; i < list.Count; i++)
-                {
-                    var ev = list[i];
-                    if (ev is null) continue;
-                    var typeName = ev.GetIl2CppType().Name;
-                    parts.Add(typeName);
-                    if (ev.TryCast<FM.GamePlugin.EventToPlugin>() is { } pEv)
-                        parts.Add(pEv.ID.ToString());
-                }
+                var ev = list[i];
+                if (ev is null) continue;
+                parts.Add(ev.GetIl2CppType().Name);
+                if (ev.TryCast<FM.GamePlugin.EventToPlugin>() is { } pEv)
+                    parts.Add(pEv.ID.ToString());
             }
             return string.Join(",", parts);
         }

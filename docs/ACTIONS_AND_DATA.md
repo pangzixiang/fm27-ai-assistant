@@ -59,7 +59,7 @@ MCP 先生成带前后对比的提案，玩家在自己的 Agent 会话里确认
 | `get_opposition_instructions` | 无 | 赛前对手指令页对手球员 4 项 `SIDropdown` | 友谊赛自动标记 `isFriendly=true`；页面未打开时返回 `navigationHint` |
 | `navigate_to_screen` | `screen`, `kind?`, `player?` | 原生导航菜单、子页签与球员训练入口 | 显式切页工具（允许白名单页面；比赛中禁止切主页面）；只读 `get_*` 工具绝不静默切页 |
 
-## v2.0.0 纯 MCP 全自动游玩工具（71 工具总集）
+## v2.0.0 纯 MCP 全自动游玩、画面素材记录与自检反馈工具（76 工具总集）
 
 - **时间推进、阻塞诊断与弹窗**：`get_game_flow_state`（支持主菜单无存档调用）、`advance_game`（原生 `ContinueGameEvent` / `continue-button` 推进并在阻塞点停下）、`respond_dialog`（`FMDialogHandler` 主/次/取消及面板按钮应答）。
 - **收件箱与对话**：`list_inbox_messages`、`get_inbox_message`、`respond_inbox_message`（`SpeakToAction` / `EventFmxMarkAllHumanMessagesAsRead`）；`get_active_conversation`、`respond_conversation`（新闻发布会、更衣室喊话、球员与董事会谈话）。
@@ -67,6 +67,8 @@ MCP 先生成带前后对比的提案，玩家在自己的 Agent 会话里确认
 - **赛事报名、号码与存档**：`get_squad_registration`、`propose_squad_registration`、`get_shirt_numbers`、`propose_shirt_numbers`、`manage_save_game`（`list`/`save`/`save_as`/`load`/`continue_last`，支持主菜单读档与赛前 Checkpoint 另存为）。
 - **转会、合同、检索与俱乐部治理**：`search_players`、`search_staff`、`get_transfer_offers`、`propose_transfer_offer_response`、`propose_transfer_or_loan_bid`、`propose_player_transfer_status`、`get_contract_negotiation`、`propose_contract_offer`、`get_staff_responsibilities`、`propose_staff_responsibility`、`propose_staff_action`、`get_board_and_vision`、`propose_board_request`。
 - **自治策略**：`set_autonomy_policy`（`assisted` / `supervised` / `full_auto`，`full_auto` 下自动确认提案并在赛前自动执行 `save_as` Checkpoint）。
+- **画面截取与故事/短视频素材记录**：`capture_game_screenshot`（Unity 原生 `ScreenCapture` 直出 PNG）、`record_story_moment`（写入 `%LOCALAPPDATA%\FM27AiAssistant\chronicle\<saveBranchKey>\moments.jsonl` 并自动附带比赛/日期元数据与截图）、`query_story_moments`（按标签/球员/重要度筛选或导出 `video_storyboard` 分镜脚本 Markdown）。
+- **AI 自检与 Bug/需求反馈**：`report_issue`（自动打包游戏流状态、可见 UI 控件探测、最近 25 条 MCP 调用审计、日志尾部与截图至 `%LOCALAPPDATA%\FM27AiAssistant\issues\` + `INDEX.jsonl`）、`get_diagnostics_bundle`。
 
 `get_tactics` 同时新增 `tacticCount` 与 `slots: [{slot, name, valid, active}]`，供切换、复制和删除前核对。
 

@@ -38,7 +38,9 @@ public enum GamePipeOperation
     TransferOffers,
     ContractNegotiation,
     StaffResponsibilities,
-    BoardAndVision
+    BoardAndVision,
+    CaptureScreenshot,
+    UiDiagnosticsProbe
 }
 
 public sealed record GamePipeRequest(GamePipeOperation Operation, string? Query = null, int Number = 0,

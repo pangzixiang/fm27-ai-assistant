@@ -158,6 +158,10 @@ public sealed class GamePipeServer : IDisposable
                 return await _game.QueryStaffResponsibilitiesAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.BoardAndVision:
                 return await _game.QueryBoardAndVisionAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.CaptureScreenshot when !string.IsNullOrWhiteSpace(request.Query):
+                return await _game.CaptureScreenshotAsync(request.Query, cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.UiDiagnosticsProbe:
+                return await _game.QueryUiDiagnosticsProbeAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.Execute or GamePipeOperation.Readback when request.Step is { } step:
                 return await ApplyOrReadAsync(request, step, cancellationToken).ConfigureAwait(false);
             default:

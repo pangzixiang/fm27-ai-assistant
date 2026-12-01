@@ -327,9 +327,10 @@ internal static class NativeClubAndTransfers
         {
             var sent = await MainThreadDispatcher.RunAsync(() =>
             {
+                if (ClickButtonWithEvent("LoadSelectedGame")) return true;
                 if (BindingAccess.Events is null) return false;
-                var val = BindingAccess.TryGetValue("LastSave");
-                if (val?.Get()?.TryCast<Record>() is not { } record) return false;
+                Record? record = BindingAccess.TryGetValue("LastSave")?.Get()?.TryCast<Record>();
+                if (record is null) return false;
                 BindingAccess.Events.SendEvent(new LoadSelectedGameEvent { LoadGameDataRecord = record });
                 return true;
             }, ct);
@@ -754,6 +755,21 @@ internal static class NativeClubAndTransfers
 
     // ==================== Helpers ====================
 
+    private static bool PressButton(SIButton btn)
+    {
+        try { btn.SimulateButtonClick(true); return true; } catch { }
+        try
+        {
+            if (btn.Events is { Count: > 0 } evs && BindingAccess.UiEvents is { } q)
+            {
+                q.QueueEvents(evs);
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
     private static bool ClickButtonWithEvent(string eventSubstring)
     {
         try
@@ -763,10 +779,7 @@ internal static class NativeClubAndTransfers
                 if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
                 if (el.TryCast<SIButton>() is not { } btn) continue;
                 if (NativeGameFlow.DescribeButtonEvents(btn).Contains(eventSubstring, StringComparison.OrdinalIgnoreCase))
-                {
-                    btn.SimulateButtonClick(false);
-                    return true;
-                }
+                    return PressButton(btn);
             }
         }
         catch { }
@@ -779,11 +792,9 @@ internal static class NativeClubAndTransfers
         {
             foreach (var el in NativeUiTableHelper.AllElements())
             {
-                if (el.name == name && NativeUiTableHelper.IsShown(el) && el.enabledInHierarchy)
-                {
-                    el.TryCast<SIButton>()?.SimulateButtonClick(false);
-                    return true;
-                }
+                if (el.name == name && NativeUiTableHelper.IsShown(el) && el.enabledInHierarchy &&
+                    el.TryCast<SIButton>() is { } btn)
+                    return PressButton(btn);
             }
         }
         catch { }
