@@ -165,8 +165,14 @@ internal sealed partial class AgentToolExecutor
         if (action == AssistantActionKind.ApplyPreMatchLineupSlot && int.TryParse(parameters.GetValueOrDefault("slotIndex"), out var slotIndex))
         {
             var slot = live.Tactic.Starters.Concat(live.Tactic.Bench).FirstOrDefault(s => s.SlotIndex == slotIndex);
-            before = slot?.PlayerName ?? before;
+            before = slot?.PlayerName ?? (_english ? "Empty" : "空");
             afterValue = live.Squad.FirstOrDefault(p => p.PlayerId == playerId)?.Name ?? afterValue;
+        }
+        if (action == AssistantActionKind.ApplyPreMatchRole && int.TryParse(parameters.GetValueOrDefault("slotIndex"), out var roleSlotIndex))
+        {
+            var slot = live.Tactic.Starters.FirstOrDefault(s => s.SlotIndex == roleSlotIndex);
+            before = parameters.GetValueOrDefault("phase") == "oop" ? slot?.OutOfPossessionRole : slot?.InPossessionRole;
+            afterValue = parameters.GetValueOrDefault("role") ?? parameters.GetValueOrDefault("value");
         }
         return Single(live, action, Required(args, "title"), Required(args, "rationale"), parameters, playerId,
             before ?? (_english ? "Current setting" : "当前设置"), afterValue ?? (_english ? "Proposed setting" : "拟改设置"));
@@ -312,6 +318,8 @@ internal sealed partial class AgentToolExecutor
 
     private ToolValue UpdateMemory(JsonElement args, GameSnapshot header)
     {
+        var memory = _memory!;
+        var preferences = _globalPreferences!;
         var operation = Required(args, "operation");
         var scope = (Read(args, "scope") ?? "save").Trim().ToLowerInvariant();
         if (scope is not ("save" or "global"))
@@ -346,11 +354,11 @@ internal sealed partial class AgentToolExecutor
                 var value = Required(args, "value");
                 if (scope == "global")
                 {
-                    _globalPreferences.UpsertRule(key, value);
+                    preferences.UpsertRule(key, value);
                 }
                 else
                 {
-                    _memory.Update(header.Save, doc =>
+                    memory.Update(header.Save, doc =>
                     {
                         doc.Preferences.RemoveAll(p => p.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
                         doc.Preferences.Add(new CoachingPreference { Key = key, Value = value });
@@ -362,12 +370,12 @@ internal sealed partial class AgentToolExecutor
                 var removeKey = Required(args, "key");
                 if (scope == "global")
                 {
-                    saved = _globalPreferences.RemoveRule(removeKey);
+                    saved = preferences.RemoveRule(removeKey);
                 }
                 else
                 {
                     var removed = false;
-                    _memory.Update(header.Save, doc =>
+                    memory.Update(header.Save, doc =>
                     {
                         removed = doc.Preferences.RemoveAll(p => p.Key.Equals(removeKey, StringComparison.OrdinalIgnoreCase)) > 0;
                     });
@@ -379,11 +387,11 @@ internal sealed partial class AgentToolExecutor
                 var note = Required(args, "note");
                 if (scope == "global")
                 {
-                    _globalPreferences.AppendNote(note);
+                    preferences.AppendNote(note);
                 }
                 else
                 {
-                    _memory.Update(header.Save, doc =>
+                    memory.Update(header.Save, doc =>
                     {
                         doc.SaveNotesMarkdown = SaveMemoryStore.AppendNoteLine(doc.SaveNotesMarkdown, note);
                     });
@@ -402,7 +410,7 @@ internal sealed partial class AgentToolExecutor
                     ReviewDate = Read(args, "review_date") ?? header.CurrentDate,
                     IsUserManaged = true
                 };
-                _memory.Update(header.Save, doc =>
+                memory.Update(header.Save, doc =>
                 {
                     doc.DevelopmentWatchlist.RemoveAll(w => w.PlayerId == id && w.Category.Equals(category, StringComparison.OrdinalIgnoreCase));
                     doc.DevelopmentWatchlist.Add(item);

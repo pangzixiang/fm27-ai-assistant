@@ -1,0 +1,25 @@
+---
+name: fm27-mcp-use
+description: Connect an Agent to Football Manager 27 MCP, verify the active save, read game data, and preview and confirm game actions. Use for first connection, errors after restarting FM27, or a request about the running save.
+---
+
+# 使用 FM27 MCP
+
+## 首次连接
+
+1. 请玩家在游戏电脑上从 Steam 打开 FM27 并载入职业存档。MCP 随游戏启动和退出。接口待安装时，使用完整包根目录 `INSTALL.md` 中的提示。
+2. 在玩家选定的客户端项目里填入 Streamable HTTP MCP 地址。同一台 Windows 电脑使用 `http://127.0.0.1:5728/mcp`。游戏电脑开启局域网访问后，同网段的其他电脑填入游戏电脑提供的 HTTP 地址。使用客户端现有的项目、模型和会话管理方式。
+3. 调用 `get_status`，核对 `isLoaded`、俱乐部和游戏日期。首次只读验证可以接着调用 `get_squad`。`canApplyWrites` 表示游戏当下是否可以执行写入。
+
+## 查看和操作存档
+
+- 根据问题按需取数。阵容与赛前战术用 `get_squad` 和 `get_tactics`，球员档案用 `get_player_detail`，比赛中用 `get_live_match_state`，训练用 `get_training_overview`。使用游戏返回的球员 ID、槽位和选项。
+- 玩家要改游戏时，先调用相应的 `propose_*`，展示变更前后、目标和提醒。等玩家明确确认这份预览后，用返回的 `proposalId` 和 `previewVersion` 调用 `confirm_proposal`。
+- `Applied` 表示已核对生效。`PendingInGame` 或 `Unverified` 用 `get_proposal_status` 回读。`Stale` 时重新取数、生成预览并等待新的确认。断线时先查询原提案的结果。
+
+## 连不上时
+
+- 端口未响应时，先确认 FM27 仍在运行，再查游戏电脑的 `%LOCALAPPDATA%\FM27AiAssistant\bootstrap.log` 和 `mcp.log`。重开游戏后重连，再用 `get_status` 核对存档。当次游戏的提案随游戏会话结束。
+- HTTP 403 时，核对连接地址与游戏电脑给出的地址相同，并确认两台电脑在所选局域网网段。
+
+开启或关闭局域网访问、更新和卸载使用 `fm27-mcp-maintenance`。

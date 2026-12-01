@@ -1,5 +1,46 @@
 # 开发交接
 
+## 2026-12-01 v0.5.2 Windows 本机首次使用验收
+
+- 按 `INSTALL.md` 用完整 ZIP 从干净状态安装。包的 SHA-256 为 `4672ade2edbb5e07170c45bf0f4b31904bff0319e50f3d539bb6d5838e4cca5e`。插件、MCP 和两份 Skill 的安装文件均与包内散列一致。Steam AppID `4530370`、Build `26797085` 正常启动 FM27 `27.1.1.2511875`，bootstrap 通过指纹校验，BepInEx 加载 `0.5.2`，游戏启动 MCP 并仅监听 `127.0.0.1:5728`。
+- 一个原生 Windows Codex 会话在 `http://127.0.0.1:5728/mcp` 无令牌发现 19 个工具。主菜单的 `get_status` 返回 `no-save`。玩家载入独立的本地副本后，`get_status` 回读副本分支、俱乐部、游戏日期及 `canApplyWrites=true`，`get_squad` 回读 27 名一线队球员。
+- 球队训练强度体况档 3 预览由普通强度 `2` 改为一半强度 `1`，暂存后回读仍为 `2`。玩家确认后，`confirm_proposal` 和 `get_proposal_status` 返回 `Applied`，训练总览实读 `1`。重复确认返回原回执。玩家确认独立恢复提案后，档位实读 `2`。再次提交旧确认仍返回原回执，五个档位的实读值与初始一致。源档及测试副本的文件散列前后一致。
+- 第一次通过 Windows 关窗时，事件日志记录 `fm.exe` 在 `game_plugin.dll` 中发生 `0xc0000005`。MCP 收到插件关闭请求并释放端口。经 Steam 重启后，原 Codex 会话重连。再次载入同一测试副本，从游戏菜单退出时 FM27 和 MCP 均以退出码 `0` 结束，端口释放，原客户端读到连接断开，该轮没有新的 FM27 应用故障事件。
+- 待补证据为 Windows 关窗异常的根因及禁用模组对照，以及开启 LAN 后的跨机连接。此次验收包的实现提交为 `b92d1ab743c604e662163d8dee0598a42869857e`。
+
+## 2026-12-01 v0.5.2 HTTP 同网段接入
+
+- 实现提交 `b92d1ab743c604e662163d8dee0598a42869857e`，分支 `codex/fm27-mcp-bridge`。本机和局域网使用 Streamable HTTP，客户端填写地址即可。局域网默认关闭，开启后绑定选定私有 IPv4，由服务按网卡子网掩码校验来源。Windows 防火墙使用私有配置文件和 `LocalSubnet` 范围。同网段可发现完整工具，变更继续走预览、玩家确认和回读。
+- 安装提示和两份 Skill 已同步。MCP 可以读取上一版的局域网开关及监听地址。已有 0.5.1 局域网规则时，维护 Skill 重跑开启命令刷新网段范围。旧版证书和令牌字段不参与新版连接。
+- Codex-Ubuntu Release 构建 0 警告、0 错误，66 项离线测试和两份 Skill 校验通过。模拟连接覆盖本机与局域网 HTTP 握手、旧设置、网段外拒绝、跨来源会话隔离、提案确认、端口冲突回退及游戏退出。
+- Windows PowerShell 5.1 临时目录从 0.5.1 ZIP 升级到 0.5.2 并卸载。模拟防火墙验证了旧地址规则更新为 `LocalSubnet`、配置写入失败后的回滚和关闭。Windows MCP 启动验证被工具策略拦截，握手验证使用 Codex-Ubuntu 模拟游戏进程。
+- 候选包 `dist/FM27AiAssistant-v0.5.2-win-x64-full.zip` 的 Windows x64 文件头、ZIP 完整性、文档字节和 SHA-256 均已核对。散列为 `4672ade2edbb5e07170c45bf0f4b31904bff0319e50f3d539bb6d5838e4cca5e`。按约定停在真实 FM27 安装前，Windows 实机启动、局域网跨机访问和独立存档读写仍待验收。
+
+## 2026-12-01 v0.5.1 首次使用与局域网接入
+
+- 实现提交 `b0d1390976ce494e6907836fbb40c1190bbe154b`，分支 `codex/fm27-mcp-bridge`。[安装提示](INSTALL.md) 增加首次连接和读数的可复制提示。[使用 Skill](skills/fm27-mcp-use/SKILL.md) 覆盖连接、核对存档、查询、预览、确认、回读和重连。[维护 Skill](skills/fm27-mcp-maintenance/SKILL.md) 增加局域网授权、撤销和关闭。
+- 局域网默认关闭。MCP 在启动时读取 `%LOCALAPPDATA%\FM27AiAssistant\mcp.json`，选定网卡的私有 IPv4 使用 HTTPS。每台设备凭地址与独立令牌认证。未授权确认的设备可以读数和提案，确认与取消工具只发给有权限的客户端。LAN 绑定失败时保留本机服务。Windows 防火墙规则限定私有网络、已授权地址和安装的 MCP 可执行文件。
+- Codex-Ubuntu Release 构建 0 警告、0 错误，66 项离线测试及两个 Skill 的格式校验通过。模拟测试覆盖已授权设备读数与提案、确认权限隔离、跨凭据重用会话被拒、错误令牌和来源、端口冲突后回退，及游戏退出断开。
+- Windows PowerShell 5.1 临时目录从上一轮实际 0.5.0 ZIP 升级至 0.5.1，核对旧版备份、两份 Skill、默认关闭 LAN 和卸载。网络脚本在隔离配置中生成实际 IP 证书，验证管理员检查，并用模拟防火墙测试授权、撤销与关闭。最终包内 Windows x64 MCP 在模拟游戏管道上通过可信 HTTPS 握手及退出。
+- 候选包 `dist/FM27AiAssistant-v0.5.1-win-x64-full.zip` 已核对 ZIP 完整性、Skill 内容及 SHA-256，散列为 `5af82eb634683d82f713a8a6cc07a481376ef1de990e96761766faa224c49f2b`。
+- 按约定暂停在真实游戏安装前。真实 Windows 防火墙开通、跨电脑连接和实际存档读写留到用一个客户端的实机验收。
+
+## 2026-12-01 安装提示与维护 Skill
+
+- 提交 `96bb65fd1616f954e88b37709debf960d7a48efb` 在 `codex/fm27-mcp-bridge` 提供 [可复制的安装提示](INSTALL.md) 和 [维护 Skill](skills/fm27-mcp-maintenance/SKILL.md)。完整包将 Skill 安装在 `BepInEx\fm27-mcp\skills\fm27-mcp-maintenance`，玩家可通过路径交给 Agent 或导入已选客户端项目。
+- 更新核对 ZIP 的 SHA-256 和版本，复用安装器。卸载将项目文件移到 `BepInEx\fm27-backups`，将原先指向项目引导程序的 Doorstop 配置恢复为共享 BepInEx 入口。保留启用或禁用状态。
+- Skill 校验通过。Codex-Ubuntu Release 构建 0 警告、0 错误，64 项离线测试通过。Windows PowerShell 临时目录从完整包首次安装后，用模拟 `0.5.1` 包验证正常更新、错误校验和、降级拒绝与同版本重试。还验证了卸载时文件被占用后的回滚、卸载重试、重装、启用和禁用状态下的 BepInEx 入口，以及其他模组与配置保留。
+- 该轮候选包 `dist/FM27AiAssistant-v0.5.0-win-x64-full.zip` 包含安装提示与维护 Skill。ZIP 完整性和 SHA-256 已核对，散列为 `e66e0c122b83d4475fffc65db5e8b3ca4422f8f53676c4b92f11758c99ae050b`，用于 0.5.1 的升级验收。
+
+## 2026-12-01 v0.5.0 游戏接口与 MCP
+
+- 实现提交 `13e58e94764bb6731437d2edbcf7866e7e3cf39a`，分支 `codex/fm27-mcp-bridge`，基线 `v0.4.4`。Windows Steam FM27 `27.1.1.2511875`（Build `26797085`）的启动入口先核对版本和游戏文件散列，再加载所附 BepInEx。Unity 主线程就绪后，插件通过当前用户的命名管道与 MCP 通信。正常退出和卸载关闭管道，MCP 也独立监视启动它的游戏进程。
+- 本机 Streamable HTTP MCP 地址为 `http://127.0.0.1:5728/mcp`。共提供 19 个工具，覆盖按需读数、提案、确认、取消和回读。模型、会话、偏好和执教资料由用户自己的客户端管理。直接切换战术槽和写球队指令需要补齐原生写入路径，当前工具提供战术读取、角色与阵容修改和原生初始化。
+- Codex-Ubuntu Release 构建 0 警告、0 错误，64 项离线测试通过。模拟验收覆盖版本不符、标准 MCP 握手、球员档案查询、变化后拒绝旧预览、重复确认只提交一次、待生效回读、正常退出、游戏进程被强制结束后释放端口，以及重开后的重连。
+- Windows PowerShell 临时目录验收了全新安装、旧版升级备份、文件被占用后的回滚、禁用状态保留、重新启用和不兼容加载器识别。包内的 Windows x64 MCP 在模拟管道就绪前保持端口关闭，就绪后完成带令牌的 MCP 握手，关闭管道后退出并释放端口。
+- 首轮候选包通过 ZIP 完整性和 SHA-256 校验，散列为 `e0c4b8cd691fbe18210ce0825d56f98413e69b272bb8391e55dbcd66968c354b`。当前同名候选包的散列见上一节。
+- 按用户要求暂停在真实 FM27 安装前。实机阶段用一个 Windows Codex 客户端和独立单机存档，验收 Steam 启动后自动连接、实际属性读取、确认写入和回读、游戏退出及重开。版本拦截的实机表现与真实存档的写入仍待验证。
+
 ## 2026-11-30 FM 原生手柄光标与助教焦点
 
 - Steam Build 26797085、FM27 27.1.1.2511875 的原生 `Global/ToggleVirtualMouse` 绑定 L3。面板随 FM 的 `MouseEmulation` 与 `GamepadFocus` 来回切换。面板在两种模式下都可保持打开。焦点模式屏蔽传给后台的游戏动作，保留原生 L3 切换。关闭时等 A 或 B 松开再释放焦点。手柄移除后归还输入，已连接的另一只手柄不会自动接管助教。

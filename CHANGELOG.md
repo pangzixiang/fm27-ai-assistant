@@ -3,6 +3,26 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [0.5.2] - 2026-12-01
+
+- Use HTTP for both loopback and opt-in LAN MCP connections. Enabling LAN gives clients on the selected IPv4 subnet access to the same tools through the server address.
+- Keep the LAN switch and listening address on upgrade. Update the install prompt and Skills for the address-only connection.
+- Verify a fresh install, local Codex connection, proposal confirmation and readback, repeated confirmation, and game-menu shutdown on Windows Steam Build `26797085`.
+
+## [0.5.1] - Pending in-game acceptance
+
+- Add opt-in LAN HTTPS access in the Windows MCP companion, with device tokens and separate confirmation permissions.
+- Include an Agent Skill for the first connection, checking the current save, previewing and confirming changes, and reconnecting.
+- Extend the maintenance Skill to manage LAN device permissions and remove its firewall rule during uninstall.
+
+## [0.5.0] - Pending in-game acceptance
+
+- Provide gameplay tools through one local Streamable HTTP MCP. The FM27 interface plugin starts it when ready and closes it when the game or plugin exits.
+- Preview, confirm and read back each game action in the player's agent session. Repeated confirmations reuse the original receipt.
+- Check the supported Steam build and file fingerprints before BepInEx initialization. Package the companion, interface plugin and loader in one Windows x64 archive.
+- Remove the in-game assistant panel, model settings, coaching memory interface and proactive suggestions.
+- Include a copyable installation prompt and a portable maintenance Skill for verified updates and removal.
+
 ## [0.4.4] - 2026-11-30
 
 - Use FM27’s native controller cursor to open, operate, and scroll the assistant. Press L3 to switch between the native cursor and assistant focus while the panel is open.

@@ -24,9 +24,9 @@ internal sealed partial class AgentToolExecutor
 
     private readonly IGameGateway _gateway;
     private readonly GameSnapshot _header;
-    private readonly SaveMemoryStore _memory;
-    private readonly GlobalPreferencesStore _globalPreferences;
-    private readonly SkillCatalog _skills;
+    private readonly SaveMemoryStore? _memory;
+    private readonly GlobalPreferencesStore? _globalPreferences;
+    private readonly SkillCatalog? _skills;
     private readonly bool _english;
     private readonly string _userMessage;
     private readonly Lazy<Task<GameSnapshot>> _snapshot;
@@ -35,15 +35,38 @@ internal sealed partial class AgentToolExecutor
     internal AgentToolExecutor(IGameGateway gateway, GameSnapshot header, SaveMemoryStore memory,
         SkillCatalog skills, bool english, CancellationToken cancellationToken,
         string userMessage = "", GlobalPreferencesStore? globalPreferences = null)
+        : this(gateway, header, english, cancellationToken)
     {
-        _gateway = gateway;
-        _header = header;
         _memory = memory;
         _globalPreferences = globalPreferences ?? new GlobalPreferencesStore();
         _skills = skills;
-        _english = english;
         _userMessage = userMessage ?? string.Empty;
+    }
+
+    internal AgentToolExecutor(IGameGateway gateway, GameSnapshot header, bool english, CancellationToken cancellationToken)
+    {
+        _gateway = gateway;
+        _header = header;
+        _english = english;
+        _userMessage = string.Empty;
         _snapshot = new Lazy<Task<GameSnapshot>>(() => CaptureTurnSnapshotAsync(cancellationToken));
+    }
+
+    internal async Task<GameToolResult> ExecuteGameToolAsync(string name, JsonElement args, CancellationToken cancellationToken)
+    {
+        if (args.ValueKind != JsonValueKind.Object)
+            throw new ArgumentException("Tool arguments must be a JSON object.");
+
+        if (AgentToolRegistry.IsProposal(name))
+        {
+            var live = await SnapshotAsync();
+            var proposal = BuildProposal(name, args, live);
+            ValidateProposal(proposal, live);
+            return new GameToolResult(null, proposal, live);
+        }
+
+        var value = await ReadAsync(name, args, cancellationToken);
+        return new GameToolResult(JsonSerializer.SerializeToElement(value.Payload, Json), null, null);
     }
 
     internal Task<GameSnapshot> SnapshotAsync() => _snapshot.Value;
@@ -141,7 +164,7 @@ internal sealed partial class AgentToolExecutor
         {
             case "load_skill":
                 var skill = Required(args, "skill_name");
-                var body = _skills.Load(skill, _english);
+                var body = _skills!.Load(skill, _english);
                 return body is null
                     ? new ToolValue(new { ok = false, error = "Skill not found", available = _skills.List(_english) }, "Skill not found", Success: false)
                     : Data(new { name = skill, body }, skill);
@@ -159,7 +182,8 @@ internal sealed partial class AgentToolExecutor
                 VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
                 var includeLast = Flag(args, "include_last_match", true);
                 var last = includeLast ? schedule.LastMatch ?? (await SnapshotAsync()).LastMatchReport : null;
-                var timeline = last is null ? null : PostMatchDevelopmentAnalyzer.BuildUnifiedTimeline(last, _memory.Load(_header.Save).AppliedActions);
+                var timeline = last is null ? null : PostMatchDevelopmentAnalyzer.BuildUnifiedTimeline(last,
+                    _memory?.Load(_header.Save).AppliedActions ?? new List<AppliedActionRecord>());
                 return Data(new { upcomingFixtures = schedule.UpcomingFixtures, leagueStandingSummary = schedule.LeagueStandingSummary,
                     lastMatch = last is null ? null : new { last.MatchId, last.MatchDate, last.OpponentName, last.FinalScore,
                         last.DataHubSummary, last.OfficialAnalysisNotes, timeline = timeline?.Timeline } },
@@ -220,8 +244,8 @@ internal sealed partial class AgentToolExecutor
 
     private ToolValue ReadMemory(GameSnapshot header)
     {
-        var memory = _memory.Load(header.Save);
-        var globalRules = _globalPreferences.ParseStructuredRules();
+        var memory = _memory!.Load(header.Save);
+        var globalRules = _globalPreferences!.ParseStructuredRules();
         return Data(new
         {
             saveLoaded = header.Save.IsLoaded,
@@ -305,7 +329,7 @@ internal sealed partial class AgentToolExecutor
     {
         var tactic = s.Tactic;
         var players = s.Squad.GroupBy(p => p.PlayerId).ToDictionary(group => group.Key, group => group.First());
-        return Data(new { tactic.ActiveSlot, tactic.TacticName, style = tactic.TacticalStyle, tactic.Mentality,
+        return Data(new { tactic.ActiveSlot, tactic.TacticName, style = tactic.TacticalStyle, tactic.Mentality, tactic.TeamInstructions,
             ip = tactic.InPossessionFormation, oop = tactic.OutOfPossessionFormation, effectiveness = tactic.OverallEffectiveness,
             tactic.NeedsSetPieceSetup, starterFields = "slot,position,id,name,IP role,OOP role",
             ipRoleOptions = tactic.InPossessionRoleOptions.Select(o => new object[] { o.Code, o.Label }).ToList(),

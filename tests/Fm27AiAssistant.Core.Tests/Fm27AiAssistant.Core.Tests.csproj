@@ -13,5 +13,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Fm27AiAssistant.Core\Fm27AiAssistant.Core.csproj" />
+    <ProjectReference Include="..\..\src\Fm27AiAssistant.Bootstrap\Fm27AiAssistant.Bootstrap.csproj" />
+    <ProjectReference Include="..\..\src\Fm27AiAssistant.Mcp\Fm27AiAssistant.Mcp.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

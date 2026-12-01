@@ -1,74 +1,134 @@
-﻿param(
-    [string]$FM27Dir = "",
-    [switch]$SkipBepInEx
-)
+param([string]$FM27Dir = '', [version]$ExpectedInstalledVersion)
 
-$ErrorActionPreference = "Stop"
-
-. (Join-Path $PSScriptRoot "fm27-directory.ps1")
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'fm27-directory.ps1')
+. (Join-Path $PSScriptRoot 'skills\fm27-mcp-maintenance\scripts\fm27-maintenance.ps1')
 $FM27Dir = Resolve-FM27Directory $FM27Dir
+Assert-FM27Closed
 
-$fmRunning = Get-Process -Name "fm" -ErrorAction SilentlyContinue
-if ($fmRunning) {
-    throw "检测到 Football Manager 27 (fm.exe) 正在运行，请先关闭游戏后再执行安装。"
+$loaderNames = @('winhttp.dll', 'BepInEx\core\BepInEx.Unity.IL2CPP.dll', 'dotnet\coreclr.dll')
+$bundle = Join-Path $PSScriptRoot 'bepinex'
+$files = Get-FM27ProjectFiles
+$bundleFiles = @('doorstop_config.ini', '.doorstop_version') + $loaderNames
+foreach ($relative in @($files.Values) + @($bundleFiles | ForEach-Object { Join-Path 'bepinex' $_ })) {
+    if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $relative) -PathType Leaf)) {
+        throw "Incomplete installation archive: $relative"
+    }
 }
 
-Write-Host "目标 FM27 目录：$FM27Dir" -ForegroundColor Cyan
-
-# Unblock downloaded release files so Windows SmartScreen does not block the DLLs
-Get-ChildItem -LiteralPath $PSScriptRoot -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
-
-# Verify the package before changing the installation.
-$pluginSrc = Join-Path $PSScriptRoot "plugin"
-$pluginDll = Join-Path $pluginSrc "Fm27AiAssistant.Plugin.dll"
-$coreDll = Join-Path $pluginSrc "Fm27AiAssistant.Core.dll"
-
-if (-not (Test-Path -LiteralPath $pluginDll) -or -not (Test-Path -LiteralPath $coreDll)) {
-    throw "安装包内缺少 plugin\Fm27AiAssistant.Plugin.dll 或 Fm27AiAssistant.Core.dll。"
-}
-
-# 1. Install bundled BepInEx 6 (if included in this full release zip and not skipped)
-$bundledBepDir = Join-Path $PSScriptRoot "bepinex"
-$bepCoreDll = Join-Path $FM27Dir "BepInEx\core\BepInEx.Core.dll"
-if (-not $SkipBepInEx -and (Test-Path -LiteralPath $bundledBepDir)) {
-    if (-not (Test-Path -LiteralPath $bepCoreDll)) {
-        Write-Host "正在安装 BepInEx 6.0.0-be.791 (IL2CPP win-x64)..." -ForegroundColor Yellow
-        Get-ChildItem -LiteralPath $bundledBepDir -Force | ForEach-Object {
-            Copy-Item -LiteralPath $_.FullName -Destination $FM27Dir -Recurse -Force
+$stagePrefix = Join-Path $FM27Dir '.fm27-ai-install-'
+$stage = $stagePrefix + [Guid]::NewGuid().ToString('N')
+$placed = New-Object 'System.Collections.Generic.List[string]'
+$installLock = Open-FM27MaintenanceLock $FM27Dir
+try {
+    if ($null -ne $ExpectedInstalledVersion -and (Get-FM27InstalledVersion $FM27Dir) -ne $ExpectedInstalledVersion) {
+        throw 'The installed version changed while preparing the update. Check the installed version again.'
+    }
+    $iniPath = Join-Path $FM27Dir 'doorstop_config.ini'
+    $inactiveIniPath = $iniPath + '.disabled'
+    $loader = Join-Path $FM27Dir 'winhttp.dll'
+    $inactiveLoader = $loader + '.disabled'
+    $hasLoader = Test-Path -LiteralPath (Join-Path $FM27Dir $loaderNames[1]) -PathType Leaf
+    if ($hasLoader) {
+        $active = (Test-Path -LiteralPath $loader -PathType Leaf) -and (Test-Path -LiteralPath $iniPath -PathType Leaf)
+        $inactive = (Test-Path -LiteralPath $inactiveLoader -PathType Leaf) -and (Test-Path -LiteralPath $inactiveIniPath -PathType Leaf)
+        if ($active -eq $inactive -or ($active -and ((Test-Path -LiteralPath $inactiveLoader) -or (Test-Path -LiteralPath $inactiveIniPath))) -or
+            ($inactive -and ((Test-Path -LiteralPath $loader) -or (Test-Path -LiteralPath $iniPath)))) {
+            throw 'The existing BepInEx loader has inconsistent enabled and disabled files.'
         }
+        if ($inactive) { $iniPath = $inactiveIniPath }
+
+        foreach ($relative in $loaderNames) {
+            $existing = Join-Path $FM27Dir $relative
+            if ($relative -eq 'winhttp.dll' -and $inactive) { $existing = $inactiveLoader }
+            $bundled = Join-Path $bundle $relative
+            if (-not (Test-Path -LiteralPath $existing -PathType Leaf) -or
+                (Get-FileHash -LiteralPath $existing).Hash -ne (Get-FileHash -LiteralPath $bundled).Hash) {
+                throw "The installed $relative differs from the supported BepInEx bundle. Existing mod files were preserved."
+            }
+        }
+        $config = Get-Content -LiteralPath $iniPath -Raw
     } else {
-        Write-Host "检测到目录已安装 BepInEx，保留现有 BepInEx 核心与 interop。" -ForegroundColor Green
+        foreach ($relative in @('BepInEx', 'dotnet', '.doorstop_version', 'winhttp.dll', 'winhttp.dll.disabled', 'doorstop_config.ini', 'doorstop_config.ini.disabled')) {
+            if (Test-Path -LiteralPath (Join-Path $FM27Dir $relative)) {
+                throw "A partial or different loader is already present: $relative"
+            }
+        }
+        $config = Get-Content -LiteralPath (Join-Path $bundle 'doorstop_config.ini') -Raw
     }
+    $targets = [regex]::Matches($config, $fm27TargetPattern)
+    if ($targets.Count -ne 1 -or $targets[0].Groups[1].Value.Trim().Replace('/', '\') -notin @($fm27BepInExEntry, $fm27GuardEntry)) {
+        throw 'The existing startup configuration points to a different loader. Existing mod files were preserved.'
+    }
+    $newConfig = [regex]::Replace($config, $fm27TargetPattern, "target_assembly = $fm27GuardEntry")
 
-    # Ensure BepInEx.cfg disables popup console window by default
-    $cfgDir = Join-Path $FM27Dir "BepInEx\config"
-    $cfgPath = Join-Path $cfgDir "BepInEx.cfg"
-    if (-not (Test-Path -LiteralPath $cfgPath)) {
-        New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
-        Set-Content -LiteralPath $cfgPath -Encoding UTF8 -Value "[Logging.Console]`nEnabled = false`n`n[Logging.Disk]`nEnabled = true`nWriteUnityLog = false`n"
+    $configName = Split-Path -Leaf $iniPath
+    $backup = Join-Path $FM27Dir ('BepInEx\fm27-backups\' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff'))
+    New-Item -ItemType Directory -Path $stage | Out-Null
+    if (-not $hasLoader) {
+        foreach ($relative in @('BepInEx', 'dotnet', 'winhttp.dll', '.doorstop_version')) {
+            Copy-Item -LiteralPath (Join-Path $bundle $relative) -Destination $stage -Recurse
+        }
+        Unblock-File -LiteralPath (Join-Path $stage 'winhttp.dll') -ErrorAction SilentlyContinue
     }
-} elseif (-not (Test-Path -LiteralPath $bepCoreDll)) {
-    Write-Warning "未检测到 BepInEx 6 IL2CPP，且当前安装包为 plugin-only 版本。请下载 win-x64-full 完整包，或先手动安装 BepInEx 6.0.0-be.791 (IL2CPP win-x64)。"
+    foreach ($relative in $files.Keys) {
+        $stagedFile = Join-Path $stage $relative
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $stagedFile) | Out-Null
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $files[$relative]) -Destination $stagedFile
+        Unblock-File -LiteralPath $stagedFile -ErrorAction SilentlyContinue
+    }
+    [System.IO.File]::WriteAllText((Join-Path $stage $configName), $newConfig, (New-Object System.Text.UTF8Encoding($false)))
+
+    # Keep the active loader untouched until all project files are in place.
+    Assert-FM27Closed
+    $items = if ($hasLoader) { @($files.Keys) + @($configName) }
+             else { @('BepInEx', 'dotnet', '.doorstop_version', $configName, 'winhttp.dll') }
+    foreach ($relative in $items) {
+        $stagedFile = Join-Path $stage $relative
+        $destination = Join-Path $FM27Dir $relative
+        $saved = Join-Path $backup $relative
+        if (Test-Path -LiteralPath $stagedFile -PathType Container) {
+            [System.IO.Directory]::Move($stagedFile, $destination)
+        } elseif ($hasLoader -and (Test-Path -LiteralPath $destination -PathType Leaf)) {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $saved) | Out-Null
+            [System.IO.File]::Replace($stagedFile, $destination, $saved)
+        } else {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+            [System.IO.File]::Move($stagedFile, $destination)
+        }
+        $placed.Add($relative)
+    }
+} catch {
+    for ($index = $placed.Count - 1; $index -ge 0; $index--) {
+        $relative = $placed[$index]
+        $destination = Join-Path $FM27Dir $relative
+        try {
+            $saved = Join-Path $backup $relative
+            if ($hasLoader -and (Test-Path -LiteralPath $saved -PathType Leaf)) {
+                Copy-Item -LiteralPath $saved -Destination $destination -Force
+            } elseif (Test-Path -LiteralPath $destination -PathType Container) {
+                [System.IO.Directory]::Move($destination, (Join-Path $stage $relative))
+            } else {
+                [System.IO.File]::Delete($destination)
+            }
+        } catch {
+            Write-Warning "Could not restore $destination. Check $backup before starting FM27."
+        }
+    }
+    throw
+} finally {
+    $installLock.Dispose()
+    if (Test-Path -LiteralPath $stage -PathType Container) {
+        $resolved = (Resolve-Path -LiteralPath $stage).ProviderPath
+        if ($resolved.StartsWith($stagePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+            Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 
-# 2. Deploy FM27 AI Assistant plugin DLLs
-$pluginDest = Join-Path $FM27Dir "BepInEx\plugins\Fm27AiAssistant"
-New-Item -ItemType Directory -Force -Path $pluginDest | Out-Null
-Copy-Item -Force -LiteralPath $pluginDll -Destination (Join-Path $pluginDest "Fm27AiAssistant.Plugin.dll")
-Copy-Item -Force -LiteralPath $coreDll -Destination (Join-Path $pluginDest "Fm27AiAssistant.Core.dll")
-
-# Unblock copied files in game folder too
-Get-ChildItem -LiteralPath $pluginDest -File | Unblock-File -ErrorAction SilentlyContinue
-if (Test-Path -LiteralPath (Join-Path $FM27Dir "winhttp.dll")) {
-    Unblock-File -LiteralPath (Join-Path $FM27Dir "winhttp.dll") -ErrorAction SilentlyContinue
-}
-
-Write-Host ""
-Write-Host "安装完成！" -ForegroundColor Green
-Write-Host "已部署插件至：$pluginDest"
-Write-Host ""
-Write-Host "下一步：" -ForegroundColor Cyan
-Write-Host "  1. 从 Steam 正常启动 Football Manager 27（首次安装 BepInEx 启动耗时约 1-2 分钟以生成 interop，属正常现象）。"
-Write-Host "  2. 进入游戏后，点击屏幕最右侧的「AI 助教」贴边拉手，或按 F8 展开面板（拉手可上下拖动）。"
-Write-Host "  3. 切换到「模型设置」，填入你的 OpenAI 兼容 / DGX API 地址、模型 ID 与 API Key，点击「保存配置」和「测试连接」。"
-Write-Host "  4. 如需临时禁用模组，关闭游戏后运行 .\disable-mod.ps1；恢复运行 .\enable-mod.ps1。"
+Write-Host "FM27 interface installed in $FM27Dir."
+if ($hasLoader -and (Test-Path -LiteralPath $backup -PathType Container)) { Write-Host "Backup: $backup" }
+if ($hasLoader -and $inactive) { Write-Host 'The game loader is disabled. Use enable-mod.ps1 to enable it.' }
+Write-Host "Use skill: $(Join-Path $FM27Dir 'BepInEx\fm27-mcp\skills\fm27-mcp-use\SKILL.md')"
+Write-Host "Maintenance skill: $(Join-Path $FM27Dir (Join-Path 'BepInEx\fm27-mcp' (Join-Path $fm27SkillFolder 'SKILL.md')))"
+Write-Host 'Start FM27 normally from Steam. Once the interface starts, connect your client to http://127.0.0.1:5728/mcp.'

@@ -1,4 +1,4 @@
-# Shared by the Windows install, update, deployment and loader scripts.
+# Shared by the Windows installer and loader scripts.
 function Test-FM27Directory {
     param([string]$Directory)
 
