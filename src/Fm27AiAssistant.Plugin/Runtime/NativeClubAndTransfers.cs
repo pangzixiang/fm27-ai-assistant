@@ -15,8 +15,9 @@ namespace Fm27AiAssistant.Plugin.Runtime;
 /// Player/Staff Search, Transfer Offers/Bids/Status, Contract Negotiations,
 /// Staff Responsibilities, Staff Actions, and Board Requests.
 /// </summary>
-internal static class NativeClubAndTransfers
+internal static partial class NativeClubAndTransfers
 {
+    public const string SquadPageGuid = "7957386accba7b44d81ac248d04efbac";
     public const string RegistrationPageGuid = "2711315fec49f2e4cbcbcadd361774b2";
     public const string ShirtNumbersPageGuid = "4b39af3b111fcfd4f84f4d1fa74ceaf9";
     public const string TransferActivityPageGuid = "ab4d79ab8c8ef994d967c50b148bacb6";
@@ -292,14 +293,7 @@ internal static class NativeClubAndTransfers
 
             var submitted = await MainThreadDispatcher.RunAsync(() =>
             {
-                foreach (var el in NativeUiTableHelper.AllElements())
-                {
-                    if (el.name == "EditBox" && NativeUiTableHelper.IsShown(el) && el.TryCast<TextField>() is { } tf)
-                    {
-                        tf.value = saveName;
-                        break;
-                    }
-                }
+                NativeFormAndPersonHelper.SetBindableTextBoxOnMainThread("EditBox", saveName, submit: false);
                 return ClickButtonWithEvent("SaveGame");
             }, ct);
             if (!submitted) return Fail("Could not submit SaveGameAs filename.");

@@ -48,7 +48,10 @@ public enum AssistantActionKind
     ManageContractOffer,
     ManageStaffResponsibility,
     ManageStaffAction,
-    SubmitBoardRequest
+    SubmitBoardRequest,
+    ManagePlayerInteraction,
+    ManageShortlistAndScouting,
+    MovePlayerSquad
 }
 
 public enum VerificationStatus

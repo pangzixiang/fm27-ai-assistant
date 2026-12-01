@@ -1,0 +1,437 @@
+using System.Text.Json;
+using FM.UI;
+using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Models;
+using SI.Bindable;
+using UnityEngine.UIElements;
+
+namespace Fm27AiAssistant.Plugin.Runtime;
+
+/// <summary>
+/// Full auto-navigating readers and real native FM27 writers for Transfers, Contracts,
+/// External Player/Staff Search, Staff Actions, Player Interactions, Shortlists/Scouting, and Squad Movement.
+/// </summary>
+internal static partial class NativeClubAndTransfers
+{
+    // ==================== Auto-Navigating Readers ====================
+
+    public static async Task<SquadRegistrationSnapshot> QuerySquadRegistrationAutoNavAsync(CancellationToken ct)
+    {
+        var snap = await MainThreadDispatcher.RunAsync(ReadSquadRegistrationOnMainThread, ct);
+        if (snap.IsPageOpen) return snap;
+        await NativeScreenNavigation.NavigateAsync("registration", null, ct);
+        await Task.Delay(500, ct);
+        return await MainThreadDispatcher.RunAsync(ReadSquadRegistrationOnMainThread, ct);
+    }
+
+    public static async Task<ShirtNumbersSnapshot> QueryShirtNumbersAutoNavAsync(CancellationToken ct)
+    {
+        var snap = await MainThreadDispatcher.RunAsync(ReadShirtNumbersOnMainThread, ct);
+        if (snap.IsPageOpen) return snap;
+        await NativeScreenNavigation.NavigateAsync("shirt_numbers", null, ct);
+        await Task.Delay(500, ct);
+        return await MainThreadDispatcher.RunAsync(ReadShirtNumbersOnMainThread, ct);
+    }
+
+    public static async Task<StaffResponsibilitiesSnapshot> QueryStaffResponsibilitiesAutoNavAsync(CancellationToken ct)
+    {
+        var snap = await MainThreadDispatcher.RunAsync(ReadStaffResponsibilitiesOnMainThread, ct);
+        if (snap.IsPageOpen) return snap;
+        await NativeScreenNavigation.NavigateAsync("responsibilities", null, ct);
+        await Task.Delay(500, ct);
+        return await MainThreadDispatcher.RunAsync(ReadStaffResponsibilitiesOnMainThread, ct);
+    }
+
+    public static async Task<BoardAndVisionSnapshot> QueryBoardAndVisionAutoNavAsync(CancellationToken ct)
+    {
+        var snap = await MainThreadDispatcher.RunAsync(ReadBoardAndVisionOnMainThread, ct);
+        if (snap.IsPageOpen) return snap;
+        await NativeScreenNavigation.NavigateAsync("board", null, ct);
+        await Task.Delay(500, ct);
+        return await MainThreadDispatcher.RunAsync(ReadBoardAndVisionOnMainThread, ct);
+    }
+
+    public static async Task<TransferOffersSnapshot> QueryTransferOffersAutoNavAsync(CancellationToken ct)
+    {
+        var snap = await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
+        if (snap.Offers.Count > 0) return snap;
+        await NativeScreenNavigation.NavigateAsync("transfers", null, ct);
+        await Task.Delay(600, ct);
+        return await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
+    }
+
+    public static async Task<PlayerSearchSnapshot> QuerySearchPlayersAutoNavAsync(string? filterJson, int limit, CancellationToken ct)
+    {
+        await NativeScreenNavigation.NavigateAsync("recruitment", null, ct);
+        await Task.Delay(500, ct);
+
+        string? query = null;
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(filterJson))
+            {
+                using var doc = JsonDocument.Parse(filterJson);
+                if (doc.RootElement.TryGetProperty("query", out var q) && q.ValueKind == JsonValueKind.String)
+                    query = q.GetString();
+            }
+        }
+        catch { }
+
+        if (!string.IsNullOrWhiteSpace(query))
+        {
+            await MainThreadDispatcher.RunAsync(() =>
+                NativeFormAndPersonHelper.SetBindableTextBoxOnMainThread(null, query, submit: true), ct);
+            await Task.Delay(600, ct);
+        }
+
+        return await MainThreadDispatcher.RunAsync(() => ReadSearchPlayersOnMainThread(filterJson, limit), ct);
+    }
+
+    public static async Task<StaffSearchSnapshot> QuerySearchStaffAutoNavAsync(string? filterJson, int limit, CancellationToken ct)
+    {
+        await NativeScreenNavigation.NavigateAsync("staff", null, ct);
+        await Task.Delay(500, ct);
+
+        string? query = null;
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(filterJson))
+            {
+                using var doc = JsonDocument.Parse(filterJson);
+                if (doc.RootElement.TryGetProperty("query", out var q) && q.ValueKind == JsonValueKind.String)
+                    query = q.GetString();
+            }
+        }
+        catch { }
+
+        if (!string.IsNullOrWhiteSpace(query))
+        {
+            await MainThreadDispatcher.RunAsync(() =>
+                NativeFormAndPersonHelper.SetBindableTextBoxOnMainThread(null, query, submit: true), ct);
+            await Task.Delay(600, ct);
+        }
+
+        return await MainThreadDispatcher.RunAsync(() => ReadSearchStaffOnMainThread(filterJson, limit), ct);
+    }
+
+    private static TransferOffersSnapshot ReadTransferOffersEnhancedOnMainThread()
+    {
+        var baseSnap = ReadTransferOffersOnMainThread();
+        if (baseSnap.Offers.Count > 0) return baseSnap;
+
+        // Also scan inbox priority transfer-offer items (MustRespondGrouping == 3)
+        var inbox = NativeInboxAndTalk.ReadInboxListOnMainThread("tasks", 30);
+        var fromInbox = inbox.Messages
+            .Where(m => m.MustRespond ||
+                        m.Subject.Contains("报价", StringComparison.OrdinalIgnoreCase) ||
+                        m.Subject.Contains("求租", StringComparison.OrdinalIgnoreCase) ||
+                        m.Subject.Contains("Offer", StringComparison.OrdinalIgnoreCase) ||
+                        m.Subject.Contains("Bid", StringComparison.OrdinalIgnoreCase))
+            .Select(m => new TransferOfferEntry
+            {
+                OfferId = m.MessageId,
+                Direction = "Incoming",
+                OfferType = m.Subject.Contains("租", StringComparison.OrdinalIgnoreCase) || m.Subject.Contains("Loan", StringComparison.OrdinalIgnoreCase) ? "Loan" : "Transfer",
+                PlayerName = m.Subject,
+                Status = m.MustRespond ? "MustRespond" : "Pending",
+                MustRespond = m.MustRespond,
+                AvailableActions = new List<string> { "accept", "reject", "stall", "negotiate" }
+            })
+            .ToList();
+
+        return baseSnap with { Offers = fromInbox };
+    }
+
+    // ==================== Real Writers: Transfers, Contracts, Staff ====================
+
+    public static async Task<GameActionApplyResult> ExecuteRealTransferOrLoanBidAsync(ActionStep step, CancellationToken ct)
+    {
+        var bidType = step.Parameters.GetValueOrDefault("bidType", "transfer").Trim().ToLowerInvariant();
+        int? playerId = int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var pid) ? pid : null;
+        var playerName = step.Parameters.GetValueOrDefault("playerName");
+        long? fee = long.TryParse(step.Parameters.GetValueOrDefault("fee"), out var f) ? f : null;
+
+        // 1. Open target player profile & invoke PersonMakeOfferForPlayer if not already on Offer screen
+        var onOfferScreen = await MainThreadDispatcher.RunAsync(IsOfferScreenOpenOnMainThread, ct);
+        if (!onOfferScreen)
+        {
+            var opened = await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, playerName, ct);
+            if (!opened)
+                return Fail($"Could not open player profile for '{playerName ?? playerId?.ToString()}'. Run search_players first to bring the player into scope.");
+
+            var (invoked, detail) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(
+                new[] { "PersonMakeOfferForPlayer" },
+                new[] { "报价", "Make Offer", "Offer" },
+                ct);
+            if (!invoked)
+                return Fail($"Opened player profile, but could not open Transfer Offer screen ({detail}).");
+            await Task.Delay(600, ct);
+        }
+
+        // 2. Select Transfer vs Loan tab, fill numeric fee via FMCombobox, and submit via SpeakToAction
+        var submitted = await MainThreadDispatcher.RunAsync(() =>
+        {
+            if (bidType == "loan") ClickButtonWithName("loan-offer-button");
+            else ClickButtonWithName("transfer-offer-button");
+            if (fee.HasValue)
+                NativeFormAndPersonHelper.SetFirstVisibleComboboxLongOnMainThread(fee.Value);
+            return ClickButtonWithEvent("SpeakToAction");
+        }, ct);
+
+        await Task.Delay(500, ct);
+        return new GameActionApplyResult
+        {
+            Submitted = submitted,
+            ObservedStatus = submitted ? VerificationStatus.Applied : VerificationStatus.Failed,
+            Message = submitted
+                ? $"Submitted {bidType} bid for {playerName ?? playerId?.ToString()}{(fee.HasValue ? $" (fee={fee.Value})" : string.Empty)}."
+                : "Could not submit offer button on Transfer Offer screen."
+        };
+    }
+
+    public static async Task<GameActionApplyResult> ExecuteRealPlayerTransferStatusAsync(ActionStep step, CancellationToken ct)
+    {
+        var op = step.Parameters.GetValueOrDefault("operation", string.Empty).Trim().ToLowerInvariant();
+        int? playerId = int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var pid) ? pid : null;
+        var expectedName = step.Parameters.GetValueOrDefault("expectedCurrent");
+
+        var opened = await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, expectedName, ct);
+        if (!opened)
+            return Fail($"Could not open player profile for playerId={playerId}.");
+
+        var (actionIds, keywords, confirm) = op switch
+        {
+            "release_free" => (new[] { "PersonReleaseClubFreeTransfer" }, new[] { "解约", "免费解约", "Release on a Free" }, true),
+            "mutual_termination" => (new[] { "PersonMutualTerminationContract" }, new[] { "协商解约", "Mutual Termination" }, true),
+            "offer_to_clubs" => (new[] { "PersonOfferToClubs", "OfferToClubs" }, new[] { "推荐给俱乐部", "TransferRoom", "Offer via TransferRoom", "Offer to Clubs" }, false),
+            "transfer_list" => (new[] { "PersonSetTransferList", "TransferList" }, new[] { "挂牌出售", "列入转会名单", "Add to Transfer List", "Transfer Status" }, false),
+            "unlist" => (new[] { "PersonRemoveTransferList", "TransferStatus" }, new[] { "移出转会名单", "Remove from Transfer List", "Transfer Status" }, false),
+            "loan_list" => (new[] { "PersonSetLoanList", "LoanList" }, new[] { "挂牌外租", "列入租借名单", "Add to Loan List", "Available for Loan" }, false),
+            "recall_loan" => (new[] { "PersonRecallFromLoan", "RecallFromLoan" }, new[] { "召回", "Recall from Loan" }, true),
+            "terminate_loan" => (new[] { "PersonTerminateLoan", "TerminateLoan" }, new[] { "终止租借", "Terminate Loan" }, true),
+            _ => (Array.Empty<string>(), Array.Empty<string>(), false)
+        };
+
+        var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(actionIds, keywords, ct, confirmDialogAfter: confirm);
+        return new GameActionApplyResult
+        {
+            Submitted = ok,
+            ObservedStatus = ok ? VerificationStatus.Applied : VerificationStatus.Failed,
+            Message = ok ? $"Executed '{op}' via {matched}." : $"Could not execute '{op}': {matched}"
+        };
+    }
+
+    public static async Task<GameActionApplyResult> ExecuteRealContractOfferAsync(ActionStep step, CancellationToken ct)
+    {
+        var op = step.Parameters.GetValueOrDefault("operation", string.Empty).Trim().ToLowerInvariant();
+        int? playerId = int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var pid) ? pid : null;
+        var playerName = step.Parameters.GetValueOrDefault("playerName");
+        long? wage = long.TryParse(step.Parameters.GetValueOrDefault("wage"), out var w) ? w : null;
+
+        if (op is "start_renewal" or "ask_agent")
+        {
+            var opened = await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, playerName, ct);
+            if (!opened)
+                return Fail($"Could not open profile for '{playerName ?? playerId?.ToString()}'.");
+
+            var (ids, kws) = op == "ask_agent"
+                ? (new[] { "AskAgentAboutAvailability", "PersonAskAgent" }, new[] { "询问经纪人", "Ask Agent" })
+                : (new[] { "PersonOfferContract", "PersonApproachToSign" }, new[] { "提供新合同", "提供合同", "签约", "Offer New Contract", "Approach to Sign" });
+
+            var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(ids, kws, ct);
+            await Task.Delay(500, ct);
+            return new GameActionApplyResult
+            {
+                Submitted = ok,
+                ObservedStatus = ok ? VerificationStatus.Applied : VerificationStatus.Failed,
+                Message = ok ? $"Started '{op}' via {matched}." : $"Could not start '{op}': {matched}"
+            };
+        }
+
+        var done = await MainThreadDispatcher.RunAsync(() =>
+        {
+            if (wage.HasValue)
+                NativeFormAndPersonHelper.SetFirstVisibleComboboxLongOnMainThread(wage.Value, "wage");
+            if (op == "walk_away")
+                return ClickButtonWithEvent("EventFmxExitNegotiations") || ClickButtonWithEvent("EventFmxWithdrawContractNegotiationProcess");
+            if (op == "finalize")
+                return ClickButtonWithEvent("EventFmxConfirmTerms") || ClickButtonWithEvent("SpeakToAction");
+            if (op == "set_promises")
+                return ClickButtonWithEvent("EventFmxProceedToContractNegotiations") || ClickButtonWithEvent("EventFmxConfirmTerms") || ClickButtonWithEvent("SpeakToAction");
+            return ClickButtonWithEvent("EventFmxSuggestTerms") || ClickButtonWithEvent("SpeakToAction");
+        }, ct);
+
+        await Task.Delay(500, ct);
+        return new GameActionApplyResult
+        {
+            Submitted = done,
+            ObservedStatus = done ? VerificationStatus.Applied : VerificationStatus.Failed,
+            Message = done ? $"Contract negotiation '{op}' executed." : $"Could not execute contract '{op}' on current screen."
+        };
+    }
+
+    public static async Task<GameActionApplyResult> ExecuteRealStaffActionAsync(ActionStep step, CancellationToken ct)
+    {
+        var op = step.Parameters.GetValueOrDefault("operation", string.Empty).Trim().ToLowerInvariant();
+        var staffName = step.Parameters.GetValueOrDefault("staffName") ?? step.Parameters.GetValueOrDefault("expectedCurrent");
+
+        if (op == "place_advert")
+        {
+            await NativeScreenNavigation.NavigateAsync("staff", null, ct);
+            await Task.Delay(500, ct);
+            var placed = await MainThreadDispatcher.RunAsync(() =>
+                ClickButtonWithEvent("Advert") || ClickButtonWithEvent("JobCentre") || ClickButtonWithEvent("SpeakToAction"), ct);
+            return new GameActionApplyResult
+            {
+                Submitted = placed,
+                ObservedStatus = placed ? VerificationStatus.Applied : VerificationStatus.Failed,
+                Message = placed ? "Triggered staff job advert action." : "Could not locate job advert control on Staff screen."
+            };
+        }
+
+        var opened = await NativeFormAndPersonHelper.OpenPersonProfileAsync(null, staffName, ct);
+        if (!opened)
+            return Fail($"Could not open staff profile for '{staffName}'. Run search_staff first.");
+
+        var (ids, kws, confirm) = op switch
+        {
+            "hire" => (new[] { "PersonApproachToSign", "PersonOfferContract" }, new[] { "接洽签约", "提供合同", "Approach to Sign", "Offer Contract" }, false),
+            "renew" => (new[] { "PersonOfferContract" }, new[] { "提供新合同", "续约", "Offer New Contract" }, false),
+            "terminate" => (new[] { "PersonMutualTerminationContract", "PersonReleaseClubFreeTransfer" }, new[] { "协商解约", "解雇", "Mutual Termination", "Terminate Contract" }, true),
+            _ => (Array.Empty<string>(), Array.Empty<string>(), false)
+        };
+
+        var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(ids, kws, ct, confirmDialogAfter: confirm);
+        return new GameActionApplyResult
+        {
+            Submitted = ok,
+            ObservedStatus = ok ? VerificationStatus.Applied : VerificationStatus.Failed,
+            Message = ok ? $"Staff action '{op}' invoked via {matched}." : $"Could not invoke staff action '{op}': {matched}"
+        };
+    }
+
+    // ==================== New Human-Player Tools: Interaction, Shortlist/Scouting, Squad Move ====================
+
+    public static async Task<GameActionApplyResult> ExecuteManagePlayerInteractionAsync(ActionStep step, CancellationToken ct)
+    {
+        var op = step.Parameters.GetValueOrDefault("operation", string.Empty).Trim().ToLowerInvariant();
+        if (op == "hold_team_meeting")
+        {
+            await NativeScreenNavigation.NavigateAsync("squad", null, ct);
+            await Task.Delay(500, ct);
+            var started = await MainThreadDispatcher.RunAsync(() =>
+                ClickButtonWithEvent("TeamHoldTeamMeeting") || ClickButtonWithEvent("HoldTeamMeeting"), ct);
+            await Task.Delay(450, ct);
+            return new GameActionApplyResult
+            {
+                Submitted = started,
+                ObservedStatus = started ? VerificationStatus.Applied : VerificationStatus.Failed,
+                Message = started ? "Opened Team Meeting (use get_active_conversation / respond_conversation)." : "Hold Team Meeting button is not currently available on Squad screen."
+            };
+        }
+
+        int? playerId = int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var pid) ? pid : null;
+        var playerName = step.Parameters.GetValueOrDefault("playerName");
+        var opened = await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, playerName, ct);
+        if (!opened)
+            return Fail($"Could not open player profile for '{playerName ?? playerId?.ToString()}'.");
+
+        var (ids, kws) = op switch
+        {
+            "praise_training" => (new[] { "PersonPraiseTraining" }, new[] { "表扬训练", "Praise Training" }),
+            "criticise_training" => (new[] { "PersonCriticiseTraining" }, new[] { "批评训练", "Criticise Training" }),
+            "praise_form" => (new[] { "PersonPraiseRecentForm", "PersonPraiseLastGame" }, new[] { "表扬近期状态", "表扬上场", "Praise Recent Form", "Praise Last Game" }),
+            "criticise_form" => (new[] { "PersonCriticiseRecentForm", "PersonCriticiseLastGame" }, new[] { "批评近期状态", "批评上场", "Criticise Recent Form", "Criticise Last Game" }),
+            "praise_conduct" => (new[] { "PersonPraiseConduct" }, new[] { "表扬职业素养", "Praise Conduct" }),
+            "warn_player" => (new[] { "PersonWarnPlayer", "PersonDisciplinePlayer" }, new[] { "警告", "Warn" }),
+            "discipline_player" => (new[] { "PersonDisciplinePlayer" }, new[] { "处罚", "罚款", "Discipline", "Fine" }),
+            _ => (Array.Empty<string>(), Array.Empty<string>())
+        };
+
+        var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(ids, kws, ct);
+        return new GameActionApplyResult
+        {
+            Submitted = ok,
+            ObservedStatus = ok ? VerificationStatus.Applied : VerificationStatus.Failed,
+            Message = ok ? $"Triggered '{op}' via {matched} (check get_active_conversation)." : $"Could not trigger '{op}': {matched}"
+        };
+    }
+
+    public static async Task<GameActionApplyResult> ExecuteManageShortlistAndScoutingAsync(ActionStep step, CancellationToken ct)
+    {
+        var op = step.Parameters.GetValueOrDefault("operation", string.Empty).Trim().ToLowerInvariant();
+        if (op == "list_shortlist")
+        {
+            await NativeScreenNavigation.NavigateAsync("shortlists", null, ct);
+            await Task.Delay(500, ct);
+            var players = await MainThreadDispatcher.RunAsync(() => ReadSearchPlayersOnMainThread(null, 50), ct);
+            return new GameActionApplyResult
+            {
+                Submitted = true,
+                ObservedStatus = VerificationStatus.Applied,
+                Message = $"Opened Shortlists ({players.Results.Count} visible players).",
+                ReadbackAfter = string.Join(", ", players.Results.Take(10).Select(p => $"{p.Name}({p.PlayerId})"))
+            };
+        }
+
+        int? playerId = int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var pid) ? pid : null;
+        var playerName = step.Parameters.GetValueOrDefault("playerName");
+        var opened = await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, playerName, ct);
+        if (!opened)
+            return Fail($"Could not open player profile for '{playerName ?? playerId?.ToString()}'.");
+
+        var (ids, kws) = op switch
+        {
+            "add_shortlist" => (new[] { "PersonAddToShortlist", "AddToShortlist" }, new[] { "加入候选名单", "Add to Shortlist" }),
+            "remove_shortlist" => (new[] { "PersonRemoveFromShortlist", "RemoveFromShortlist" }, new[] { "移出候选名单", "Remove from Shortlist" }),
+            "scout_player" => (new[] { "PersonScoutPlayer", "ScoutPlayer" }, new[] { "考察球员", "派球探", "Scout Player" }),
+            "get_scout_report" => (new[] { "PersonGetScoutReport", "GetScoutReport" }, new[] { "获取球探报告", "Get Scout Report" }),
+            _ => (Array.Empty<string>(), Array.Empty<string>())
+        };
+
+        var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(ids, kws, ct);
+        return new GameActionApplyResult
+        {
+            Submitted = ok,
+            ObservedStatus = ok ? VerificationStatus.Applied : VerificationStatus.Failed,
+            Message = ok ? $"Executed '{op}' via {matched}." : $"Could not execute '{op}': {matched}"
+        };
+    }
+
+    public static async Task<GameActionApplyResult> ExecuteMovePlayerSquadAsync(ActionStep step, CancellationToken ct)
+    {
+        var op = step.Parameters.GetValueOrDefault("operation", string.Empty).Trim().ToLowerInvariant();
+        int? playerId = int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var pid) ? pid : null;
+        var playerName = step.Parameters.GetValueOrDefault("playerName");
+
+        var opened = await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, playerName, ct);
+        if (!opened)
+            return Fail($"Could not open player profile for '{playerName ?? playerId?.ToString()}'.");
+
+        var (ids, kws) = op switch
+        {
+            "promote_first_team" => (new[] { "PersonMoveToFirstTeam", "MoveToFirstTeam" }, new[] { "移至一线队", "提拔", "Move to Senior Squad", "First Team" }),
+            "move_youth" => (new[] { "PersonMoveToYouthTeam", "MoveToYouthTeam" }, new[] { "移至青年队", "U19", "U18", "Move to U19", "Youth" }),
+            "move_reserves" => (new[] { "PersonMoveToReserveTeam", "MoveToReserveTeam" }, new[] { "移至预备队", "B队", "Move to Reserves", "U21" }),
+            "available_youth" => (new[] { "PersonAvailableForYouthTeam" }, new[] { "可代表青年队", "Available for U19" }),
+            "available_reserves" => (new[] { "PersonAvailableForReserveTeam" }, new[] { "可代表预备队", "Available for Reserves" }),
+            _ => (Array.Empty<string>(), Array.Empty<string>())
+        };
+
+        var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(ids, kws, ct);
+        return new GameActionApplyResult
+        {
+            Submitted = ok,
+            ObservedStatus = ok ? VerificationStatus.Applied : VerificationStatus.Failed,
+            Message = ok ? $"Moved squad via {matched}." : $"Could not execute '{op}': {matched}"
+        };
+    }
+
+    private static bool IsOfferScreenOpenOnMainThread()
+    {
+        foreach (var el in NativeUiTableHelper.AllElements())
+            if (NativeUiTableHelper.IsShown(el) && el.name is "Text_TotalCostValue" or "frames-contract-terms")
+                return true;
+        return false;
+    }
+}

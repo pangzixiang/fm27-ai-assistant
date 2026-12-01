@@ -19,9 +19,28 @@ internal sealed partial class AgentToolExecutor
             "propose_staff_responsibility" => BuildStaffResponsibilityProposal(args, live),
             "propose_staff_action" => BuildStaffActionProposal(args, live),
             "propose_board_request" => BuildBoardRequestProposal(args, live),
+            "propose_player_interaction" => BuildPlayerInteractionProposal(args, live),
             _ => null
         };
         return Task.FromResult(proposal);
+    }
+
+    private ActionProposal BuildPlayerInteractionProposal(JsonElement args, GameSnapshot live)
+    {
+        var op = Required(args, "operation");
+        var title = Required(args, "title");
+        var rationale = Required(args, "rationale");
+        var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["operation"] = op };
+        int? playerId = null;
+        if (args.TryGetProperty("player_id", out var pid) && pid.ValueKind == JsonValueKind.Number)
+        {
+            playerId = pid.GetInt32();
+            parameters["playerId"] = playerId.Value.ToString();
+        }
+        var playerName = Read(args, "player_name");
+        if (!string.IsNullOrWhiteSpace(playerName)) parameters["playerName"] = playerName;
+        return SingleOutsideMatchProposal(live, "Squad", title, rationale, AssistantActionKind.ManagePlayerInteraction,
+            playerName ?? "Squad", "interaction", op, parameters, playerId);
     }
 
     private ActionProposal BuildSquadRegistrationProposal(JsonElement args, GameSnapshot live)

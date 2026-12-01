@@ -202,6 +202,24 @@ internal sealed partial class AgentToolExecutor
                     throw new ArgumentException($"save_name is required for operation '{op}'.");
                 return await ExecuteDirectStepAsync(AssistantActionKind.ManageSaveGame, $"Save game: {op}", parameters, ct, returnFlowState: true);
             }
+            case "manage_shortlist_and_scouting":
+            {
+                var op = Required(args, "operation").Trim().ToLowerInvariant();
+                var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["operation"] = op };
+                if (args.TryGetProperty("player_id", out var pid) && pid.ValueKind == JsonValueKind.Number)
+                    parameters["playerId"] = pid.GetInt32().ToString();
+                if (Read(args, "player_name") is { Length: > 0 } pname) parameters["playerName"] = pname;
+                return await ExecuteDirectStepAsync(AssistantActionKind.ManageShortlistAndScouting, $"Shortlist/Scouting: {op}", parameters, ct, returnFlowState: false);
+            }
+            case "move_player_squad":
+            {
+                var op = Required(args, "operation").Trim().ToLowerInvariant();
+                var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["operation"] = op };
+                if (args.TryGetProperty("player_id", out var pid) && pid.ValueKind == JsonValueKind.Number)
+                    parameters["playerId"] = pid.GetInt32().ToString();
+                if (Read(args, "player_name") is { Length: > 0 } pname) parameters["playerName"] = pname;
+                return await ExecuteDirectStepAsync(AssistantActionKind.MovePlayerSquad, $"Move squad: {op}", parameters, ct, returnFlowState: false);
+            }
             default:
                 return null;
         }

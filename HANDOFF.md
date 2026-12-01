@@ -1,23 +1,23 @@
 # 开发交接
 
-## 2026-12-01 v2.0.0 纯 MCP 全自动游玩、画面素材记录与自检反馈（76 工具 + Windows 实机验收）
+## 2026-12-01 v2.0.0 纯 MCP 全自动游玩、画面素材记录与自检反馈（79 工具 + Windows 实机验收）
 
-- **版本**：`2.0.0`（`Directory.Build.props`、`Plugin.Version` 同步）。MCP 工具总数 **40 → 76 个**（+31 个纯 MCP 全自动游玩工具 + 3 个画面截取/故事素材工具 + 2 个自检/工单反馈工具；按用户要求**不开放 `instant_result` 与 `go_on_holiday`**，开放比赛日关闭 3D/2D 动画的 `set_playback` 纯解说模式、关回放与倍速控制）。
+- **版本**：`2.0.0`（`Directory.Build.props`、`Plugin.Version` 同步）。MCP 工具总数 **40 → 79 个**（+34 个纯 MCP 全自动游玩与俱乐部经营工具 + 3 个画面截取/故事素材工具 + 2 个自检/工单反馈工具；按用户要求**不开放 `instant_result` 与 `go_on_holiday`**，开放比赛日关闭 3D/2D 动画的 `set_playback` 纯解说模式、关回放与倍速控制；所有需切页的读/写工具均支持自动导航）。
 - **核心改动**：
-  - `Core/Models/AutonomousModels.cs`、`Core/Memory/StoryChronicleStore.cs`、`Core/Memory/IssueReportStore.cs`、`ActionModels.cs`、`IGameGateway.cs`、`GamePipeProtocol.cs`、`GamePipeGateway.cs`、`GamePipeServer.cs`：新增 16 项查询协议、17 项 `AssistantActionKind`、主菜单无存档放行与 120s 推进超时。
-  - `Core/Agent/AgentToolRegistry.cs`、`GameToolCatalog.cs`、`AgentToolExecutor.V200.cs`、`AgentToolProposals.V200.cs`：注册 30 个游戏工具 + 7 个新导航白名单页面（`inbox`/`registration`/`shirt_numbers`/`transfers`/`responsibilities`/`board`/`shortlists`）。
+  - `Core/Models/AutonomousModels.cs`、`Core/Memory/StoryChronicleStore.cs`、`Core/Memory/IssueReportStore.cs`、`ActionModels.cs`、`IGameGateway.cs`、`GamePipeProtocol.cs`、`GamePipeGateway.cs`、`GamePipeServer.cs`：新增 16 项查询协议、20 项 `AssistantActionKind`、主菜单无存档放行与 120s 推进超时。
+  - `Core/Agent/AgentToolRegistry.cs`、`GameToolCatalog.cs`、`AgentToolExecutor.V200.cs`、`AgentToolProposals.V200.cs`：注册 33 个游戏工具（含 `propose_player_interaction`、`manage_shortlist_and_scouting`、`move_player_squad`）+ 8 个新导航白名单页面（`squad`/`inbox`/`registration`/`shirt_numbers`/`transfers`/`responsibilities`/`board`/`shortlists`）。
   - `Mcp/FmMcpTool.cs`、`GameToolSession.cs`：新增 `set_autonomy_policy`（`assisted` / `supervised` / `full_auto` + 赛前自动 `save_as` Checkpoint）、`capture_game_screenshot`、`record_story_moment`、`query_story_moments`（支持 `video_storyboard` 分镜导出）、`report_issue`、`get_diagnostics_bundle` 及 60 条 MCP 调用审计环形缓存。
-  - `Plugin/Runtime/NativeGameFlow.cs`、`NativeInboxAndTalk.cs`、`NativeMatchDayFlow.cs`、`NativeClubAndTransfers.cs`、`NativeScreenshotAndDiagnostics.cs`：全部基于 FM27 `27.1.1` 原生 `SI.Bindable`、`EventSubsystem`、`ContinueManagerModule`、`DialogManager`/`FMDialogHandler`、`FMMatchUIComponent` 与 `UnityEngine.ScreenCapture`。
-- **实机验收（本机 Windows Steam FM27 `27.1.1.2511875` / Build `26797085`，未覆盖任何原档）**：
-  - `http://192.168.1.220:5728/mcp` 成功握手并发现 **76 个工具**。
-  - **主菜单纯 MCP 读档**：通过自检 `get_diagnostics_bundle(include_ui_probe=true)` 实机定位主菜单 `LoadSelectedGameEventContext` 按钮，修复后 `manage_save_game(continue_last)` 6.1s 成功读档（`isLoaded=true`、`北京国安`、`2026-07-04`、`stage=Daily`、`canContinue=true`）。
-  - **时间推进与阻塞识别**：实机修复 `ContinueManagerModule.m_currentAction` 空闲期误判 `isProcessing=true` 与 `DescribeButtonEvents` 的 `EventFmx*` 识别后，`respond_inbox_message(mark_all_read=true)` 1.06s 成功清空未读（`50 → 1`），`advance_game(until_date="2026-07-06")` 8.0s 成功跨 2 个游戏日（`2026-07-04 → 2026-07-06`），并在真实转会报价必答节点（`评估转会报价`、`mustRespondGrouping="3"`）自动停下并推荐 `get_transfer_offers`。
-  - **画面截取与故事分镜**：`capture_game_screenshot`（主菜单 1.17MB PNG + 存档内 `2026-07-06` 高清 PNG，零白屏）、`record_story_moment`（写入 `moments.jsonl` + 自动截图）、`query_story_moments(format="video_storyboard")`（导出 `storyboard-*.md`）全部实机通过。
-  - **自检与工单反馈**：`report_issue` 实机生成 `issue.md`、`issue.json`、`issue-screenshot.png`（附加 8 条 MCP 调用审计与日志尾部）并写入 `INDEX.jsonl`；`get_diagnostics_bundle` 实机回读审计记录、UI 按钮/事件列表及日志。
-  - **俱乐部导航与读取**：`set_autonomy_policy(full_auto)`、`list_inbox_messages`、`navigate_to_screen("responsibilities")` + `get_staff_responsibilities`、`navigate_to_screen("board")` + `get_board_and_vision`、`TriggerFmMenuOptionOnMainThread("SaveGameAs")` 均实机通过。
-  - **实机记录的后续细化项**：`save_as` 对话框 `EditBox` 写入自定义新文件名需适配 FM27 原生 `SITextField` 绑定（当前 `SaveGameAs` 菜单打开与保存按钮点击均已打通）。
+  - `Plugin/Runtime/NativeGameFlow.cs`、`NativeInboxAndTalk.cs`、`NativeMatchDayFlow.cs`、`NativeClubAndTransfers.cs`、`NativeClubAndTransfers.FullAuto.cs`、`NativeFormAndPersonHelper.cs`、`NativeScreenshotAndDiagnostics.cs`：全面接入 FM27 `27.1.1` 原生 `BindableTextEditBox`、`FMCombobox`、`EmbeddedDataClickedEvent`、`ContextMenuSubsystem`（语言无关 `ActionID`）、`FMMenuOptionQuantiseAndMapEventContext` 与 `UnityEngine.ScreenCapture`。
+- **实机验收（本机 Windows Steam FM27 `27.1.1.2511875` / Build `26797085`，独立另存新档 `v200-live-fresh.fm`）**：
+  - `http://192.168.1.220:5728/mcp` 成功握手并发现全部 **79 个工具**。
+  - **主菜单读档与自定义新档保存**：`manage_save_game(continue_last)` 6.3s 读档 → `manage_save_game(save_as, "v200-live-fresh")` 3.8s 成功创建并切换至独立新档分支 `v200-live-fresh-fm-8899787026c4`（`status="Applied"`）。
+  - **免手动切页自动导航读取**：未手动切页直接调用 `get_staff_responsibilities`（1.0s）、`get_board_and_vision`（1.8s）、`get_transfer_offers`（1.6s）、`manage_shortlist_and_scouting(list_shortlist)`（1.5s）全部自动切页并回读成功。
+  - **球员档案 + 上下文菜单 + 实时对话闭环**：`full_auto` 模式下 `propose_player_interaction(praise_training, 侯森)` 自动打开球员档案、唤起原生上下文菜单并触发 `交流>表扬>表扬训练/成长 [PraisePlayerTrainingDevelopment]`（`Applied`）；紧接着 `get_active_conversation` 读回 2 条中文对话选项，`respond_conversation(reply, 0)` 成功发言。
+  - **时间推进与阻塞识别**：`respond_inbox_message(mark_all_read=true)` 1.06s 清空未读（`50 → 1`）；`advance_game(until_date="2026-07-06")` 8.0s 跨 2 个游戏日并在转会报价必答节点（`评估转会报价`、`mustRespondGrouping="3"`）自动停下。
+  - **画面截取、短视频分镜与自检工单**：`capture_game_screenshot`（主菜单 1.17MB PNG + 存档内高清 PNG，零白屏）、`record_story_moment`、`query_story_moments(video_storyboard)`、`report_issue`、`get_diagnostics_bundle` 全部实机通过。
 - **构建与测试**：
   - `dotnet build Fm27AiAssistant.slnx -c Release`：0 代码警告、0 错误；离线测试 **85/85 通过**。
+  - 最终发行包：`dist/FM27AiAssistant-v2.0.0-win-x64-full.zip`（SHA-256 见 `dist/SHA256SUMS.txt`）。
 
 ## 2026-12-01 v1.0.1 8 域读写、显式切页与关闭控制台窗口
 

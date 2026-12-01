@@ -103,17 +103,23 @@ internal static partial class GameActionExecutor
             AssistantActionKind.RespondTransferOffer =>
                 await NativeClubAndTransfers.ExecuteRespondTransferOfferAsync(step, cancellationToken),
             AssistantActionKind.SubmitTransferOrLoanBid =>
-                await NativeClubAndTransfers.ExecuteSubmitTransferOrLoanBidAsync(step, cancellationToken),
+                await NativeClubAndTransfers.ExecuteRealTransferOrLoanBidAsync(step, cancellationToken),
             AssistantActionKind.ManagePlayerTransferStatus =>
-                await NativeClubAndTransfers.ExecuteManagePlayerTransferStatusAsync(step, cancellationToken),
+                await NativeClubAndTransfers.ExecuteRealPlayerTransferStatusAsync(step, cancellationToken),
             AssistantActionKind.ManageContractOffer =>
-                await NativeClubAndTransfers.ExecuteManageContractOfferAsync(step, cancellationToken),
+                await NativeClubAndTransfers.ExecuteRealContractOfferAsync(step, cancellationToken),
             AssistantActionKind.ManageStaffResponsibility =>
                 await NativeClubAndTransfers.ExecuteManageStaffResponsibilityAsync(step, cancellationToken),
             AssistantActionKind.ManageStaffAction =>
-                await NativeClubAndTransfers.ExecuteManageStaffActionAsync(step, cancellationToken),
+                await NativeClubAndTransfers.ExecuteRealStaffActionAsync(step, cancellationToken),
             AssistantActionKind.SubmitBoardRequest =>
                 await NativeClubAndTransfers.ExecuteSubmitBoardRequestAsync(step, cancellationToken),
+            AssistantActionKind.ManagePlayerInteraction =>
+                await NativeClubAndTransfers.ExecuteManagePlayerInteractionAsync(step, cancellationToken),
+            AssistantActionKind.ManageShortlistAndScouting =>
+                await NativeClubAndTransfers.ExecuteManageShortlistAndScoutingAsync(step, cancellationToken),
+            AssistantActionKind.MovePlayerSquad =>
+                await NativeClubAndTransfers.ExecuteMovePlayerSquadAsync(step, cancellationToken),
             AssistantActionKind.ApplyPreMatchTacticSlot or
             AssistantActionKind.ApplyTeamTrainingSession =>
                 await ExecuteBoundPropertyOrDropdownAsync(step, cancellationToken),

@@ -61,6 +61,8 @@ internal static class NativeScreenNavigation
 
         switch (normalized)
         {
+            case "squad":
+                return await OpenSimplePageAsync(normalized, target, NativeClubAndTransfers.SquadPageGuid, ct);
             case "tactics":
                 return await OpenSimplePageAsync(normalized, target, TacticsGuid, ct);
             case "recruitment":
