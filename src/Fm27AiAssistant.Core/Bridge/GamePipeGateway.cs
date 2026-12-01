@@ -48,6 +48,12 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
         return (schedule.UpcomingFixtures, schedule.LeagueStandingSummary, schedule.LastMatch);
     }
 
+    public Task<TacticDetailSnapshot?> QueryTacticDetailAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync<TacticDetailSnapshot?>(new(GamePipeOperation.TacticDetail), cancellationToken);
+
+    public Task<SetPieceOverviewSnapshot?> QuerySetPiecesAsync(string? kind, CancellationToken cancellationToken = default) =>
+        RequestAsync<SetPieceOverviewSnapshot?>(new(GamePipeOperation.SetPieces, Query: kind), cancellationToken);
+
     public Task<GameActionApplyResult> ExecuteStepAsync(ActionStep step, GameSnapshot currentSnapshot,
         CancellationToken cancellationToken = default) => RequestAsync<GameActionApplyResult>(
         new(GamePipeOperation.Execute, Step: step, SaveBranchKey: currentSnapshot.Save.SaveBranchKey,

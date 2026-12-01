@@ -77,6 +77,10 @@ public sealed class McpBridgeAcceptanceTests
             Assert.True(status.GetProperty("canConfirmProposals").GetBoolean());
             var facts = await client.ToolAsync("get_player_detail", new { query = "7" });
             Assert.Equal(120, facts.GetProperty("data").GetProperty("currentAbility").GetInt32());
+            var instructions = await client.ToolAsync("get_tactic_instructions", new { scope = "all" });
+            Assert.Equal(1, instructions.GetProperty("data").GetProperty("team").GetArrayLength());
+            var setPieces = await client.ToolAsync("get_set_pieces", new { kind = "corner" });
+            Assert.Equal("corner", setPieces.GetProperty("data").GetProperty("routines")[0].GetProperty("kind").GetString());
 
             var invalid = await client.ToolAsync("propose_live_tweak", new { tweak_id = "EaseOffPressing", turn_off = "false", rationale = "Test" });
             Assert.False(invalid.GetProperty("ok").GetBoolean());
@@ -367,6 +371,32 @@ public sealed class McpBridgeAcceptanceTests
 
         public Task<PlayerSnapshot?> QueryPlayerDetailAsync(string nameOrId, CancellationToken cancellationToken = default) =>
             Task.FromResult<PlayerSnapshot?>(new() { PlayerId = 7, Name = "Test Player", CurrentAbility = 120, PotentialAbility = 140 });
+
+        public Task<TacticDetailSnapshot?> QueryTacticDetailAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<TacticDetailSnapshot?>(new TacticDetailSnapshot
+            {
+                TeamInstructions =
+                [
+                    new InstructionSettingSnapshot
+                    {
+                        Id = 9, Name = "Line of Engagement", Value = "Standard", ValueId = 0,
+                        Options = [new InstructionOptionSnapshot { Id = 0, Name = "Standard" }]
+                    }
+                ]
+            });
+
+        public Task<SetPieceOverviewSnapshot?> QuerySetPiecesAsync(string? kind, CancellationToken cancellationToken = default) =>
+            Task.FromResult<SetPieceOverviewSnapshot?>(new SetPieceOverviewSnapshot
+            {
+                Routines =
+                [
+                    new SetPieceRoutineSnapshot
+                    {
+                        Kind = "corner", Delivery = "Inswinging", Aim = "Far post",
+                        AimChoices = ["Far post"]
+                    }
+                ]
+            });
 
         public Task<GameActionApplyResult> ExecuteStepAsync(ActionStep step, GameSnapshot currentSnapshot,
             CancellationToken cancellationToken = default)
