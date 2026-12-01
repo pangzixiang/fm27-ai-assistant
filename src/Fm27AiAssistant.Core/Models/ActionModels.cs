@@ -51,7 +51,9 @@ public enum AssistantActionKind
     SubmitBoardRequest,
     ManagePlayerInteraction,
     ManageShortlistAndScouting,
-    MovePlayerSquad
+    MovePlayerSquad,
+    ApplyIgeEdit,
+    ApplyIgeQuickAction
 }
 
 public enum VerificationStatus

@@ -20,9 +20,64 @@ internal sealed partial class AgentToolExecutor
             "propose_staff_action" => BuildStaffActionProposal(args, live),
             "propose_board_request" => BuildBoardRequestProposal(args, live),
             "propose_player_interaction" => BuildPlayerInteractionProposal(args, live),
+            "propose_ige_edit" => BuildIgeEditProposal(args, live),
+            "propose_ige_quick_action" => BuildIgeQuickActionProposal(args, live),
             _ => null
         };
         return Task.FromResult(proposal);
+    }
+
+    private ActionProposal BuildIgeEditProposal(JsonElement args, GameSnapshot live)
+    {
+        var op = Required(args, "operation");
+        var title = Required(args, "title");
+        var rationale = Required(args, "rationale");
+        var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["operation"] = op,
+            ["targetType"] = Read(args, "target_type") ?? "current"
+        };
+        int? targetId = null;
+        if (args.TryGetProperty("target_id", out var tid) && tid.ValueKind == JsonValueKind.Number)
+        {
+            targetId = tid.GetInt32();
+            parameters["targetId"] = targetId.Value.ToString();
+        }
+        var targetName = Read(args, "target_name");
+        if (!string.IsNullOrWhiteSpace(targetName)) parameters["targetName"] = targetName;
+        if (Read(args, "tab") is { Length: > 0 } tab) parameters["tab"] = tab;
+        var fieldName = Read(args, "field_name");
+        if (!string.IsNullOrWhiteSpace(fieldName)) parameters["fieldName"] = fieldName;
+        var val = Read(args, "value");
+        if (val is not null) parameters["value"] = val;
+        return SingleOutsideMatchProposal(live, "IGE", title, rationale, AssistantActionKind.ApplyIgeEdit,
+            targetName ?? parameters["targetType"], fieldName ?? op, val ?? op, parameters, targetId);
+    }
+
+    private ActionProposal BuildIgeQuickActionProposal(JsonElement args, GameSnapshot live)
+    {
+        var action = Required(args, "action");
+        var title = Required(args, "title");
+        var rationale = Required(args, "rationale");
+        var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["action"] = action };
+        int? playerId = null;
+        if (args.TryGetProperty("player_id", out var pid) && pid.ValueKind == JsonValueKind.Number)
+        {
+            playerId = pid.GetInt32();
+            parameters["playerId"] = playerId.Value.ToString();
+        }
+        var playerName = Read(args, "player_name");
+        if (!string.IsNullOrWhiteSpace(playerName)) parameters["playerName"] = playerName;
+        foreach (var numKey in new[] { "ca", "pa", "bank_balance", "transfer_budget", "wage_budget", "training_facilities", "youth_facilities", "youth_recruitment" })
+        {
+            if (args.TryGetProperty(numKey, out var n) && n.ValueKind == JsonValueKind.Number)
+                parameters[numKey] = n.GetInt32().ToString();
+        }
+        if (Read(args, "club_name") is { Length: > 0 } club) parameters["clubName"] = club;
+        if (args.TryGetProperty("enabled", out var en) && en.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            parameters["enabled"] = en.GetBoolean().ToString();
+        return SingleOutsideMatchProposal(live, "IGE", title, rationale, AssistantActionKind.ApplyIgeQuickAction,
+            playerName ?? "Club", "IGE", action, parameters, playerId);
     }
 
     private ActionProposal BuildPlayerInteractionProposal(JsonElement args, GameSnapshot live)

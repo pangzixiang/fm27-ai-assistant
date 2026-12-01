@@ -164,6 +164,9 @@ internal sealed class Fm27GameGateway : IGameGateway
     public Task<UiDiagnosticsProbeSnapshot> QueryUiDiagnosticsProbeAsync(CancellationToken cancellationToken = default) =>
         MainThreadDispatcher.RunAsync(NativeScreenshotAndDiagnostics.ReadUiDiagnosticsProbeOnMainThread, cancellationToken);
 
+    public Task<IgePanelStateSnapshot> QueryIgePanelStateAsync(string? requestJson, CancellationToken cancellationToken = default) =>
+        NativeIgeController.QueryIgePanelStateAsync(requestJson, cancellationToken);
+
     private delegate T ReadWithBindings<T>(out bool newlyBound);
 
     private static async Task<T> ReadWithBindingWarmupAsync<T>(ReadWithBindings<T> read, CancellationToken cancellationToken)

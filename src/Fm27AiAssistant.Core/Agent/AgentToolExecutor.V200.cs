@@ -95,6 +95,63 @@ internal sealed partial class AgentToolExecutor
                 VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
                 return Data(board, board.BoardConfidence ?? "Board overview");
             }
+            case "get_ige_panel_state":
+            {
+                var ige = await _gateway.QueryIgePanelStateAsync(args.GetRawText(), ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                return Data(ige, ige.IsIgeAvailable
+                    ? $"IGE open={ige.IsIgePanelOpen} · {ige.Actions.Count} actions · {ige.Fields.Count} fields"
+                    : "Official IGE not enabled in this save");
+            }
+            case "get_ige_player_hidden_profile":
+            {
+                var query = Required(args, "query").Trim();
+                var playerName = Read(args, "player_name");
+                PlayerSnapshot? player = int.TryParse(query, out var pid) && !string.IsNullOrWhiteSpace(playerName)
+                    ? await _gateway.QueryPlayerDetailByIdAsync(pid, playerName, ct)
+                    : await _gateway.QueryPlayerDetailAsync(query, ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                if (player is null)
+                {
+                    var s = await SnapshotAsync();
+                    player = s.Squad.FirstOrDefault(p =>
+                        (int.TryParse(query, out var id) && p.PlayerId == id) ||
+                        p.Name.Contains(query, StringComparison.OrdinalIgnoreCase));
+                }
+                if (player is null)
+                    return new ToolValue(new { ok = false, error = $"Player '{query}' not found." }, "Player not found", Success: false);
+
+                var hasIge = player.IgeDataAvailable || player.CurrentAbility.HasValue || player.PotentialAbility.HasValue || player.HiddenAttributes.Count > 0;
+                if (!hasIge)
+                {
+                    return new ToolValue(new
+                    {
+                        ok = false,
+                        isIgeAvailable = false,
+                        id = player.PlayerId,
+                        player.Name,
+                        error = _english
+                            ? "Official In-Game Editor (IGE) hidden data is not available in this save (IGE disabled or not owned)."
+                            : "当前存档未开启官方核武（IGE）或未拥有 IGE，无法读取隐藏属性与精确 CA/PA。"
+                    }, "IGE hidden data unavailable", Success: false);
+                }
+
+                var hiddenRisks = Domain.PlayerRiskAnalyzer.DescribeHiddenRisks(player, _english);
+                return Data(new
+                {
+                    isIgeAvailable = true,
+                    id = player.PlayerId,
+                    player.Name,
+                    player.Age,
+                    player.Position,
+                    player.CurrentAbility,
+                    player.PotentialAbility,
+                    hiddenAttributes = player.HiddenAttributes.ToDictionary(a => a.Key, a => a.Value.FormatDisplay()),
+                    riskNotes = hiddenRisks,
+                    player.IgeReadsEnabled,
+                    player.IgeDataAvailable
+                }, $"{player.Name} · CA={player.CurrentAbility} / PA={player.PotentialAbility} · {player.HiddenAttributes.Count} hidden");
+            }
             // Direct single-step autonomous flow actions
             case "advance_game":
             {

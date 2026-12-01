@@ -1,18 +1,23 @@
 # 开发交接
 
-## 2026-12-01 v2.0.0 纯 MCP 全自动游玩、画面素材记录与自检反馈（79 工具 + Windows 实机验收）
+## 2026-12-01 v2.0.0 纯 MCP 全自动游玩、官方核武（IGE）、画面素材记录与自检反馈（83 工具 + Windows 实机验收）
 
-- **版本**：`2.0.0`（`Directory.Build.props`、`Plugin.Version` 同步）。MCP 工具总数 **40 → 79 个**（+34 个纯 MCP 全自动游玩与俱乐部经营工具 + 3 个画面截取/故事素材工具 + 2 个自检/工单反馈工具；按用户要求**不开放 `instant_result` 与 `go_on_holiday`**，开放比赛日关闭 3D/2D 动画的 `set_playback` 纯解说模式、关回放与倍速控制；所有需切页的读/写工具均支持自动导航）。
+- **版本**：`2.0.0`（`Directory.Build.props`、`Plugin.Version` 同步）。MCP 工具总数 **40 → 83 个**（+34 个纯 MCP 全自动游玩与俱乐部经营工具 + 4 个官方核武 IGE 独立工具 + 3 个画面截取/故事素材工具 + 2 个自检/工单反馈工具；按用户要求**不开放 `instant_result` 与 `go_on_holiday`**，开放比赛日关闭 3D/2D 动画的 `set_playback` 纯解说模式、关回放与倍速控制；所有需切页的读/写工具均支持自动导航；非核武玩家完全不受影响）。
 - **核心改动**：
-  - `Core/Models/AutonomousModels.cs`、`Core/Memory/StoryChronicleStore.cs`、`Core/Memory/IssueReportStore.cs`、`ActionModels.cs`、`IGameGateway.cs`、`GamePipeProtocol.cs`、`GamePipeGateway.cs`、`GamePipeServer.cs`：新增 16 项查询协议、20 项 `AssistantActionKind`、主菜单无存档放行与 120s 推进超时。
-  - `Core/Agent/AgentToolRegistry.cs`、`GameToolCatalog.cs`、`AgentToolExecutor.V200.cs`、`AgentToolProposals.V200.cs`：注册 33 个游戏工具（含 `propose_player_interaction`、`manage_shortlist_and_scouting`、`move_player_squad`）+ 8 个新导航白名单页面（`squad`/`inbox`/`registration`/`shirt_numbers`/`transfers`/`responsibilities`/`board`/`shortlists`）。
+  - `Core/Models/AutonomousModels.cs`、`Core/Memory/StoryChronicleStore.cs`、`Core/Memory/IssueReportStore.cs`、`ActionModels.cs`、`IGameGateway.cs`、`GamePipeProtocol.cs`、`GamePipeGateway.cs`、`GamePipeServer.cs`：新增 17 项查询协议（含 `IgePanelState`）、22 项 `AssistantActionKind`（含 `ApplyIgeEdit` / `ApplyIgeQuickAction`）、主菜单无存档放行与 120s 推进超时。
+  - `Core/Agent/AgentToolRegistry.cs`、`GameToolCatalog.cs`、`AgentToolExecutor.cs`、`AgentToolExecutor.V200.cs`、`AgentToolProposals.V200.cs`：注册 37 个游戏工具（含 4 个官方核武专用工具 `get_ige_panel_state`、`get_ige_player_hidden_profile`、`propose_ige_edit`、`propose_ige_quick_action`；并将隐藏属性与精确 CA/PA 从常规 `get_player_detail` 剥离并迁入 `get_ige_player_hidden_profile`）+ 8 个新导航白名单页面（`squad`/`inbox`/`registration`/`shirt_numbers`/`transfers`/`responsibilities`/`board`/`shortlists`）。
   - `Mcp/FmMcpTool.cs`、`GameToolSession.cs`：新增 `set_autonomy_policy`（`assisted` / `supervised` / `full_auto` + 赛前自动 `save_as` Checkpoint）、`capture_game_screenshot`、`record_story_moment`、`query_story_moments`（支持 `video_storyboard` 分镜导出）、`report_issue`、`get_diagnostics_bundle` 及 60 条 MCP 调用审计环形缓存。
-  - `Plugin/Runtime/NativeGameFlow.cs`、`NativeInboxAndTalk.cs`、`NativeMatchDayFlow.cs`、`NativeClubAndTransfers.cs`、`NativeClubAndTransfers.FullAuto.cs`、`NativeFormAndPersonHelper.cs`、`NativeScreenshotAndDiagnostics.cs`：全面接入 FM27 `27.1.1` 原生 `BindableTextEditBox`、`FMCombobox`、`EmbeddedDataClickedEvent`、`ContextMenuSubsystem`（语言无关 `ActionID`）、`FMMenuOptionQuantiseAndMapEventContext` 与 `UnityEngine.ScreenCapture`。
+  - `Plugin/Runtime/NativeGameFlow.cs`、`NativeInboxAndTalk.cs`、`NativeMatchDayFlow.cs`、`NativeClubAndTransfers.cs`、`NativeClubAndTransfers.FullAuto.cs`、`NativeFormAndPersonHelper.cs`、`NativeIgeController.cs`、`NativeScreenshotAndDiagnostics.cs`：全面接入 FM27 `27.1.1` 原生 `BindableTextEditBox`、`FMCombobox`、`EmbeddedDataClickedEvent`、`ContextMenuSubsystem`（语言无关 `ActionID`）、`FMMenuOptionQuantiseAndMapEventContext`、`OpenIGEPanelEventContext`（严格检测原生 `dashboard-hud-edit-button` / `IgeDataAvailable`，绝不绕过或解锁 IGE）与 `UnityEngine.ScreenCapture`。
 - **实机验收（本机 Windows Steam FM27 `27.1.1.2511875` / Build `26797085`，独立另存新档 `v200-live-fresh.fm`）**：
-  - `http://192.168.1.220:5728/mcp` 成功握手并发现全部 **79 个工具**。
+  - `http://192.168.1.220:5728/mcp` 成功握手并发现全部 **83 个工具**。
   - **主菜单读档与自定义新档保存**：`manage_save_game(continue_last)` 6.3s 读档 → `manage_save_game(save_as, "v200-live-fresh")` 3.8s 成功创建并切换至独立新档分支 `v200-live-fresh-fm-8899787026c4`（`status="Applied"`）。
-  - **免手动切页自动导航读取**：未手动切页直接调用 `get_staff_responsibilities`（1.0s）、`get_board_and_vision`（1.8s）、`get_transfer_offers`（1.6s）、`manage_shortlist_and_scouting(list_shortlist)`（1.5s）全部自动切页并回读成功。
+  - **免手动切页自动导航读取**：未手动切页直接调用 `get_staff_responsibilities`（1.0s）、`get_board_and_vision`（1.8s，读回 31 条 2/3 级真实董事会请求）、`get_transfer_offers`（1.6s）、`manage_shortlist_and_scouting(list_shortlist)`（1.5s）全部自动切页并回读成功；`propose_board_request("球场", "扩建球场")` 实机提交并自动确认 `board_request_ok` 对话框（`Applied`）。
   - **球员档案 + 上下文菜单 + 实时对话闭环**：`full_auto` 模式下 `propose_player_interaction(praise_training, 侯森)` 自动打开球员档案、唤起原生上下文菜单并触发 `交流>表扬>表扬训练/成长 [PraisePlayerTrainingDevelopment]`（`Applied`）；紧接着 `get_active_conversation` 读回 2 条中文对话选项，`respond_conversation(reply, 0)` 成功发言。
+  - **官方核武（IGE）全链路实机验收 + 非核武玩家隔离**：
+    - `get_player_detail("侯森")` 干净返回显式属性与位置熟练度，**完全不含** `currentAbility`/`potentialAbility`/`hiddenAttributes`。
+    - `get_ige_player_hidden_profile("侯森")` 实机读回精确 `CA=88 / PA=101`、全部 13 项隐藏属性与风险提示；非核武存档通过单元测试验证优雅降级返回 `isIgeAvailable: false`。
+    - `get_ige_panel_state` 实机在 **主教练**（10 个页签 + 5 个动作 + 9 个字段）、**俱乐部（北京国安）**（9 个页签 + 10 个动作 + 3 个下拉）与 **球员（侯森 id=23027077）**（7 个页签 + 9 个动作 + 个人/属性字段）全部成功打开并枚举真实控件，支持页签切换（`职员属性` → `关键属性/隐藏属性/职员职位`）与 `propose_ige_edit(close_panel)`（`Applied`）。
+    - `propose_ige_quick_action(max_morale_and_familiarity)` 在 `v200-live-fresh.fm` 实机一次成功执行俱乐部官方核武 4 项连招：`familiarity_maxed, cohesion_boosted, unhappiness_removed, morale_perfect`（`Applied`）。
   - **时间推进与阻塞识别**：`respond_inbox_message(mark_all_read=true)` 1.06s 清空未读（`50 → 1`）；`advance_game(until_date="2026-07-06")` 8.0s 跨 2 个游戏日并在转会报价必答节点（`评估转会报价`、`mustRespondGrouping="3"`）自动停下。
   - **画面截取、短视频分镜与自检工单**：`capture_game_screenshot`（主菜单 1.17MB PNG + 存档内高清 PNG，零白屏）、`record_story_moment`、`query_story_moments(video_storyboard)`、`report_issue`、`get_diagnostics_bundle` 全部实机通过。
 - **构建与测试**：

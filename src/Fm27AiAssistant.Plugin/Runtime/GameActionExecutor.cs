@@ -120,6 +120,10 @@ internal static partial class GameActionExecutor
                 await NativeClubAndTransfers.ExecuteManageShortlistAndScoutingAsync(step, cancellationToken),
             AssistantActionKind.MovePlayerSquad =>
                 await NativeClubAndTransfers.ExecuteMovePlayerSquadAsync(step, cancellationToken),
+            AssistantActionKind.ApplyIgeEdit =>
+                await NativeIgeController.ExecuteIgeEditAsync(step, cancellationToken),
+            AssistantActionKind.ApplyIgeQuickAction =>
+                await NativeIgeController.ExecuteIgeQuickActionAsync(step, cancellationToken),
             AssistantActionKind.ApplyPreMatchTacticSlot or
             AssistantActionKind.ApplyTeamTrainingSession =>
                 await ExecuteBoundPropertyOrDropdownAsync(step, cancellationToken),

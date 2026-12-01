@@ -425,3 +425,26 @@ public sealed record IssueReportRecord
     public UiDiagnosticsProbeSnapshot? UiProbe { get; init; }
     public List<McpToolAuditEntry> RecentToolCalls { get; init; } = new();
 }
+
+// ==================== Official In-Game Editor (IGE / 官方核武) ====================
+
+public sealed record IgeFieldEntry
+{
+    public string Label { get; init; } = string.Empty;
+    public string Kind { get; init; } = string.Empty; // number, text, checkbox, dropdown
+    public string CurrentValue { get; init; } = string.Empty;
+    public string? ControlName { get; init; }
+    public List<string>? Choices { get; init; }
+}
+
+public sealed record IgePanelStateSnapshot
+{
+    public bool IsIgeAvailable { get; init; }
+    public bool IsIgePanelOpen { get; init; }
+    public string TargetType { get; init; } = "current";
+    public string TargetTitle { get; init; } = string.Empty;
+    public List<string> Tabs { get; init; } = new();
+    public List<string> Actions { get; init; } = new();
+    public List<IgeFieldEntry> Fields { get; init; } = new();
+    public string? Note { get; init; }
+}

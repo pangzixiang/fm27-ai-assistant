@@ -63,10 +63,14 @@ public sealed class McpBridgeAcceptanceTests
             Assert.False(File.Exists(Path.Combine(directory.FullName, "mcp-token.txt")));
             var list = await client.CallAsync("tools/list", new { });
             var names = list.GetProperty("tools").EnumerateArray().Select(tool => tool.GetProperty("name").GetString()).ToArray();
-            Assert.Equal(79, names.Length);
+            Assert.Equal(83, names.Length);
             Assert.Contains("propose_player_interaction", names);
             Assert.Contains("manage_shortlist_and_scouting", names);
             Assert.Contains("move_player_squad", names);
+            Assert.Contains("get_ige_panel_state", names);
+            Assert.Contains("get_ige_player_hidden_profile", names);
+            Assert.Contains("propose_ige_edit", names);
+            Assert.Contains("propose_ige_quick_action", names);
             Assert.Contains("get_game_flow_state", names);
             Assert.Contains("advance_game", names);
             Assert.Contains("respond_dialog", names);
@@ -108,7 +112,10 @@ public sealed class McpBridgeAcceptanceTests
             Assert.Equal("Fixture FC", status.GetProperty("clubName").GetString());
             Assert.True(status.GetProperty("canConfirmProposals").GetBoolean());
             var facts = await client.ToolAsync("get_player_detail", new { query = "7" });
-            Assert.Equal(120, facts.GetProperty("data").GetProperty("currentAbility").GetInt32());
+            Assert.False(facts.GetProperty("data").TryGetProperty("currentAbility", out _));
+            Assert.False(facts.GetProperty("data").TryGetProperty("hiddenAttributes", out _));
+            var igeHidden = await client.ToolAsync("get_ige_player_hidden_profile", new { query = "7" });
+            Assert.Equal(120, igeHidden.GetProperty("data").GetProperty("currentAbility").GetInt32());
             var instructions = await client.ToolAsync("get_tactic_instructions", new { scope = "all" });
             Assert.Equal(1, instructions.GetProperty("data").GetProperty("team").GetArrayLength());
             var setPieces = await client.ToolAsync("get_set_pieces", new { kind = "corner" });

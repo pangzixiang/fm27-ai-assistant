@@ -162,6 +162,8 @@ public sealed class GamePipeServer : IDisposable
                 return await _game.CaptureScreenshotAsync(request.Query, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.UiDiagnosticsProbe:
                 return await _game.QueryUiDiagnosticsProbeAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.IgePanelState:
+                return await _game.QueryIgePanelStateAsync(request.Query, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.Execute or GamePipeOperation.Readback when request.Step is { } step:
                 return await ApplyOrReadAsync(request, step, cancellationToken).ConfigureAwait(false);
             default:

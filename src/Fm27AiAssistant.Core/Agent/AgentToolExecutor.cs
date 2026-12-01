@@ -581,35 +581,21 @@ internal sealed partial class AgentToolExecutor
                 navigationHint = ToolNavigationHints.Recruitment(_english)
             }, _english ? "Player not found" : "未找到球员", Success: false);
         }
-        var hiddenRisks = PlayerRiskAnalyzer.DescribeHiddenRisks(player, _english);
-        var caPaNote = player.CurrentAbility is null || player.PotentialAbility is null
-            ? !player.IgeReadsEnabled
-                ? (_english
-                    ? "IGE reads are disabled in Settings; enable 'IGE data' if you want hidden attributes and exact CA/PA."
-                    : "设置中已关闭 IGE 读取；如需隐藏属性与精确 CA/PA，请打开「IGE 隐藏数据」。")
-                : (_english
-                    ? "IGE is enabled but this save/player still exposes no exact CA/PA binding; use the explicit/hidden/positional profile instead."
-                    : "IGE 已开启，但该存档/球员仍未暴露精确 CA/PA 绑定；请使用显性/隐藏/位置能力档案评估。")
-            : null;
         return Data(new
             {
                 id = player.PlayerId, player.Name, player.Age, player.Position, player.Condition,
                 player.Sharpness, player.ContractExpiry, player.WageText, player.AgreedPlayingTime, player.InjuryDescription,
                 player.IsInjured, player.IsSuspended, player.IsIneligible, player.EligibilityNote, player.IndividualTraining,
                 player.BestRole, player.BestOopRole, player.Personality, player.Fatigue, player.OverallInjuryRisk,
-                player.PerceivedPotential, player.CurrentAbility, player.PotentialAbility,
+                player.PerceivedPotential,
                 player.CurrentAbilityStarRange, player.PotentialAbilityStarRange, player.TransferValueRange,
                 player.MinutesPlayed, player.AverageRating,
                 attributes = player.Attributes.ToDictionary(a => a.Key, a => a.Value.FormatDisplay()),
-                hiddenAttributes = player.HiddenAttributes.ToDictionary(a => a.Key, a => a.Value.FormatDisplay()),
                 positionalAbilities = player.PositionalAbilities.ToDictionary(a => a.Key, a => a.Value.FormatDisplay()),
-                riskNotes = hiddenRisks,
                 roleFit = PlayerRiskAnalyzer.SummarizeRoleFit(player, _english),
-                caPaNote,
-                player.HasOmniscientProfile, player.IgeReadsEnabled, player.IgeDataAvailable, player.OmniscientSource,
                 player.UnknownScoutFields
             },
-            $"{player.Name} · {player.Attributes.Count} explicit / {player.HiddenAttributes.Count} hidden / {player.PositionalAbilities.Count} positional");
+            $"{player.Name} · {player.Attributes.Count} explicit / {player.PositionalAbilities.Count} positional");
     }
 
     private ToolValue Tactics(GameSnapshot s, bool includeBench)

@@ -117,6 +117,9 @@ public interface IGameGateway
     Task<UiDiagnosticsProbeSnapshot> QueryUiDiagnosticsProbeAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(new UiDiagnosticsProbeSnapshot());
 
+    Task<IgePanelStateSnapshot> QueryIgePanelStateAsync(string? requestJson, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new IgePanelStateSnapshot { Note = "Official IGE is not supported by this gateway." });
+
     Task<GameActionApplyResult> ExecuteStepAsync(
         ActionStep step,
         GameSnapshot currentSnapshot,

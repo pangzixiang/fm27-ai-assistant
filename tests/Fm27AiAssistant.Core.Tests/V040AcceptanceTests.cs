@@ -35,10 +35,16 @@ public sealed class V040AcceptanceTests : IDisposable
         using var json = JsonDocument.Parse(result.Json);
         var data = json.RootElement.GetProperty("data");
         Assert.Equal("16", data.GetProperty("attributes").GetProperty("Finishing").GetString());
-        Assert.Equal("8", data.GetProperty("hiddenAttributes").GetProperty("Consistency").GetString());
-        Assert.Equal("16", data.GetProperty("hiddenAttributes").GetProperty("Injury Proneness").GetString());
+        Assert.False(data.TryGetProperty("hiddenAttributes", out _));
         Assert.Equal("20", data.GetProperty("positionalAbilities").GetProperty("ST").GetString());
-        Assert.Contains(data.GetProperty("riskNotes").EnumerateArray(),
+
+        var igeResult = await executor.ExecuteAsync(
+            new LlmToolCall("omni-ige-1", "get_ige_player_hidden_profile", """{"query":"张玉宁"}"""), CancellationToken.None);
+        using var igeJson = JsonDocument.Parse(igeResult.Json);
+        var igeData = igeJson.RootElement.GetProperty("data");
+        Assert.Equal("8", igeData.GetProperty("hiddenAttributes").GetProperty("Consistency").GetString());
+        Assert.Equal("16", igeData.GetProperty("hiddenAttributes").GetProperty("Injury Proneness").GetString());
+        Assert.Contains(igeData.GetProperty("riskNotes").EnumerateArray(),
             note => note.GetString()!.Contains("伤病倾向", StringComparison.Ordinal));
 
         var memory = new SaveMemoryStore(Path.Combine(_tempDir, "saves")).Load(gateway.Snapshot.Save);
@@ -59,19 +65,26 @@ public sealed class V040AcceptanceTests : IDisposable
         var player = OmniscientPlayer("侯森", 23221071) with
         {
             CurrentAbility = null,
-            PotentialAbility = null
+            PotentialAbility = null,
+            IgeDataAvailable = false,
+            HiddenAttributes = new Dictionary<string, AttributeValue>()
         };
         var gateway = new TestGateway { Snapshot = SquadSnapshot(new[] { player }), Player = player };
-        var result = await Executor(gateway, gateway.Snapshot).ExecuteAsync(
-            new LlmToolCall("omni-2", "get_player_detail", """{"query":"23221071"}"""), CancellationToken.None);
+        var detail = await Executor(gateway, gateway.Snapshot).ExecuteAsync(
+            new LlmToolCall("omni-2a", "get_player_detail", """{"query":"23221071"}"""), CancellationToken.None);
 
-        using var json = JsonDocument.Parse(result.Json);
-        Assert.True(json.RootElement.GetProperty("ok").GetBoolean());
-        var data = json.RootElement.GetProperty("data");
-        Assert.False(data.TryGetProperty("currentAbility", out _));
-        Assert.False(data.TryGetProperty("potentialAbility", out _));
-        Assert.Contains("IGE", data.GetProperty("caPaNote").GetString()!);
-        Assert.True(data.GetProperty("hasOmniscientProfile").GetBoolean());
+        using var detailJson = JsonDocument.Parse(detail.Json);
+        Assert.True(detailJson.RootElement.GetProperty("ok").GetBoolean());
+        var detailData = detailJson.RootElement.GetProperty("data");
+        Assert.False(detailData.TryGetProperty("currentAbility", out _));
+        Assert.False(detailData.TryGetProperty("potentialAbility", out _));
+        Assert.False(detailData.TryGetProperty("hiddenAttributes", out _));
+
+        var igeResult = await Executor(gateway, gateway.Snapshot).ExecuteAsync(
+            new LlmToolCall("omni-2b", "get_ige_player_hidden_profile", """{"query":"23221071"}"""), CancellationToken.None);
+        using var igeJson = JsonDocument.Parse(igeResult.Json);
+        Assert.False(igeJson.RootElement.GetProperty("ok").GetBoolean());
+        Assert.False(igeJson.RootElement.GetProperty("isIgeAvailable").GetBoolean());
     }
 
     [Fact]
@@ -482,7 +495,7 @@ public sealed class V040AcceptanceTests : IDisposable
         };
         var gateway = new TestGateway { Snapshot = SquadSnapshot(new[] { player }), Player = player };
         var result = await Executor(gateway, gateway.Snapshot).ExecuteAsync(
-            new LlmToolCall("ige-on", "get_player_detail", """{"query":"张玉宁"}"""), CancellationToken.None);
+            new LlmToolCall("ige-on", "get_ige_player_hidden_profile", """{"query":"张玉宁"}"""), CancellationToken.None);
 
         using var json = JsonDocument.Parse(result.Json);
         var data = json.RootElement.GetProperty("data");
@@ -492,7 +505,6 @@ public sealed class V040AcceptanceTests : IDisposable
         Assert.Equal(152, data.GetProperty("potentialAbility").GetInt32());
         Assert.Equal("13", data.GetProperty("hiddenAttributes").GetProperty("Consistency").GetString());
         Assert.Equal("12", data.GetProperty("hiddenAttributes").GetProperty("Injury Proneness").GetString());
-        Assert.False(data.TryGetProperty("caPaNote", out _));
     }
 
     [Fact]
@@ -508,16 +520,18 @@ public sealed class V040AcceptanceTests : IDisposable
             RiskNotes = new List<string>()
         };
         var gateway = new TestGateway { Snapshot = SquadSnapshot(new[] { player }), Player = player };
-        var result = await Executor(gateway, gateway.Snapshot).ExecuteAsync(
-            new LlmToolCall("ige-off", "get_player_detail", """{"query":"张玉宁"}"""), CancellationToken.None);
+        var detailResult = await Executor(gateway, gateway.Snapshot).ExecuteAsync(
+            new LlmToolCall("ige-off-detail", "get_player_detail", """{"query":"张玉宁"}"""), CancellationToken.None);
+        using var detailJson = JsonDocument.Parse(detailResult.Json);
+        var detailData = detailJson.RootElement.GetProperty("data");
+        Assert.Equal("16", detailData.GetProperty("attributes").GetProperty("Finishing").GetString());
+        Assert.False(detailData.TryGetProperty("hiddenAttributes", out _));
 
-        using var json = JsonDocument.Parse(result.Json);
-        var data = json.RootElement.GetProperty("data");
-        Assert.False(data.GetProperty("igeReadsEnabled").GetBoolean());
-        Assert.False(data.GetProperty("igeDataAvailable").GetBoolean());
-        Assert.Empty(data.GetProperty("hiddenAttributes").EnumerateObject());
-        Assert.Contains("关闭", data.GetProperty("caPaNote").GetString()!);
-        Assert.Equal("16", data.GetProperty("attributes").GetProperty("Finishing").GetString());
+        var igeResult = await Executor(gateway, gateway.Snapshot).ExecuteAsync(
+            new LlmToolCall("ige-off", "get_ige_player_hidden_profile", """{"query":"张玉宁"}"""), CancellationToken.None);
+        using var igeJson = JsonDocument.Parse(igeResult.Json);
+        Assert.False(igeJson.RootElement.GetProperty("ok").GetBoolean());
+        Assert.False(igeJson.RootElement.GetProperty("isIgeAvailable").GetBoolean());
     }
 
     private AgentToolExecutor Executor(TestGateway gateway, GameSnapshot snapshot) =>
