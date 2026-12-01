@@ -1,6 +1,6 @@
 ---
 name: fm27-mcp-maintenance
-description: Enable or disable LAN access, update, or uninstall FM27 AI Assistant MCP on the Windows Steam game computer.
+description: Manage the MCP firewall rule, update, or uninstall FM27 AI Assistant MCP on the Windows Steam game computer.
 ---
 
 # FM27 MCP maintenance
@@ -11,9 +11,9 @@ Pass `-FM27Dir` with the Windows Steam game folder containing `fm.exe`. When thi
 
 Use the scripts installed at `BepInEx\fm27-mcp\skills\fm27-mcp-maintenance\scripts` when present, so maintenance matches the installed version.
 
-## LAN access
+## Network access
 
-For LAN status, enabling access or turning it off, use the [LAN procedure](references/lan.md). Agents on the selected subnet use the same MCP tools over HTTP. Settings take effect on the next Steam launch.
+The MCP listens on all IPv4 interfaces (`0.0.0.0:5728`) while FM27 is running. Other computers on the network use `http://<game computer IPv4>:5728/mcp` directly; there is no LAN enable step or address selection. Use the [firewall procedure](references/lan.md) to check, add or remove the `FM27AiAssistant-MCP` rule when Windows blocks inbound connections.
 
 ## Update
 
@@ -31,4 +31,4 @@ The script checks the archive hash and version and uses the verified archive's i
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<skill>\scripts\uninstall.ps1" -FM27Dir "<game>"
 ~~~
 
-The script disables enabled LAN access before removing the interface. If LAN was enabled, run under the same Windows account with elevation to remove the project firewall rule. The script moves the installed files into `BepInEx\fm27-backups` and restores the shared BepInEx startup target. Report the backup directory and game path. Preserve saves, local data and Agent settings. If the player also asks to remove their MCP registration or imported Skill, use the current client's project settings.
+The script removes the `FM27AiAssistant-MCP` firewall rule when run elevated, removes the obsolete `mcp.json`, and then moves the installed files into `BepInEx\fm27-backups` and restores the shared BepInEx startup target. Report the backup directory and game path. Preserve saves, local data and Agent settings. If the player also asks to remove their MCP registration or imported Skill, use the current client's project settings.

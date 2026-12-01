@@ -8,7 +8,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 ## 首次连接
 
 1. 请玩家在游戏电脑上从 Steam 打开 FM27 并载入职业存档。MCP 随游戏启动和退出。接口待安装时，使用完整包根目录 `INSTALL.md` 中的提示。
-2. 在玩家选定的客户端项目里填入 Streamable HTTP MCP 地址。同一台 Windows 电脑使用 `http://127.0.0.1:5728/mcp`。游戏电脑开启局域网访问后，同网段的其他电脑填入游戏电脑提供的 HTTP 地址。使用客户端现有的项目、模型和会话管理方式。
+2. 在玩家选定的客户端项目里填入 Streamable HTTP MCP 地址。同一台 Windows 电脑使用 `http://127.0.0.1:5728/mcp`。其他电脑直接填入 `http://<游戏电脑 IPv4>:5728/mcp`；MCP 默认监听所有 IPv4 接口，不需要单独开启。使用客户端现有的项目、模型和会话管理方式。
 3. 调用 `get_status`，核对 `isLoaded`、俱乐部和游戏日期。首次只读验证可以接着调用 `get_squad`。`canApplyWrites` 表示游戏当下是否可以执行写入。
 
 ## 查看和操作存档
@@ -20,6 +20,6 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 ## 连不上时
 
 - 端口未响应时，先确认 FM27 仍在运行，再查游戏电脑的 `%LOCALAPPDATA%\FM27AiAssistant\bootstrap.log` 和 `mcp.log`。重开游戏后重连，再用 `get_status` 核对存档。当次游戏的提案随游戏会话结束。
-- HTTP 403 时，核对连接地址与游戏电脑给出的地址相同，并确认两台电脑在所选局域网网段。
+- 连接被拒绝或超时时，确认 FM27 正在运行、游戏电脑的 MCP 监听在 `0.0.0.0:5728`，并检查 Windows 防火墙规则 `FM27AiAssistant-MCP`。
 
-开启或关闭局域网访问、更新和卸载使用 `fm27-mcp-maintenance`。
+管理防火墙规则、更新和卸载使用 `fm27-mcp-maintenance`。

@@ -131,4 +131,18 @@ if ($hasLoader -and (Test-Path -LiteralPath $backup -PathType Container)) { Writ
 if ($hasLoader -and $inactive) { Write-Host 'The game loader is disabled. Use enable-mod.ps1 to enable it.' }
 Write-Host "Use skill: $(Join-Path $FM27Dir 'BepInEx\fm27-mcp\skills\fm27-mcp-use\SKILL.md')"
 Write-Host "Maintenance skill: $(Join-Path $FM27Dir (Join-Path 'BepInEx\fm27-mcp' (Join-Path $fm27SkillFolder 'SKILL.md')))"
-Write-Host 'Start FM27 normally from Steam. Once the interface starts, connect your client to http://127.0.0.1:5728/mcp.'
+$legacyMcpConfig = Join-Path (Get-FM27McpDirectory) 'mcp.json'
+if (Test-Path -LiteralPath $legacyMcpConfig -PathType Leaf) {
+    Remove-Item -LiteralPath $legacyMcpConfig -Force
+    Write-Host 'Removed the obsolete mcp.json.'
+}
+$firewallScript = Join-Path $PSScriptRoot 'skills\fm27-mcp-maintenance\scripts\lan.ps1'
+if (Test-Path -LiteralPath $firewallScript -PathType Leaf) {
+    try {
+        & $firewallScript -Action Enable -FM27Dir $FM27Dir
+    } catch {
+        Write-Warning "Could not add the MCP firewall rule: $($_.Exception.Message)"
+        Write-Warning "Run this once in an elevated PowerShell: `"$firewallScript`" -Action Enable -FM27Dir `"$FM27Dir`""
+    }
+}
+Write-Host 'Start FM27 normally from Steam. The MCP listens on all IPv4 interfaces (0.0.0.0:5728); connect your client to the game computer address or http://127.0.0.1:5728/mcp.'

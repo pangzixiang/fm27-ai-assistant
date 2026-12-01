@@ -5,21 +5,18 @@ $ErrorActionPreference = 'Stop'
 $FM27Dir = Resolve-FM27MaintenanceDirectory $FM27Dir
 Assert-FM27Closed
 
-$lanConfig = Join-Path (Get-FM27McpDirectory) 'mcp.json'
-function Test-LanEnabled {
-    if (Test-Path -LiteralPath $lanConfig -PathType Leaf) {
-        try { return (Get-Content -LiteralPath $lanConfig -Raw | ConvertFrom-Json).lanEnabled -eq $true }
-        catch { Write-Warning 'The MCP network settings could not be read. Check the FM27 MCP LAN firewall rule if it was enabled.' }
-    }
-    return $false
-}
-if (Test-LanEnabled) {
+try {
     & (Join-Path $PSScriptRoot 'lan.ps1') -Action Disable -FM27Dir $FM27Dir
+} catch {
+    Write-Warning "Could not remove the FM27 MCP firewall rule: $($_.Exception.Message)"
+}
+$legacyMcpConfig = Join-Path (Get-FM27McpDirectory) 'mcp.json'
+if (Test-Path -LiteralPath $legacyMcpConfig -PathType Leaf) {
+    Remove-Item -LiteralPath $legacyMcpConfig -Force
 }
 
 $lock = Open-FM27MaintenanceLock $FM27Dir
 try {
-    if (Test-LanEnabled) { throw 'LAN access was re-enabled during uninstall. Run the uninstall again.' }
     $configs = @(foreach ($name in @('doorstop_config.ini', 'doorstop_config.ini.disabled')) {
         $path = Join-Path $FM27Dir $name
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }

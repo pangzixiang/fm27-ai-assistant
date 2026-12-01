@@ -1,22 +1,17 @@
-# FM27 局域网访问
+# FM27 MCP 网络访问
 
-在运行 Steam FM27 的 Windows 电脑操作。配置写入 `%LOCALAPPDATA%\FM27AiAssistant\mcp.json`，默认关闭。选择游戏电脑在 Windows 私有网络上的 IPv4 地址。开启后，该网段内的电脑可以用同一个 HTTP 地址访问整套 MCP 工具。
+MCP 在 FM27 运行时默认监听所有 IPv4 接口：`0.0.0.0:5728`。本机用 `http://127.0.0.1:5728/mcp`，同网段的其他电脑直接填 `http://<游戏电脑的 IPv4>:5728/mcp`。不再需要 `mcp.json`、选择网卡或私有地址，也没有地址、子网、Host 或 Origin 校验。
 
-## 开启局域网
+## Windows 防火墙
 
-等玩家保存并退出游戏，用启动 Steam 的同一 Windows 账号执行。写入 Windows 防火墙需要管理员权限，查看状态可直接运行。
+Windows 防火墙仍可能拦截入站连接。安装脚本在管理员权限下会自动添加或更新规则 `FM27AiAssistant-MCP`，允许 TCP `5728`，配置文件为 `Any`，来源地址为 `Any`。
+
+查看、重新添加或移除规则：
 
 ~~~powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<skill>\scripts\lan.ps1" -Action Status -FM27Dir "<game>"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<skill>\scripts\lan.ps1" -Action Enable -FM27Dir "<game>" -ListenAddress "<host IPv4>"
-~~~
-
-把命令报告的 HTTP 地址交给玩家。来访电脑用 `fm27-mcp-use` 在 Agent 客户端填入地址，再调用 `get_status`。从启用了局域网的 v0.5.1 升级时，重跑开启命令刷新防火墙规则，并把来访客户端的地址换成 HTTP。游戏电脑更换 IP 时，用新地址重跑开启命令。
-
-## 关闭局域网
-
-~~~powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<skill>\scripts\lan.ps1" -Action Enable -FM27Dir "<game>"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<skill>\scripts\lan.ps1" -Action Disable -FM27Dir "<game>"
 ~~~
 
-`Disable` 关闭局域网监听并撤下项目的防火墙规则。玩家下次照常从 Steam 启动 FM27 后，MCP 会使用新配置。
+`Enable` 和 `Disable` 需要管理员权限。旧的 `FM27AiAssistant-MCP-LAN` 规则会在启用时移除。游戏运行时也可以修改防火墙规则；MCP 地址在下次启动时仍然有效。

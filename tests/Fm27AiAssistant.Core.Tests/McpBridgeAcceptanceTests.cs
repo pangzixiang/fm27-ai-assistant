@@ -148,104 +148,52 @@ public sealed class McpBridgeAcceptanceTests
         }
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task LanMcpServesTheSubnetAndIsolatesLocalSessions(bool legacyConfig)
+    [Fact]
+    public async Task McpListensOnAllInterfacesWithoutLanConfiguration()
     {
         var address = NetworkInterface.GetAllNetworkInterfaces().Where(adapter => adapter.OperationalStatus == OperationalStatus.Up)
             .SelectMany(adapter => adapter.GetIPProperties().UnicastAddresses)
             .Select(unicast => unicast.Address)
-            .First(ip => ip.AddressFamily == AddressFamily.InterNetwork &&
-                         ip.GetAddressBytes() is [10, _, _, _] or [172, >= 16 and <= 31, _, _] or [192, 168, _, _]);
-        var directory = Directory.CreateTempSubdirectory("fm27-mcp-lan-");
+            .FirstOrDefault(ip => ip.AddressFamily == AddressFamily.InterNetwork &&
+                                  ip.GetAddressBytes() is [10, _, _, _] or [172, >= 16 and <= 31, _, _] or [192, 168, _, _]);
+        var directory = Directory.CreateTempSubdirectory("fm27-mcp-any-");
         using var owner = Process.GetCurrentProcess();
         try
         {
-            // The older settings named clients individually. Both formats now enable the selected subnet.
-            object config = legacyConfig ? new
-            {
-                lanEnabled = true,
-                listenAddress = address.ToString(),
-                certificateThumbprint = "legacy fixture",
-                clients = new[] { new { address = address.ToString() == "192.168.1.1" ? "192.168.1.2" : "192.168.1.1",
-                    canConfirm = false, tokenSha256 = "legacy fixture" } }
-            } : new { lanEnabled = true, listenAddress = address.ToString() };
-            await File.WriteAllTextAsync(Path.Combine(directory.FullName, "mcp.json"), JsonSerializer.Serialize(config));
             var port = UnusedPort();
             var game = new FakeGame();
-            using var remoteHttp = new HttpClient(new SocketsHttpHandler { UseProxy = false })
-                { BaseAddress = new Uri($"http://{address}:{port}/") };
             using var localHttp = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
             using var fixture = new CompanionFixture(owner, game, directory.FullName, port);
             await fixture.WaitForStartupAsync();
-            if (OperatingSystem.IsLinux())
-            {
-                // A loopback source targeting the LAN address is outside the selected subnet.
-                using var fromOutside = new HttpClient(new SocketsHttpHandler
-                {
-                    UseProxy = false,
-                    ConnectCallback = async (context, cancellationToken) =>
-                    {
-                        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-                        try
-                        {
-                            socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-                            await socket.ConnectAsync(context.DnsEndPoint, cancellationToken);
-                            return new NetworkStream(socket, ownsSocket: true);
-                        }
-                        catch { socket.Dispose(); throw; }
-                    }
-                }) { BaseAddress = remoteHttp.BaseAddress };
-                using var claim = new HttpRequestMessage(HttpMethod.Get, "mcp");
-                claim.Headers.Add("X-Forwarded-For", address.ToString());
-                using var response = await fromOutside.SendAsync(claim);
-                Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
-            }
 
             var local = new JsonRpcClient(localHttp);
-            var remote = new JsonRpcClient(remoteHttp);
-            using var invalidOrigin = new HttpRequestMessage(HttpMethod.Post, "mcp");
-            invalidOrigin.Headers.Add("Origin", "http://invalid.example");
-            using var blocked = await remoteHttp.SendAsync(invalidOrigin);
-            Assert.Equal(HttpStatusCode.Forbidden, blocked.StatusCode);
-
             await local.InitializeAsync();
-            await remote.InitializeAsync();
-            using var otherSession = new HttpRequestMessage(HttpMethod.Post, "mcp")
-            {
-                Content = new StringContent("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""", Encoding.UTF8, "application/json")
-            };
-            otherSession.Headers.Add("Accept", "application/json, text/event-stream");
-            otherSession.Headers.Add("MCP-Protocol-Version", "2025-11-25");
-            otherSession.Headers.Add("Mcp-Session-Id", local.SessionId);
-            using var foreign = await remoteHttp.SendAsync(otherSession);
-            Assert.False(foreign.IsSuccessStatusCode);
+            Assert.Equal("Fixture FC", (await local.ToolAsync("get_status", new { })).GetProperty("clubName").GetString());
 
-            var status = await remote.ToolAsync("get_status", new { });
-            Assert.Equal("Fixture FC", status.GetProperty("clubName").GetString());
-            Assert.True(status.GetProperty("canConfirmProposals").GetBoolean());
-            var list = await remote.CallAsync("tools/list", new { });
-            Assert.Contains(list.GetProperty("tools").EnumerateArray(), tool => tool.GetProperty("name").GetString() == "confirm_proposal");
-            var draft = await remote.ToolAsync("propose_live_tweak", new { tweak_id = "EaseOffPressing", rationale = "Fixture" });
-            var args = new { proposal_id = draft.GetProperty("proposalId").GetString(), preview_version = 1 };
-            Assert.Equal(0, game.Submissions);
-            Assert.Equal("PendingInGame", Status(await remote.ToolAsync("confirm_proposal", args)));
-            Assert.Equal(1, game.Submissions);
+            if (address is not null)
+            {
+                using var remoteHttp = new HttpClient(new SocketsHttpHandler { UseProxy = false })
+                    { BaseAddress = new Uri($"http://{address}:{port}/") };
+                var remote = new JsonRpcClient(remoteHttp);
+                await remote.InitializeAsync();
+                Assert.Equal("Fixture FC", (await remote.ToolAsync("get_status", new { })).GetProperty("clubName").GetString());
+
+                using var bypass = new HttpRequestMessage(HttpMethod.Post, "mcp")
+                {
+                    Content = new StringContent("""{"jsonrpc":"2.0","id":99,"method":"tools/list"}""", Encoding.UTF8, "application/json")
+                };
+                bypass.Headers.Add("Accept", "application/json, text/event-stream");
+                bypass.Headers.Add("MCP-Protocol-Version", "2025-11-25");
+                bypass.Headers.Add("Mcp-Session-Id", remote.SessionId);
+                bypass.Headers.Host = "invalid.example";
+                bypass.Headers.Add("Origin", "http://invalid.example");
+                using var accepted = await remoteHttp.SendAsync(bypass);
+                Assert.True(accepted.IsSuccessStatusCode, accepted.StatusCode.ToString());
+            }
+
             await fixture.StopBridgeAsync();
             Assert.Equal(0, fixture.Companion.ExitCode);
-
-            var listener = new TcpListener(address, port);
-            listener.Start();
-            try
-            {
-                using var fallback = new CompanionFixture(owner, game, directory.FullName, port);
-                await fallback.WaitForStartupAsync();
-                await fallback.StopBridgeAsync();
-                Assert.Equal(0, fallback.Companion.ExitCode);
-                Assert.Contains("LAN MCP disabled", File.ReadAllText(Path.Combine(directory.FullName, "mcp.log")));
-            }
-            finally { listener.Stop(); }
+            Assert.Contains($"http://0.0.0.0:{port}/mcp", File.ReadAllText(Path.Combine(directory.FullName, "mcp.log")));
         }
         finally { directory.Delete(recursive: true); }
     }
@@ -305,10 +253,8 @@ public sealed class McpBridgeAcceptanceTests
             {
                 try
                 {
-                    using var probe = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{_port}/mcp");
-                    probe.Headers.Add("Origin", "http://invalid.example");
-                    using var response = await client.SendAsync(probe);
-                    if (response.StatusCode == HttpStatusCode.Forbidden) return;
+                    using var response = await client.GetAsync($"http://127.0.0.1:{_port}/mcp");
+                    return;
                 }
                 catch (HttpRequestException) { }
                 await Task.Delay(75);

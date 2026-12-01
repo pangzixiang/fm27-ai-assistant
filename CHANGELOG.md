@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [0.5.3] - 2026-12-01
+
+- Listen on all IPv4 interfaces (`0.0.0.0:5728`) by default. Remove the LAN switch, `mcp.json`, private-address and subnet checks, Host/Origin checks, and per-peer session authorization.
+- Add or update the `FM27AiAssistant-MCP` firewall rule for TCP 5728 from any address during installation, and remove the obsolete `FM27AiAssistant-MCP-LAN` rule and `mcp.json`.
+- Verify local and LAN clients on Windows Steam Build `26797085` with two Hermes profiles.
+
 ## [0.5.2] - 2026-12-01
 
 - Use HTTP for both loopback and opt-in LAN MCP connections. Enabling LAN gives clients on the selected IPv4 subnet access to the same tools through the server address.

@@ -1,8 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
-using System.Net.NetworkInformation;
-using System.Text.Json;
 using Fm27AiAssistant.Core.Bridge;
 using Fm27AiAssistant.Core.Config;
 using Fm27AiAssistant.Mcp;
@@ -53,21 +51,9 @@ try
         if (ownerExited.IsCompleted || lifetimeEnded.IsCompleted) return 0;
 
         var session = new GameToolSession(gateway, stopping.Token);
-        var lan = ReadLanConfiguration();
-        WebApplication app;
-        try
-        {
-            app = await StartHostAsync(session, lan, stopping.Token);
-            if (lan is not null) Report($"LAN MCP listening at http://{lan.Address}:{port}/mcp");
-        }
-        catch (IOException ex) when (lan is not null && !stopping.IsCancellationRequested)
-        {
-            Report($"LAN MCP disabled: {ex.GetBaseException().Message}");
-            app = await StartHostAsync(session, null, stopping.Token);
-        }
-        await using var host = app;
+        await using var app = await StartHostAsync(session, stopping.Token);
         var running = app.WaitForShutdownAsync(stopping.Token);
-        Report($"MCP listening for FM27 PID {ownerPid} at http://127.0.0.1:{port}/mcp");
+        Report($"MCP listening for FM27 PID {ownerPid} at http://0.0.0.0:{port}/mcp");
         var finished = await Task.WhenAny(running, ownerExited, lifetimeEnded);
         if (finished == running) await running;
         else
@@ -93,26 +79,14 @@ catch (Exception ex)
     return 1;
 }
 
-McpLanEndpoint? ReadLanConfiguration()
-{
-    try { return McpLanEndpoint.Load(dataDirectory); }
-    catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
-                               JsonException or NetworkInformationException)
-    {
-        Report($"LAN MCP disabled: {ex.GetBaseException().Message}");
-        return null;
-    }
-}
-
-async Task<WebApplication> StartHostAsync(GameToolSession session, McpLanEndpoint? lan, CancellationToken cancellationToken)
+async Task<WebApplication> StartHostAsync(GameToolSession session, CancellationToken cancellationToken)
 {
     var builder = WebApplication.CreateBuilder(Array.Empty<string>());
     builder.Logging.SetMinimumLevel(LogLevel.Warning);
     builder.Services.PostConfigure<ForwardedHeadersOptions>(options => options.ForwardedHeaders = ForwardedHeaders.None);
     builder.WebHost.ConfigureKestrel(options =>
     {
-        options.Listen(IPAddress.Loopback, port);
-        if (lan is not null) options.Listen(lan.Address, port);
+        options.Listen(IPAddress.Any, port);
         options.Limits.MaxRequestBodySize = 128 * 1024;
     });
     builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(3));
@@ -123,7 +97,6 @@ async Task<WebApplication> StartHostAsync(GameToolSession session, McpLanEndpoin
     builder.Services.AddMcpServer().WithHttpTransport(options =>
         options.SessionMode = HttpServerSessionMode.StatefulForInitializeClients);
     var app = builder.Build();
-    app.Use(new McpNetworkAccess(lan).AuthorizeAsync);
     app.MapMcp("/mcp");
     try
     {

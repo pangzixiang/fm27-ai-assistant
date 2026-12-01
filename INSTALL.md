@@ -5,7 +5,7 @@
 ~~~text
 请在这台 Windows 电脑上安装 FM27 AI Assistant 的 MCP 和接口插件，并核对安装结果。
 
-优先用我提供的 Windows x64 完整 ZIP 和同批 SHA256SUMS.txt。如果我没有提供文件，从 https://github.com/pangzixiang/fm27-ai-assistant/releases 选择 MCP 正式完整包 FM27AiAssistant-v*-win-x64-full.zip（v0.5.2 或更新）及同一发行版的 SHA256SUMS.txt。找不到这一对文件时，告诉我缺少哪些文件。
+优先用我提供的 Windows x64 完整 ZIP 和同批 SHA256SUMS.txt。如果我没有提供文件，从 https://github.com/pangzixiang/fm27-ai-assistant/releases 选择 MCP 正式完整包 FM27AiAssistant-v*-win-x64-full.zip（v0.5.3 或更新）及同一发行版的 SHA256SUMS.txt。找不到这一对文件时，告诉我缺少哪些文件。
 
 用 Windows PowerShell 的 Get-FileHash 核对 ZIP 的 SHA-256，匹配 ZIP 的完整文件名。校验成功后解压到临时目录，检查 install.ps1、version.txt、bootstrap/Fm27AiAssistant.Bootstrap.dll、mcp/Fm27AiAssistant.Mcp.exe，以及 skills 目录里的 fm27-mcp-use 和 fm27-mcp-maintenance。
 
@@ -26,4 +26,4 @@
 
 之后可以说「给我看下一场比赛的阵容」，或「先预览把某位球员换上场」。[使用 Skill](skills/fm27-mcp-use/SKILL.md)
 
-要让同网段的电脑连接，在游戏电脑上说「用维护 Skill 开启 FM27 MCP 局域网访问」。开启后，将返回的 HTTP 地址填进来访电脑上的 Agent 客户端。更新、关闭访问或卸载也用同一份维护 Skill。[维护 Skill](skills/fm27-mcp-maintenance/SKILL.md)
+MCP 默认监听所有 IPv4 接口。其他电脑直接填入 `http://<游戏电脑 IPv4>:5728/mcp`。如果 Windows 防火墙拦截，安装脚本在管理员权限下会添加规则；也可以用维护 Skill 检查或重新添加。更新或卸载也用同一份维护 Skill。[维护 Skill](skills/fm27-mcp-maintenance/SKILL.md)
