@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [0.5.1] - Pending in-game acceptance
+
+- Add opt-in LAN HTTPS access in the Windows MCP companion, with device tokens and separate confirmation permissions.
+- Include an Agent Skill for the first connection, checking the current save, previewing and confirming changes, and reconnecting.
+- Extend the maintenance Skill to manage LAN device permissions and remove its firewall rule during uninstall.
+
 ## [0.5.0] - Pending in-game acceptance
 
 - Provide gameplay tools through one local Streamable HTTP MCP. The FM27 interface plugin starts it when ready and closes it when the game or plugin exits.

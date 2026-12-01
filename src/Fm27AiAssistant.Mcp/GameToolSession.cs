@@ -14,7 +14,8 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
     private readonly ActionExecutionEngine _engine = new(game);
     private readonly Dictionary<string, ProposalRecord> _proposals = new(StringComparer.Ordinal);
 
-    public async Task<(JsonElement Data, bool Error)> InvokeAsync(string name, JsonElement arguments, CancellationToken requestToken)
+    public async Task<(JsonElement Data, bool Error)> InvokeAsync(string name, JsonElement arguments, bool canConfirm,
+        CancellationToken requestToken)
     {
         using var requestStop = CancellationTokenSource.CreateLinkedTokenSource(requestToken, gameStopping);
         var cancellationToken = requestStop.Token;
@@ -23,7 +24,7 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
         {
             return name switch
             {
-                "get_status" => await StatusAsync(arguments, cancellationToken),
+                "get_status" => await StatusAsync(arguments, canConfirm, cancellationToken),
                 "confirm_proposal" => await ConfirmAsync(arguments, cancellationToken),
                 "get_proposal_status" => await ReadbackAsync(arguments, cancellationToken),
                 "cancel_proposal" => Cancel(arguments),
@@ -41,12 +42,13 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
         finally { _gate.Release(); }
     }
 
-    private async Task<(JsonElement, bool)> StatusAsync(JsonElement arguments, CancellationToken cancellationToken)
+    private async Task<(JsonElement, bool)> StatusAsync(JsonElement arguments, bool canConfirm, CancellationToken cancellationToken)
     {
         CheckKeys(arguments);
         var status = await game.CaptureLightHeaderAsync(cancellationToken);
         return Reply(new { ok = true, status.Save.IsLoaded, status.Save.GameVersion, status.Save.SaveBranchKey,
-            status.Save.ClubName, status.CurrentDate, status.ActiveScreen, status.CanApplyWrites });
+            status.Save.ClubName, status.CurrentDate, status.ActiveScreen, status.CanApplyWrites,
+            canConfirmProposals = canConfirm });
     }
 
     private async Task<(JsonElement, bool)> ReadOrStageAsync(string name, JsonElement arguments, CancellationToken cancellationToken)

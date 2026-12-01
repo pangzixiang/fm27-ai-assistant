@@ -1,8 +1,11 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using Fm27AiAssistant.Bootstrap;
@@ -147,6 +150,114 @@ public sealed class McpBridgeAcceptanceTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LanMcpAuthenticatesDevicesAndEnforcesConfirmationPermission(bool canConfirm)
+    {
+        var address = NetworkInterface.GetAllNetworkInterfaces().Where(adapter => adapter.OperationalStatus == OperationalStatus.Up)
+            .SelectMany(adapter => adapter.GetIPProperties().UnicastAddresses)
+            .Select(unicast => unicast.Address)
+            .First(ip => ip.AddressFamily == AddressFamily.InterNetwork &&
+                         ip.GetAddressBytes() is [10, _, _, _] or [172, >= 16 and <= 31, _, _] or [192, 168, _, _]);
+        var directory = Directory.CreateTempSubdirectory("fm27-mcp-lan-");
+        using var owner = Process.GetCurrentProcess();
+        using var rsa = RSA.Create(2048);
+        var request = new CertificateRequest("CN=FM27 MCP fixture", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var san = new SubjectAlternativeNameBuilder();
+        san.AddIpAddress(address);
+        request.CertificateExtensions.Add(san.Build());
+        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
+        using var store = new X509Store(StoreName.My, StoreLocation.CurrentUser);
+        store.Open(OpenFlags.ReadWrite);
+        store.Add(certificate);
+        try
+        {
+            var remoteToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, "mcp.json"), JsonSerializer.Serialize(new
+            {
+                lanEnabled = true,
+                listenAddress = address.ToString(),
+                certificateThumbprint = certificate.Thumbprint,
+                clients = new[] { new { address = address.ToString(), canConfirm,
+                    tokenSha256 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(remoteToken))) } }
+            }));
+            var port = UnusedPort();
+            var game = new FakeGame();
+            using var fixture = new CompanionFixture(owner, game, directory.FullName, port);
+            var localToken = await fixture.WaitForStartupAsync();
+            var chain = new X509ChainPolicy { TrustMode = X509ChainTrustMode.CustomRootTrust };
+            chain.CustomTrustStore.Add(certificate);
+            using var remoteHttp = new HttpClient(new SocketsHttpHandler
+            {
+                UseProxy = false,
+                SslOptions = new SslClientAuthenticationOptions { CertificateChainPolicy = chain }
+            }) { BaseAddress = new Uri($"https://{address}:{port}/") };
+            using var localHttp = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
+            var local = new JsonRpcClient(localHttp, localToken);
+            var remote = new JsonRpcClient(remoteHttp, remoteToken);
+
+            using var localCredentialOnLan = new HttpRequestMessage(HttpMethod.Post, "mcp");
+            localCredentialOnLan.Headers.Add("Authorization", "Bearer " + localToken);
+            using var unauthorized = await remoteHttp.SendAsync(localCredentialOnLan);
+            Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
+            using var invalidOrigin = new HttpRequestMessage(HttpMethod.Post, "mcp");
+            invalidOrigin.Headers.Add("Origin", "https://invalid.example");
+            using var blocked = await remoteHttp.SendAsync(invalidOrigin);
+            Assert.Equal(HttpStatusCode.Forbidden, blocked.StatusCode);
+
+            await local.InitializeAsync();
+            await remote.InitializeAsync();
+            using var otherSession = new HttpRequestMessage(HttpMethod.Post, "mcp")
+            {
+                Content = new StringContent("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""", Encoding.UTF8, "application/json")
+            };
+            otherSession.Headers.Add("Accept", "application/json, text/event-stream");
+            otherSession.Headers.Add("Authorization", "Bearer " + remoteToken);
+            otherSession.Headers.Add("MCP-Protocol-Version", "2025-11-25");
+            otherSession.Headers.Add("Mcp-Session-Id", local.SessionId);
+            using var foreign = await remoteHttp.SendAsync(otherSession);
+            Assert.False(foreign.IsSuccessStatusCode);
+
+            var status = await remote.ToolAsync("get_status", new { });
+            Assert.Equal("Fixture FC", status.GetProperty("clubName").GetString());
+            Assert.Equal(canConfirm, status.GetProperty("canConfirmProposals").GetBoolean());
+            var list = await remote.CallAsync("tools/list", new { });
+            Assert.Equal(canConfirm, list.GetProperty("tools").EnumerateArray()
+                .Any(tool => tool.GetProperty("name").GetString() == "confirm_proposal"));
+            var draft = await remote.ToolAsync("propose_live_tweak", new { tweak_id = "EaseOffPressing", rationale = "Fixture" });
+            var args = new { proposal_id = draft.GetProperty("proposalId").GetString(), preview_version = 1 };
+            if (!canConfirm)
+            {
+                var denied = await remote.CallAsync("tools/call", new { name = "confirm_proposal", arguments = args }, includeEnvelope: true);
+                Assert.True(denied.TryGetProperty("error", out _) || denied.GetProperty("result").GetProperty("isError").GetBoolean());
+                Assert.Equal(0, game.Submissions);
+            }
+            var allowed = canConfirm ? remote : local;
+            Assert.Equal("PendingInGame", Status(await allowed.ToolAsync("confirm_proposal", args)));
+            Assert.Equal(1, game.Submissions);
+            await fixture.StopBridgeAsync();
+            Assert.Equal(0, fixture.Companion.ExitCode);
+
+            var listener = new TcpListener(address, port);
+            listener.Start();
+            try
+            {
+                using var fallback = new CompanionFixture(owner, game, directory.FullName, port);
+                Assert.Equal(localToken, await fallback.WaitForStartupAsync());
+                await fallback.StopBridgeAsync();
+                Assert.Equal(0, fallback.Companion.ExitCode);
+                Assert.Contains("LAN MCP disabled", File.ReadAllText(Path.Combine(directory.FullName, "mcp.log")));
+            }
+            finally { listener.Stop(); }
+        }
+        finally
+        {
+            store.Remove(certificate);
+            directory.Delete(recursive: true);
+        }
+    }
+
     private static string? Status(JsonElement response) => response.GetProperty("status").GetString();
 
     private static int UnusedPort()
@@ -236,6 +347,7 @@ public sealed class McpBridgeAcceptanceTests
     {
         private int _sequence;
         private string? _sessionId;
+        public string SessionId => _sessionId ?? throw new InvalidOperationException("No fixture MCP session.");
 
         public async Task InitializeAsync()
         {
@@ -250,7 +362,7 @@ public sealed class McpBridgeAcceptanceTests
         public async Task<JsonElement> ToolAsync(string name, object args) =>
             (await CallAsync("tools/call", new { name, arguments = args })).GetProperty("structuredContent");
 
-        public async Task<JsonElement> CallAsync(string method, object args)
+        public async Task<JsonElement> CallAsync(string method, object args, bool includeEnvelope = false)
         {
             using var request = Request(new { jsonrpc = "2.0", id = ++_sequence, method, @params = args });
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(7));
@@ -265,12 +377,12 @@ public sealed class McpBridgeAcceptanceTests
                     if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
                     using var message = JsonDocument.Parse(line[5..]);
                     if (message.RootElement.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number && id.GetInt32() == _sequence)
-                        return message.RootElement.GetProperty("result").Clone();
+                        return (includeEnvelope ? message.RootElement : message.RootElement.GetProperty("result")).Clone();
                 }
                 throw new InvalidOperationException($"MCP did not respond to {method}.");
             }
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token));
-            return json.RootElement.GetProperty("result").Clone();
+            return (includeEnvelope ? json.RootElement : json.RootElement.GetProperty("result")).Clone();
         }
 
         private HttpRequestMessage Request(object body)

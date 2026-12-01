@@ -12,11 +12,19 @@ function Get-FM27ProjectFiles {
         'BepInEx\fm27-mcp\Fm27AiAssistant.Mcp.exe' = 'mcp\Fm27AiAssistant.Mcp.exe'
         $fm27VersionFile = 'version.txt'
     }
-    foreach ($name in @('SKILL.md', 'scripts\fm27-maintenance.ps1', 'scripts\update.ps1', 'scripts\uninstall.ps1')) {
+    foreach ($name in @('SKILL.md', 'scripts\fm27-maintenance.ps1', 'scripts\update.ps1', 'scripts\uninstall.ps1',
+        'scripts\lan.ps1', 'references\lan.md')) {
         $relative = Join-Path $fm27SkillFolder $name
         $files[(Join-Path 'BepInEx\fm27-mcp' $relative)] = $relative
     }
+    $useSkill = 'skills\fm27-mcp-use\SKILL.md'
+    $files[(Join-Path 'BepInEx\fm27-mcp' $useSkill)] = $useSkill
     return $files
+}
+
+function Get-FM27McpDirectory {
+    if ($env:FM27_MCP_DATA_DIRECTORY) { return $env:FM27_MCP_DATA_DIRECTORY }
+    return (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'FM27AiAssistant')
 }
 
 function Resolve-FM27MaintenanceDirectory([string]$Directory) {

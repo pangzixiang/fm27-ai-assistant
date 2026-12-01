@@ -1,11 +1,13 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Security.Cryptography;
-using System.Text;
+using System.Text.Json;
 using Fm27AiAssistant.Core.Bridge;
 using Fm27AiAssistant.Core.Config;
 using Fm27AiAssistant.Mcp;
+using Microsoft.AspNetCore.HttpOverrides;
 using ModelContextProtocol.AspNetCore;
 using ModelContextProtocol.Server;
 
@@ -51,46 +53,23 @@ try
         await ready.Task;
         if (ownerExited.IsCompleted || lifetimeEnded.IsCompleted) return 0;
 
-        var expectedAuthorization = Encoding.UTF8.GetBytes("Bearer " + LocalToken(dataDirectory));
-        var builder = WebApplication.CreateBuilder(Array.Empty<string>());
-        builder.Logging.SetMinimumLevel(LogLevel.Warning);
-        builder.WebHost.ConfigureKestrel(options =>
+        var localToken = LocalToken(dataDirectory);
+        var session = new GameToolSession(gateway, stopping.Token);
+        using var lan = ReadLanConfiguration();
+        WebApplication app;
+        try
         {
-            options.Listen(IPAddress.Loopback, port);
-            options.Limits.MaxRequestBodySize = 128 * 1024;
-        });
-        builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(3));
-        builder.Services.AddSingleton(new GameToolSession(gateway, stopping.Token));
-        foreach (var definition in FmMcpTool.Definitions)
-        {
-            builder.Services.AddSingleton<McpServerTool>(services =>
-                new FmMcpTool(definition, services.GetRequiredService<GameToolSession>()));
+            app = await StartHostAsync(session, localToken, lan, stopping.Token);
+            if (lan is not null) Report($"LAN MCP listening at https://{lan.Address}:{port}/mcp");
         }
-        builder.Services.AddMcpServer().WithHttpTransport(options =>
-            options.SessionMode = HttpServerSessionMode.StatefulForInitializeClients);
-
-        await using var app = builder.Build();
-        app.Use(async (context, next) =>
+        catch (IOException ex) when (lan is not null && !stopping.IsCancellationRequested)
         {
-            if (context.Request.Host.Host != "127.0.0.1" ||
-                (context.Request.Headers.TryGetValue("Origin", out var origin) && origin != $"http://127.0.0.1:{port}"))
-            {
-                context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                return;
-            }
-            var provided = Encoding.UTF8.GetBytes(context.Request.Headers.Authorization.ToString());
-            if (!CryptographicOperations.FixedTimeEquals(expectedAuthorization, provided))
-            {
-                context.Response.Headers.WWWAuthenticate = "Bearer";
-                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                return;
-            }
-            await next(context);
-        });
-        app.MapMcp("/mcp");
-
-        var running = app.RunAsync(stopping.Token);
-        Report($"MCP starting for FM27 PID {ownerPid} at http://127.0.0.1:{port}/mcp");
+            Report($"LAN MCP disabled: {ex.GetBaseException().Message}");
+            app = await StartHostAsync(session, localToken, null, stopping.Token);
+        }
+        await using var host = app;
+        var running = app.WaitForShutdownAsync(stopping.Token);
+        Report($"MCP listening for FM27 PID {ownerPid} at http://127.0.0.1:{port}/mcp");
         var finished = await Task.WhenAny(running, ownerExited, lifetimeEnded);
         if (finished == running) await running;
         else
@@ -114,6 +93,62 @@ catch (Exception ex)
 {
     Report($"MCP companion stopped: {ex.GetBaseException().Message}");
     return 1;
+}
+
+McpLanEndpoint? ReadLanConfiguration()
+{
+    try { return McpLanEndpoint.Load(dataDirectory); }
+    catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
+                               JsonException or CryptographicException or NetworkInformationException)
+    {
+        Report($"LAN MCP disabled: {ex.GetBaseException().Message}");
+        return null;
+    }
+}
+
+async Task<WebApplication> StartHostAsync(GameToolSession session, string localToken, McpLanEndpoint? lan, CancellationToken cancellationToken)
+{
+    var fullTools = new McpServerPrimitiveCollection<McpServerTool>();
+    var proposalTools = new McpServerPrimitiveCollection<McpServerTool>();
+    foreach (var definition in FmMcpTool.Definitions)
+    {
+        var tool = new FmMcpTool(definition, session);
+        fullTools.Add(tool);
+        if (!FmMcpTool.RequiresConfirmationPermission(definition.Name)) proposalTools.Add(tool);
+    }
+
+    var builder = WebApplication.CreateBuilder(Array.Empty<string>());
+    builder.Logging.SetMinimumLevel(LogLevel.Warning);
+    builder.Services.PostConfigure<ForwardedHeadersOptions>(options => options.ForwardedHeaders = ForwardedHeaders.None);
+    builder.WebHost.ConfigureKestrel(options =>
+    {
+        options.Listen(IPAddress.Loopback, port);
+        if (lan is not null) options.Listen(lan.Address, port, listen => listen.UseHttps(lan.Certificate));
+        options.Limits.MaxRequestBodySize = 128 * 1024;
+    });
+    builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(3));
+    builder.Services.AddMcpServer().WithHttpTransport(options =>
+    {
+        options.SessionMode = HttpServerSessionMode.StatefulForInitializeClients;
+        options.ConfigureSessionOptions = (context, server, _) =>
+        {
+            server.ToolCollection = McpNetworkAccess.CanConfirm(context.User) ? fullTools : proposalTools;
+            return Task.CompletedTask;
+        };
+    });
+    var app = builder.Build();
+    app.Use(new McpNetworkAccess(localToken, lan).AuthenticateAsync);
+    app.MapMcp("/mcp");
+    try
+    {
+        await app.StartAsync(cancellationToken);
+        return app;
+    }
+    catch
+    {
+        await app.DisposeAsync();
+        throw;
+    }
 }
 
 void Report(string message)
