@@ -5,6 +5,8 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 
 # 使用 FM27 MCP
 
+> **维护边界（只读）**：本技能由 `fm27-ai-assistant` 外部发版维护，升级时会直接覆盖。游玩过程中发现的实战经验、避坑笔记、玩家偏好、项目布局或素材交接流程，请统一写入并更新独立技能 `fm27-play-notes`（及其 `references/`），不要直接修改 `fm27-mcp-use`。
+
 ## 首次连接
 
 1. 请玩家在游戏电脑上从 Steam 打开 FM27 并载入职业存档。MCP 随游戏启动和退出。接口待安装时，使用完整包根目录 `INSTALL.md` 中的提示。

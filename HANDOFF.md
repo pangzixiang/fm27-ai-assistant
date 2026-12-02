@@ -1,5 +1,16 @@
 # 开发交接
 
+## 2026-12-02 Hermes 技能读写分离（只读 `fm27-mcp-use` + 可写 `fm27-play-notes`）
+
+- **背景**：Hermes 在游玩期间会主动更新技能文件；若与外部发版共写 `skills/fm27-mcp-use/SKILL.md`，外部升级会覆盖 Hermes 积累的实战笔记。
+- **改动**：
+  - `skills/fm27-mcp-use/SKILL.md`：顶部增加只读维护边界说明，约定游玩实战经验、避坑笔记、玩家偏好与素材交接流程统一写入独立技能 `fm27-play-notes`（及其 `references/`），不再修改 `fm27-mcp-use`（SHA-256 `0725bc056daa24984cf82817c3db933a3b3ea5d7330e3264ee0a39301ac01071`）。
+  - **Orange Pi（`server-hermes`，`fm27` 与 `fm27-local` 两个 profile）**：
+    - 完整迁移 `fm27` 原先写入 `fm27-mcp-use/SKILL.md` 的实战笔记及 `references/{tactic-design.md,autonomous-career-play.md}` 至 `/opt/data/profiles/fm27/skills/fm27-play-notes/`（属主 `hermes:hermes`，可自由更新）。
+    - 为 `fm27-local` 初始化 `/opt/data/profiles/fm27-local/skills/fm27-play-notes/SKILL.md`（属主 `hermes:hermes`）。
+    - 两个 profile 的 `skills/fm27-mcp-use/` 均同步为新版官方 `SKILL.md` 并设为 `root:root`（目录 `0755`、文件 `0644`），网关进程（`hermes` 用户）可读不可写；后续外部分发只覆盖 `fm27-mcp-use`，不触碰 `fm27-play-notes`。
+- **验证**：`hermes -p fm27 skills list` 与 `hermes -p fm27-local skills list` 均显示 `fm27-mcp-use` 与 `fm27-play-notes` 为 `local / enabled`；以 `hermes` 用户验证 `READ_OFFICIAL=OK`、`PROTECT_OFFICIAL=OK`、`WRITE_NOTES=OK`，且两处官方 `SKILL.md` SHA-256 与仓库一致。
+
 ## 2026-12-02 v2.0.9 修复阵容报名页读回、勾选、`auto_select` 补齐下限与确认弹窗
 
 - **实机根因（141 工单 `7031b57411`）**：
