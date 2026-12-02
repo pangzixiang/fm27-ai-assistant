@@ -70,6 +70,9 @@ internal static class GameStateReader
 
     private static MatchSnapshot ReadLightMatch(string date, ref bool newlyBound)
     {
+        if (ReadMatchField("MatchTime") is null || ReadMatchField("MatchHomeScore") is null)
+            WarmMatchFieldPaths();
+
         var (fixtureHome, fixtureAway) = ReadFixtureTeams(ref newlyBound);
         var home = ReadMatchField("HomeTeamName") ?? fixtureHome;
         var away = ReadMatchField("AwayTeamName") ?? fixtureAway;
@@ -79,6 +82,10 @@ internal static class GameStateReader
         var period = ReadMatchPeriod(nativeUi);
         var isPlaying = GameMatchPlayback.TryReadIsPlaying(nativeUi)
             ?? string.Equals(ReadMatchField("IsPlaying"), "True", StringComparison.OrdinalIgnoreCase);
+        var matchTimeRaw = ReadMatchField("MatchTime");
+        var minute = !string.IsNullOrWhiteSpace(matchTimeRaw)
+            ? ParseMinute(matchTimeRaw)
+            : GameMatchPlayback.TryReadCurrentMinute(nativeUi) ?? 0;
         return new MatchSnapshot
         {
             IsDuringMatch = true,
@@ -88,7 +95,7 @@ internal static class GameStateReader
             AwayTeam = away,
             HomeScore = homeScore.GetValueOrDefault(),
             AwayScore = awayScore.GetValueOrDefault(),
-            Minute = ParseMinute(ReadMatchField("MatchTime")),
+            Minute = minute,
             HumanIsHome = !string.Equals(ReadMatchField("IsHomeTeamHuman"), "False", StringComparison.OrdinalIgnoreCase),
             IsPlaying = isPlaying,
             IsPaused = !isPlaying,
@@ -99,6 +106,34 @@ internal static class GameStateReader
                 ReadMatchField("MatchDugoutSelectedEventTweakAction"),
                 ReadMatchField("AnalysisFeedbackMinute"))
         };
+    }
+
+    private static void WarmMatchFieldPaths()
+    {
+        var wanted = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "HomeTeamName", "AwayTeamName", "MatchHomeScore", "MatchAwayScore",
+            "MatchTime", "MatchStatePeriod", "IsHomeTeamHuman", "IsPlaying",
+            "AnalysisFeedbackMinute", "MatchDugoutSelectedEventType",
+            "MatchDugoutSelectedEventTweakId", "MatchDugoutSelectedEventTweakAction"
+        };
+        var found = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (path, node) in BindingAccess.WalkTree(50000))
+        {
+            var name = node.Name;
+            if (string.IsNullOrEmpty(name) || !wanted.Contains(name) || found.Contains(name))
+                continue;
+            if (node.Value is not { IsNull: false } val)
+                continue;
+            var txt = BindingAccess.FormatTypedValue(val);
+            if (!string.IsNullOrWhiteSpace(txt))
+            {
+                MatchFieldPaths[name] = path.TrimStart('.');
+                found.Add(name);
+                if (found.Count == wanted.Count)
+                    break;
+            }
+        }
     }
 
     private static string BuildMatchId(string home, string away, string date) =>

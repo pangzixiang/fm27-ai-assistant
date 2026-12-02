@@ -1,5 +1,19 @@
 # 开发交接
 
+## 2026-12-02 v2.0.4 修复 `get_match_day_flow` 首次读取 `minute` 与比分归零
+
+- **实机根因**：
+  - 在 141 实机中，若比赛开球后未先调用 `get_live_match_state`，`get_match_day_flow` 走的轻量路径 `GameStateReader.ReadLightMatch` 直接查 `MatchFieldPaths` 缓存，此时缓存为空，导致 `minute` 与 `score` 回落为 `0` / `0-0`（同刻 `get_live_match_state` 为 `45'` / `0-2`）。
+- **代码改动（版本 `2.0.3` → `2.0.4`）**：
+  - `Directory.Build.props`、`src/Fm27AiAssistant.Plugin/Plugin.cs`：版本号同步升至 `2.0.4`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/GameMatchPlayback.cs`：新增 `TryReadCurrentMinute(FMMatchUIComponent?)`，直接读取原生 `m_controller.Match.GetCurrentMinute()`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/GameStateReader.cs`：`ReadLightMatch` 在 `MatchTime` 或 `MatchHomeScore` 未命中缓存时自动调用 `WarmMatchFieldPaths()` 一次性预热所有比赛字段路径，并以 `TryReadCurrentMinute(nativeUi)` 作为分钟数原生兜底。
+- **构建、测试与发行包**：
+  - `scripts/package-release.sh` 通过：Release 构建 0 代码警告、0 错误，离线测试 **81/81 通过**。
+  - 发行包：`dist/FM27AiAssistant-v2.0.4-win-x64-full.zip`（SHA-256 `8c7835312e299f870206bc5cc5a3bdd6131064fdd355e7d0e7e5431d0996cdf1`）。
+  - 核心二进制 SHA-256：`Fm27AiAssistant.Plugin.dll` `59934b2e0a9c291593b3b34d07ab35d0bfda2bbbebc0661c8b2940347aade005`、`Fm27AiAssistant.Core.dll` `ece19ab4287312c624385d8e5bc5d982a11032fc5c2d98e7263a4ed9eceb953b`、`Fm27AiAssistant.Bootstrap.dll` `f81d59754242f023be2597bfef5fcd5c8d8719f5fdd9e6ea310c2a3061ea7741`、`Fm27AiAssistant.Mcp.exe` `dab13b96666d4b80567cd93f1c51ad640b830048f0aadeb80b2df7da7004b32c`。
+- **部署状态**：本机（`D:\SteamLibrary\steamapps\common\Football Manager 27`）已升级至 `2.0.4` 并核对四件二进制 SHA-256 一致；141 当前正处于克鲁 `0-2` 中场休息，暂未强停打断，待本场结束或用户确认后再部署 `2.0.4` 至 141。
+
 ## 2026-12-02 v2.0.3 修复 141 比赛暂停态误报/误切换与 `set_playback` 原生偏好直写
 
 - **实机根因（141 工单 `90b4e5a45d`）**：

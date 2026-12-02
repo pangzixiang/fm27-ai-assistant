@@ -43,6 +43,22 @@ internal static class GameMatchPlayback
         }
     }
 
+    internal static int? TryReadCurrentMinute(FMMatchUIComponent? nativeUi)
+    {
+        try
+        {
+            var match = nativeUi?.m_controller?.Match ?? nativeUi?.m_controller?.m_match;
+            if (match is not null)
+            {
+                var minute = match.GetCurrentMinute();
+                if (minute >= 0) return minute;
+            }
+        }
+        catch { }
+
+        return null;
+    }
+
     internal static bool TryFindHumanMatchRow(string path, out string group, out int slot)
     {
         group = string.Empty;
