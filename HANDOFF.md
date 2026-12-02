@@ -1,5 +1,20 @@
 # 开发交接
 
+## 2026-12-02 v2.0.7 修复比赛内战术面板弹出导致卡住（确认并关闭面板以恢复比赛）
+
+- **实机根因（141 工单 `ede44ba89f`）**：
+  - 141 友谊赛（楠特威奇 1-1 克鲁 `2026-07-25`）第 70:29 丢球后，FM27 因存在待生效换人自动弹出比赛内战术面板（右下角「✓ 确认改变 / 取消」），此时 `playpause` 按钮被隐藏、`IsInTacticalChanges() == true`，`get_match_day_flow` 仅暴露 `["set_playback"]`，调用 `control_match_flow(resume)` 无法关闭面板并解除暂停。
+- **代码改动（版本 `2.0.6` → `2.0.7`）**：
+  - `Directory.Build.props`、`src/Fm27AiAssistant.Plugin/Plugin.cs`：版本号同步升至 `2.0.7`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/GameMatchPlayback.cs`：新增 `IsInTacticalChanges(FMMatchUIComponent?)` 与 `TryCloseInMatchTacticsOverlay(bool confirmChanges = true)`，优先查找并点击带 `MatchCloseTacticalPanelEventContext`（`ConfirmTacticalChanges == confirmChanges`）的「确认改变」按钮，回退发送原生 `MatchCloseTacticalPanelEvent` / `OnCloseTacticalChanges`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeMatchDayFlow.cs`：检测到 `MatchCloseTacticalPanel` 按钮或 `IsInTacticalChanges` 时暴露 `resume` 与 `proceed_stage`；`ExecuteControlMatchFlowAsync` 在 `resume`/`proceed_stage` 时先确认并关闭比赛内战术面板，若关闭后仍暂停则继续执行解除暂停。
+- **构建、测试与发行包**：
+  - `scripts/package-release.sh` 通过：Release 构建 0 代码警告、0 错误，离线测试 **81/81 通过**。
+  - 发行包：`dist/FM27AiAssistant-v2.0.7-win-x64-full.zip`（SHA-256 `fafad794053429001ab20754cc4a90e05431e8167724661ac943645bdd2d3737`）。
+  - 核心二进制 SHA-256：`Fm27AiAssistant.Plugin.dll` `31a8d3393d50c8a684a918b94e31bd5c54fe0ef2c3cae95d49a79f01c5277c71`、`Fm27AiAssistant.Core.dll` `e897c7cfc47a8068ec9353feb7cad5b3f1a08c08dfc3365de156ddd6c943fa8c`、`Fm27AiAssistant.Bootstrap.dll` `48c56805f0c4656b4a51419ed472d0cc9a80dd04cc14e1d210eae3c4d2a7c683`、`Fm27AiAssistant.Mcp.exe` `971292d8fbe9550864c9e494eac95b74d463fbfa47b471e1630c95ef39aacb42`。
+- **部署与联动**：
+  - 141（官方 `install.ps1`）与本机均已升级至 `2.0.7`，四件核心二进制 SHA-256 与 `version.txt=2.0.7` 一致，临时包与备份目录已清理；141 FM27 已重新启动并就绪于 `http://192.168.1.141:5728/mcp`（`2.0.7.0`）；Orange Pi 上的 `server-hermes` 容器已重启。
+
 ## 2026-12-02 v2.0.6 修复完成引导 blocker 误判、`registration` 导航与战术指令目录直读
 
 - **实机根因（141 工单 `2ec349ca94` + `37476f22a7`）**：

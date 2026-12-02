@@ -62,6 +62,11 @@ internal static class NativeMatchDayFlow
                         AddUnique(available, "quick_pick_lineup");
                     if (ev.Contains("MatchTogglePlayPause", StringComparison.OrdinalIgnoreCase))
                         AddUnique(available, isPaused ? "resume" : "pause");
+                    if (ev.Contains("MatchCloseTacticalPanel", StringComparison.OrdinalIgnoreCase))
+                    {
+                        AddUnique(available, "resume");
+                        AddUnique(available, "proceed_stage");
+                    }
                     if (ev.Contains("MatchSkipReplay", StringComparison.OrdinalIgnoreCase))
                         AddUnique(available, "skip_replay");
                     if (el.name == "continue-button" && !ev.Contains("ClosePanel", StringComparison.OrdinalIgnoreCase))
@@ -86,6 +91,12 @@ internal static class NativeMatchDayFlow
                 }
             }
             catch { }
+
+            if (isDuringMatch && GameMatchPlayback.IsInTacticalChanges(GameMatchPlayback.GetActiveUi()))
+            {
+                AddUnique(available, "resume");
+                AddUnique(available, "proceed_stage");
+            }
 
             AddUnique(available, "set_playback");
         }
@@ -148,6 +159,30 @@ internal static class NativeMatchDayFlow
                 ReadbackBefore = $"{before.Phase} (paused=True)",
                 ReadbackAfter = $"{before.Phase} (paused=True)"
             };
+        }
+
+        var closedInMatchTactics = false;
+        if (action is "resume" or "proceed_stage" && before.IsDuringMatch)
+        {
+            closedInMatchTactics = await MainThreadDispatcher.RunAsync(
+                () => (GameMatchPlayback.IsInTacticalChanges(GameMatchPlayback.GetActiveUi()) || HasCloseTacticalPanelButtonOnMainThread())
+                    && GameMatchPlayback.TryCloseInMatchTacticsOverlay(confirmChanges: true), ct);
+            if (closedInMatchTactics)
+            {
+                await Task.Delay(650, ct);
+                var afterClose = await MainThreadDispatcher.RunAsync(ReadMatchDayFlowOnMainThread, ct);
+                if (action == "proceed_stage" || !afterClose.IsPaused || !afterClose.IsDuringMatch || afterClose.Phase != before.Phase)
+                {
+                    return new GameActionApplyResult
+                    {
+                        Submitted = true,
+                        ObservedStatus = VerificationStatus.Applied,
+                        Message = $"Confirmed and closed in-match tactics overlay ({before.Phase} -> {afterClose.Phase}, paused={afterClose.IsPaused}).",
+                        ReadbackBefore = $"{before.Phase} (paused={before.IsPaused}, inMatchTactics=True)",
+                        ReadbackAfter = $"{afterClose.Phase} (paused={afterClose.IsPaused})"
+                    };
+                }
+            }
         }
 
         var submitted = await MainThreadDispatcher.RunAsync(() => TryExecuteMatchFlowActionOnMainThread(action), ct);
@@ -831,6 +866,22 @@ internal static class NativeMatchDayFlow
                 dd.OnSelectionChangedInternal(scopeIndex);
                 if (dd.SelectionEvents is not null) BindingAccess.UiEvents?.QueueEvents(dd.SelectionEvents);
                 return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool HasCloseTacticalPanelButtonOnMainThread()
+    {
+        try
+        {
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (el.TryCast<SIButton>() is not { } btn) continue;
+                if (NativeGameFlow.DescribeButtonEvents(btn).Contains("MatchCloseTacticalPanel", StringComparison.OrdinalIgnoreCase))
+                    return true;
             }
         }
         catch { }

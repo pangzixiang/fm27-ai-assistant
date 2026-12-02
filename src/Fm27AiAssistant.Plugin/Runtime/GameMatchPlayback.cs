@@ -59,6 +59,72 @@ internal static class GameMatchPlayback
         return null;
     }
 
+    internal static bool IsInTacticalChanges(FMMatchUIComponent? nativeUi)
+    {
+        try
+        {
+            if (nativeUi is not null && nativeUi.IsInTacticalChanges())
+                return true;
+            if (nativeUi?.m_matchUIState?.m_tacticsPanelForcedOpen?.Value == true)
+                return true;
+        }
+        catch { }
+
+        return false;
+    }
+
+    internal static bool TryCloseInMatchTacticsOverlay(bool confirmChanges = true)
+    {
+        try
+        {
+            SI.Bindable.SIButton? fallbackButton = null;
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (el.TryCast<SI.Bindable.SIButton>() is not { } btn) continue;
+                var events = btn.Events;
+                if (events is null) continue;
+                for (var i = 0; i < events.Count; i++)
+                {
+                    var ctx = events[i]?.TryCast<MatchCloseTacticalPanelEventContext>();
+                    if (ctx is null) continue;
+                    if (ctx.ConfirmTacticalChanges == confirmChanges)
+                    {
+                        btn.SimulateButtonClick(false);
+                        return true;
+                    }
+                    fallbackButton ??= btn;
+                }
+            }
+
+            if (fallbackButton is not null)
+            {
+                fallbackButton.SimulateButtonClick(false);
+                return true;
+            }
+
+            var ui = GetActiveUi();
+            if (ui is not null && IsInTacticalChanges(ui))
+            {
+                var ev = new MatchCloseTacticalPanelEvent
+                {
+                    ConfirmTacticalChanges = confirmChanges,
+                    HasPendingTacticalChanges = confirmChanges
+                };
+                if (BindingAccess.Events is not null)
+                {
+                    BindingAccess.Events.SendEvent(ev.TryCast<SI.Core.EventBase>());
+                    return true;
+                }
+                ui.OnCloseTacticalChanges(ev);
+                return true;
+            }
+        }
+        catch { }
+
+        return false;
+    }
+
     internal static bool TryFindHumanMatchRow(string path, out string group, out int slot)
     {
         group = string.Empty;
