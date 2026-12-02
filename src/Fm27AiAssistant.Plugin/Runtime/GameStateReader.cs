@@ -634,6 +634,12 @@ internal static class GameStateReader
         return enriched;
     }
 
+    internal static string? VerifiedSquadPersonPath(int playerId, ref bool bound)
+    {
+        if (!SquadRowPaths.TryGetValue(playerId, out var path)) return null;
+        return ParseInt(BindingAccess.TryReadOrBindString($"{path}.UniqueId", ref bound)) == playerId ? path : null;
+    }
+
     private static string? ResolvePersonPath(PlayerSnapshot player)
     {
         if (SquadRowPaths.TryGetValue(player.PlayerId, out var rowPath) && !string.IsNullOrWhiteSpace(rowPath))

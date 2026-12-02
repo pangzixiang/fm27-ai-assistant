@@ -30,7 +30,6 @@ internal static class NativeTacticReader
     private static readonly object Gate = new();
     private static List<InstructionCatalogue>? _teamCatalogue;
     private static List<InstructionCatalogue>? _playerCatalogue;
-    private static long _generation;
 
     private sealed record InstructionCatalogue(int Id, string Name, List<InstructionOptionSnapshot> Options);
 
@@ -45,7 +44,7 @@ internal static class NativeTacticReader
                 NavigationHint = "Open Tactics once so FM27 binds its instruction catalogue, then retry."
             };
 
-        var generation = Interlocked.Increment(ref _generation);
+        var generation = GameStateReader.PullGen;
         var team = new List<InstructionSettingSnapshot>();
         foreach (var entry in catalogue)
         {
@@ -121,23 +120,27 @@ internal static class NativeTacticReader
 
     public static bool TrySetTeamInstruction(int instructionId, int optionId)
     {
-        var scope = $"fm27ai.tiw{Interlocked.Increment(ref _generation)}.{instructionId}";
+        var scope = $"fm27ai.tiw{GameStateReader.PullGen}.{instructionId}";
         var bound = false;
         if (!PrepareTeamScope(scope, instructionId, ref bound)) return false;
-        return BindingAccess.TrySetNumericNode($"{scope}.team.Tactic.SelectedTeamInstructionOption", optionId);
+        var path = $"{scope}.team.Tactic.SelectedTeamInstructionOption";
+        return BindingAccess.TryGetOrBindValue(path, ref bound) is not null &&
+               BindingAccess.TrySetIntNode(path, optionId);
     }
 
     public static bool TrySetPlayerInstruction(int slotIndex, int instructionId, int optionId)
     {
-        var scope = $"fm27ai.piw{Interlocked.Increment(ref _generation)}.{slotIndex}.{instructionId}";
+        var scope = $"fm27ai.piw{GameStateReader.PullGen}.{slotIndex}.{instructionId}";
         var bound = false;
         if (!PreparePlayerScope(scope, slotIndex, instructionId, ref bound)) return false;
-        return BindingAccess.TrySetNumericNode($"{scope}.team.Tactic.SelectedPlayerInstruction", optionId);
+        var path = $"{scope}.team.Tactic.SelectedPlayerInstruction";
+        return BindingAccess.TryGetOrBindValue(path, ref bound) is not null &&
+               BindingAccess.TrySetIntNode(path, optionId);
     }
 
     public static int? ReadTeamInstruction(int instructionId)
     {
-        var scope = $"fm27ai.tir{Interlocked.Increment(ref _generation)}.{instructionId}";
+        var scope = $"fm27ai.tir{GameStateReader.PullGen}.{instructionId}";
         var bound = false;
         return PrepareTeamScope(scope, instructionId, ref bound)
             ? BindingAccess.ReadNumericValue(BindingAccess.TryGetOrBindValue(
@@ -147,7 +150,7 @@ internal static class NativeTacticReader
 
     public static int? ReadPlayerInstruction(int slotIndex, int instructionId)
     {
-        var scope = $"fm27ai.pir{Interlocked.Increment(ref _generation)}.{slotIndex}.{instructionId}";
+        var scope = $"fm27ai.pir{GameStateReader.PullGen}.{slotIndex}.{instructionId}";
         var bound = false;
         return PreparePlayerScope(scope, slotIndex, instructionId, ref bound)
             ? BindingAccess.ReadNumericValue(BindingAccess.TryGetOrBindValue(
@@ -168,15 +171,14 @@ internal static class NativeTacticReader
     }
 
     private static bool PrepareTeamScope(string scope, int instructionId, ref bool newlyBound) =>
-        BindingAccess.TryCopyNode($"{scope}.Boolean", "const.True", ref newlyBound) &&
+        BindingAccess.TrySetNode($"{scope}.Boolean", TypedValue.Create(true)) &&
         BindingAccess.TryCopyNode($"{scope}.team", "Human.Team", ref newlyBound) &&
         BindingAccess.TrySetIntNode($"{scope}.TeamInstructionID", instructionId);
 
     private static bool PreparePlayerScope(string scope, int slotIndex, int groupId, ref bool newlyBound) =>
-        BindingAccess.TryCopyNode($"{scope}.Boolean", "const.True", ref newlyBound) &&
+        BindingAccess.TrySetNode($"{scope}.Boolean", TypedValue.Create(true)) &&
         BindingAccess.TryCopyNode($"{scope}.team", "Human.Team", ref newlyBound) &&
-        BindingAccess.TryCopyNode($"{scope}.InPossession",
-            groupId < FirstWithoutBall ? "const.True" : "const.False", ref newlyBound) &&
+        BindingAccess.TrySetNode($"{scope}.InPossession", TypedValue.Create(groupId < FirstWithoutBall)) &&
         BindingAccess.TrySetIntNode($"{scope}.TeamSelectionIndex", slotIndex) &&
         BindingAccess.TrySetIntNode($"{scope}.PlayerInstructionGroupID", groupId);
 

@@ -1,5 +1,31 @@
 # 开发交接
 
+## 2026-12-02 v2.0.10 修复战术/心态/首发/个人训练强度写入失败与「处理伤病」blocker 误判
+
+- **实机根因（141 工单 `99f6049c3a` + `02c8a2b043`）**：
+  1. `NativeTacticReader` 每次读写球队/球员战术指令时自增独立 `_generation` 且通过 `const.True`/`const.False` 复制布尔节点，导致写入节点与读回作用域不同步、`SelectedTeamInstructionOption`/`SelectedPlayerInstruction` 未先绑定即写入失败。
+  2. `GameActionExecutor.Tactics.cs` 修改心态/战术风格仅依赖已展开的下拉框，且切页仍走旧 `TryOpenNavPageByGuid`；覆盖层打开时未能直接写入 `Human.Team.Tactic.{binding}` 原生绑定。
+  3. `ApplyPreMatchLineupSlot` 用 `playerId`（UniqueId）而非 `PersonReference.Index` 匹配下拉项，且在无 UI 下拉列表时缺少原生 `EventFmxTeamSelectionPickPlayer` 直发路径。
+  4. `ApplyIndividualTraining(part=intensity)` 原先仅扫描当前屏幕 `SIDropdown`；补加原生 `EventFmxPlayerTrainingIntensityLevelChanged` 后，`ReadIndividualIntensityChoice` 在 `PlayerTraining` 尚未绑定就绪时提前把 `IndividualTrainingIntensityList` 写入 `BoundPaths` 缓存并误用 `TryPullList`，导致始终无法匹配到 `0/1/2/-1` 强度行。
+  5. `NativeGameFlow` 未区分 `MustRespondGrouping == "12"` 且 `ContinueState == "NeedAction"`、`mustRespondCount == 0` 的「处理伤病」节点，将其误判为 `MustRespondMessage (0)` 导致 `advance_game` 被拦截无法打开原生伤病处理决策。
+- **代码改动（版本 `2.0.9` → `2.0.10`）**：
+  - `Directory.Build.props`、`src/Fm27AiAssistant.Plugin/Plugin.cs`：版本号同步升至 `2.0.10`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeTacticReader.cs`、`GameActionExecutor.Tactics.cs`：统一复用 `GameStateReader.PullGen`、直接写入 `TypedValue.Create(bool)`、`TryGetOrBindValue` + `TrySetIntNode` 并在写前预热重试；心态/风格增加 `Human.Team.Tactic.{binding}` 原生选项直写主路径，切页改走 `NativeScreenNavigation.TryOpenPageGuidOnMainThread`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/GameStateReader.cs`、`GameActionExecutor.cs`：新增 `VerifiedSquadPersonPath`；`ApplyPreMatchLineupSlot` 改用 `person.Index` 匹配并补齐 `EventFmxTeamSelectionPickPlayer` 原生事件回退；`ReadIndividualIntensityChoice` 改为等待 `PlayerTraining` 目标就绪后再绑定 `IndividualTrainingIntensityList`，通过 `TryGetValueList` 递归遍历顶层项与 `ChildList` 读取 `RowData`/`PropertyValue` 并以 `TypedValue.CreateCopyFrom` 发送 `EventFmxPlayerTrainingIntensityLevelChanged`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeGameFlow.cs`：新增 `InjuryDecision` blocker 分类（`mustRespondGroup == "12" && continueState == "NeedAction" && mustRespondCount == 0`，建议 `advance_game`），允许 `advance_game` 触发一次继续进入原生伤病决策并在其后停下。
+- **构建、测试与发行包**：
+  - `scripts/package-release.sh` 通过：Release 构建 0 代码警告、0 错误，离线测试 **81/81 通过**。
+  - 发行包：`dist/FM27AiAssistant-v2.0.10-win-x64-full.zip`（SHA-256 `dda861ac6fbfff403e3fdb072381bc273b85cd3a3b3f6750739945e5cf94d695`）。
+  - 核心二进制 SHA-256：`Fm27AiAssistant.Plugin.dll` `49ea86f88196f17ade10a3c1fb05b000bbb3a2cc89634a7b8238a991d7c6f03e`、`Fm27AiAssistant.Core.dll` `a0536ba404ba5470d925763c7254134ec962f9701073c4a4d448956b3147c60a`、`Fm27AiAssistant.Bootstrap.dll` `6420e0b388ec946b86945ce379151198872f77ddc13c0b6e82f533afd47378ef`、`Fm27AiAssistant.Mcp.exe` `dea2c0a016beab6f44ea09791e47df5dc7118267220928883e1d4a067c3b7a6a`。
+- **部署与 141 实机复验**：
+  - 141（官方 `install.ps1`）与本机（`D:\SteamLibrary\steamapps\common\Football Manager 27`）均已升级至 `2.0.10`，四件核心二进制 SHA-256 与 `version.txt=2.0.10` 全部一致，临时包与备份目录已清理；Orange Pi 上的 `server-hermes` 容器已重启。
+  - **141 实机复验**（独立测试档 `fm27-qa-2010-live` 上 `full_auto` 验收，验收后已删除测试档并干净重启 141 FM27 回到主菜单待命，原存档未改动）：
+    - `propose_tactic_change(set_mentality, "平衡")`、`set_team_instruction(11, 2001753209)`、`set_player_instruction(slot=1, instruction=3, option=23)` 全部 `Applied` 并回读确认。
+    - `propose_squad_or_training_action(ApplyPreMatchLineupSlot, slotIndex=5, target_player_id=28059561)` 返回 `Applied` 并回读确认。
+    - `propose_squad_or_training_action(ApplyIndividualTraining, target_player_id=2000033224, intensityLevel=0 / 2 / -1)` 连续三档切换（「普通强度」→「一半强度」→「双倍强度」→ 恢复自动「普通强度」）全部 `Applied` 并回读确认。
+    - `navigate_to_screen(player_training, player="汤姆·布斯")` 返回 `ok=true, navigated=true`。
+  - **备注**：磁盘上原存档日期为 `2026-10-03`，工单 `02c8a2b043` 记录的「处理伤病」节点在 `2026-10-05`，待后续推进到伤病事件时顺带观察实机表现。
+
 ## 2026-12-02 Hermes 技能读写分离（只读 `fm27-mcp-use` + 可写 `fm27-play-notes`）
 
 - **背景**：Hermes 在游玩期间会主动更新技能文件；若与外部发版共写 `skills/fm27-mcp-use/SKILL.md`，外部升级会覆盖 Hermes 积累的实战笔记。

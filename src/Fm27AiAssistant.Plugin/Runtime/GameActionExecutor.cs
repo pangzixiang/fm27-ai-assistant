@@ -779,6 +779,15 @@ internal static partial class GameActionExecutor
             };
         }
 
+        await MainThreadDispatcher.RunAsync(() =>
+        {
+            var bound = false;
+            var scope = $"fm27ai.g{GameStateReader.PullGen}.tactic.slot{slotIndex}";
+            BindingAccess.TrySetNode(scope + ".InPossession", TypedValue.Create(true));
+            BindingAccess.TryGetOrBindValue(scope + ".team.Tactic.TeamSelectionIndexDropdown", ref bound);
+            EnsureTacticsPageOpen();
+        }, cancellationToken);
+        await Task.Delay(SettleDelayMs, cancellationToken);
         var submit = await MainThreadDispatcher.RunAsync<(bool Submitted, string? Error)>(() =>
         {
             var queue = BindingAccess.UiEvents;
@@ -787,6 +796,10 @@ internal static partial class GameActionExecutor
                 return (false, "UIEventQueue 不可用。");
             }
 
+            var bound = false;
+            var personPath = GameStateReader.VerifiedSquadPersonPath(playerId, ref bound);
+            if (personPath is null || BindingAccess.TryGetValue(personPath)?.Get()?.TryCast<FM.UI.PersonReference>() is not { } person)
+                return (false, $"无法从当前阵容核对球员 #{playerId} 的数据库索引。");
             foreach (var doc in Resources.FindObjectsOfTypeAll<UIDocument>())
             {
                 if (doc?.rootVisualElement is null)
@@ -810,7 +823,7 @@ internal static partial class GameActionExecutor
                         continue;
                     }
 
-                    var matchedRow = FindSelectionRow(dropdown.m_choices, slotIndex, playerId, depth: 2);
+                    var matchedRow = FindSelectionRow(dropdown.m_choices, slotIndex, person.Index, depth: 2);
                     if (matchedRow is null)
                     {
                         continue;
@@ -820,6 +833,40 @@ internal static partial class GameActionExecutor
                     queue.QueueEvents(events);
                     return (true, null);
                 }
+            }
+
+            var slotPath = $"fm27ai.g{GameStateReader.PullGen}.tactic.slot{slotIndex}.team.Tactic";
+            var nativeSquad = BindingAccess.TryGetValueList(BindingAccess.TryGetOrBindValue(slotPath + ".TeamSelectionIndexDropdown", ref bound));
+            if (BindingAccess.Interop is { } interop && nativeSquad is { Count: > 0 } &&
+                BindingAccess.TryGetValue(slotPath)?.Get()?.TryCast<SI.Interop.InteropReference>() is { } tactic)
+            {
+                var from = -1;
+                foreach (var entry in nativeSquad)
+                {
+                    var outer = entry?.Get()?.TryCast<DynamicReference>();
+                    if (outer is null || BindingAccess.TryGetDynamicProperty(outer, "RowData")?.Get()?.TryCast<DynamicReference>() is not { } row ||
+                        BindingAccess.TryGetDynamicProperty(row, "player")?.Get()?.TryCast<FM.UI.PersonReference>()?.Index != person.Index)
+                        continue;
+                    from = BindingAccess.ReadNumericValue(BindingAccess.TryGetDynamicProperty(row, "Index")) ?? -1;
+                    break;
+                }
+                var stars = new DynamicReference();
+                var display = new DynamicReference();
+                var selection = new DynamicReference();
+                static void Add(DynamicReference row, string field, TypedValue value) =>
+                    row.Add(BindingAccess.TryGetIdentifierId(field) ?? throw new InvalidOperationException(field), value);
+                Add(stars, "MaxValue", TypedValue.Create(0));
+                Add(stars, "MinValue", TypedValue.Create(0));
+                Add(stars, "IsScoutsOpinion", TypedValue.Create(false));
+                Add(display, "player", TypedValue.Create(person));
+                Add(display, "PlayerTeamSelectionIndex", TypedValue.Create(from));
+                Add(display, "Index", TypedValue.Create(person.Index));
+                Add(display, "StarRange", TypedValue.Create(stars));
+                Add(display, "TeamSelectionIndex", TypedValue.Create(slotIndex));
+                Add(selection, "PropertyValue", TypedValue.Create(2));
+                Add(selection, "DisplayValue", TypedValue.Create(display));
+                interop.SendEvent((uint)FM.GamePlugin.InteropEventIDs.EventFmxTeamSelectionPickPlayer, tactic, TypedValue.Create(selection));
+                return (true, null);
             }
 
             return (false, $"当前屏幕未找到包含槽位 {slotIndex} / 球员 #{playerId} 的战术选人下拉列表（请打开 FM27 战术界面后重试）。");
@@ -836,7 +883,7 @@ internal static partial class GameActionExecutor
         }
 
         await Task.Delay(SettleDelayMs, cancellationToken);
-        return await ReadbackAsync(step, new GameSnapshot(), cancellationToken);
+        return (await ReadbackAsync(step, new GameSnapshot(), cancellationToken)) with { Submitted = true };
     }
 
     internal static bool IsSetPieceCreatorVisible() =>
@@ -2244,6 +2291,13 @@ internal static partial class GameActionExecutor
             if (IntensityMatches(before, code))
                 return VerifyIndividualTraining(step, before, beforeText, submitted: false);
             intensity = code;
+            for (var attempt = 0; attempt < 8; attempt++)
+            {
+                var ready = await MainThreadDispatcher.RunAsync(() =>
+                    ReadIndividualIntensityChoice(playerId.Value, code).Data is not null, cancellationToken);
+                if (ready) break;
+                await Task.Delay(250, cancellationToken);
+            }
         }
 
         var submit = await MainThreadDispatcher.RunAsync<(bool Submitted, string? Chosen, string? Error)>(() =>
@@ -2252,6 +2306,19 @@ internal static partial class GameActionExecutor
             if (queue is null)
             {
                 return (false, null, "UIEventQueue 不可用。");
+            }
+
+            string? nativeDetail = null;
+            if (intensity is { } level && playerId is { } id && BindingAccess.Interop is { } interop)
+            {
+                var choice = ReadIndividualIntensityChoice(id, level);
+                if (choice.Target is not null && choice.Data is not null)
+                {
+                    interop.SendEvent((uint)FM.GamePlugin.InteropEventIDs.EventFmxPlayerTrainingIntensityLevelChanged, choice.Target, choice.Data);
+                    return (true, level.ToString(), null);
+                }
+                nativeDetail = choice.Detail;
+                Plugin.Log?.LogWarning($"Individual training #{id}: {choice.Detail}");
             }
 
             foreach (var doc in Resources.FindObjectsOfTypeAll<UIDocument>())
@@ -2318,7 +2385,8 @@ internal static partial class GameActionExecutor
                 }
             }
 
-            return (false, null, $"当前页面未找到可选择的「{wantedFocus}」。请打开 FM27 训练 → {(part == "intensity" ? "训练强度" : "个人训练")}，核对目标球员后重试。");
+            var suffix = string.IsNullOrWhiteSpace(nativeDetail) ? string.Empty : $"（原生诊断：{nativeDetail}）";
+            return (false, null, $"当前页面未找到可选择的「{wantedFocus}」。请打开 FM27 训练 → {(part == "intensity" ? "训练强度" : "个人训练")}，核对目标球员后重试。{suffix}");
         }, cancellationToken);
 
         if (!submit.Submitted)
@@ -2344,6 +2412,76 @@ internal static partial class GameActionExecutor
                     p.PositionRoleFocus.Contains(wantedFocus, StringComparison.OrdinalIgnoreCase));
             return VerifyIndividualTraining(step, rec, beforeText, submitted: true);
         }, cancellationToken);
+    }
+
+    private static (SI.Interop.InteropReference? Target, TypedValue? Data, string Detail) ReadIndividualIntensityChoice(int id, int level)
+    {
+        var bound = false;
+        var person = GameStateReader.VerifiedSquadPersonPath(id, ref bound);
+        if (person is null) return (null, null, "player reference unavailable");
+
+        var scope = $"fm27ai.g{GameStateReader.PullGen}.individualTraining{id}";
+        var hasTeam = BindingAccess.TryCopyNode(scope + ".team", "Human.Team", ref bound);
+        var hasHuman = BindingAccess.TryCopyNode(scope + ".human", "Human", ref bound);
+        var hasJudge = BindingAccess.TryCopyNode(scope + ".Judge", "Human.Team.Manager", ref bound) ||
+                       BindingAccess.TryCopyNode(scope + ".Judge", "Human", ref bound);
+        var hasPerson = BindingAccess.TryCopyNode(scope + ".person", person, ref bound);
+        if (!hasTeam || !hasHuman || !hasJudge || !hasPerson)
+            return (null, null, $"ctx team={hasTeam},human={hasHuman},judge={hasJudge},person={hasPerson}");
+
+        var path = scope + ".person.PlayerTraining";
+        var target = BindingAccess.TryGetOrBindValue(path, ref bound)?.Get()?.TryCast<SI.Interop.InteropReference>();
+        if (target is null)
+            return (null, null, "PlayerTraining target pending");
+
+        var listVal = BindingAccess.TryGetOrBindValue(path + ".IndividualTrainingIntensityList", ref bound);
+        var entries = BindingAccess.TryGetValueList(listVal);
+        if (entries is null || entries.Count == 0)
+            return (target, null, $"list={(entries is null ? "null" : "0")}");
+
+        var seen = new List<string>();
+        var matched = FindIntensityChoiceRow(entries, level, seen);
+        if (matched is not null)
+            return (target, matched, string.Empty);
+
+        return (target, null, $"list={entries.Count}, seen=[{string.Join(", ", seen)}]");
+    }
+
+    private static TypedValue? FindIntensityChoiceRow(
+        Il2CppSystem.Collections.Generic.List<TypedValue>? rows,
+        int level,
+        List<string> seen)
+    {
+        if (rows is null) return null;
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var entry = rows[i];
+            if (entry is null || entry.IsNull) continue;
+            var outer = entry.Get()?.TryCast<DynamicReference>();
+            if (outer is null) continue;
+
+            var rowVal = BindingAccess.TryGetDynamicProperty(outer, "RowData");
+            var rowRec = rowVal?.Get()?.TryCast<DynamicReference>();
+            var effective = rowRec ?? outer;
+            var disabled = BindingAccess.FormatTypedValue(BindingAccess.TryGetDynamicProperty(outer, "Disabled")) == "True" ||
+                           (rowRec is not null && BindingAccess.FormatTypedValue(BindingAccess.TryGetDynamicProperty(rowRec, "Disabled")) == "True");
+            var code = BindingAccess.ReadNumericValue(BindingAccess.TryGetDynamicProperty(effective, "PropertyValue"))
+                       ?? BindingAccess.ReadNumericValue(BindingAccess.TryGetDynamicProperty(outer, "PropertyValue"));
+            if (seen.Count < 12)
+                seen.Add($"{code?.ToString() ?? "?"}({(disabled ? "dis" : "ok")})");
+
+            if (!disabled && code == level)
+                return TypedValue.CreateCopyFrom(rowVal is { IsNull: false } ? rowVal : entry);
+
+            var children = BindingAccess.TryGetValueList(BindingAccess.TryGetDynamicProperty(outer, "ChildList"));
+            if (children is { Count: > 0 })
+            {
+                var nested = FindIntensityChoiceRow(children, level, seen);
+                if (nested is not null) return nested;
+            }
+        }
+
+        return null;
     }
 
     private static int? ReadTrainingPlayerId(SIDropdown dropdown, SI.Bindable.EventList events)
@@ -2552,10 +2690,9 @@ internal static partial class GameActionExecutor
         for (var i = 0; i < rows.Count; i++)
         {
             var row = rows[i];
-            if (RowMatchesSelection(row, slot, player))
-            {
-                return row;
-            }
+            if (RowMatchesSelection(row, slot, player)) return row;
+            if (depth > 1 && FindSelectionRow(ChoiceChildren(row), slot, player, depth - 1) is { } nested)
+                return nested;
         }
 
         return null;

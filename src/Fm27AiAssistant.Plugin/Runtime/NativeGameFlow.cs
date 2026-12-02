@@ -130,6 +130,16 @@ internal static class NativeGameFlow
                 });
             }
         }
+        else if (mustRespondGroup == "12" && continueState == "NeedAction" && mustRespondCount == 0)
+        {
+            blockers.Add(new PendingBlockerSnapshot
+            {
+                Kind = "InjuryDecision",
+                Summary = BindingAccess.CleanRichText(continueText),
+                GroupingCode = mustRespondGroup,
+                SuggestedTool = "advance_game"
+            });
+        }
         else if (string.Equals(mustRespondGroup, "1", StringComparison.Ordinal) ||
                  string.Equals(continueState, "NeedAction", StringComparison.OrdinalIgnoreCase) ||
                  mustRespondCount > 0)
@@ -421,7 +431,8 @@ internal static class NativeGameFlow
                 }
             }
 
-            if (mode == "step")
+            // Open the native injury decision once. A multi-day request must stop for the choice.
+            if (current.Blockers.Any(b => b.Kind == "InjuryDecision") || mode == "step")
             {
                 stopReason = afterStep.Blockers.Count > 0
                     ? $"Stopped at {afterStep.Blockers[0].Kind}: {afterStep.Blockers[0].Summary}"
@@ -435,7 +446,9 @@ internal static class NativeGameFlow
                          endState.CurrentDate == startDate &&
                          string.Equals(endState.ContinueState, startState.ContinueState, StringComparison.Ordinal) &&
                          endState.Stage == startState.Stage &&
-                         endState.Blockers.Count == 0 &&
+                         (endState.Blockers.Count == 0 ||
+                          endState.Blockers.Any(b => b.Kind == "InjuryDecision") &&
+                          startState.Blockers.Any(b => b.Kind == "InjuryDecision")) &&
                          endState.ActiveDialog is not { IsOpen: true } &&
                          string.IsNullOrWhiteSpace(endState.ActiveConversationType);
 

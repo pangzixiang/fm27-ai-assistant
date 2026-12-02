@@ -46,7 +46,7 @@ internal static partial class GameActionExecutor
                 BindingPathOf(d).EndsWith("add-data", StringComparison.OrdinalIgnoreCase) ||
                 BindingPathOf(d).EndsWith("modify-data", StringComparison.OrdinalIgnoreCase)))
             return true;
-        return TryOpenNavPageByGuid(TacticsPageGuid);
+        return NativeScreenNavigation.TryOpenPageGuidOnMainThread(TacticsPageGuid);
     }
 
     private static string BindingPathOf(SIDropdown dropdown)
@@ -100,6 +100,24 @@ internal static partial class GameActionExecutor
 
         var picked = await MainThreadDispatcher.RunAsync(() =>
         {
+            // The active tactic exposes the same localized options even when the planner is covered.
+            var bound = false;
+            var scope = NativeUiTableHelper.NextTempRoot("setting");
+            if (BindingAccess.TryCopyNode($"{scope}.Boolean", "const.True", ref bound) &&
+                BindingAccess.TryCopyNode($"{scope}.team", "Human.Team", ref bound))
+            {
+                var path = $"{scope}.team.Tactic.{binding}";
+                var options = BindingAccess.TryGetValueList(BindingAccess.TryGetOrBindValue(path + "Options", ref bound));
+                if (options is not null && BindingAccess.TryGetOrBindValue(path, ref bound) is not null)
+                {
+                    foreach (var option in options)
+                    {
+                        var text = ExtractChoiceText(option).Trim();
+                        if (text.Equals(wanted, StringComparison.OrdinalIgnoreCase) && BindingAccess.TrySetValue(path, option))
+                            return text;
+                    }
+                }
+            }
             var dropdown = FindDropdownByBinding(binding);
             if (dropdown is null) return null;
             var index = IndexOfChoice(dropdown, wanted);
@@ -116,7 +134,7 @@ internal static partial class GameActionExecutor
         var after = isStyle ? tactic.Tactic.TacticalStyle : tactic.Tactic.Mentality;
         var matched = after.Equals(wanted, StringComparison.OrdinalIgnoreCase) ||
                       after.Contains(wanted, StringComparison.OrdinalIgnoreCase) ||
-                      picked.Contains(after, StringComparison.OrdinalIgnoreCase);
+                      (!string.IsNullOrWhiteSpace(after) && picked.Contains(after, StringComparison.OrdinalIgnoreCase));
         return new GameActionApplyResult
         {
             Submitted = true,
@@ -135,8 +153,16 @@ internal static partial class GameActionExecutor
             !int.TryParse(step.Parameters.GetValueOrDefault("optionId"), out var optionId))
             return Failed("缺少 instructionId / optionId。");
 
-        var applied = await MainThreadDispatcher.RunAsync(() =>
-            NativeTacticReader.TrySetTeamInstruction(instructionId, optionId), ct);
+        var applied = false;
+        for (var attempt = 0; attempt < 8 && !applied; attempt++)
+        {
+            applied = await MainThreadDispatcher.RunAsync(() =>
+            {
+                NativeTacticReader.ReadTeamInstruction(instructionId);
+                return NativeTacticReader.TrySetTeamInstruction(instructionId, optionId);
+            }, ct);
+            if (!applied) await Task.Delay(200, ct);
+        }
         if (!applied) return Failed("球队指令绑定不可写；请在战术页确认该指令存在。");
 
         await Task.Delay(SettleDelayMs, ct);
@@ -164,8 +190,16 @@ internal static partial class GameActionExecutor
             !int.TryParse(step.Parameters.GetValueOrDefault("optionId"), out var optionId))
             return Failed("缺少 slotIndex / instructionId / optionId。");
 
-        var applied = await MainThreadDispatcher.RunAsync(() =>
-            NativeTacticReader.TrySetPlayerInstruction(slotIndex, instructionId, optionId), ct);
+        var applied = false;
+        for (var attempt = 0; attempt < 8 && !applied; attempt++)
+        {
+            applied = await MainThreadDispatcher.RunAsync(() =>
+            {
+                NativeTacticReader.ReadPlayerInstruction(slotIndex, instructionId);
+                return NativeTacticReader.TrySetPlayerInstruction(slotIndex, instructionId, optionId);
+            }, ct);
+            if (!applied) await Task.Delay(200, ct);
+        }
         if (!applied) return Failed("球员指令绑定不可写；请在战术页确认该槽位与指令存在。");
 
         await Task.Delay(SettleDelayMs, ct);
