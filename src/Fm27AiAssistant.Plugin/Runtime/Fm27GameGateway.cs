@@ -182,7 +182,7 @@ internal sealed class Fm27GameGateway : IGameGateway
         var (value, newlyBound) = await MainThreadDispatcher.RunAsync(Read, cancellationToken);
 
         // Lazy SI.Bindable paths populate over the next few Unity frames after first bind.
-        for (var pass = 0; pass < 2 && newlyBound; pass++)
+        for (var pass = 0; pass < 4 && newlyBound; pass++)
         {
             await Task.Delay(220, cancellationToken);
             (value, newlyBound) = await MainThreadDispatcher.RunAsync(Read, cancellationToken);

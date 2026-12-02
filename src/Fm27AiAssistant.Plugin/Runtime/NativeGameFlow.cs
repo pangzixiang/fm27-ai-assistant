@@ -108,13 +108,27 @@ internal static class NativeGameFlow
         }
         else if (string.Equals(mustRespondGroup, "14", StringComparison.Ordinal))
         {
-            blockers.Add(new PendingBlockerSnapshot
+            var hasSetPieceWizard = HasVisibleSetPieceWizardOnMainThread();
+            if (hasSetPieceWizard)
             {
-                Kind = "SetPieceWizard",
-                Summary = "Set-piece setup wizard or intro briefing requires completion.",
-                GroupingCode = "14",
-                SuggestedTool = "propose_setup_wizard"
-            });
+                blockers.Add(new PendingBlockerSnapshot
+                {
+                    Kind = "SetPieceWizard",
+                    Summary = "Set-piece setup wizard is open and requires completion.",
+                    GroupingCode = "14",
+                    SuggestedTool = "propose_setup_wizard"
+                });
+            }
+            else
+            {
+                blockers.Add(new PendingBlockerSnapshot
+                {
+                    Kind = "MustRespondMessage",
+                    Summary = $"Intro briefing / onboarding item requires response (mustRespondGroup=14, inboxMustRespond={mustRespondCount}); inspect list_inbox_messages first (use propose_setup_wizard only if a set-piece wizard is open).",
+                    GroupingCode = "14",
+                    SuggestedTool = "list_inbox_messages"
+                });
+            }
         }
         else if (string.Equals(mustRespondGroup, "1", StringComparison.Ordinal) ||
                  string.Equals(continueState, "NeedAction", StringComparison.OrdinalIgnoreCase) ||
@@ -651,6 +665,26 @@ internal static class NativeGameFlow
     {
         for (var p = el.parent; p is not null; p = p.parent)
             if (string.Equals(p.name, name, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    private static bool HasVisibleSetPieceWizardOnMainThread()
+    {
+        try
+        {
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (el.TryCast<SIButton>() is not { } btn) continue;
+                var ev = DescribeButtonEvents(btn);
+                if (ev.Contains("EventFmxSetPieceCreatorStart", StringComparison.OrdinalIgnoreCase) ||
+                    ev.Contains("EventFmxSetPieceCreatorNextStep", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+        catch { }
         return false;
     }
 

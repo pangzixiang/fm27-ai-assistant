@@ -1,5 +1,26 @@
 # 开发交接
 
+## 2026-12-02 v2.0.6 修复完成引导 blocker 误判、`registration` 导航与战术指令目录直读
+
+- **实机根因（141 工单 `2ec349ca94` + `37476f22a7`）**：
+  1. `MustRespondGrouping == "14"`（按钮文案「完成引导」）在 FM27 中同时用于收件箱引导邮件（如「招募说明」）与定位球向导，原 `NativeGameFlow` 一律归类为 `SetPieceWizard` 并仅建议 `propose_setup_wizard`，遮蔽了真实必答邮件。
+  2. `navigate_to_screen("registration")`（与 `shirt_numbers`）原走 `OpenSimplePageAsync`，在非阵容页找不到子页签入口，需先切入 `SquadPageGuid` 再点子页签。
+  3. `NativeTacticReader.TeamCatalogue`/`PlayerCatalogue` 原依赖 `TryCopyNode(..., "data")` 绑定查询，在 FM27 `27.1.1` 中根路径 `"data"` 不可拷贝，导致即使打开战术页也恒返回『FM27 did not expose its team-instruction catalogue』。
+- **代码改动（版本 `2.0.5` → `2.0.6`）**：
+  - `Directory.Build.props`、`src/Fm27AiAssistant.Plugin/Plugin.cs`：版本号同步升至 `2.0.6`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeGameFlow.cs`：新增 `HasVisibleSetPieceWizardOnMainThread()`；`MustRespondGrouping == "14"` 仅在页面真实可见 `EventFmxSetPieceCreatorStart`/`NextStep` 时建议 `propose_setup_wizard`，否则归类为 `MustRespondMessage` 并优先建议 `list_inbox_messages`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeScreenNavigation.cs`：`registration` 与 `shirt_numbers` 改为经 `SquadPageGuid` 走 `OpenSubpageAsync`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeTacticReader.cs`、`Fm27GameGateway.cs`：`TeamCatalogue` 与 `PlayerCatalogue` 主路径改为直接读取已加载 Unity `ScriptableObject` 资源 `FM.UI.TacticTeamInstructionData` 与 `PlayerInstructionEntries`（免切页、零绑定失败），保留并修复原绑定路径（透传 `ref newlyBound` + `continue` 并行预热），并将 `ReadWithBindingWarmupAsync` 预热上限提升至 4 轮。
+- **构建、测试与发行包**：
+  - `scripts/package-release.sh` 通过：Release 构建 0 代码警告、0 错误，离线测试 **81/81 通过**。
+  - 发行包：`dist/FM27AiAssistant-v2.0.6-win-x64-full.zip`（SHA-256 `4be82d2cdfd566280618617f74e749fafdeed28f26093ee4f2bcb9e3f28279ab`）。
+  - 核心二进制 SHA-256：`Fm27AiAssistant.Plugin.dll` `a3beb2d41001c9788f03338b4bd06015870e2acd6b558548ec02583b4b95a336`、`Fm27AiAssistant.Core.dll` `3cd802991e40fcc3bcfe1daa837eb3cde1af6b4ed0b2f838f27a2bdd153bdeb2`、`Fm27AiAssistant.Bootstrap.dll` `0d29aab0c292f2a409712c19744044c11522e2101766a18e0f0d4ab6f99e7c0a`、`Fm27AiAssistant.Mcp.exe` `3bb08254e937c28d7d988276297b2528c04451f0c990168227d45060840c5d55`。
+- **部署与 141 实机验收**：
+  - 141（官方 `install.ps1`）与本机均已升级至 `2.0.6`，四件核心二进制 SHA-256 与 `version.txt=2.0.6` 一致，临时包与备份目录已清理；Orange Pi 上 `server-hermes` 容器已重启。
+  - **141 实机复验（克鲁 `2026-07-18` 存档，只读未保存）**：
+    - 免切页直接调用 `get_tactic_instructions(scope="team", phase="both")` 返回 `ok=true`、**28 项完整中文球队战术指令与可选值**；`get_tactic_instructions(scope="players", slot_index=0)` 返回 `ok=true`、**17 项球员战术指令**。
+    - `navigate_to_screen("registration")` 返回 `ok=true, navigated=true`，`get_squad_registration` 返回 `isPageOpen=true`。
+
 ## 2026-12-02 v2.0.5 修复 141 临场换人 18x 竞态 `Stale` 与半场底栏缺失提示并全量部署
 
 - **实机根因（141 工单 `224fed3054` + `c96c05862f`）**：
