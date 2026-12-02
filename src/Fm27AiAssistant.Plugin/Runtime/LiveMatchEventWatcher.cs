@@ -307,6 +307,9 @@ internal static class LiveMatchEventWatcher
                 if (ui is null) return false;
                 var playing = GameMatchPlayback.TryReadIsPlaying(ui);
                 if (playing == false) return false; // already paused
+                // Suppress self-induced match_paused event while auto-pausing on trigger.
+                _lastIsPaused = true;
+                _ignorePauseUntilTime = Time.unscaledTime + 1.5f;
                 return GameMatchPlayback.TryTogglePlayPauseDirect(ui);
             }, ct);
 

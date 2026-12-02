@@ -20,10 +20,14 @@
   - `skills/fm27-mcp-use/SKILL.md`：更新比赛日流程指引，推荐使用 `wait_for_match_event` + `get_match_events` 替代 `sleep` 轮询。
 - **构建、测试与发行包**：
   - `scripts/package-release.sh` 通过：Release 构建 0 代码警告、0 错误，离线测试 **81/81 通过**（含 `wait_for_match_event` 默认事件过滤、瞬间唤醒+自动暂停、`get_match_events` 游标流水端到端测试，工具数校验 `87`）。
-  - 发行包：`dist/FM27AiAssistant-v2.1.0-win-x64-full.zip`（SHA-256 `21e3387c8b072c99f03c2ac9018aa42bdf0fc9e279e70bcbf8703c8934ca0c81`）。
-  - 核心二进制与技能 SHA-256：`Fm27AiAssistant.Plugin.dll` `9e3d782ecda1f3718888ed70b0fd7572ef718ca80dbb4b8fbb9ffe16173fa802`、`Fm27AiAssistant.Core.dll` `fefb905d8c9dac613c1865ad63ca2c393b796981b98b799d849b95a6dcce1d39`、`Fm27AiAssistant.Bootstrap.dll` `93be5c91cac2a0536101d8ed4768f0d6bde6fc7a22d64b65760064eda393b66b`、`Fm27AiAssistant.Mcp.exe` `dedcd3d70c3d19249b887f2e1fd3473231e5ef3c8f48ea9755ba4fc0c1f582ed`、`skills/fm27-mcp-use/SKILL.md` `dd05582a6d86bd5371e60ac42bfe7042e8975949a17ca3605df0f9653030aa90`。
-- **后续工作**：
-  - 按需将 `FM27AiAssistant-v2.1.0-win-x64-full.zip` 部署到 141 与本机，并同步更新 Orange Pi 上 Hermes `fm27`/`fm27-local` 的只读技能 `fm27-mcp-use/SKILL.md`；在 141 实机复验比赛 `wait_for_match_event` 自动暂停与 `2026-12-30` Bug #13 报价处理。
+  - 发行包：`dist/FM27AiAssistant-v2.1.0-win-x64-full.zip`（SHA-256 `ffdf5c127ad0a5e9e39e926f8e2dc200b1bf0f9280e6b796b6d852c3dc00b2bb`）。
+  - 核心二进制与技能 SHA-256：`Fm27AiAssistant.Plugin.dll` `4e5ac1a5a175be7e463b56d29a093b86a9ec2e608ae9735e2895f89b6f981331`、`Fm27AiAssistant.Core.dll` `fefb905d8c9dac613c1865ad63ca2c393b796981b98b799d849b95a6dcce1d39`、`Fm27AiAssistant.Bootstrap.dll` `93be5c91cac2a0536101d8ed4768f0d6bde6fc7a22d64b65760064eda393b66b`、`Fm27AiAssistant.Mcp.exe` `dedcd3d70c3d19249b887f2e1fd3473231e5ef3c8f48ea9755ba4fc0c1f582ed`、`skills/fm27-mcp-use/SKILL.md` `dd05582a6d86bd5371e60ac42bfe7042e8975949a17ca3605df0f9653030aa90`。
+- **部署与 141 实机验收（不保存覆盖原存档）**：
+  - **部署**：141（`C:\games\Steam\steamapps\common\Football Manager 27`，官方 `install.ps1`）与本机（`D:\SteamLibrary\steamapps\common\Football Manager 27`）均已升级至 `2.1.0` 且四件核心二进制 SHA-256 全部一致；Orange Pi 上 `server-hermes` 两个 profile（`fm27`、`fm27-local`）的只读 `fm27-mcp-use/SKILL.md` 已同步为 `dd05582a...`（`root:root` `0644`），未触碰 `fm27-play-notes`，容器已重启；Hermes `BUGS.md` 工单 #13 已标记为已修复。
+  - **141 实机复验（`2.1.0.0`，87 工具）**：
+    - **Bug #13 闭环**：在 `2026-12-30`、`mustRespondGrouping=3`（「评估转会报价」）状态下，调用 `get_transfer_offers` 精准读出待处理报价 `offerId=83669`（`谢尔本€4.05万求购哈钦森`），调用 `propose_transfer_offer_response(reject)` 一次返回 `Applied`，阻塞清零（`blockers=[]`），`advance_game(until_match)` 顺利推进至 `2027-01-01` vs 奥尔德姆比赛日。
+    - **`wait_for_match_event` 与 `get_match_events`**：开球进入 `FirstHalf`（`commentary_only` 18x）后调用 `wait_for_match_event(since_seq=0, resume_first=true, auto_pause_on_event=true, until_minute=25)`：第 6 分钟出现 `seq=1` `dugout_advice` 按默认配置**未误唤醒**；同分钟出现 `seq=2` `yellow_card`（`保尔·马斯登黄牌警告了罗布松`）**瞬间唤醒**并触发 `pausedByTrigger=true`，2.5 秒后回读仍稳停在第 7 分钟（`paused=True`）；`get_match_events` 完整返回事件流水。实机中顺带发现并修复了自动暂停瞬间触发一条自生 `match_paused` 事件的边界细节（在 `TryAutoPauseNowAsync` 中先设 `_lastIsPaused=true` 与 1.5s 抑制窗口），已重编同步至 141 与本机。
+    - 验收后未保存测试比赛，已干净重启 141 FM27 并重新载入原存档 `FM27-AUTO-2026-07-15.fm` 待命。
 
 ## 2026-12-02 v2.0.13 修复 bug #12 比赛中（含半场暂停）修改球队/球员战术指令被拒
 
