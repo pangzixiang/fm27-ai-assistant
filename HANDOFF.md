@@ -17,7 +17,7 @@
 - **部署状态**：
   - 本机（`D:\SteamLibrary\steamapps\common\Football Manager 27`）已升级至 `2.1.1` 并核对四件二进制 SHA-256 一致；
   - Orange Pi `server-hermes` 两个 profile（`fm27`、`fm27-local`）的只读 `fm27-mcp-use/SKILL.md` 已同步为 `3a10acbd...`；
-  - 141 当前正停在 `2027-01-13` 客场 1-0 赢下巴恩斯利 FC 后的 `FullTimeTeamTalk` 尚未保存，为避免丢失比赛结果暂未强停升级，待其退回日常并保存后再部署 `2.1.1` 至 141。
+  - 141（`C:\games\Steam\steamapps\common\Football Manager 27`，官方 `install.ps1`）已升级至 `2.1.1` 并核对四件二进制 SHA-256 与 `version.txt=2.1.1` 一致，FM27 已重启就绪（`2.1.1.0`，87 工具）并载入最新存档 `FM27-AUTO-2026-07-15.fm`（克鲁足球俱乐部、`2027-01-13`、`CanContinue`）；Orange Pi `server-hermes` 已重启以重建 MCP 会话。
 
 ## 2026-12-02 v2.1.0 新增比赛实时事件监控 MCP（`wait_for_match_event` / `get_match_events`）并修复 Bug #13 转会报价 blocker
 
