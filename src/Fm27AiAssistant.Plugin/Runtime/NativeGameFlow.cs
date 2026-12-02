@@ -346,6 +346,7 @@ internal static class NativeGameFlow
 
         var startDate = startState.CurrentDate;
         var presses = 0;
+        var didAnyProcess = false;
         var maxPresses = mode == "step" ? 1 : maxDays * 3;
         var stopReason = "Advanced";
 
@@ -396,25 +397,32 @@ internal static class NativeGameFlow
             }
             presses++;
 
-            // Wait for processing to begin and finish settling.
-            await Task.Delay(350, ct);
-            var settleDeadline = Environment.TickCount64 + 60_000;
-            while (Environment.TickCount64 < settleDeadline)
+            var stepProcessed = await WaitForContinueSettleAsync(ct);
+            if (stepProcessed) didAnyProcess = true;
+
+            var afterStep = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
+            var unchanged = !stepProcessed &&
+                            afterStep.CurrentDate == current.CurrentDate &&
+                            string.Equals(afterStep.ContinueState, current.ContinueState, StringComparison.Ordinal) &&
+                            afterStep.Stage == current.Stage &&
+                            afterStep.Blockers.Count == 0 &&
+                            afterStep.ActiveDialog is not { IsOpen: true } &&
+                            string.IsNullOrWhiteSpace(afterStep.ActiveConversationType);
+
+            if (unchanged)
             {
-                ct.ThrowIfCancellationRequested();
-                var busy = await MainThreadDispatcher.RunAsync(IsProcessingOnMainThread, ct);
-                if (!busy)
+                // Overlay panels (e.g. Squad Registration) or non-dismissed Messages state can swallow continue-button clicks.
+                var recovered = await MainThreadDispatcher.RunAsync(() => TryRecoverStuckContinueOnMainThread(markRead || current.MustRespondCount == 0), ct);
+                if (recovered)
                 {
-                    await Task.Delay(300, ct);
-                    if (!await MainThreadDispatcher.RunAsync(IsProcessingOnMainThread, ct))
-                        break;
+                    var recoveredProcessed = await WaitForContinueSettleAsync(ct);
+                    if (recoveredProcessed) didAnyProcess = true;
+                    afterStep = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
                 }
-                await Task.Delay(250, ct);
             }
 
             if (mode == "step")
             {
-                var afterStep = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
                 stopReason = afterStep.Blockers.Count > 0
                     ? $"Stopped at {afterStep.Blockers[0].Kind}: {afterStep.Blockers[0].Summary}"
                     : $"Advanced to {afterStep.CurrentDate} ({afterStep.ContinueState})";
@@ -423,14 +431,96 @@ internal static class NativeGameFlow
         }
 
         var endState = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
+        var noProgress = presses > 0 && !didAnyProcess &&
+                         endState.CurrentDate == startDate &&
+                         string.Equals(endState.ContinueState, startState.ContinueState, StringComparison.Ordinal) &&
+                         endState.Stage == startState.Stage &&
+                         endState.Blockers.Count == 0 &&
+                         endState.ActiveDialog is not { IsOpen: true } &&
+                         string.IsNullOrWhiteSpace(endState.ActiveConversationType);
+
         return new GameActionApplyResult
         {
             Submitted = presses > 0,
-            ObservedStatus = presses > 0 ? VerificationStatus.Applied : VerificationStatus.Rejected,
-            Message = stopReason,
+            ObservedStatus = presses == 0 ? VerificationStatus.Rejected : (noProgress ? VerificationStatus.Unverified : VerificationStatus.Applied),
+            Message = noProgress
+                ? $"Continue was triggered, but FM27 remained at {endState.CurrentDate} ({endState.ContinueState}); an overlay panel or unread message may be blocking progression."
+                : stopReason,
             ReadbackBefore = $"{startDate} ({startState.ContinueState})",
             ReadbackAfter = $"{endState.CurrentDate} ({endState.Stage} / {endState.ContinueState})"
         };
+    }
+
+    private static async Task<bool> WaitForContinueSettleAsync(CancellationToken ct)
+    {
+        var sawProcessing = false;
+        await Task.Delay(350, ct);
+        var settleDeadline = Environment.TickCount64 + 60_000;
+        while (Environment.TickCount64 < settleDeadline)
+        {
+            ct.ThrowIfCancellationRequested();
+            var busy = await MainThreadDispatcher.RunAsync(IsProcessingOnMainThread, ct);
+            if (busy)
+            {
+                sawProcessing = true;
+            }
+            else
+            {
+                await Task.Delay(300, ct);
+                if (!await MainThreadDispatcher.RunAsync(IsProcessingOnMainThread, ct))
+                    break;
+                sawProcessing = true;
+            }
+            await Task.Delay(250, ct);
+        }
+        return sawProcessing;
+    }
+
+    private static bool TryRecoverStuckContinueOnMainThread(bool canForceContinue)
+    {
+        try
+        {
+            ContinueManagerModule? mod = null;
+            foreach (var candidate in Resources.FindObjectsOfTypeAll<ContinueManagerModule>())
+            {
+                if (candidate is not null && candidate.isActiveAndEnabled)
+                {
+                    mod = candidate;
+                    break;
+                }
+            }
+
+            if (mod is null) return false;
+
+            if (!mod.IsPortalPanelOpenOrOpening)
+            {
+                try { mod.ClosePanelsForPortal(true, false); } catch { }
+                try { mod.GoToPortalScreen(false, false); } catch { }
+            }
+
+            if (canForceContinue)
+            {
+                NativeInboxAndTalk.TryMarkAllMessagesReadOnMainThread();
+                try
+                {
+                    mod.ContinueGame(ContinueManagerModule.TimerType.None);
+                    return true;
+                }
+                catch { }
+                try
+                {
+                    mod.ContinueOnNoAction();
+                    return true;
+                }
+                catch { }
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public static async Task<GameActionApplyResult> ExecuteRespondDialogAsync(ActionStep step, CancellationToken ct)

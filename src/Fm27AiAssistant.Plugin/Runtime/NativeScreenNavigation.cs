@@ -71,7 +71,32 @@ internal static class NativeScreenNavigation
                 return await OpenSimplePageAsync(normalized, target, StaffGuid, ct);
             case "portal":
             case "inbox":
+            {
+                var closed = await MainThreadDispatcher.RunAsync(() =>
+                {
+                    try
+                    {
+                        foreach (var mod in Resources.FindObjectsOfTypeAll<ContinueManagerModule>())
+                        {
+                            if (mod is null || !mod.isActiveAndEnabled) continue;
+                            if (!mod.IsPortalPanelOpenOrOpening)
+                            {
+                                mod.ClosePanelsForPortal(true, false);
+                                mod.GoToPortalScreen(false, false);
+                                return true;
+                            }
+                        }
+                    }
+                    catch { }
+                    return false;
+                }, ct);
+                if (closed)
+                {
+                    await Task.Delay(600, ct);
+                    return Ok(normalized, target, $"Navigated to {normalized}.");
+                }
                 return await OpenSimplePageAsync(normalized, target, PortalGuid, ct);
+            }
             case "registration":
                 return await OpenSubpageAsync(normalized, target, NativeClubAndTransfers.SquadPageGuid, NativeClubAndTransfers.RegistrationPageGuid, ct,
                     () => NativeClubAndTransfers.ReadSquadRegistrationOnMainThread().IsPageOpen);

@@ -1,5 +1,21 @@
 # 开发交接
 
+## 2026-12-02 v2.0.8 修复阵容注册覆盖层吞掉继续事件导致 `advance_game` 卡死
+
+- **实机根因（141 工单 `2d98d1d863`）**：
+  - 141 赛后（`2026-07-25`）调用 `get_squad_registration` 打开「阵容注册」覆盖层（`12/14` 未满足）后，该覆盖层盖在 Portal/收件箱之上，导致顶栏 `continue-button[消息]` 与 `navigate_to_screen(portal/inbox/tactics)` 均被吞掉，连续 6 次 `advance_game` 均未产生处理也未推进日期，但仍误报 `Applied`。
+- **代码改动（版本 `2.0.7` → `2.0.8`）**：
+  - `Directory.Build.props`、`src/Fm27AiAssistant.Plugin/Plugin.cs`：版本号同步升至 `2.0.8`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeGameFlow.cs`：`ExecuteAdvanceGameAsync` 拆出 `WaitForContinueSettleAsync` 检测真实处理状态；若点击继续后既未处理也未推进日期/状态且无弹窗/对话/阻塞项，自动调用 `TryRecoverStuckContinueOnMainThread`（通过原生 `ContinueManagerModule.ClosePanelsForPortal(true, false)` + `GoToPortalScreen(false, false)` 关闭覆盖层，并执行 `TryMarkAllMessagesReadOnMainThread` + `ContinueGame(TimerType.None)`）；若仍无推进则返回 `Unverified` 而非误报 `Applied`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeScreenNavigation.cs`：`portal` / `inbox` 导航优先通过 `ContinueManagerModule.ClosePanelsForPortal` + `GoToPortalScreen` 退出覆盖面板。
+- **构建、测试与发行包**：
+  - `scripts/package-release.sh` 通过：Release 构建 0 代码警告、0 错误，离线测试 **81/81 通过**。
+  - 发行包：`dist/FM27AiAssistant-v2.0.8-win-x64-full.zip`（SHA-256 `865a226a1faecd3eae743357586e677d03b9bb40f71db0f750abe5ba013a9144`）。
+  - 核心二进制 SHA-256：`Fm27AiAssistant.Plugin.dll` `a729f443b4371a59bd5eeb6ee85c5047eff0b240ee2576ef304183679140ed51`、`Fm27AiAssistant.Core.dll` `a5ffd3bec6ad2a5cbf4b3def88ff3407c2bcdb1d34db64e55aa4aa52d6637c88`、`Fm27AiAssistant.Bootstrap.dll` `4fc1cc29dea5068c527d9388c0b402d4c050b2dbece8b9857b4b311d538ed881`、`Fm27AiAssistant.Mcp.exe` `20c25a70d5458b9e6e818a5e19fd807036cfb959cf64ec9ed905e63f7ba00d68`。
+- **部署与 141 实机复验**：
+  - 141（官方 `install.ps1`）与本机均已升级至 `2.0.8`，四件核心二进制 SHA-256 与 `version.txt=2.0.8` 校验一致，临时包与备份目录已清理；Orange Pi 上的 `server-hermes` 容器已重启。
+  - **141 实机复验**：载入 `2026-07-25` 存档 → 调用 `get_squad_registration` 打开阵容注册覆盖层（`12/14 NOT MET`）→ 直接调用 `advance_game(mode="until_date", target_date="2026-07-26", mark_read_before_continue=true)` 一次成功自动脱困并推进至 `2026-07-26`（`Reached target date 2026-07-26`）。
+
 ## 2026-12-02 v2.0.7 修复比赛内战术面板弹出导致卡住（确认并关闭面板以恢复比赛）
 
 - **实机根因（141 工单 `ede44ba89f`）**：
