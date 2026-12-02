@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using FM.UI;
 using Fm27AiAssistant.Core.Actions;
 using Fm27AiAssistant.Core.Agent;
@@ -28,28 +29,151 @@ internal static partial class NativeClubAndTransfers
 
     // ==================== Squad Registration ====================
 
+    private static readonly float[] RegistrationScrollStops = [0f, 0.25f, 0.5f, 0.75f, 1.0f];
+    private static readonly Regex RegistrationRatioRegex = new(@"\b(\d+)\s*/\s*(\d+)\b", RegexOptions.Compiled);
+
     public static SquadRegistrationSnapshot ReadSquadRegistrationOnMainThread()
     {
+        var squadByName = BuildSquadIdLookupOnMainThread();
+        var (isPageOpen, competitionName, allMet, canConfirm, rules) = ReadRegistrationHeaderOnMainThread();
+        var players = isPageOpen ? ReadVisibleRegistrationRowsOnMainThread(squadByName) : new List<RegistrationPlayerEntry>();
+        if (!isPageOpen && players.Count > 0)
+            isPageOpen = true;
+
+        return new SquadRegistrationSnapshot
+        {
+            IsPageOpen = isPageOpen,
+            CompetitionName = competitionName,
+            AllRulesMet = allMet && rules.Count > 0,
+            CanConfirm = canConfirm,
+            Rules = rules,
+            Players = players,
+            NavigationHint = isPageOpen ? null : "Navigate to 'registration' via navigate_to_screen first."
+        };
+    }
+
+    public static async Task<SquadRegistrationSnapshot> ReadSquadRegistrationScrolledAsync(CancellationToken ct)
+    {
+        await EnsureRegistrationPageOpenAsync(ct);
+
+        var squadByName = await MainThreadDispatcher.RunAsync(BuildSquadIdLookupOnMainThread, ct);
+        var collected = new Dictionary<string, RegistrationPlayerEntry>(StringComparer.OrdinalIgnoreCase);
+        var order = new List<string>();
+        var didScroll = false;
+
+        foreach (var stop in RegistrationScrollStops)
+        {
+            var (_, high) = await MainThreadDispatcher.RunAsync(() => ScrollRegistrationTableOnMainThread(stop), ct);
+            if (stop > 0f && high > 0f)
+            {
+                didScroll = true;
+                await Task.Delay(180, ct);
+            }
+
+            var visible = await MainThreadDispatcher.RunAsync(() => ReadVisibleRegistrationRowsOnMainThread(squadByName), ct);
+            foreach (var entry in visible)
+            {
+                if (!collected.ContainsKey(entry.Name))
+                    order.Add(entry.Name);
+                collected[entry.Name] = entry;
+            }
+
+            if (high <= 0f)
+                break;
+        }
+
+        if (didScroll)
+        {
+            await MainThreadDispatcher.RunAsync(() => ScrollRegistrationTableOnMainThread(0f), ct);
+            await Task.Delay(120, ct);
+        }
+
+        var (isPageOpen, competitionName, allMet, canConfirm, rules) = await MainThreadDispatcher.RunAsync(ReadRegistrationHeaderOnMainThread, ct);
+        var players = order.Select(name => collected[name]).ToList();
+        if (!isPageOpen && players.Count > 0)
+            isPageOpen = true;
+
+        return new SquadRegistrationSnapshot
+        {
+            IsPageOpen = isPageOpen,
+            CompetitionName = competitionName,
+            AllRulesMet = allMet && rules.Count > 0,
+            CanConfirm = canConfirm,
+            Rules = rules,
+            Players = players,
+            NavigationHint = isPageOpen ? null : "Navigate to 'registration' via navigate_to_screen first."
+        };
+    }
+
+    private static async Task EnsureRegistrationPageOpenAsync(CancellationToken ct)
+    {
+        var ready = await MainThreadDispatcher.RunAsync(() =>
+        {
+            var (open, _, _, _, _) = ReadRegistrationHeaderOnMainThread();
+            return open && FindRegistrationSwitchesOnMainThread().Count > 0;
+        }, ct);
+        if (ready) return;
+
+        await NativeScreenNavigation.NavigateAsync("registration", null, ct);
+        await Task.Delay(500, ct);
+
+        var hasSwitches = await MainThreadDispatcher.RunAsync(() => FindRegistrationSwitchesOnMainThread().Count > 0, ct);
+        if (hasSwitches) return;
+
+        // If Squad hub opened with a Registration tile button instead of the table directly, click the tile.
+        var clickedTile = await MainThreadDispatcher.RunAsync(() => ClickButtonWithEvent(RegistrationPageGuid), ct);
+        if (clickedTile)
+        {
+            for (var i = 0; i < 10; i++)
+            {
+                await Task.Delay(250, ct);
+                if (await MainThreadDispatcher.RunAsync(() => FindRegistrationSwitchesOnMainThread().Count > 0, ct))
+                    break;
+            }
+        }
+    }
+
+    private static (bool IsPageOpen, string CompetitionName, bool AllRulesMet, bool CanConfirm, List<string> Rules) ReadRegistrationHeaderOnMainThread()
+    {
         var rules = new List<string>();
+        var seenRuleKeys = new HashSet<string>(StringComparer.Ordinal);
         var allMet = true;
-        var players = new List<RegistrationPlayerEntry>();
         var isPageOpen = false;
         var canConfirm = false;
+        var competitionName = string.Empty;
 
         try
         {
             foreach (var path in BindingAccess.EnumeratePaths())
             {
-                if (!path.EndsWith(".SquadSelectionRuleTitle", StringComparison.Ordinal)) continue;
-                isPageOpen = true;
-                var prefix = path[..^".SquadSelectionRuleTitle".Length];
-                var title = BindingAccess.CleanRichText(BindingAccess.TryReadString(path) ?? string.Empty);
-                var val = BindingAccess.CleanRichText(BindingAccess.TryReadString($"{prefix}.SquadSelectionRuleValue") ?? string.Empty);
-                var metRaw = BindingAccess.TryReadString($"{prefix}.CurrentlyMeetsRule") ?? string.Empty;
-                var met = metRaw is "1" or "True" or "true";
-                if (!met) allMet = false;
-                if (!string.IsNullOrWhiteSpace(title))
-                    rules.Add($"{title}: {val} ({(met ? "OK" : "NOT MET")})");
+                if (path.EndsWith(".SquadSelectionRuleTitle", StringComparison.Ordinal))
+                {
+                    isPageOpen = true;
+                    var prefix = path[..^".SquadSelectionRuleTitle".Length];
+                    var title = BindingAccess.CleanRichText(BindingAccess.TryReadString(path) ?? string.Empty);
+                    var val = BindingAccess.CleanRichText(BindingAccess.TryReadString($"{prefix}.SquadSelectionRuleValue") ?? string.Empty);
+                    var metRaw = BindingAccess.TryReadString($"{prefix}.CurrentlyMeetsRule") ?? string.Empty;
+                    var met = metRaw is "1" or "True" or "true";
+                    var dedupKey = $"{title}|{val}";
+                    if (!string.IsNullOrWhiteSpace(title) && seenRuleKeys.Add(dedupKey))
+                    {
+                        if (!met) allMet = false;
+                        rules.Add($"{title}: {val} ({(met ? "OK" : "NOT MET")})");
+                    }
+                    continue;
+                }
+
+                if (string.IsNullOrEmpty(competitionName) &&
+                    (path.Contains("Registration", StringComparison.OrdinalIgnoreCase) ||
+                     path.Contains("SquadSelection", StringComparison.OrdinalIgnoreCase)) &&
+                    (path.EndsWith(".Competition.Name", StringComparison.Ordinal) ||
+                     path.EndsWith(".CompetitionName", StringComparison.Ordinal) ||
+                     path.EndsWith(".SelectedCompetitionName", StringComparison.Ordinal)))
+                {
+                    var candidate = BindingAccess.CleanRichText(BindingAccess.TryReadString(path) ?? string.Empty);
+                    if (!string.IsNullOrWhiteSpace(candidate))
+                        competitionName = candidate;
+                }
             }
 
             foreach (var el in NativeUiTableHelper.AllElements())
@@ -64,92 +188,514 @@ internal static partial class NativeClubAndTransfers
                         canConfirm = true;
                 }
             }
+
+            if (isPageOpen && string.IsNullOrWhiteSpace(competitionName))
+            {
+                var dummy = false;
+                var mainComp = BindingAccess.TryReadOrBindString("Human.Team.MainCompetition.Name", ref dummy);
+                if (!string.IsNullOrWhiteSpace(mainComp))
+                {
+                    competitionName = BindingAccess.CleanRichText(mainComp);
+                }
+                else
+                {
+                    var nextComp = BindingAccess.TryReadOrBindString("Human.Team.NextFixture.Competition.Name", ref dummy);
+                    if (!string.IsNullOrWhiteSpace(nextComp))
+                        competitionName = BindingAccess.CleanRichText(nextComp);
+                }
+            }
         }
         catch { }
 
-        return new SquadRegistrationSnapshot
+        return (isPageOpen, competitionName, allMet, canConfirm, rules);
+    }
+
+    private static Dictionary<string, int> BuildSquadIdLookupOnMainThread()
+    {
+        var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        try
         {
-            IsPageOpen = isPageOpen,
-            AllRulesMet = allMet && rules.Count > 0,
-            CanConfirm = canConfirm,
-            Rules = rules,
-            Players = players,
-            NavigationHint = isPageOpen ? null : "Navigate to 'registration' via navigate_to_screen first."
-        };
+            foreach (var p in GameStateReader.ReadSquadListOnMainThread())
+            {
+                if (!string.IsNullOrWhiteSpace(p.Name) && p.PlayerId > 0)
+                    map.TryAdd(p.Name.Trim(), p.PlayerId);
+            }
+        }
+        catch { }
+        return map;
+    }
+
+    private static List<(VisualElement Row, SICheckBox Box)> FindRegistrationSwitchesOnMainThread()
+    {
+        var result = new List<(VisualElement, SICheckBox)>();
+        try
+        {
+            foreach (var (row, _, _) in NativeUiTableHelper.LaidRows())
+            {
+                if (FindDescendantTextNamed(row, "primary-text") is null) continue;
+                if (FindInnerCheckBox(row) is { } box)
+                    result.Add((row, box));
+            }
+        }
+        catch { }
+        return result;
+    }
+
+    private static List<RegistrationPlayerEntry> ReadVisibleRegistrationRowsOnMainThread(Dictionary<string, int> squadByName)
+    {
+        var entries = new List<RegistrationPlayerEntry>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (row, box) in FindRegistrationSwitchesOnMainThread())
+        {
+            try
+            {
+                var nameEl = FindDescendantTextNamed(row, "primary-text");
+                var name = BindingAccess.CleanRichText(nameEl?.text ?? string.Empty).Trim();
+                if (string.IsNullOrWhiteSpace(name) || !seen.Add(name)) continue;
+
+                var isRegistered = ReadCheckBoxBoundState(box);
+                var isEligible = false;
+                try { isEligible = box.enabledInHierarchy; } catch { }
+
+                var flags = new List<string>();
+                if (NativeUiTableHelper.FindDescendantNamed(row, "StatusFlags", 16) is { } holder)
+                {
+                    foreach (var t in EnumerateRowTexts(holder))
+                    {
+                        var cleaned = BindingAccess.CleanRichText(t.text ?? string.Empty).Trim();
+                        if (!string.IsNullOrWhiteSpace(cleaned)) flags.Add(cleaned);
+                    }
+                }
+                var flagSet = flags.ToHashSet(StringComparer.Ordinal);
+                var age = 0;
+                var position = string.Empty;
+                var status = string.Empty;
+
+                foreach (var t in EnumerateRowTexts(row))
+                {
+                    string elName;
+                    try { elName = t.name ?? string.Empty; } catch { elName = string.Empty; }
+                    var val = BindingAccess.CleanRichText(t.text ?? string.Empty).Trim();
+                    if (elName == "primary-text" || string.IsNullOrWhiteSpace(val) || flagSet.Contains(val)) continue;
+
+                    if (age == 0 && int.TryParse(val, out var parsedAge) && parsedAge is >= 14 and <= 60)
+                        age = parsedAge;
+                    else if (string.IsNullOrEmpty(position) && elName == "text")
+                        position = val;
+                    else if (string.IsNullOrEmpty(status))
+                        status = val;
+                }
+
+                var statusTag = flags.Count > 0 ? string.Join(" ", flags) : (string.IsNullOrWhiteSpace(status) ? null : status);
+                squadByName.TryGetValue(name, out var playerId);
+
+                entries.Add(new RegistrationPlayerEntry
+                {
+                    PlayerId = playerId,
+                    Name = name,
+                    Position = position,
+                    Age = age,
+                    IsRegistered = isRegistered,
+                    IsEligible = isEligible,
+                    StatusTag = statusTag
+                });
+            }
+            catch { }
+        }
+
+        return entries;
+    }
+
+    private static bool ReadCheckBoxBoundState(SICheckBox box)
+    {
+        // SICheckBox.value lags until first flipped; read the authoritative bound state via m_valueKey.
+        try
+        {
+            var key = box.m_valueKey;
+            var value = BindingAccess.Bindings?.Get(ref key);
+            if (value is not null && !value.IsNull)
+                return value.AsString() is "True" or "1";
+        }
+        catch { }
+
+        try { return box.value; }
+        catch { return false; }
+    }
+
+    private static (float Offset, float HighValue) ScrollRegistrationTableOnMainThread(float? share)
+    {
+        try
+        {
+            var first = FindRegistrationSwitchesOnMainThread().FirstOrDefault();
+            if (first.Box is null) return (0f, 0f);
+
+            ScrollView? view = null;
+            for (var e = first.Box.hierarchy.parent; e is not null && view is null; e = e.hierarchy.parent)
+            {
+                try { view = e.TryCast<StreamedListView>()?.ScrollViewToScroll; } catch { }
+                if (view is null)
+                    try { view = e.TryCast<ScrollView>(); } catch { }
+                try
+                {
+                    if (view is not null && view.verticalScroller.highValue <= 0f)
+                        view = null;
+                }
+                catch { view = null; }
+            }
+
+            if (view is null) return (0f, 0f);
+            var scroller = view.verticalScroller;
+            if (share is { } target)
+                scroller.value = scroller.highValue * Math.Clamp(target, 0f, 1f);
+            return (scroller.value, scroller.highValue);
+        }
+        catch
+        {
+            return (0f, 0f);
+        }
+    }
+
+    private static SICheckBox? FindInnerCheckBox(VisualElement root)
+    {
+        var stack = new Stack<VisualElement>();
+        stack.Push(root);
+        var seen = 0;
+        while (stack.Count > 0 && seen++ < 200)
+        {
+            var el = stack.Pop();
+            try
+            {
+                if (el != root && el.TryCast<SICheckBox>() is { } found)
+                    return found;
+                var h = el.hierarchy;
+                for (var i = h.childCount - 1; i >= 0; i--)
+                    stack.Push(h.ElementAt(i));
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    private static IEnumerable<TextElement> EnumerateRowTexts(VisualElement root)
+    {
+        var stack = new Stack<VisualElement>();
+        stack.Push(root);
+        var seen = 0;
+        while (stack.Count > 0 && seen++ < 500)
+        {
+            var el = stack.Pop();
+            TextElement? text = null;
+            try { text = el.TryCast<TextElement>(); } catch { }
+            if (text is not null && !string.IsNullOrEmpty(text.text))
+                yield return text;
+
+            try
+            {
+                var h = el.hierarchy;
+                for (var i = h.childCount - 1; i >= 0; i--)
+                    stack.Push(h.ElementAt(i));
+            }
+            catch { }
+        }
+    }
+
+    private static TextElement? FindDescendantTextNamed(VisualElement root, string name)
+    {
+        foreach (var t in EnumerateRowTexts(root))
+        {
+            try
+            {
+                if (string.Equals(t.name, name, StringComparison.Ordinal))
+                    return t;
+            }
+            catch { }
+        }
+        return null;
     }
 
     public static async Task<GameActionApplyResult> ExecuteManageSquadRegistrationAsync(ActionStep step, CancellationToken ct)
     {
         var op = step.Parameters.GetValueOrDefault("operation", string.Empty).Trim().ToLowerInvariant();
-        if (!await MainThreadDispatcher.RunAsync(() => ReadSquadRegistrationOnMainThread().IsPageOpen, ct))
-        {
-            await NativeScreenNavigation.NavigateAsync("registration", null, ct);
-            await Task.Delay(500, ct);
-        }
+        await EnsureRegistrationPageOpenAsync(ct);
 
-        var ok = await MainThreadDispatcher.RunAsync(() => TryRegistrationOpOnMainThread(op, step.Parameters.GetValueOrDefault("playerIds")), ct);
-        await Task.Delay(450, ct);
-        if (ok && op == "confirm")
+        var ok = false;
+        string detail;
+
+        if (op == "auto_select")
         {
-            await MainThreadDispatcher.RunAsync(() =>
+            ok = await MainThreadDispatcher.RunAsync(() => ClickButtonWithEvent("EventFmxAutoSelect"), ct);
+            if (!ok)
             {
-                if (NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true })
-                    FMDialogHandler.Instance?.PressPrimaryButton(null);
-            }, ct);
-            await Task.Delay(450, ct);
+                detail = "Could not find or click FM27's Auto Select registration button.";
+            }
+            else
+            {
+                await Task.Delay(600, ct);
+                var afterAuto = await ReadSquadRegistrationScrolledAsync(ct);
+                var toppedUp = new List<string>();
+                if (!afterAuto.AllRulesMet)
+                {
+                    var shortfall = EstimateMinimumRuleShortfall(afterAuto.Rules);
+                    if (shortfall > 0)
+                    {
+                        var candidates = afterAuto.Players
+                            .Where(p => p.IsEligible && !p.IsRegistered)
+                            .Take(shortfall)
+                            .Select(p => p.Name)
+                            .ToList();
+                        if (candidates.Count > 0)
+                        {
+                            var topUp = await ToggleRegistrationTargetsAsync(candidates, wantRegistered: true, ct);
+                            toppedUp.AddRange(topUp.Toggled);
+                            await Task.Delay(350, ct);
+                        }
+                    }
+                }
+
+                detail = toppedUp.Count > 0
+                    ? $"Squad registration 'auto_select' executed and topped up {toppedUp.Count} eligible player(s) to meet minimum rule ({string.Join(", ", toppedUp)})."
+                    : "Squad registration 'auto_select' executed.";
+            }
+        }
+        else if (op == "confirm")
+        {
+            var clicked = false;
+            for (var attempt = 0; attempt < 6 && !clicked; attempt++)
+            {
+                clicked = await MainThreadDispatcher.RunAsync(TryClickConfirmRegistrationButtonOnMainThread, ct);
+                if (!clicked) await Task.Delay(250, ct);
+            }
+
+            if (!clicked)
+            {
+                detail = "Confirm button is not available or disabled (check that all registration rules are met first).";
+            }
+            else
+            {
+                // Wait for FM27's confirmation dialog and answer primary button via NativeGameFlow.
+                var sawDialog = false;
+                for (var wait = 0; wait < 16; wait++)
+                {
+                    await Task.Delay(250, ct);
+                    var dlg = await MainThreadDispatcher.RunAsync(NativeGameFlow.ReadActiveDialogOnMainThread, ct);
+                    if (dlg is { IsOpen: true })
+                    {
+                        sawDialog = true;
+                        var dlgStep = new ActionStep
+                        {
+                            Kind = AssistantActionKind.RespondDialog,
+                            Parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["action"] = "primary" }
+                        };
+                        var dlgResult = await NativeGameFlow.ExecuteRespondDialogAsync(dlgStep, ct);
+                        ok = dlgResult.Submitted;
+                        await Task.Delay(500, ct);
+                        break;
+                    }
+
+                    var stillOpen = await MainThreadDispatcher.RunAsync(() => ReadRegistrationHeaderOnMainThread().IsPageOpen, ct);
+                    if (!stillOpen)
+                    {
+                        ok = true;
+                        break;
+                    }
+                }
+
+                if (!sawDialog && !ok)
+                    ok = true; // Button clicked and no blocking dialog remained.
+
+                detail = ok
+                    ? (sawDialog ? "Squad registration confirmed and confirmation dialog accepted." : "Squad registration confirm button submitted.")
+                    : "Clicked confirm, but confirmation dialog could not be accepted.";
+            }
+        }
+        else if (op is "register" or "unregister")
+        {
+            var rawTokens = step.Parameters.GetValueOrDefault("playerIds", string.Empty)
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .ToList();
+            if (rawTokens.Count == 0)
+            {
+                detail = $"player_ids is required for '{op}'.";
+            }
+            else
+            {
+                var targets = await MainThreadDispatcher.RunAsync(() => ResolveRegistrationTargetNamesOnMainThread(rawTokens), ct);
+                var result = await ToggleRegistrationTargetsAsync(targets, wantRegistered: op == "register", ct);
+                ok = result.Toggled.Count > 0 || (result.AlreadyDesired.Count > 0 && result.NotFound.Count == 0 && result.Ineligible.Count == 0);
+                var parts = new List<string>();
+                if (result.Toggled.Count > 0) parts.Add($"toggled=[{string.Join(", ", result.Toggled)}]");
+                if (result.AlreadyDesired.Count > 0) parts.Add($"already_{op}=[{string.Join(", ", result.AlreadyDesired)}]");
+                if (result.Ineligible.Count > 0) parts.Add($"ineligible=[{string.Join(", ", result.Ineligible)}]");
+                if (result.NotFound.Count > 0) parts.Add($"not_found=[{string.Join(", ", result.NotFound)}]");
+                detail = ok
+                    ? $"Squad registration '{op}' executed ({string.Join("; ", parts)})."
+                    : $"Could not execute squad registration '{op}' ({string.Join("; ", parts)}).";
+            }
+        }
+        else
+        {
+            detail = $"Unsupported squad registration operation '{op}'.";
         }
 
-        var after = await MainThreadDispatcher.RunAsync(ReadSquadRegistrationOnMainThread, ct);
+        var after = op == "confirm" && ok
+            ? await MainThreadDispatcher.RunAsync(ReadSquadRegistrationOnMainThread, ct)
+            : await ReadSquadRegistrationScrolledAsync(ct);
+        var registeredCount = after.Players.Count(p => p.IsRegistered);
         return new GameActionApplyResult
         {
             Submitted = ok,
             ObservedStatus = ok ? VerificationStatus.Applied : VerificationStatus.Failed,
-            Message = ok ? $"Squad registration '{op}' executed." : $"Could not execute squad registration '{op}'.",
-            ReadbackAfter = $"allRulesMet={after.AllRulesMet}, rules={after.Rules.Count}"
+            Message = detail,
+            ReadbackAfter = op == "confirm" && ok && !after.IsPageOpen
+                ? "confirmed, pageClosed=true"
+                : $"allRulesMet={after.AllRulesMet}, canConfirm={after.CanConfirm}, registered={registeredCount}/{after.Players.Count}, rules=[{string.Join("; ", after.Rules)}]"
         };
     }
 
-    private static bool TryRegistrationOpOnMainThread(string op, string? playerIds)
+    private static bool TryClickConfirmRegistrationButtonOnMainThread()
     {
         try
         {
-            if (op == "auto_select")
-                return ClickButtonWithEvent("EventFmxAutoSelect");
-            if (op == "confirm")
+            foreach (var el in NativeUiTableHelper.AllElements())
             {
-                foreach (var el in NativeUiTableHelper.AllElements())
+                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (el.TryCast<SIButton>() is not { } btn) continue;
+                if ((btn.name?.StartsWith("button-primary", StringComparison.OrdinalIgnoreCase) ?? false) &&
+                    NativeGameFlow.DescribeButtonEvents(btn).Contains("TriggerDialog", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
-                    if (el.TryCast<SIButton>() is not { } btn) continue;
-                    if ((btn.name?.StartsWith("button-primary", StringComparison.OrdinalIgnoreCase) ?? false) &&
-                        NativeGameFlow.DescribeButtonEvents(btn).Contains("TriggerDialog", StringComparison.OrdinalIgnoreCase))
-                    {
-                        btn.SimulateButtonClick(false);
-                        return true;
-                    }
+                    btn.SimulateButtonClick(false);
+                    return true;
                 }
-            }
-            if (op is "register" or "unregister" && !string.IsNullOrWhiteSpace(playerIds))
-            {
-                var want = op == "register";
-                var targets = playerIds.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var toggled = 0;
-                foreach (var el in NativeUiTableHelper.AllElements())
-                {
-                    if (!NativeUiTableHelper.IsShown(el)) continue;
-                    if (el.TryCast<SICheckBox>() is not { } cb) continue;
-                    var rowText = el.parent?.parent is not null ? NativeGameFlow.ReadButtonText(el.parent.parent) : string.Empty;
-                    if (targets.Any(t => rowText.Contains(t, StringComparison.OrdinalIgnoreCase)) && cb.value != want)
-                    {
-                        cb.SimulateCheckboxClick();
-                        toggled++;
-                    }
-                }
-                return toggled > 0;
             }
         }
         catch { }
         return false;
+    }
+
+    private static List<string> ResolveRegistrationTargetNamesOnMainThread(List<string> rawTokens)
+    {
+        var byId = new Dictionary<int, string>();
+        try
+        {
+            foreach (var p in GameStateReader.ReadSquadListOnMainThread())
+            {
+                if (p.PlayerId > 0 && !string.IsNullOrWhiteSpace(p.Name))
+                    byId.TryAdd(p.PlayerId, p.Name.Trim());
+            }
+        }
+        catch { }
+
+        var resolved = new List<string>(rawTokens.Count);
+        foreach (var token in rawTokens)
+        {
+            if (int.TryParse(token, out var id) && byId.TryGetValue(id, out var name))
+                resolved.Add(name);
+            else
+                resolved.Add(token);
+        }
+        return resolved;
+    }
+
+    private static async Task<(List<string> Toggled, List<string> AlreadyDesired, List<string> Ineligible, List<string> NotFound)>
+        ToggleRegistrationTargetsAsync(List<string> targets, bool wantRegistered, CancellationToken ct)
+    {
+        var pending = new List<string>(targets);
+        var toggled = new List<string>();
+        var alreadyDesired = new List<string>();
+        var ineligible = new List<string>();
+        var didScroll = false;
+
+        foreach (var stop in RegistrationScrollStops)
+        {
+            if (pending.Count == 0) break;
+
+            var (_, high) = await MainThreadDispatcher.RunAsync(() => ScrollRegistrationTableOnMainThread(stop), ct);
+            if (stop > 0f && high > 0f)
+            {
+                didScroll = true;
+                await Task.Delay(200, ct);
+            }
+
+            var toggledAtStop = await MainThreadDispatcher.RunAsync(() =>
+            {
+                var clickedHere = 0;
+                foreach (var (row, box) in FindRegistrationSwitchesOnMainThread())
+                {
+                    if (pending.Count == 0) break;
+                    var name = BindingAccess.CleanRichText(FindDescendantTextNamed(row, "primary-text")?.text ?? string.Empty).Trim();
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+
+                    var matchIndex = pending.FindIndex(t =>
+                        string.Equals(t, name, StringComparison.OrdinalIgnoreCase) ||
+                        name.Contains(t, StringComparison.OrdinalIgnoreCase));
+                    if (matchIndex < 0) continue;
+
+                    var matchedTarget = pending[matchIndex];
+                    pending.RemoveAt(matchIndex);
+
+                    var enabled = false;
+                    try { enabled = box.enabledInHierarchy; } catch { }
+                    if (!enabled)
+                    {
+                        ineligible.Add(name);
+                        continue;
+                    }
+
+                    var current = ReadCheckBoxBoundState(box);
+                    if (current == wantRegistered)
+                    {
+                        alreadyDesired.Add(name);
+                        continue;
+                    }
+
+                    box.SimulateCheckboxClick();
+                    toggled.Add(name);
+                    clickedHere++;
+                    _ = matchedTarget;
+                }
+                return clickedHere;
+            }, ct);
+
+            if (toggledAtStop > 0)
+                await Task.Delay(260, ct);
+
+            if (high <= 0f) break;
+        }
+
+        if (didScroll)
+        {
+            await MainThreadDispatcher.RunAsync(() => ScrollRegistrationTableOnMainThread(0f), ct);
+            await Task.Delay(150, ct);
+        }
+
+        return (toggled, alreadyDesired, ineligible, pending);
+    }
+
+    private static int EstimateMinimumRuleShortfall(List<string> rules)
+    {
+        var shortfall = 0;
+        foreach (var rule in rules)
+        {
+            if (!rule.Contains("NOT MET", StringComparison.OrdinalIgnoreCase)) continue;
+            var isMin = rule.Contains("下限", StringComparison.OrdinalIgnoreCase) ||
+                        rule.Contains("最少", StringComparison.OrdinalIgnoreCase) ||
+                        rule.Contains("Min", StringComparison.OrdinalIgnoreCase);
+            var isMax = rule.Contains("上限", StringComparison.OrdinalIgnoreCase) ||
+                        rule.Contains("最多", StringComparison.OrdinalIgnoreCase) ||
+                        rule.Contains("Max", StringComparison.OrdinalIgnoreCase);
+            if (!isMin || isMax) continue;
+
+            var match = RegistrationRatioRegex.Match(rule);
+            if (!match.Success) continue;
+            if (int.TryParse(match.Groups[1].Value, out var have) &&
+                int.TryParse(match.Groups[2].Value, out var need) &&
+                have < need)
+            {
+                shortfall = Math.Max(shortfall, need - have);
+            }
+        }
+        return shortfall;
     }
 
     // ==================== Shirt Numbers ====================
@@ -201,7 +747,7 @@ internal static partial class NativeClubAndTransfers
         var ok = await MainThreadDispatcher.RunAsync(() =>
         {
             if (op == "auto_assign") return ClickButtonWithEvent("EventFmxAutoSelect");
-            if (op == "confirm") return TryRegistrationOpOnMainThread("confirm", null);
+            if (op == "confirm") return TryClickConfirmRegistrationButtonOnMainThread();
             return false;
         }, ct);
 

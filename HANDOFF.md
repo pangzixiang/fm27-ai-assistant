@@ -1,5 +1,27 @@
 # 开发交接
 
+## 2026-12-02 v2.0.9 修复阵容报名页读回、勾选、`auto_select` 补齐下限与确认弹窗
+
+- **实机根因（141 工单 `7031b57411`）**：
+  - `ReadSquadRegistrationOnMainThread` 从未填充 `Players` 与 `CompetitionName`，且 FM27 报名表使用虚拟化 `StreamedListView`/`StreamedTable`，未滚动无法采集全量球员行。
+  - `TryRegistrationOpOnMainThread` 直接用数字 `playerIds` 去匹配仅显示球员姓名的 UI 文本、未滚动虚拟列表，且读取延迟更新的 `SICheckBox.value` 而非绑定真值 `box.m_valueKey`。
+  - 英乙等联赛中 U21 与门将默认无需注册，`EventFmxAutoSelect`（委托助教自动选择）只选出 12 名超龄非门将球员，导致「报名人数下限 12/14 最少 (NOT MET)」使「确定」按钮保持禁用；原 `confirm` 亦未轮询等待并经 `NativeGameFlow.ExecuteRespondDialogAsync` 确认弹窗。
+- **代码改动（版本 `2.0.8` → `2.0.9`）**：
+  - `Directory.Build.props`、`src/Fm27AiAssistant.Plugin/Plugin.cs`：版本号同步升至 `2.0.9`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/GameStateReader.cs`：新增 `ReadSquadListOnMainThread()`，供报名页快速建立 `PlayerId <-> Name` 双向映射。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeClubAndTransfers.cs`、`NativeClubAndTransfers.FullAuto.cs`：
+    - `QuerySquadRegistrationAutoNavAsync` 改为 `ReadSquadRegistrationScrolledAsync`：确保报名表打开（支持点击 `RegistrationPageGuid` 磁贴回退），沿 `[0, 0.25, 0.5, 0.75, 1.0]` 滚动虚拟表并回滚至顶部，通过 `NativeUiTableHelper.LaidRows()`、`primary-text`、`StatusFlags` 与 `box.m_valueKey` 读取全量球员（含 `playerId`/`name`/`position`/`age`/`isRegistered`/`isEligible`/`statusTag`）及 `competitionName`。
+    - `ExecuteManageSquadRegistrationAsync` 支持数字 `player_ids` 解析为球员姓名与直接传姓名，滚动定位并切换 `SICheckBox`；`auto_select` 在点击 `EventFmxAutoSelect` 后若仍未满足下限规则，自动补选所需数量的可报名未注册球员；`confirm` 点击 `button-primary*`（`TriggerDialog`）后轮询等待确认弹窗并通过 `NativeGameFlow.ExecuteRespondDialogAsync(primary)` 接受。
+- **构建、测试与发行包**：
+  - `scripts/package-release.sh` 通过：Release 构建 0 代码警告、0 错误，离线测试 **81/81 通过**。
+  - 发行包：`dist/FM27AiAssistant-v2.0.9-win-x64-full.zip`（SHA-256 `204c2dffb6e8d21e652d07eb32c9b601b50ecba1bf1007aa34ec3b2d4686fc40`）。
+  - 核心二进制 SHA-256：`Fm27AiAssistant.Plugin.dll` `91482b2616980cc622c8cf74cb61c1141a907c82f58c92369880c603b7353db8`、`Fm27AiAssistant.Core.dll` `dae58190c7a7d255feb685afc4cb5e927b128a3111f916687e7bbc720a76ea09`、`Fm27AiAssistant.Bootstrap.dll` `21ad16a28fe6f54d04e52cdffa8a7ea95f8041c246f693e40bd01af7bb95d9b9`、`Fm27AiAssistant.Mcp.exe` `5883087fe9e9d75d1777fb03f55bc50f14b7b7c536b5b0b8c68238f1e8b4c821`。
+- **部署与 141 实机复验**：
+  - 141（官方 `install.ps1`）与本机均已升级至 `2.0.9`，四件核心二进制 SHA-256 与 `version.txt=2.0.9` 校验一致，临时包与备份目录已清理；Orange Pi 上的 `server-hermes` 容器已重启。
+  - **141 实机复验**（未保存覆盖原存档，复验后已干净重启 FM27）：
+    - `get_squad_registration` 返回 `isPageOpen=True`、非空 `competitionName`、全量 `22` 名球员（含准确 `playerId`/`isRegistered`/`isEligible`/`statusTag`）与 3 条规则。
+    - `propose_squad_registration(register, "28066231,2000033224")`、`unregister("28066231")`、`auto_select`（自动补齐下限至 `14/14 最少 (OK)`、`allRulesMet=True`、`canConfirm=True`）及 `confirm`（触发并接受确认弹窗，`dialog: None`）全部返回 `Applied` 并回读确认。
+
 ## 2026-12-02 v2.0.8 修复阵容注册覆盖层吞掉继续事件导致 `advance_game` 卡死
 
 - **实机根因（141 工单 `2d98d1d863`）**：

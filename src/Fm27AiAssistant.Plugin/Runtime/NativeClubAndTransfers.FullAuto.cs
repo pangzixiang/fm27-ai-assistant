@@ -15,14 +15,8 @@ internal static partial class NativeClubAndTransfers
 {
     // ==================== Auto-Navigating Readers ====================
 
-    public static async Task<SquadRegistrationSnapshot> QuerySquadRegistrationAutoNavAsync(CancellationToken ct)
-    {
-        var snap = await MainThreadDispatcher.RunAsync(ReadSquadRegistrationOnMainThread, ct);
-        if (snap.IsPageOpen) return snap;
-        await NativeScreenNavigation.NavigateAsync("registration", null, ct);
-        await Task.Delay(500, ct);
-        return await MainThreadDispatcher.RunAsync(ReadSquadRegistrationOnMainThread, ct);
-    }
+    public static async Task<SquadRegistrationSnapshot> QuerySquadRegistrationAutoNavAsync(CancellationToken ct) =>
+        await ReadSquadRegistrationScrolledAsync(ct);
 
     public static async Task<ShirtNumbersSnapshot> QueryShirtNumbersAutoNavAsync(CancellationToken ct)
     {

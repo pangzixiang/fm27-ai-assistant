@@ -39,6 +39,13 @@ internal static class GameStateReader
     internal static int? TryGetSquadPlayerId(FM.UI.PersonReference person) =>
         SquadPlayerIdsByNativeIndex.TryGetValue(person.Index, out var id) ? id : null;
 
+    internal static List<PlayerSnapshot> ReadSquadListOnMainThread()
+    {
+        var newlyBound = false;
+        var (squad, _) = ReadSquadAndIndividualTraining(ref newlyBound, allowScreenFallback: false);
+        return squad;
+    }
+
     public static GameSnapshot CaptureLightHeaderOnMainThread()
     {
         if (BindingAccess.Bindings is null)
