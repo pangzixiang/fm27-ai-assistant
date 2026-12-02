@@ -977,41 +977,34 @@ internal static partial class GameActionExecutor
             {
                 await Task.Delay(250, cancellationToken);
                 stillActive = await MainThreadDispatcher.RunAsync(() => HasVisibleButtonByPluginEvent(nextEvent), cancellationToken);
-                if (!stillActive)
-                {
-                    break;
-                }
-
+                if (!stillActive) break;
                 var nextSig = await MainThreadDispatcher.RunAsync(ReadSetPieceQuestionSignature, cancellationToken);
                 if (!string.IsNullOrWhiteSpace(nextSig) && !string.Equals(nextSig, lastOptionSignature, StringComparison.Ordinal))
-                {
                     break;
-                }
             }
-
-            if (!stillActive)
-            {
-                return new GameActionApplyResult
-                {
-                    Submitted = true,
-                    ObservedStatus = VerificationStatus.Applied,
-                    Message = $"已自动完成 FM27 定位球战术向导（共推进 {stepsCompleted} 步，采用助教推荐默认方案）并回读确认向导已结束。",
-                    ReadbackBefore = "待初始化定位球战术",
-                    ReadbackAfter = $"定位球战术已初始化（完成 {stepsCompleted} 步）"
-                };
-            }
+            if (!stillActive) break;
         }
 
-        var remaining = await MainThreadDispatcher.RunAsync(() => HasVisibleButtonByPluginEvent(nextEvent), cancellationToken);
+        // The final answer removes NextStep before the routines page finishes binding.
+        // Reopening the initialized page lets FM27 finish the associated inbox induction.
+        var remaining = await MainThreadDispatcher.RunAsync(IsSetPieceCreatorVisible, cancellationToken);
+        var verified = false;
+        if (stepsCompleted > 0 && !remaining)
+        {
+            var page = await NativeScreenNavigation.OpenSetPiecesAsync("set_pieces", null, false, cancellationToken);
+            if (page.Navigated)
+                verified = await MainThreadDispatcher.RunAsync(
+                    () => NativeSetPieceReader.Read(out _).Routines.Count > 0, cancellationToken);
+        }
         return new GameActionApplyResult
         {
-            Submitted = stepsCompleted > 0,
-            ObservedStatus = remaining ? VerificationStatus.Unverified : VerificationStatus.Applied,
-            Message = remaining
-                ? $"已推进定位球向导 {stepsCompleted} 步，但向导仍在等待进一步确认，请在 FM27 中核对。"
-                : $"定位球战术向导已完成（推进 {stepsCompleted} 步）。",
+            Submitted = started || stepsCompleted > 0,
+            ObservedStatus = verified ? VerificationStatus.Applied : VerificationStatus.Unverified,
+            Message = verified
+                ? $"已完成定位球向导的 {stepsCompleted} 步，并在定位球页读回实际套路。"
+                : $"已推进定位球向导 {stepsCompleted} 步，尚未读回初始化后的套路。",
             ReadbackBefore = "待初始化定位球战术",
-            ReadbackAfter = remaining ? "向导未完全关闭" : "定位球战术已初始化"
+            ReadbackAfter = verified ? "定位球套路可读取" : "定位球套路待核实"
         };
     }
 

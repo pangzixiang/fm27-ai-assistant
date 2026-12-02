@@ -59,7 +59,7 @@ internal sealed partial class AgentToolExecutor
 
         if (AgentToolRegistry.IsProposal(name))
         {
-            var live = await SnapshotAsync();
+            var live = await PrepareSetupPageAsync(name, args, await SnapshotAsync(), cancellationToken);
             var proposal = await BuildProposal(name, args, live, cancellationToken);
             ValidateProposal(proposal, live);
             return new GameToolResult(null, proposal, live);
@@ -79,6 +79,17 @@ internal sealed partial class AgentToolExecutor
         var snapshot = await _gateway.CaptureSnapshotAsync(ct);
         VerifyBranch(snapshot);
         return snapshot;
+    }
+
+    private async Task<GameSnapshot> PrepareSetupPageAsync(string name, JsonElement args, GameSnapshot live, CancellationToken ct)
+    {
+        if (name != "propose_setup_wizard" || Read(args, "target") != "set_pieces" ||
+            !live.Save.IsLoaded || !live.CanApplyWrites || live.Match.IsDuringMatch || live.Tactic.NeedsSetPieceSetup)
+            return live;
+
+        var navigation = await _gateway.NavigateToScreenAsync("set_pieces", null, ct);
+        if (!navigation.Navigated) throw new InvalidOperationException(navigation.Message);
+        return await CaptureTurnSnapshotAsync(ct);
     }
 
     private void VerifyBranch(GameSnapshot snapshot)
@@ -108,6 +119,7 @@ internal sealed partial class AgentToolExecutor
             {
                 var live = await _gateway.CaptureSnapshotAsync(ct);
                 VerifyBranch(live);
+                live = await PrepareSetupPageAsync(call.Name, args, live, ct);
                 var proposal = await BuildProposal(call.Name, args, live, ct);
                 ValidateProposal(proposal, live);
                 var intensityPreview = proposal.Steps.Any(step => step.Kind == AssistantActionKind.ApplyIndividualTraining &&
@@ -231,6 +243,8 @@ internal sealed partial class AgentToolExecutor
                 if (!string.IsNullOrWhiteSpace(overview.Error))
                     return new ToolValue(new { ok = false, error = overview.Error,
                         navigationHint = ToolNavigationHints.SetPieces(_english) }, "Set pieces unavailable", Success: false);
+                if (overview.NeedsSetup)
+                    return Data(new { needsSetup = true, overview.Routines, overview.NavigationHint }, "Set-piece setup required");
                 var kind = requestedKind;
                 var routines = overview.Routines
                     .Where(r => string.IsNullOrWhiteSpace(kind) || kind.Equals("all", StringComparison.OrdinalIgnoreCase) ||

@@ -1,5 +1,28 @@
 # 开发交接
 
+## 2026-12-03 v2.1.2 修复 Bug #14 新俱乐部定位球向导阻断、`propose_setup_wizard` 入口与邮件串读/误报 `Applied`
+
+- **实机根因（141 工单 `80186a93db`）**：
+  1. 新接手俱乐部（「奥尔良体育联盟」`2027-03-01`）尚未初始化定位球时，收件箱必答邮件「定位球说明」（`messageId=132455`）中的「继续介绍」需要打开并走完定位球设置向导，但 `ExecuteRespondInboxMessageAsync` 原先仅触发按钮后等待 500ms 即返回 `Applied`，未观察真实状态是否变更，导致 `mustRespondCount` 仍为 `1`、`advance_game` 持续被拦截。
+  2. `NativeInboxAndTalk.TrySelectAndReadInboxMessageOnMainThread` 原在未命中 `matchedPrefix` 或正文未切换完成时仍返回旧正文；`ReadInboxMessageAsync` 首次切页打开收件箱时只轮询一次即放弃。
+  3. 定位球页在未初始化状态下仅显示原生创建向导按钮（`EventFmxSetPieceCreatorStart` / `NextStep`），尚未生成常规套路下拉框（`FindSetPieceKindDropdown`），导致 `navigate_to_screen("set_pieces")`、`get_set_pieces`、`NativeGameFlow` 和 `propose_setup_wizard(target="set_pieces")` 均将页面判为未加载或无需初始化。
+- **代码改动（版本 `2.1.1` → `2.1.2`）**：
+  - `Directory.Build.props`、`src/Fm27AiAssistant.Plugin/Plugin.cs`：版本号同步升至 `2.1.2`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeInboxAndTalk.cs`：`ReadInboxMessageAsync` 支持最多两轮（含切入 `inbox`）并轮询等待正文与 `subject` 对齐，消除切换邮件串读；`ExecuteRespondInboxMessageAsync` 发送操作后持续轮询确认向导打开、弹窗/对话出现或邮件响应状态/动作变化，否则返回 `Unverified` 并提示调用 `propose_setup_wizard(target="set_pieces")`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/GameActionExecutor.cs`、`NativeScreenNavigation.cs`、`NativeSetPieceReader.cs`、`NativeGameFlow.cs`、`src/Fm27AiAssistant.Core/Models/GameContextModels.cs`、`AgentToolExecutor.cs`：统一由 `IsSetPieceCreatorVisible()` 识别定位球创建向导；`navigate_to_screen("set_pieces")` 在无种类型过滤时将向导视为已就绪；`get_set_pieces` 返回 `needsSetup: true`；`NativeGameFlow` 对齐 `SetPieceWizard` blocker；`AgentToolExecutor.PrepareSetupPageAsync` 在调用 `propose_setup_wizard(target="set_pieces")` 时若尚未在向导页则自动打开定位球页并重抓快照；`ExecuteInitializeSetPiecesAsync` 走完 6 步后重新打开定位球页绑定套路并完成关联引导邮件，最后回读确认套路非空才返回 `Applied`。
+  - `skills/fm27-mcp-use/SKILL.md`：补充新俱乐部定位球初始化时直接调用 `propose_setup_wizard(target="set_pieces")` 的说明。
+  - `tests/Fm27AiAssistant.Core.Tests/V100AcceptanceTests.cs`：新增 `SetPieceInductionFromInboxStagesAfterOpeningCreator` 回归测试。
+- **构建、测试与发行包**：
+  - `NuGetAudit=false bash scripts/package-release.sh` 通过：Release 构建 0 警告、0 错误，离线测试 **82/82 通过**。
+  - 发行包：`dist/FM27AiAssistant-v2.1.2-win-x64-full.zip`（SHA-256 `b3dcbeb3158cc9d5091110b1575997362adeba130f1e75bcc6b0ed9de3d7d299`）。
+  - 核心二进制与技能 SHA-256：`Fm27AiAssistant.Plugin.dll` `3c61d55e30978f42ccfa52f9c8b464006cd961a27dd20f3c64b3611d862ab7c2`、`Fm27AiAssistant.Core.dll` `87ae1b11be8192bca09ab7baf4b1223be9368d3ecdea705275b55c45bb9d6838`、`Fm27AiAssistant.Bootstrap.dll` `e2472c5600f056618885850ee183494ed1b538181adda1ed2d6b13bb6056bc98`、`Fm27AiAssistant.Mcp.exe` `78134cb79128fd0df85612efca95ab74a950460cf65d400fbf6dc553af3fa889`、`skills/fm27-mcp-use/SKILL.md` `c3a649074f06c24638c4d508f7e42b82dc8039a823390e4218182129b7cf1d7a`。
+- **部署与 141 实机验收（不保存覆盖原存档）**：
+  - **141 实机复验（独立测试档 `FM27-QA-Bug14-Orleans.fm`，`2027-03-01` 奥尔良体育联盟）**：
+    - 连续切换读取 `132455` → `132454` → `132455` 均返回与 `subject` 匹配的准确正文，无串读；
+    - 从收件箱直接调用 `propose_setup_wizard(target="set_pieces")` 自动打开定位球页并生成 `InitializeSetPieces` 提案；`navigate_to_screen("set_pieces")`、`get_set_pieces`（`needsSetup=true`）与 `get_game_flow_state`（`SetPieceWizard` blocker）全部状态一致；
+    - `confirm_proposal` 执行 6 步向导后回读 7 个定位球职责位、`Applied` 确认；切回 `inbox` 核对 `132455` 已转为 `mustRespond=false`（「引导完成」），`mustRespondCount` 清零为 `0`，`advance_game(mode="step")` 顺利推进。
+  - **部署与还原**：141（`C:\games\Steam\steamapps\common\Football Manager 27`，官方 `install.ps1`）与本机（`D:\SteamLibrary\steamapps\common\Football Manager 27`）均已升级至 `2.1.2` 并核对四件二进制及 `SKILL.md` SHA-256 与 `version.txt=2.1.2` 一致；141 临时测试档与下载包已清理，FM27 已重新载入原存档 `FM27-AUTO-2026-07-15.fm`（奥尔良体育联盟、`2027-02-28`、`CanContinue`）；Orange Pi `server-hermes` 两个 profile（`fm27`、`fm27-local`）的只读 `fm27-mcp-use/SKILL.md` 已同步为 `c3a64907...` 并重启容器。
+
 ## 2026-12-03 v2.1.1 优化 `wait_for_match_event` 阶段暂停秒返 `stage_break` 与 25s/45s 超时保护
 
 - **实机根因（Hermes 调用 `wait_for_match_event` 超时复盘）**：

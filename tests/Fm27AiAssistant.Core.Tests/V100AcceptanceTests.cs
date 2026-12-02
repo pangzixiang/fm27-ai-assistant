@@ -136,6 +136,20 @@ public sealed class V100AcceptanceTests
     }
 
     [Fact]
+    public async Task SetPieceInductionFromInboxStagesAfterOpeningCreator()
+    {
+        var gateway = new FakeGateway();
+        var executor = new AgentToolExecutor(gateway, gateway.Snapshot, english: true, CancellationToken.None);
+        using var args = JsonDocument.Parse("""{"target":"set_pieces"}""");
+        var result = await executor.ExecuteGameToolAsync("propose_setup_wizard", args.RootElement, CancellationToken.None);
+        Assert.Equal(AssistantActionKind.InitializeSetPieces, Assert.Single(result.Proposal!.Steps).Kind);
+
+        var read = await executor.ExecuteAsync(new LlmToolCall("read", "get_set_pieces", "{}"), CancellationToken.None);
+        using var response = JsonDocument.Parse(read.Json);
+        Assert.True(response.RootElement.GetProperty("data").GetProperty("needsSetup").GetBoolean());
+    }
+
+    [Fact]
     public async Task ClearIndividualTrainingProposesTheNativeNoneValue()
     {
         var gateway = new FakeGateway();
@@ -222,8 +236,16 @@ public sealed class V100AcceptanceTests
                 ]
             });
 
+        public Task<NavigationResultSnapshot> NavigateToScreenAsync(string screen, string? target = null, CancellationToken cancellationToken = default)
+        {
+            Assert.Equal("set_pieces", screen);
+            Snapshot = Snapshot with { Tactic = Snapshot.Tactic with { NeedsSetPieceSetup = true } };
+            return Task.FromResult(new NavigationResultSnapshot { Navigated = true, Screen = screen });
+        }
+
         public Task<SetPieceOverviewSnapshot?> QuerySetPiecesAsync(string? kind, CancellationToken cancellationToken = default) =>
-            Task.FromResult<SetPieceOverviewSnapshot?>(new SetPieceOverviewSnapshot
+            Task.FromResult<SetPieceOverviewSnapshot?>(Snapshot.Tactic.NeedsSetPieceSetup
+                ? new SetPieceOverviewSnapshot { NeedsSetup = true } : new SetPieceOverviewSnapshot
             {
                 Routines =
                 [

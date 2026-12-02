@@ -23,6 +23,9 @@ internal static class NativeSetPieceReader
     public static SetPieceOverviewSnapshot Read(string? kind, out bool newlyBound)
     {
         newlyBound = false;
+        if (GameActionExecutor.IsSetPieceCreatorVisible())
+            return new SetPieceOverviewSnapshot { NeedsSetup = true, NavigationHint = "Use propose_setup_wizard with target=set_pieces." };
+
         var deliveryButtons = GameActionExecutor.VisibleElements<SIButton>()
             .Where(b => HasEvent(b, DeliveryEvent))
             .Where(b => !string.IsNullOrWhiteSpace(GameActionExecutor.ReadVisualElementLabel(b)))

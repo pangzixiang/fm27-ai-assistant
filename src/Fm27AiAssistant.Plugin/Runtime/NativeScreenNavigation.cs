@@ -219,38 +219,29 @@ internal static class NativeScreenNavigation
         var kindCode = ParseSetPieceKindCode(kind);
         var isThrow = kindCode == 2;
 
-        // Open Set Pieces page if menu not visible yet.
-        var hasMenu = await MainThreadDispatcher.RunAsync(() => FindSetPieceKindDropdown() is not null, ct);
-        if (!hasMenu)
+        // New clubs see the native creator here before the routine selector exists.
+        static (bool Routines, bool Creator) ReadPage() =>
+            (FindSetPieceKindDropdown() is not null, GameActionExecutor.IsSetPieceCreatorVisible());
+
+        var page = await MainThreadDispatcher.RunAsync(ReadPage, ct);
+        for (var attempt = 0; !page.Routines && !page.Creator && attempt < 2; attempt++)
         {
             var sent = await MainThreadDispatcher.RunAsync(() => TryOpenPageGuidOnMainThread(NativeV101Readers.SetPiecesPageGuid), ct);
             if (!sent) return Fail(screen, kind, "Could not open Set Pieces page.");
-            for (var i = 0; i < 20; i++)
+            for (var poll = 0; poll < 20; poll++)
             {
                 await Task.Delay(300, ct);
-                if (i == 3) await MainThreadDispatcher.RunAsync(DismissTutorialIntroIfPresent, ct);
-                if (await MainThreadDispatcher.RunAsync(() => FindSetPieceKindDropdown() is not null, ct))
-                {
-                    hasMenu = true;
-                    break;
-                }
+                page = await MainThreadDispatcher.RunAsync(ReadPage, ct);
+                if (page.Routines || page.Creator) break;
+                if (poll == 3) await MainThreadDispatcher.RunAsync(DismissTutorialIntroIfPresent, ct);
             }
-            if (!hasMenu)
-            {
-                // Retry once in case FM27 swallowed first click.
-                await MainThreadDispatcher.RunAsync(() => TryOpenPageGuidOnMainThread(NativeV101Readers.SetPiecesPageGuid), ct);
-                for (var i = 0; i < 16; i++)
-                {
-                    await Task.Delay(300, ct);
-                    if (await MainThreadDispatcher.RunAsync(() => FindSetPieceKindDropdown() is not null, ct))
-                    {
-                        hasMenu = true;
-                        break;
-                    }
-                }
-            }
-            if (!hasMenu) return Fail(screen, kind, "Set Pieces page did not expose its routine selector.");
         }
+        if (page.Creator)
+        {
+            const string hint = "The Set Pieces setup wizard is open. Use propose_setup_wizard with target=set_pieces.";
+            return !openTakers && kindCode is null ? Ok(screen, kind, hint) : Fail(screen, kind, hint);
+        }
+        if (!page.Routines) return Fail(screen, kind, "Set Pieces page did not expose its routine selector.");
 
         // Select requested kind if specified.
         if (kindCode is { } code)

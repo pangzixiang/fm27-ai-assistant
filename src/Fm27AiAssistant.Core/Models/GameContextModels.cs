@@ -237,6 +237,7 @@ public sealed record SetPieceRoutineSnapshot
 
 public sealed record SetPieceOverviewSnapshot
 {
+    public bool NeedsSetup { get; init; }
     public List<SetPieceRoutineSnapshot> Routines { get; init; } = new();
     public string? NavigationHint { get; init; }
     public string? Error { get; init; }

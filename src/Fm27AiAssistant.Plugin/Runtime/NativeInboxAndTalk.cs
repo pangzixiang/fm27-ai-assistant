@@ -87,20 +87,19 @@ internal static class NativeInboxAndTalk
 
     public static async Task<InboxMessageDetailSnapshot> ReadInboxMessageAsync(string messageId, CancellationToken ct)
     {
-        // Ensure Inbox/Portal is open if message content is not currently bound
-        var firstTry = await MainThreadDispatcher.RunAsync(() => TrySelectAndReadInboxMessageOnMainThread(messageId, clickRow: true), ct);
-        if (firstTry.Found && !string.IsNullOrWhiteSpace(firstTry.Body))
-            return firstTry;
-
-        await NativeScreenNavigation.NavigateAsync("portal", null, ct);
-        await Task.Delay(500, ct);
-        var selected = await MainThreadDispatcher.RunAsync(() => TrySelectAndReadInboxMessageOnMainThread(messageId, clickRow: true), ct);
-        if (selected.Found && string.IsNullOrWhiteSpace(selected.Body))
+        for (var attempt = 0; attempt < 2; attempt++)
         {
-            await Task.Delay(350, ct);
-            selected = await MainThreadDispatcher.RunAsync(() => TrySelectAndReadInboxMessageOnMainThread(messageId, clickRow: false), ct);
+            if (attempt == 1)
+                await NativeScreenNavigation.NavigateAsync("inbox", null, ct);
+            for (var poll = 0; poll < 8; poll++)
+            {
+                var detail = await MainThreadDispatcher.RunAsync(
+                    () => TrySelectAndReadInboxMessageOnMainThread(messageId, clickRow: poll == 0), ct);
+                if (detail.Found) return detail;
+                await Task.Delay(150, ct);
+            }
         }
-        return selected;
+        return new InboxMessageDetailSnapshot { MessageId = messageId, Note = "FM27 did not display the requested message." };
     }
 
     public static async Task<GameActionApplyResult> ExecuteRespondInboxMessageAsync(ActionStep step, CancellationToken ct)
@@ -143,7 +142,8 @@ internal static class NativeInboxAndTalk
             };
         }
 
-        var triggered = await MainThreadDispatcher.RunAsync(() => TryInvokeInboxActionOnMainThread(actionId), ct);
+        var triggered = await MainThreadDispatcher.RunAsync(() =>
+            TrySelectAndReadInboxMessageOnMainThread(messageId, false).Found && TryInvokeInboxActionOnMainThread(actionId), ct);
         if (!triggered)
         {
             return new GameActionApplyResult
@@ -154,16 +154,29 @@ internal static class NativeInboxAndTalk
             };
         }
 
-        await Task.Delay(500, ct);
-        var afterFlow = await MainThreadDispatcher.RunAsync(NativeGameFlow.ReadGameFlowStateOnMainThread, ct);
-        return new GameActionApplyResult
+        for (var poll = 0; poll < 12; poll++)
         {
-            Submitted = true,
-            ObservedStatus = VerificationStatus.Applied,
-            Message = $"Triggered inbox action '{actionId}' on '{detail.Subject}'.",
-            ReadbackBefore = detail.Subject,
-            ReadbackAfter = $"{afterFlow.Stage} · mustRespond={afterFlow.MustRespondCount}"
-        };
+            await Task.Delay(250, ct);
+            var observed = await MainThreadDispatcher.RunAsync(() =>
+            {
+                if (GameActionExecutor.IsSetPieceCreatorVisible()) return "Set-piece setup wizard";
+                var flow = NativeGameFlow.ReadGameFlowStateOnMainThread();
+                if (flow.ActiveDialog is { IsOpen: true } || flow.ActiveConversationType is not null)
+                    return flow.ActiveConversationType ?? "Dialog";
+                var current = TrySelectAndReadInboxMessageOnMainThread(messageId, false);
+                if (current.Found && ((detail.MustRespond && !current.MustRespond) ||
+                    !current.Actions.Select(a => a.ActionId).SequenceEqual(detail.Actions.Select(a => a.ActionId))))
+                    return "Inbox response changed";
+                return null;
+            }, ct);
+            if (observed is not null)
+                return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied,
+                    Message = $"Submitted '{actionId}' on '{detail.Subject}': {observed}.", ReadbackAfter = observed };
+        }
+        var hint = detail.Subject.Contains("定位球") || detail.Subject.Contains("set piece", StringComparison.OrdinalIgnoreCase)
+            ? " Open the native setup with propose_setup_wizard (target=set_pieces)." : string.Empty;
+        return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Unverified,
+            Message = $"Submitted '{actionId}' but FM27 has not shown a change for '{detail.Subject}'.{hint}" };
     }
 
     public static ConversationSnapshot ReadActiveConversationOnMainThread()
@@ -341,7 +354,7 @@ internal static class NativeInboxAndTalk
                 break;
             }
 
-            if (clickRow && matchedPrefix is not null)
+            if (clickRow && !string.IsNullOrWhiteSpace(subject))
             {
                 foreach (var el in NativeUiTableHelper.AllElements())
                 {
@@ -387,7 +400,7 @@ internal static class NativeInboxAndTalk
                 }
             }
 
-            if (matchedPrefix is null && string.IsNullOrWhiteSpace(body))
+            if (matchedPrefix is null || string.IsNullOrWhiteSpace(subject) || !body.Contains(subject, StringComparison.OrdinalIgnoreCase))
                 return new InboxMessageDetailSnapshot { Found = false, MessageId = messageId, Note = "Message not found in active inbox." };
 
             return new InboxMessageDetailSnapshot
