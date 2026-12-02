@@ -866,55 +866,208 @@ internal static partial class NativeClubAndTransfers
 
         if (op == "continue_last")
         {
-            var sent = await MainThreadDispatcher.RunAsync(() =>
+            await WarmLastSaveBindingAsync(ct);
+            var dir = ResolveSavesDirectory();
+            var fallbackStem = ResolveMostRecentSaveStemOnDisk(dir);
+            var sent = await MainThreadDispatcher.RunAsync<(bool Sent, string Target)>(() =>
             {
-                if (ClickButtonWithEvent("LoadSelectedGame")) return true;
-                if (BindingAccess.Events is null) return false;
-                Record? record = BindingAccess.TryGetValue("LastSave")?.Get()?.TryCast<Record>();
-                if (record is null) return false;
-                BindingAccess.Events.SendEvent(new LoadSelectedGameEvent { LoadGameDataRecord = record });
-                return true;
+                if (BindingAccess.Events is null) return (false, string.Empty);
+
+                var bound = false;
+                var lastSaveVal = BindingAccess.TryGetOrBindValue("app.LastSave", ref bound);
+                var lastSaveRec = lastSaveVal?.Get()?.TryCast<DynamicReference>() ?? lastSaveVal?.Get()?.TryCast<Record>();
+                var lastSaveStem = ReadLastSaveFileName(lastSaveRec);
+
+                if (!string.IsNullOrWhiteSpace(lastSaveStem) &&
+                    ResolveSaveStemOnDisk(dir, lastSaveStem) is { } existingLast)
+                {
+                    if (ClickButtonWithEvent("LoadSelectedGame"))
+                        return (true, existingLast);
+                    if (lastSaveRec is not null)
+                    {
+                        BindingAccess.Events.SendEvent(new LoadSelectedGameEvent { LoadGameDataRecord = lastSaveRec });
+                        return (true, existingLast);
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(fallbackStem) &&
+                    TryBuildLoadRecordOnMainThread(fallbackStem) is { } fallbackRecord)
+                {
+                    BindingAccess.Events.SendEvent(new LoadSelectedGameEvent { LoadGameDataRecord = fallbackRecord });
+                    return (true, fallbackStem);
+                }
+
+                if (ClickButtonWithEvent("LoadSelectedGame"))
+                    return (true, lastSaveStem ?? "last save");
+
+                return (false, string.Empty);
             }, ct);
-            if (!sent) return Fail("Could not send LoadSelectedGameEvent for LastSave (ensure FM27 is at Main Menu).");
+            if (!sent.Sent) return Fail("Could not send LoadSelectedGameEvent for LastSave (ensure FM27 is at Main Menu and at least one .fm save exists).");
 
             var loaded = await WaitForSaveLoadedAsync(ct);
             return new GameActionApplyResult
             {
                 Submitted = true,
                 ObservedStatus = loaded ? VerificationStatus.Applied : VerificationStatus.PendingInGame,
-                Message = loaded ? "Loaded last save." : "Load requested; save is still loading."
+                Message = loaded ? $"Loaded save '{sent.Target}'." : $"Load requested for '{sent.Target}'; save is still loading.",
+                ReadbackAfter = sent.Target
             };
         }
 
         if (op == "load" && !string.IsNullOrWhiteSpace(saveName))
         {
-            await MainThreadDispatcher.RunAsync(() => ClickButtonWithEvent("LoadGameTileSelection"), ct);
-            await Task.Delay(600, ct);
+            var dir = ResolveSavesDirectory();
+            var resolvedStem = ResolveSaveStemOnDisk(dir, saveName);
+            if (string.IsNullOrWhiteSpace(resolvedStem))
+                return Fail($"Save '{saveName}' was not found in '{dir}'.");
+
+            await WarmLastSaveBindingAsync(ct);
             var selected = await MainThreadDispatcher.RunAsync(() =>
             {
-                foreach (var el in NativeUiTableHelper.AllElements())
+                if (BindingAccess.Events is not null &&
+                    TryBuildLoadRecordOnMainThread(resolvedStem) is { } record)
                 {
-                    if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
-                    if (el.TryCast<SIButton>() is { } btn &&
-                        NativeGameFlow.ReadButtonText(btn).Contains(saveName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        btn.SimulateButtonClick(false);
-                        break;
-                    }
+                    BindingAccess.Events.SendEvent(new LoadSelectedGameEvent { LoadGameDataRecord = record });
+                    return true;
                 }
-                return ClickButtonWithEvent("LoadSelectedGame");
+                return false;
             }, ct);
-            if (!selected) return Fail($"Could not select and load save '{saveName}'.");
+            if (!selected) return Fail($"Could not send LoadSelectedGameEvent for save '{resolvedStem}'.");
             var loaded = await WaitForSaveLoadedAsync(ct);
             return new GameActionApplyResult
             {
                 Submitted = true,
                 ObservedStatus = loaded ? VerificationStatus.Applied : VerificationStatus.PendingInGame,
-                Message = loaded ? $"Loaded save '{saveName}'." : $"Loading save '{saveName}'..."
+                Message = loaded ? $"Loaded save '{resolvedStem}'." : $"Loading save '{resolvedStem}'...",
+                ReadbackAfter = resolvedStem
             };
         }
 
         return Fail($"Unsupported save operation '{op}'.");
+    }
+
+    private static async Task WarmLastSaveBindingAsync(CancellationToken ct)
+    {
+        for (var i = 0; i < 6; i++)
+        {
+            var ready = await MainThreadDispatcher.RunAsync(() =>
+            {
+                var bound = false;
+                return BindingAccess.TryGetOrBindValue("app.LastSave", ref bound) is not null;
+            }, ct);
+            if (ready) break;
+            await Task.Delay(150, ct);
+        }
+    }
+
+    private static string? ResolveSaveStemOnDisk(string dir, string requestedName)
+    {
+        var stem = requestedName.Trim();
+        if (stem.EndsWith(".fm", StringComparison.OrdinalIgnoreCase))
+            stem = stem[..^3];
+        if (string.IsNullOrWhiteSpace(stem) || !Directory.Exists(dir))
+            return null;
+
+        var direct = Path.Combine(dir, stem + ".fm");
+        if (File.Exists(direct))
+            return Path.GetFileNameWithoutExtension(direct);
+
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(dir, "*.fm"))
+            {
+                var candidate = Path.GetFileNameWithoutExtension(file);
+                if (candidate.Equals(stem, StringComparison.OrdinalIgnoreCase))
+                    return candidate;
+            }
+        }
+        catch { }
+
+        return null;
+    }
+
+    private static string? ResolveMostRecentSaveStemOnDisk(string dir)
+    {
+        try
+        {
+            if (!Directory.Exists(dir)) return null;
+            var latest = Directory.EnumerateFiles(dir, "*.fm")
+                .Select(path => new FileInfo(path))
+                .OrderByDescending(fi => fi.LastWriteTimeUtc)
+                .FirstOrDefault();
+            return latest is null ? null : Path.GetFileNameWithoutExtension(latest.Name);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string? ReadLastSaveFileName(Record? lastSave)
+    {
+        if (lastSave is null) return null;
+        try
+        {
+            if (lastSave.TryCast<DynamicReference>() is { } dyn)
+            {
+                var val = BindingAccess.TryGetDynamicProperty(dyn, "SelectedFileName");
+                var text = BindingAccess.FormatTypedValue(val)?.Trim();
+                return string.IsNullOrWhiteSpace(text) ? null : text;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static Record? TryBuildLoadRecordOnMainThread(string saveStem)
+    {
+        var bound = false;
+        var lastSaveVal = BindingAccess.TryGetOrBindValue("app.LastSave", ref bound);
+        var lastSave = lastSaveVal?.Get()?.TryCast<DynamicReference>() ?? lastSaveVal?.Get()?.TryCast<Record>();
+
+        var overrideNames = new[]
+        {
+            "SelectedFileName",
+            "SelectedFolderName",
+            "SelectedFileType",
+            "SelectedSaveMethod",
+            "SelectedLoadScope"
+        };
+        var overrideIds = new HashSet<uint>();
+        var idMap = new Dictionary<string, uint>(StringComparer.Ordinal);
+        foreach (var name in overrideNames)
+        {
+            if (BindingAccess.TryGetIdentifierId(name) is { } id)
+            {
+                overrideIds.Add(id);
+                idMap[name] = id;
+            }
+        }
+        if (idMap.Count < overrideNames.Length)
+            return null;
+
+        var record = new DynamicReference();
+        if (lastSave is not null)
+        {
+            try
+            {
+                foreach (var pair in lastSave)
+                {
+                    if (overrideIds.Contains(pair.Key)) continue;
+                    var val = pair.Value;
+                    if (val is null || val.IsNull) continue;
+                    record.Add(pair.Key, TypedValue.CreateCopyFrom(val));
+                }
+            }
+            catch { }
+        }
+
+        record.Add(idMap["SelectedFileName"], TypedValue.Create(saveStem));
+        record.Add(idMap["SelectedFolderName"], TypedValue.Create(string.Empty));
+        record.Add(idMap["SelectedFileType"], TypedValue.Create(".fm"));
+        record.Add(idMap["SelectedSaveMethod"], TypedValue.Create(0));
+        record.Add(idMap["SelectedLoadScope"], TypedValue.Create(0));
+        return record;
     }
 
     // ==================== Search, Transfers, Contracts, Responsibilities & Board ====================

@@ -1,5 +1,21 @@
 # 开发交接
 
+## 2026-12-02 v2.0.11 修复主菜单 `manage_save_game(load / continue_last)` 原生读档失败
+
+- **实机根因（141 工单 `4c36282f33`）**：
+  - `continue_last` 原查询缺少 `app.` 前缀的 `"LastSave"`，且在原 `LastSave` 指向已被清理的测试档时无回退，导致主菜单无「继续上次游戏」磁贴时恒返回失败。
+  - `load(save_name)` 原通过扫描 `SIButton` 点击存档行并在同帧点击 `LoadSelectedGame`，当主菜单没有「继续上次游戏」磁贴时无法选中并载入目标存档。
+- **代码改动（版本 `2.0.10` → `2.0.11`）**：
+  - `Directory.Build.props`、`src/Fm27AiAssistant.Plugin/Plugin.cs`：版本号同步升至 `2.0.11`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeClubAndTransfers.cs`：新增 `WarmLastSaveBindingAsync`、`ResolveSaveStemOnDisk`、`ResolveMostRecentSaveStemOnDisk`、`ReadLastSaveFileName` 与 `TryBuildLoadRecordOnMainThread`；`load` 与 `continue_last` 统一以 `app.LastSave` 为模板（或按字段 ID 构造 `DynamicReference`）填充 `SelectedFileName`/`SelectedFolderName`/`SelectedFileType`/`SelectedSaveMethod`/`SelectedLoadScope` 并发送原生 `LoadSelectedGameEvent`；`load` 支持不区分大小写及自动剥离 `.fm` 后缀匹配磁盘真实存档；`continue_last` 在 `app.LastSave` 失效时自动回退至磁盘最近修改的 `.fm` 存档。
+- **构建、测试与发行包**：
+  - `scripts/package-release.sh` 通过：Release 构建 0 代码警告、0 错误，离线测试 **81/81 通过**。
+  - 发行包：`dist/FM27AiAssistant-v2.0.11-win-x64-full.zip`（SHA-256 `ad85ba43452636b8d62e55fd0d5eff9c34f38f38aeb0fe70670fb249b2fdd68e`）。
+  - 核心二进制 SHA-256：`Fm27AiAssistant.Plugin.dll` `c5a765d139f9da6f635b462d2e052b9bf42b619bac99bdc8fbfb46265b48c1c0`、`Fm27AiAssistant.Core.dll` `4123e246c3a0e2808ce943331786c141110f2d541c81af61562d9aeff98da4ba`、`Fm27AiAssistant.Bootstrap.dll` `fcd5f8a62e13b2d758e9cc4e0abddc630d9b3f8b0071ad805c2bfcf4682b96d2`、`Fm27AiAssistant.Mcp.exe` `6e00aa8e1a795e3b3652e9e07a271292c1c576d64ff0a88ebf71bd4a1150b34e`。
+- **部署与 141 实机复验**：
+  - 141（官方 `install.ps1`）与本机（`D:\SteamLibrary\steamapps\common\Football Manager 27`）均已升级至 `2.0.11`，四件核心二进制 SHA-256 与 `version.txt=2.0.11` 校验一致，临时包与备份目录已清理；Orange Pi 上的 `server-hermes` 容器已重启。
+  - **141 实机复验**：在 `LastSave` 已失效的主菜单状态下调用 `manage_save_game(operation="continue_last")`，自动回退至磁盘最近存档 `FM27-AUTO-2026-07-15` 并经 `TryBuildLoadRecordOnMainThread` + `LoadSelectedGameEvent` 一次载入成功（`status=Applied`, `isLoaded=true`, `clubName="克鲁足球俱乐部"`, `currentDate="2026-10-03"`）。当前 141 已停留在已载入的主存档待 Hermes 继续游玩。
+
 ## 2026-12-02 v2.0.10 修复战术/心态/首发/个人训练强度写入失败与「处理伤病」blocker 误判
 
 - **实机根因（141 工单 `99f6049c3a` + `02c8a2b043`）**：
