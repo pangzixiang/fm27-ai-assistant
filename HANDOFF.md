@@ -1,5 +1,22 @@
 # 开发交接
 
+## 2026-12-02 v2.0.5 修复 141 临场换人 18x 竞态 `Stale` 与半场底栏缺失提示并全量部署
+
+- **实机根因（141 工单 `224fed3054` + `c96c05862f`）**：
+  - `full_auto` 模式下比赛以 18x 纯解说运行期间调用 `propose_match_substitution`，在提案生成与确认提交的 ~500ms 窗口内比赛状态极易变化（进球/阶段切换），导致 `StateFingerprint` 漂移反复返回 `Stale`。
+  - 半场休息/喊话界面不渲染实时阵容底栏（`hasLiveLineupReadback=false`），原校验仅返回泛化的『FM27 未核对剩余换人次数、下场槽位或可登场的替补』，未提示需先进入比赛画面。
+- **代码改动（版本 `2.0.4` → `2.0.5`，含 `v2.0.4` 的 `minute`/`score` 预热修复）**：
+  - `Directory.Build.props`、`src/Fm27AiAssistant.Plugin/Plugin.cs`：版本号同步升至 `2.0.5`。
+  - `src/Fm27AiAssistant.Mcp/GameToolSession.cs`：`full_auto` 下执行 `propose_match_substitution` / `propose_live_tweak` / `propose_player_tweak` 前，若比赛正在播放（`isDuringMatch && !isPaused`），自动调用 `pause` → 提案与自动确认 → `finally` 中自动 `resume`，彻底消除 18x 竞态 `Stale`。
+  - `src/Fm27AiAssistant.Core/Actions/ActionExecutionEngine.cs`：`hasLiveLineupReadback=false` 时返回明确提示（说明中场休息/喊话界面未显示实时阵容底栏，需先 `proceed_stage` 进入比赛画面再换人）。
+- **构建、测试与发行包**：
+  - `scripts/package-release.sh` 通过：Release 构建 0 代码警告、0 错误，离线测试 **81/81 通过**。
+  - 发行包：`dist/FM27AiAssistant-v2.0.5-win-x64-full.zip`（SHA-256 `4b3fcf77233e24aceea66ddeca648852f2c80b2269c786e92223d7076629e0ea`）。
+  - 核心二进制 SHA-256：`Fm27AiAssistant.Plugin.dll` `ed9f70e5000b107f6ea335d6bedd5bd21eeb3e94f7c9c372f77f19eee48a216a`、`Fm27AiAssistant.Core.dll` `1647820c34b1cf99a97cd1293ac08d2160cbb949886674b1e4351fc567595ea4`、`Fm27AiAssistant.Bootstrap.dll` `8cb7ff76258d377b6c6f96f6f33df8c76d1a84e51444c52e5c7ce654d5c641b4`、`Fm27AiAssistant.Mcp.exe` `1f74a14d07135392010969d8a582b21d36dceae636d724abb76ba75b8b1797c7`。
+- **部署与联动**：
+  - 141（官方 `install.ps1`）与本机均已升级至 `2.0.5` 并核对四件核心二进制 SHA-256 与 `version.txt=2.0.5` 一致，临时包与备份目录已清理；141 FM27 已重新启动并监听 `http://192.168.1.141:5728/mcp`（`2.0.5.0`）。
+  - Orange Pi 上 `server-hermes` 容器已重启，以重建与 141 MCP 的会话连接。
+
 ## 2026-12-02 v2.0.4 修复 `get_match_day_flow` 首次读取 `minute` 与比分归零
 
 - **实机根因**：

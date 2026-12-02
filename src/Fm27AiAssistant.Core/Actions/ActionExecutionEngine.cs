@@ -326,18 +326,23 @@ public sealed class ActionExecutionEngine
 
         foreach (var step in steps)
         {
-            if (step.Kind == AssistantActionKind.MakeMatchSubstitution &&
-                (!step.RequiresDuringMatch || !live.Match.IsDuringMatch || string.IsNullOrWhiteSpace(live.Match.MatchId) ||
-                 !live.Match.HasLiveLineupReadback || live.Match.SubsRemaining is not > 0 ||
-                 step.TargetPlayerId is not > 0 ||
-                 !int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var substitutionSlot) || substitutionSlot is < 0 or > 10 ||
-                 !int.TryParse(step.Parameters.GetValueOrDefault("offPlayerId"), out var offId) ||
-                 offId <= 0 || offId == step.TargetPlayerId ||
-                 !live.Match.KickoffLineup.Any(p => p.SelectionSlotIndex == substitutionSlot && p.PlayerId == offId && !p.HasRedCard) ||
-                 live.Match.KickoffLineup.Any(p => p.PlayerId == step.TargetPlayerId) ||
-                 !live.Match.Bench.Any(p => p.PlayerId == step.TargetPlayerId && !p.IsInjured && !p.IsSuspended && !p.IsIneligible)))
+            if (step.Kind == AssistantActionKind.MakeMatchSubstitution)
             {
-                return "FM27 未核对剩余换人次数、下场槽位或可登场的替补。";
+                if (!step.RequiresDuringMatch || !live.Match.IsDuringMatch || string.IsNullOrWhiteSpace(live.Match.MatchId))
+                    return "FM27 未核对剩余换人次数、下场槽位或可登场的替补（当前不在进行中的比赛）。";
+                if (!live.Match.HasLiveLineupReadback)
+                    return $"当前比赛画面（{live.Match.Period}）未显示实时阵容底栏（hasLiveLineupReadback=false，常见于中场休息/喊话界面），暂无法提交临场换人；请先推进到比赛画面（proceed_stage）并暂停后再调用 propose_match_substitution。";
+                if (live.Match.SubsRemaining is not > 0 ||
+                    step.TargetPlayerId is not > 0 ||
+                    !int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var substitutionSlot) || substitutionSlot is < 0 or > 10 ||
+                    !int.TryParse(step.Parameters.GetValueOrDefault("offPlayerId"), out var offId) ||
+                    offId <= 0 || offId == step.TargetPlayerId ||
+                    !live.Match.KickoffLineup.Any(p => p.SelectionSlotIndex == substitutionSlot && p.PlayerId == offId && !p.HasRedCard) ||
+                    live.Match.KickoffLineup.Any(p => p.PlayerId == step.TargetPlayerId) ||
+                    !live.Match.Bench.Any(p => p.PlayerId == step.TargetPlayerId && !p.IsInjured && !p.IsSuspended && !p.IsIneligible))
+                {
+                    return "FM27 未核对剩余换人次数、下场槽位或可登场的替补。";
+                }
             }
 
             if (step.Kind is AssistantActionKind.ApplyPreMatchLineupSlot or AssistantActionKind.MakeMatchSubstitution

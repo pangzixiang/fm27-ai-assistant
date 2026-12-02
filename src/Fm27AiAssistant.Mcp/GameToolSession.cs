@@ -117,22 +117,87 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
             await TryAutoCheckpointAsync(cancellationToken);
         }
 
-        var invocation = await GameToolCatalog.ExecuteAsync(game, name, arguments, cancellationToken);
-        if (invocation.Proposal is not { } proposal)
+        var autoPausedForLiveProposal = false;
+        if (_autonomy.Policy == "full_auto" &&
+            name is "propose_match_substitution" or "propose_live_tweak" or "propose_player_tweak")
         {
-            var data = invocation.Data!.Value;
-            return (data, data.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.False);
+            autoPausedForLiveProposal = await TryAutoPauseLiveMatchAsync(cancellationToken);
         }
 
-        var entry = new ProposalRecord(proposal, name, arguments.Clone(), PreviewKey(invocation));
-        _proposals.Add(proposal.ProposalId, entry);
-
-        if (_autonomy.Policy == "full_auto")
+        try
         {
-            return await AutoConfirmAsync(entry, cancellationToken);
-        }
+            var invocation = await GameToolCatalog.ExecuteAsync(game, name, arguments, cancellationToken);
+            if (invocation.Proposal is not { } proposal)
+            {
+                var data = invocation.Data!.Value;
+                return (data, data.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.False);
+            }
 
-        return Show(entry);
+            var entry = new ProposalRecord(proposal, name, arguments.Clone(), PreviewKey(invocation));
+            _proposals.Add(proposal.ProposalId, entry);
+
+            if (_autonomy.Policy == "full_auto")
+            {
+                return await AutoConfirmAsync(entry, cancellationToken);
+            }
+
+            return Show(entry);
+        }
+        finally
+        {
+            if (autoPausedForLiveProposal)
+            {
+                await TryAutoResumeLiveMatchAsync();
+            }
+        }
+    }
+
+    private async Task<bool> TryAutoPauseLiveMatchAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var flow = await game.QueryMatchDayFlowAsync(cancellationToken);
+            if (!flow.IsDuringMatch || flow.IsPaused) return false;
+            var header = await game.CaptureLightHeaderAsync(cancellationToken);
+            var step = new ActionStep
+            {
+                Kind = AssistantActionKind.ControlMatchFlow,
+                Title = "Auto-pause live match for full_auto proposal",
+                Parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["action"] = "pause"
+                }
+            };
+            var res = await game.ExecuteStepAsync(step, header, cancellationToken);
+            return res.Submitted && res.ObservedStatus == VerificationStatus.Applied;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private async Task TryAutoResumeLiveMatchAsync()
+    {
+        try
+        {
+            var header = await game.CaptureLightHeaderAsync(gameStopping);
+            if (!header.Match.IsDuringMatch) return;
+            var step = new ActionStep
+            {
+                Kind = AssistantActionKind.ControlMatchFlow,
+                Title = "Auto-resume live match after full_auto proposal",
+                Parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["action"] = "resume"
+                }
+            };
+            await game.ExecuteStepAsync(step, header, gameStopping);
+        }
+        catch
+        {
+            // Best-effort resume; caller can still resume explicitly if match entered a break.
+        }
     }
 
     private async Task TryAutoCheckpointAsync(CancellationToken cancellationToken)
