@@ -1,5 +1,24 @@
 # 开发交接
 
+## 2026-12-03 v2.1.1 优化 `wait_for_match_event` 阶段暂停秒返 `stage_break` 与 25s/45s 超时保护
+
+- **实机根因（Hermes 调用 `wait_for_match_event` 超时复盘）**：
+  1. 在 `HalfTime` / `KickOff` / `FullTime` 等阶段暂停态或存在弹窗/更衣室谈话/强制战术面板时，`wait_for_match_event` 原先仍阻塞等待至超时，撞上 Hermes `60.0s` 硬超时并占住单连接管道导致后续 4 秒断连熔断。
+  2. Hermes 传 `timeout_seconds=40` 且漏传 `since_seq`、手动移除 `yellow_card`/`fatigue` 且未设 `minute_interval` 时，跳过思考期内刚发生的事件并干等到超时。
+- **代码改动（版本 `2.1.0` → `2.1.1`）**：
+  - `Directory.Build.props`、`src/Fm27AiAssistant.Plugin/Plugin.cs`：版本号同步升至 `2.1.1`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/LiveMatchEventWatcher.cs`：`ResumeFirst` 后新增快速状态检查，遇到打开的模态弹窗、活跃比赛谈话（如 `TeamTalk`）、强制战术面板或 `KickOff`/`HalfTime`/`FullTime` 暂停态时立即返回 `triggered=true, reason="stage_break"` 与明确操作指引，不再傻等超时。
+  - `src/Fm27AiAssistant.Core/Models/MatchEventWatchModels.cs`、`GamePipeGateway.cs`、`FmMcpTool.cs`、`GameToolSession.cs`：`timeout_seconds` 默认值由 `45` 下调为 `25`、上限由 `90` 收紧为 `45`（安全低于 Hermes 60s 硬超时）。
+  - `skills/fm27-mcp-use/SKILL.md`：补充 `wait_for_match_event` 最佳实践（保持默认 `watch_events` + `minute_interval: 15`、始终透传 `cursorSeq` 给 `since_seq`、`timeout_seconds` 保持默认 `25`、遇 `stage_break` 先处理阶段动作）。
+- **构建、测试与发行包**：
+  - `scripts/package-release.sh` 通过：Release 构建 0 代码警告、0 错误，离线测试 **81/81 通过**。
+  - 发行包：`dist/FM27AiAssistant-v2.1.1-win-x64-full.zip`（SHA-256 `fe1f177190d583f540488088b2cd138ef306ac00511bb3c1a79efbf9febac72a`）。
+  - 核心二进制与技能 SHA-256：`Fm27AiAssistant.Plugin.dll` `a7d204344d7bdb2cb81c766979915292e0f98476d465f5cfa3f441fe5b66410c`、`Fm27AiAssistant.Core.dll` `6a2841617e55c72281e6e1582d7f7ae50d493d7e9840ff7b829b7dd1ce8e73af`、`Fm27AiAssistant.Bootstrap.dll` `47c1211782d245d259dd8dc411ceb04ba9eeb43cdff9cebdde29d342cb32bc55`、`Fm27AiAssistant.Mcp.exe` `11d32c3921e1075232ebaab2bcb3154b31365e0a58c73ed6eded1dbe24a6cf40`、`skills/fm27-mcp-use/SKILL.md` `3a10acbd6508919f35eb7b285864197271bd6f25fcdd1982600d24f778c733ae`。
+- **部署状态**：
+  - 本机（`D:\SteamLibrary\steamapps\common\Football Manager 27`）已升级至 `2.1.1` 并核对四件二进制 SHA-256 一致；
+  - Orange Pi `server-hermes` 两个 profile（`fm27`、`fm27-local`）的只读 `fm27-mcp-use/SKILL.md` 已同步为 `3a10acbd...`；
+  - 141 当前正停在 `2027-01-13` 客场 1-0 赢下巴恩斯利 FC 后的 `FullTimeTeamTalk` 尚未保存，为避免丢失比赛结果暂未强停升级，待其退回日常并保存后再部署 `2.1.1` 至 141。
+
 ## 2026-12-02 v2.1.0 新增比赛实时事件监控 MCP（`wait_for_match_event` / `get_match_events`）并修复 Bug #13 转会报价 blocker
 
 - **需求与背景**：

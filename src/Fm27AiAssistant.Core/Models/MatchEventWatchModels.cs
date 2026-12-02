@@ -98,7 +98,7 @@ public sealed record WaitForMatchEventRequest
     public int? MinuteInterval { get; init; }
     public int FatigueThreshold { get; init; } = 68;
     public int FatigueMinMinute { get; init; } = 55;
-    public int TimeoutSeconds { get; init; } = 45;
+    public int TimeoutSeconds { get; init; } = 25;
     public bool AutoPauseOnEvent { get; init; } = true;
     public bool ResumeFirst { get; init; }
     public bool IncludeLiveState { get; init; } = true;

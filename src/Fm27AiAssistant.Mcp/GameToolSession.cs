@@ -646,7 +646,7 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
             MinuteInterval = ReadOptionalInt(arguments, "minute_interval", 1, 45),
             FatigueThreshold = ReadInt(arguments, "fatigue_threshold", 68, 40, 85),
             FatigueMinMinute = ReadInt(arguments, "fatigue_min_minute", 55, 1, 120),
-            TimeoutSeconds = ReadInt(arguments, "timeout_seconds", 45, 5, 90),
+            TimeoutSeconds = ReadInt(arguments, "timeout_seconds", 25, 5, 45),
             AutoPauseOnEvent = ReadBool(arguments, "auto_pause_on_event", true),
             ResumeFirst = ReadBool(arguments, "resume_first", false),
             IncludeLiveState = ReadBool(arguments, "include_live_state", true)

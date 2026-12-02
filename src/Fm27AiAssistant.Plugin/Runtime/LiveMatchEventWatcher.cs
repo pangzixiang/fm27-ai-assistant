@@ -93,7 +93,7 @@ internal static class LiveMatchEventWatcher
 
     public static async Task<WaitForMatchEventResult> WaitForEventAsync(WaitForMatchEventRequest request, CancellationToken ct)
     {
-        var timeoutSeconds = Math.Clamp(request.TimeoutSeconds, 5, 90);
+        var timeoutSeconds = Math.Clamp(request.TimeoutSeconds, 5, 45);
         var fatigueThreshold = Math.Clamp(request.FatigueThreshold, 40, 85);
         var fatigueMinMinute = Math.Clamp(request.FatigueMinMinute, 1, 120);
         var watchSet = MatchEventWatchKinds.ResolveWatchSet(request.WatchEvents);
@@ -153,7 +153,80 @@ internal static class LiveMatchEventWatcher
             }
         }
 
-        var startMinute = initialHeader.Match.Minute;
+        // Fast-return if the match is stuck on a stage break (KickOff/HalfTime/FullTime), modal dialog,
+        // active conversation (e.g. TeamTalk), or forced tactics overlay instead of waiting until timeout.
+        var (postResumeHeader, postResumeDialog, postResumeTactics, postResumeConv) = await MainThreadDispatcher.RunAsync(() =>
+        {
+            var h = GameStateReader.CaptureLightHeaderOnMainThread();
+            var d = NativeGameFlow.ReadActiveDialogOnMainThread();
+            var t = GameMatchPlayback.IsInTacticalChanges(GameMatchPlayback.GetActiveUi());
+            var c = NativeInboxAndTalk.ReadActiveConversationOnMainThread();
+            return (h, d, t, c);
+        }, ct);
+
+        long currentSeqSnapshot;
+        lock (Gate) currentSeqSnapshot = _nextSeq;
+
+        if (postResumeDialog is { IsOpen: true })
+        {
+            return await BuildFinalResultAsync(
+                triggered: true,
+                reason: "stage_break",
+                events: new List<LiveMatchEventRecord>(),
+                cursorSeq: currentSeqSnapshot,
+                pausedByTrigger: false,
+                resumedBeforeWait: resumedBeforeWait,
+                includeLiveState: request.IncludeLiveState,
+                note: $"Blocked by open modal dialog '{postResumeDialog.Title}'; call respond_dialog first.",
+                ct);
+        }
+
+        if (postResumeConv.IsActive)
+        {
+            return await BuildFinalResultAsync(
+                triggered: true,
+                reason: "stage_break",
+                events: new List<LiveMatchEventRecord>(),
+                cursorSeq: currentSeqSnapshot,
+                pausedByTrigger: false,
+                resumedBeforeWait: resumedBeforeWait,
+                includeLiveState: request.IncludeLiveState,
+                note: $"Active match conversation ({postResumeConv.ConversationType}); handle via respond_conversation or control_match_flow(proceed_stage).",
+                ct);
+        }
+
+        if (postResumeTactics)
+        {
+            return await BuildFinalResultAsync(
+                triggered: true,
+                reason: "stage_break",
+                events: new List<LiveMatchEventRecord>(),
+                cursorSeq: currentSeqSnapshot,
+                pausedByTrigger: false,
+                resumedBeforeWait: resumedBeforeWait,
+                includeLiveState: request.IncludeLiveState,
+                note: "In-match tactics overlay is open; call control_match_flow(resume/proceed_stage) to confirm and close it.",
+                ct);
+        }
+
+        var isStageBreakPeriod = postResumeHeader.Match.Period.Contains("KickOff", StringComparison.OrdinalIgnoreCase) ||
+                                 postResumeHeader.Match.Period.Contains("HalfTime", StringComparison.OrdinalIgnoreCase) ||
+                                 postResumeHeader.Match.Period.Contains("FullTime", StringComparison.OrdinalIgnoreCase);
+        if (postResumeHeader.Match.IsPaused && isStageBreakPeriod)
+        {
+            return await BuildFinalResultAsync(
+                triggered: true,
+                reason: "stage_break",
+                events: new List<LiveMatchEventRecord>(),
+                cursorSeq: currentSeqSnapshot,
+                pausedByTrigger: false,
+                resumedBeforeWait: resumedBeforeWait,
+                includeLiveState: request.IncludeLiveState,
+                note: $"Match is paused at stage break ({postResumeHeader.Match.Period}); call control_match_flow(proceed_stage/kick_off/leave_match) before waiting.",
+                ct);
+        }
+
+        var startMinute = postResumeHeader.Match.Minute;
         int? targetMinute = null;
         if (request.UntilMinute is > 0)
             targetMinute = request.UntilMinute.Value;
