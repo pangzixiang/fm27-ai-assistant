@@ -27,8 +27,7 @@ internal static class NativeMatchDayFlow
         var dialog = NativeGameFlow.ReadActiveDialogOnMainThread();
 
         var period = header.Match.Period;
-        var isPlaying = string.Equals(BindingAccess.TryReadString("IsPlaying"), "True", StringComparison.OrdinalIgnoreCase);
-        var isPaused = isDuringMatch && !isPlaying;
+        var isPaused = isDuringMatch && header.Match.IsPaused;
 
         var phase = !isMatchDay ? "NotMatchDay"
             : continueState == "TeamTalk" && !isDuringMatch ? "PreMatchTeamTalk"
@@ -91,11 +90,6 @@ internal static class NativeMatchDayFlow
             AddUnique(available, "set_playback");
         }
 
-        var highlightRaw = BindingAccess.TryReadString("settings.MatchHighlightMode") ?? string.Empty;
-        var animOff = highlightRaw.Contains("Commentary", StringComparison.OrdinalIgnoreCase) ||
-                      highlightRaw.Contains("解说", StringComparison.OrdinalIgnoreCase) ||
-                      highlightRaw == "0";
-
         return new MatchDayFlowSnapshot
         {
             IsMatchDay = isMatchDay,
@@ -107,14 +101,7 @@ internal static class NativeMatchDayFlow
             LineupIssues = lineupIssues,
             AvailableFlowActions = available,
             DugoutCards = dugoutCards,
-            Playback = new MatchPlaybackSettingsSnapshot
-            {
-                HighlightMode = animOff ? "commentary_only" : (string.IsNullOrWhiteSpace(highlightRaw) ? "unknown" : highlightRaw),
-                AnimationsDisabled = animOff,
-                ReplaysMode = string.Equals(BindingAccess.TryReadString("settings.MatchDynamicHighlightMode"), "False", StringComparison.OrdinalIgnoreCase) ? "off" : "default",
-                MatchSpeed = BindingAccess.TryReadString("settings.LiveMatchSpeedDuringHighlights") ?? BindingAccess.TryReadString("settings.LiveMatchSpeedDuringHighlightsIndex"),
-                BetweenHighlightsSpeed = BindingAccess.TryReadString("settings.MatchSpeedBetweenHighlights") ?? BindingAccess.TryReadString("settings.MatchSpeedBetweenHighlightsIndex")
-            },
+            Playback = ReadPlaybackSettingsOnMainThread(),
             ActiveDialog = dialog
         };
     }
@@ -139,7 +126,37 @@ internal static class NativeMatchDayFlow
             };
         }
 
+        if (action == "resume" && before.IsDuringMatch && !before.IsPaused)
+        {
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Applied,
+                Message = $"Match is already playing (phase={before.Phase}, minute={before.Minute}).",
+                ReadbackBefore = $"{before.Phase} (paused=False)",
+                ReadbackAfter = $"{before.Phase} (paused=False)"
+            };
+        }
+
+        if (action == "pause" && before.IsDuringMatch && before.IsPaused)
+        {
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Applied,
+                Message = $"Match is already paused (phase={before.Phase}, minute={before.Minute}).",
+                ReadbackBefore = $"{before.Phase} (paused=True)",
+                ReadbackAfter = $"{before.Phase} (paused=True)"
+            };
+        }
+
         var submitted = await MainThreadDispatcher.RunAsync(() => TryExecuteMatchFlowActionOnMainThread(action), ct);
+        if (!submitted && action is "pause" or "resume")
+        {
+            submitted = await MainThreadDispatcher.RunAsync(
+                () => GameMatchPlayback.TryTogglePlayPauseDirect(GameMatchPlayback.GetActiveUi()), ct);
+        }
+
         if (!submitted)
         {
             return new GameActionApplyResult
@@ -153,6 +170,34 @@ internal static class NativeMatchDayFlow
 
         await Task.Delay(550, ct);
         var after = await MainThreadDispatcher.RunAsync(ReadMatchDayFlowOnMainThread, ct);
+
+        if (action is "pause" or "resume")
+        {
+            var wantPaused = action == "pause";
+            if (after.IsDuringMatch && after.Phase == before.Phase && after.IsPaused != wantPaused)
+            {
+                var retried = await MainThreadDispatcher.RunAsync(
+                    () => GameMatchPlayback.TryTogglePlayPauseDirect(GameMatchPlayback.GetActiveUi()), ct);
+                if (retried)
+                {
+                    await Task.Delay(550, ct);
+                    after = await MainThreadDispatcher.RunAsync(ReadMatchDayFlowOnMainThread, ct);
+                }
+            }
+
+            if (after.IsDuringMatch && after.Phase == before.Phase && after.IsPaused != wantPaused)
+            {
+                return new GameActionApplyResult
+                {
+                    Submitted = true,
+                    ObservedStatus = VerificationStatus.Unverified,
+                    Message = $"Triggered '{action}', but match pause state did not change (phase={after.Phase}, paused={after.IsPaused}, minute={after.Minute}).",
+                    ReadbackBefore = $"{before.Phase} (paused={before.IsPaused})",
+                    ReadbackAfter = $"{after.Phase} (paused={after.IsPaused})"
+                };
+            }
+        }
+
         return new GameActionApplyResult
         {
             Submitted = true,
@@ -170,8 +215,15 @@ internal static class NativeMatchDayFlow
         var matchSpeed = int.TryParse(step.Parameters.GetValueOrDefault("matchSpeed"), out var ms) ? (int?)ms : null;
         var betweenSpeed = int.TryParse(step.Parameters.GetValueOrDefault("betweenHighlightsSpeed"), out var bhs) ? (int?)bhs : null;
 
+        // Primary path: direct native FM.Match.MatchPreferences singleton (works pre-match & in-match without opening UI).
         var changed = await MainThreadDispatcher.RunAsync(
-            () => TryApplyPlaybackSettingsOnMainThread(highlightMode, replays, matchSpeed, betweenSpeed, out var detail) ? detail : null, ct);
+            () => TryApplyPlaybackViaMatchPreferencesOnMainThread(highlightMode, replays, matchSpeed, betweenSpeed, out var detail) ? detail : null, ct);
+
+        if (changed is null)
+        {
+            changed = await MainThreadDispatcher.RunAsync(
+                () => TryApplyPlaybackSettingsOnMainThread(highlightMode, replays, matchSpeed, betweenSpeed, out var detail) ? detail : null, ct);
+        }
 
         if (changed is null)
         {
@@ -200,7 +252,7 @@ internal static class NativeMatchDayFlow
             await MainThreadDispatcher.RunAsync(TryConfirmPreferencesOnMainThread, ct);
         }
 
-        await Task.Delay(350, ct);
+        await Task.Delay(250, ct);
         var after = await MainThreadDispatcher.RunAsync(ReadMatchDayFlowOnMainThread, ct);
         return new GameActionApplyResult
         {
@@ -210,8 +262,8 @@ internal static class NativeMatchDayFlow
                 ? $"Updated match playback settings ({changed})."
                 : (after.IsDuringMatch
                     ? "Match playback controls were not bound; open the in-match settings gear and retry."
-                    : "Match playback controls are only bound inside the live match screen; call set_playback again after entering the match (isDuringMatch=true)."),
-            ReadbackAfter = $"highlight={after.Playback.HighlightMode}, animOff={after.Playback.AnimationsDisabled}, speed={after.Playback.MatchSpeed}"
+                    : "Match playback controls are not currently available; retry after entering the match."),
+            ReadbackAfter = $"highlight={after.Playback.HighlightMode}, animOff={after.Playback.AnimationsDisabled}, replays={after.Playback.ReplaysMode}, speed={after.Playback.MatchSpeed}, between={after.Playback.BetweenHighlightsSpeed}"
         };
     }
 
@@ -290,6 +342,191 @@ internal static class NativeMatchDayFlow
             return NativeGameFlow.TryTriggerContinueOnMainThread();
 
         return false;
+    }
+
+    private static MatchPlaybackSettingsSnapshot ReadPlaybackSettingsOnMainThread()
+    {
+        try
+        {
+            var prefs = MatchPreferences.Instance;
+            if (prefs is not null)
+            {
+                var animOff = prefs.IsCurrentHighlightModeCommentaryOnly() || prefs.IsSelectedHighlightModeCommentaryOnly();
+                var modeData = prefs.GetCurrentHighlightModeData() ?? prefs.GetHighlightMode(prefs.MatchHighlightModeIndex);
+                var modeName = modeData?.Name ?? string.Empty;
+                var normalizedMode = NormalizeHighlightModeName(modeName, animOff, modeData?.IsFullHighlightMode == true);
+
+                var showReplays = prefs.MatchShowReplays;
+                var showOppReplays = prefs.MatchShowOppositionReplays;
+                var replaysMode = !showReplays ? "off" : (showOppReplays ? "all" : "goals");
+
+                var hlMode = animOff ? MatchPlaybackMode.CommentaryHighlight : MatchPlaybackMode.Highlight;
+                var hlIdx = prefs.GetPlaybackModeSpeedIndex(hlMode);
+                var btIdx = prefs.GetPlaybackModeSpeedIndex(MatchPlaybackMode.BetweenHighlightsFast);
+
+                return new MatchPlaybackSettingsSnapshot
+                {
+                    HighlightMode = normalizedMode,
+                    AnimationsDisabled = animOff,
+                    ReplaysMode = replaysMode,
+                    MatchSpeed = $"{hlIdx} ({prefs.LiveMatchSpeedDuringHighlights:0.##}x)",
+                    BetweenHighlightsSpeed = $"{btIdx} ({prefs.MatchSpeedBetweenHighlights:0.##}x)"
+                };
+            }
+        }
+        catch { }
+
+        var highlightRaw = BindingAccess.TryReadString("settings.MatchHighlightMode") ?? string.Empty;
+        var fallbackAnimOff = highlightRaw.Contains("Commentary", StringComparison.OrdinalIgnoreCase) ||
+                              highlightRaw.Contains("解说", StringComparison.OrdinalIgnoreCase) ||
+                              highlightRaw == "0";
+        return new MatchPlaybackSettingsSnapshot
+        {
+            HighlightMode = fallbackAnimOff ? "commentary_only" : (string.IsNullOrWhiteSpace(highlightRaw) ? "unknown" : highlightRaw),
+            AnimationsDisabled = fallbackAnimOff,
+            ReplaysMode = string.Equals(BindingAccess.TryReadString("settings.MatchDynamicHighlightMode"), "False", StringComparison.OrdinalIgnoreCase) ? "off" : "default",
+            MatchSpeed = BindingAccess.TryReadString("settings.LiveMatchSpeedDuringHighlights") ?? BindingAccess.TryReadString("settings.LiveMatchSpeedDuringHighlightsIndex"),
+            BetweenHighlightsSpeed = BindingAccess.TryReadString("settings.MatchSpeedBetweenHighlights") ?? BindingAccess.TryReadString("settings.MatchSpeedBetweenHighlightsIndex")
+        };
+    }
+
+    private static string NormalizeHighlightModeName(string rawName, bool commentaryOnly, bool isFull)
+    {
+        if (commentaryOnly || rawName.Contains("Commentary", StringComparison.OrdinalIgnoreCase)) return "commentary_only";
+        if (isFull || rawName.Contains("Full", StringComparison.OrdinalIgnoreCase)) return "full";
+        if (rawName.Contains("Comprehensive", StringComparison.OrdinalIgnoreCase)) return "comprehensive";
+        if (rawName.Contains("Extended", StringComparison.OrdinalIgnoreCase)) return "extended";
+        if (rawName.Contains("Key", StringComparison.OrdinalIgnoreCase)) return "key";
+        return string.IsNullOrWhiteSpace(rawName) ? "unknown" : rawName;
+    }
+
+    private static bool TryApplyPlaybackViaMatchPreferencesOnMainThread(
+        string? highlightMode, string? replays, int? matchSpeed, int? betweenSpeed, out string summary)
+    {
+        var applied = new List<string>();
+        try
+        {
+            var prefs = MatchPreferences.Instance;
+            if (prefs is null)
+            {
+                summary = string.Empty;
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(highlightMode))
+            {
+                var targetIndex = ResolveHighlightModeIndex(prefs, highlightMode);
+                if (targetIndex >= 0)
+                {
+                    prefs.MatchDynamicHighlightMode = false;
+                    prefs.SetHighlightMode(targetIndex, false);
+                    if (prefs.MatchHighlightModeIndex != targetIndex)
+                        prefs.MatchHighlightModeIndex = targetIndex;
+                    applied.Add($"highlightMode={highlightMode} (idx={targetIndex})");
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(replays))
+            {
+                var norm = replays.Trim().ToLowerInvariant();
+                if (norm == "off")
+                {
+                    prefs.MatchShowReplays = false;
+                    prefs.MatchShowOppositionReplays = false;
+                    prefs.SendReplayPreferences();
+                    applied.Add("replays=off");
+                }
+                else if (norm is "goals" or "all")
+                {
+                    prefs.MatchShowReplays = true;
+                    prefs.MatchShowOppositionReplays = norm == "all";
+                    prefs.SendReplayPreferences();
+                    applied.Add($"replays={norm}");
+                }
+            }
+
+            if (matchSpeed.HasValue)
+            {
+                var mode = prefs.IsCurrentHighlightModeCommentaryOnly() || prefs.IsSelectedHighlightModeCommentaryOnly()
+                    ? MatchPlaybackMode.CommentaryHighlight
+                    : MatchPlaybackMode.Highlight;
+                var speedValue = ResolveSpeedValue(prefs, mode, matchSpeed.Value, 10);
+                prefs.LiveMatchSpeedDuringHighlights = speedValue;
+                applied.Add($"matchSpeed={matchSpeed.Value} ({speedValue:0.##}x)");
+            }
+
+            if (betweenSpeed.HasValue)
+            {
+                var speedValue = ResolveSpeedValue(prefs, MatchPlaybackMode.BetweenHighlightsFast, betweenSpeed.Value, 5);
+                prefs.MatchSpeedBetweenHighlights = speedValue;
+                applied.Add($"betweenHighlightsSpeed={betweenSpeed.Value} ({speedValue:0.##}x)");
+            }
+        }
+        catch { }
+
+        summary = string.Join(", ", applied);
+        return applied.Count > 0;
+    }
+
+    private static int ResolveHighlightModeIndex(MatchPreferences prefs, string highlightMode)
+    {
+        var norm = highlightMode.Trim().ToLowerInvariant();
+        var modes = prefs.MatchHighlightModes;
+        if (modes is not null && modes.Count > 0)
+        {
+            for (var i = 0; i < modes.Count; i++)
+            {
+                var m = modes[i];
+                if (m is null) continue;
+                var name = m.Name ?? string.Empty;
+                var matched = norm switch
+                {
+                    "commentary_only" => m.CommentaryOnly || prefs.IsHighlightModeCommentaryOnly(i) || name.Contains("Commentary", StringComparison.OrdinalIgnoreCase),
+                    "key" => name.Contains("Key", StringComparison.OrdinalIgnoreCase),
+                    "extended" => name.Contains("Extended", StringComparison.OrdinalIgnoreCase),
+                    "comprehensive" => name.Contains("Comprehensive", StringComparison.OrdinalIgnoreCase),
+                    "full" => m.IsFullHighlightMode || name.Contains("Full", StringComparison.OrdinalIgnoreCase),
+                    _ => false
+                };
+                if (matched) return i;
+            }
+        }
+
+        if (norm == "full")
+        {
+            var fullIdx = prefs.FindFullHighlightModeIndex();
+            if (fullIdx >= 0) return fullIdx;
+        }
+
+        return norm switch
+        {
+            "commentary_only" => 0,
+            "key" => 1,
+            "extended" => 2,
+            "comprehensive" => 3,
+            "full" => 4,
+            _ => -1
+        };
+    }
+
+    private static float ResolveSpeedValue(MatchPreferences prefs, MatchPlaybackMode mode, int requested, int maxRequested)
+    {
+        var clamped = Math.Clamp(requested, 0, maxRequested);
+        try
+        {
+            var settings = prefs.GetDefaultSettings(mode, false);
+            var values = settings.SpeedValues;
+            if (values is not null && values.Length > 0)
+            {
+                var idx = maxRequested > 0
+                    ? Math.Clamp((int)Math.Round(clamped * (values.Length - 1) / (double)maxRequested), 0, values.Length - 1)
+                    : 0;
+                return values[idx];
+            }
+        }
+        catch { }
+
+        return clamped;
     }
 
     private static bool TryApplyPlaybackSettingsOnMainThread(

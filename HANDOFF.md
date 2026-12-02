@@ -1,5 +1,31 @@
 # 开发交接
 
+## 2026-12-02 v2.0.3 修复 141 比赛暂停态误报/误切换与 `set_playback` 原生偏好直写
+
+- **实机根因（141 工单 `90b4e5a45d`）**：
+  - 141 克鲁友谊赛（爱丁堡城 vs 克鲁 `2026-07-15`）出现两项阻塞：(1) 比赛中 `get_match_day_flow` 的 `isPaused` 恒为 `true`，导致 AI 误判比赛暂停并调用 `resume`，进而误触 `MatchTogglePlayPause` 把正在播放的比赛暂停在 39'；(2) `set_playback` 在赛前与赛中均无法绑定控件，返回 `Unverified`。
+  - 根因定位：
+    1. `NativeMatchDayFlow.ReadMatchDayFlowOnMainThread` 直接读取根路径 `BindingAccess.TryReadString("IsPlaying")`（实际不存在），且 `GameStateReader.ReadLightMatch` 未填充 `IsPlaying`/`IsPaused`，导致 `get_match_day_flow` 恒返回 `isPaused=true`；同时 `pause`/`resume` 均盲目点击 `MatchTogglePlayPause` 切换按钮，既无幂等保护也未回读校验暂停态是否真正翻转。
+    2. `set_playback` 原依赖打开偏好/比赛齿轮 UI 查找绑定控件，且集锦模式索引硬编码 `commentary_only=0`（FM27 `27.1.1` 实机 `MatchPreferences.MatchHighlightModes` 中 `CommentaryOnly` 实际为索引 `4`）。FM27 原生全局单例 `FM.Match.MatchPreferences.Instance` 在赛前与赛中均直接可用。
+- **代码改动（版本 `2.0.2` → `2.0.3`）**：
+  - `Directory.Build.props`、`src/Fm27AiAssistant.Plugin/Plugin.cs`：版本号同步升至 `2.0.3`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/GameMatchPlayback.cs`：新增 `TryReadIsPlaying(FMMatchUIComponent?)`（优先读取 `m_controller.IsPausedLocally` 与 `m_controller.m_isPlaying.Value`）与 `TryTogglePlayPauseDirect(FMMatchUIComponent?)`（调用原生 `TogglePlayPause(true, false)`）。
+  - `src/Fm27AiAssistant.Plugin/Runtime/GameStateReader.cs`：`ReadLightMatch` 与 `ReadMatch` 统一接入 `GameMatchPlayback.TryReadIsPlaying(nativeUi)`（保留 `ReadMatchField("IsPlaying")` 回退），补齐轻量头部的 `IsPlaying`/`IsPaused`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeMatchDayFlow.cs`：
+    - `ReadMatchDayFlowOnMainThread` 复用 `header.Match.IsPaused` 并通过 `ReadPlaybackSettingsOnMainThread()` 直读 `MatchPreferences.Instance`（集锦模式、动画开关、回放、倍速）。
+    - `ExecuteControlMatchFlowAsync` 为 `pause`/`resume` 增加幂等保护（已播放时 `resume`、已暂停时 `pause` 直接返回 `Applied` 不再误翻转），并在点击 `playpause` 未翻转时回退 `TryTogglePlayPauseDirect` 且按真实回读判定 `Applied`/`Unverified`。
+    - `ExecuteSetPlaybackAsync` 新增 `TryApplyPlaybackViaMatchPreferencesOnMainThread` 主路径：动态按 `MatchHighlightModes` 属性匹配 `commentary_only`/`key`/`extended`/`comprehensive`/`full` 索引并关闭动态集锦、设置 `MatchShowReplays`/`MatchShowOppositionReplays` + `SendReplayPreferences()`、按 `GetDefaultSettings(...).SpeedValues` 映射写入 `LiveMatchSpeedDuringHighlights` 与 `MatchSpeedBetweenHighlights`（保留 UI 路径作为兜底）。
+- **构建、测试与发行包**：
+  - `scripts/package-release.sh` 通过：Release 构建 0 代码警告、0 错误，离线测试 **81/81 通过**。
+  - 发行包：`dist/FM27AiAssistant-v2.0.3-win-x64-full.zip`（SHA-256 `f4b9fe1dd1abd2885c3f81ba642e8c7591fd2763c9e9f98fc6bf69350e16b4c1`）。
+  - 核心二进制 SHA-256：`Fm27AiAssistant.Plugin.dll` `3810fcef671b206aabd711e3ce87b151f0ac6f21a0b3e4512e967224de9e5901`、`Fm27AiAssistant.Core.dll` `a526744890dfc62168926fc0c8850dc88cda947eee1645ada540ca94aeb5ee13`、`Fm27AiAssistant.Bootstrap.dll` `792ff9c7c2e3c10b40c83e94790b080690e049fdd3a0d54547b11066905e53c8`、`Fm27AiAssistant.Mcp.exe` `79c68faa4b02c82ba7f7b50426933e2918f2c00c1afa8070d4c15e009d78c0d8`。
+- **部署与 141 实机验收（不保存测试比赛）**：
+  - **部署**：141（`C:\games\Steam\steamapps\common\Football Manager 27`，官方 `install.ps1`）与本机（`D:\SteamLibrary\steamapps\common\Football Manager 27`）均已升级至 `2.0.3`，四件核心二进制 SHA-256 与 `version.txt=2.0.3` 全部一致，临时包与备份目录已清理。
+  - **141 实机闭环验收**（克鲁 `2026-07-15` 赛前存档 `fm27-auto-2026-07-15-fm-789fa93b86b2`）：
+    - 赛前调用 `control_match_flow(set_playback, highlight_mode=commentary_only, replays=off, match_speed=9, between_highlights_speed=4)` 一次返回 `Applied`（`idx=4`, `animationsDisabled=true`, `replays=off`, `18x` / `20x`），入场后赛中回读一致。
+    - 开球运行后 `get_match_day_flow` 与 `get_live_match_state` 均准确返回 `isPaused=false`、`availableFlowActions=['pause','set_playback']`；播放中调用 `resume` 幂等返回 `Applied (submitted=false, Match is already playing)` 未误暂停；调用 `pause` 实机暂停并回读 `paused=True`（第 3 分钟）；暂停中调用 `pause` 幂等返回 `Applied (submitted=false, Match is already paused)` 未误恢复；调用 `resume` 实机恢复并回读 `paused=False`，4 秒内推进至第 5 分钟。
+    - 验收结束后未保存测试比赛，已重启 141 FM27 回到主菜单待命（原存档未修改）。
+
 ## 2026-12-02 v2.0.2 修复 `set_playback` / `reset_match_tweaks` 的 BindingKey 哈希匹配并分发
 
 - **实机根因**：

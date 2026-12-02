@@ -12,6 +12,37 @@ internal static class GameMatchPlayback
         Resources.FindObjectsOfTypeAll<FMMatchUIComponent>()
             .FirstOrDefault(component => component is not null && component.gameObject.activeInHierarchy);
 
+    internal static bool? TryReadIsPlaying(FMMatchUIComponent? nativeUi)
+    {
+        try
+        {
+            var controller = nativeUi?.m_controller;
+            if (controller is not null)
+            {
+                if (controller.IsPausedLocally)
+                    return false;
+                return controller.m_isPlaying.Value;
+            }
+        }
+        catch { }
+
+        return null;
+    }
+
+    internal static bool TryTogglePlayPauseDirect(FMMatchUIComponent? nativeUi)
+    {
+        try
+        {
+            if (nativeUi is null) return false;
+            nativeUi.TogglePlayPause(true, false);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     internal static bool TryFindHumanMatchRow(string path, out string group, out int slot)
     {
         group = string.Empty;

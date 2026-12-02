@@ -77,6 +77,8 @@ internal static class GameStateReader
         var awayScore = TryParseInt(ReadMatchField("MatchAwayScore"));
         var nativeUi = GameMatchPlayback.GetActiveUi();
         var period = ReadMatchPeriod(nativeUi);
+        var isPlaying = GameMatchPlayback.TryReadIsPlaying(nativeUi)
+            ?? string.Equals(ReadMatchField("IsPlaying"), "True", StringComparison.OrdinalIgnoreCase);
         return new MatchSnapshot
         {
             IsDuringMatch = true,
@@ -88,6 +90,8 @@ internal static class GameStateReader
             AwayScore = awayScore.GetValueOrDefault(),
             Minute = ParseMinute(ReadMatchField("MatchTime")),
             HumanIsHome = !string.Equals(ReadMatchField("IsHomeTeamHuman"), "False", StringComparison.OrdinalIgnoreCase),
+            IsPlaying = isPlaying,
+            IsPaused = !isPlaying,
             ActiveMatchScreen = ReadMatchScreen(nativeUi),
             DugoutHint = FormatDugoutHint(
                 ReadMatchField("MatchDugoutSelectedEventType"),
@@ -1454,7 +1458,8 @@ internal static class GameStateReader
         var homeTeam = fields.GetValueOrDefault("HomeTeamName", fixtureHome);
         var awayTeam = fields.GetValueOrDefault("AwayTeamName", fixtureAway);
         var humanIsHome = !string.Equals(fields.GetValueOrDefault("IsHomeTeamHuman"), "False", StringComparison.OrdinalIgnoreCase);
-        var isPlaying = string.Equals(fields.GetValueOrDefault("IsPlaying"), "True", StringComparison.OrdinalIgnoreCase);
+        var isPlaying = GameMatchPlayback.TryReadIsPlaying(nativeUi)
+            ?? string.Equals(fields.GetValueOrDefault("IsPlaying"), "True", StringComparison.OrdinalIgnoreCase);
 
         var (availableTweaks, activeTweaks, pendingTweaks) =
             ReadMatchTweaks(matchTacticPath, ref newlyBound, out var activePlayerTweaks, out var pendingPlayerTweaks);
