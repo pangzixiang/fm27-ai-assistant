@@ -49,9 +49,82 @@ internal static partial class NativeClubAndTransfers
     {
         var snap = await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
         if (snap.Offers.Count > 0) return snap;
-        await NativeScreenNavigation.NavigateAsync("transfers", null, ct);
-        await Task.Delay(600, ct);
-        return await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
+
+        // 1. Prefer the top-bar Transfer Activity bookmark ("转会活动 1" / "Transfer Activity")
+        var openedBookmark = await MainThreadDispatcher.RunAsync(TryClickTransferActivityBookmarkOnMainThread, ct);
+        if (!openedBookmark)
+            await NativeScreenNavigation.NavigateAsync("transfers", null, ct);
+
+        await Task.Delay(650, ct);
+        snap = await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
+        if (snap.Offers.Count > 0) return snap;
+
+        // 2. If FM27 is blocked on mustRespondGrouping=3 ("评估转会报价"), trigger continue-button to jump directly
+        //    to the pending transfer/loan offer screen, or switch Portal inbox to the Tasks tab.
+        var isTransferBlocker = await MainThreadDispatcher.RunAsync(() =>
+            string.Equals(BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping"), "3", StringComparison.Ordinal), ct);
+        if (isTransferBlocker)
+        {
+            await MainThreadDispatcher.RunAsync(TryClickInboxTasksTabOnMainThread, ct);
+            await Task.Delay(350, ct);
+            snap = await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
+            if (snap.Offers.Count > 0) return snap;
+
+            var jumped = await MainThreadDispatcher.RunAsync(() =>
+                ClickButtonWithEvent("ContinueGameEventContext"), ct);
+            if (jumped)
+            {
+                await Task.Delay(750, ct);
+                snap = await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
+            }
+        }
+
+        return snap;
+    }
+
+    internal static bool TryClickTransferActivityBookmarkOnMainThread()
+    {
+        try
+        {
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (el.TryCast<SIButton>() is not { } btn) continue;
+                if (!string.Equals(el.name, "BookmarkButton", StringComparison.OrdinalIgnoreCase)) continue;
+                var label = NativeGameFlow.ReadButtonText(btn);
+                if (label.Contains("转会活动", StringComparison.OrdinalIgnoreCase) ||
+                    label.Contains("Transfer Activity", StringComparison.OrdinalIgnoreCase) ||
+                    label.Contains("Transfer Centre", StringComparison.OrdinalIgnoreCase))
+                {
+                    btn.SimulateButtonClick(false);
+                    return true;
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool TryClickInboxTasksTabOnMainThread()
+    {
+        try
+        {
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (el.TryCast<SIButton>() is not { } btn) continue;
+                var label = NativeGameFlow.ReadButtonText(btn);
+                if (label.StartsWith("任务", StringComparison.OrdinalIgnoreCase) ||
+                    label.StartsWith("Tasks", StringComparison.OrdinalIgnoreCase) ||
+                    label.StartsWith("Must Respond", StringComparison.OrdinalIgnoreCase))
+                {
+                    btn.SimulateButtonClick(false);
+                    return true;
+                }
+            }
+        }
+        catch { }
+        return false;
     }
 
     public static async Task<PlayerSearchSnapshot> QuerySearchPlayersAutoNavAsync(string? filterJson, int limit, CancellationToken ct)
@@ -113,14 +186,23 @@ internal static partial class NativeClubAndTransfers
         var baseSnap = ReadTransferOffersOnMainThread();
         if (baseSnap.Offers.Count > 0) return baseSnap;
 
-        // Also scan inbox priority transfer-offer items (MustRespondGrouping == 3)
+        // 1. Scan visible UI transfer-offer action cards/buttons (e.g. Transfer Activity / Review Offer screen)
+        var fromUi = ReadVisibleTransferOfferUiOnMainThread();
+        if (fromUi.Count > 0)
+            return baseSnap with { Offers = fromUi };
+
+        // 2. Scan inbox tasks / must-respond transfer or loan items (MustRespondGrouping == 3)
         var inbox = NativeInboxAndTalk.ReadInboxListOnMainThread("tasks", 30);
         var fromInbox = inbox.Messages
             .Where(m => m.MustRespond ||
                         m.Subject.Contains("报价", StringComparison.OrdinalIgnoreCase) ||
                         m.Subject.Contains("求租", StringComparison.OrdinalIgnoreCase) ||
+                        m.Subject.Contains("租借", StringComparison.OrdinalIgnoreCase) ||
+                        m.Subject.Contains("续租", StringComparison.OrdinalIgnoreCase) ||
+                        m.Subject.Contains("转会", StringComparison.OrdinalIgnoreCase) ||
                         m.Subject.Contains("Offer", StringComparison.OrdinalIgnoreCase) ||
-                        m.Subject.Contains("Bid", StringComparison.OrdinalIgnoreCase))
+                        m.Subject.Contains("Bid", StringComparison.OrdinalIgnoreCase) ||
+                        m.Subject.Contains("Loan", StringComparison.OrdinalIgnoreCase))
             .Select(m => new TransferOfferEntry
             {
                 OfferId = m.MessageId,
@@ -134,6 +216,92 @@ internal static partial class NativeClubAndTransfers
             .ToList();
 
         return baseSnap with { Offers = fromInbox };
+    }
+
+    private static List<TransferOfferEntry> ReadVisibleTransferOfferUiOnMainThread()
+    {
+        var results = new List<TransferOfferEntry>();
+        try
+        {
+            var groups = new Dictionary<IntPtr, (VisualElement Container, HashSet<string> Actions)>();
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (el.TryCast<SIButton>() is not { } btn) continue;
+                var ev = NativeGameFlow.DescribeButtonEvents(btn);
+                var label = NativeGameFlow.ReadButtonText(btn);
+                var action = ClassifyTransferOfferButton(ev, label);
+                if (action is null) continue;
+
+                // Group sibling action buttons under their nearest card/row ancestor
+                var container = el.parent?.parent ?? el.parent ?? el;
+                if (!groups.TryGetValue(container.Pointer, out var entry))
+                {
+                    entry = (container, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                    groups[container.Pointer] = entry;
+                }
+                entry.Actions.Add(action);
+            }
+
+            var idx = 0;
+            foreach (var (_, (container, actions)) in groups)
+            {
+                var texts = CollectReadableTexts(container, maxCount: 8);
+                var summary = string.Join(" · ", texts);
+                var isLoan = summary.Contains("租", StringComparison.OrdinalIgnoreCase) ||
+                             summary.Contains("Loan", StringComparison.OrdinalIgnoreCase);
+                results.Add(new TransferOfferEntry
+                {
+                    OfferId = $"ui-offer-{idx++}",
+                    Direction = "Incoming",
+                    OfferType = isLoan ? "Loan" : "Transfer",
+                    PlayerName = texts.FirstOrDefault() ?? "Pending Transfer/Loan Offer",
+                    Status = string.IsNullOrWhiteSpace(summary) ? "MustRespond" : summary,
+                    MustRespond = true,
+                    AvailableActions = actions.OrderBy(a => a, StringComparer.OrdinalIgnoreCase).ToList()
+                });
+            }
+        }
+        catch { }
+        return results;
+    }
+
+    internal static string? ClassifyTransferOfferButton(string eventDesc, string label)
+    {
+        if (eventDesc.Contains("EventFmxTransferCentreResponseAccept", StringComparison.OrdinalIgnoreCase)) return "accept";
+        if (eventDesc.Contains("EventFmxTransferCentreResponseCancelReject", StringComparison.OrdinalIgnoreCase)) return "reject";
+        if (eventDesc.Contains("EventFmxTransferCentreResponseStall", StringComparison.OrdinalIgnoreCase)) return "stall";
+        if (eventDesc.Contains("EventFmxTransferCentreResponseNegotiate", StringComparison.OrdinalIgnoreCase)) return "negotiate";
+
+        if (label.Contains("接受报价", StringComparison.OrdinalIgnoreCase) ||
+            label.Equals("Accept Offer", StringComparison.OrdinalIgnoreCase)) return "accept";
+        if (label.Contains("拒绝报价", StringComparison.OrdinalIgnoreCase) ||
+            label.Equals("Reject Offer", StringComparison.OrdinalIgnoreCase)) return "reject";
+        if (label.Contains("谈判报价", StringComparison.OrdinalIgnoreCase) ||
+            label.Equals("Negotiate Offer", StringComparison.OrdinalIgnoreCase)) return "negotiate";
+        if (label.Contains("拖延", StringComparison.OrdinalIgnoreCase) ||
+            label.Equals("Stall", StringComparison.OrdinalIgnoreCase)) return "stall";
+        return null;
+    }
+
+    private static List<string> CollectReadableTexts(VisualElement root, int maxCount)
+    {
+        var texts = new List<string>();
+        var queue = new Queue<VisualElement>();
+        queue.Enqueue(root);
+        while (queue.Count > 0 && texts.Count < maxCount)
+        {
+            var cur = queue.Dequeue();
+            if (cur.TryCast<TextElement>() is { } te)
+            {
+                var t = BindingAccess.CleanRichText(te.text ?? string.Empty);
+                if (!string.IsNullOrWhiteSpace(t) && t.Length <= 80 && !texts.Contains(t, StringComparer.OrdinalIgnoreCase))
+                    texts.Add(t);
+            }
+            for (var i = 0; i < cur.childCount; i++)
+                queue.Enqueue(cur[i]);
+        }
+        return texts;
     }
 
     // ==================== Real Writers: Transfers, Contracts, Staff ====================

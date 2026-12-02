@@ -83,5 +83,6 @@ public sealed class MainThreadDispatcher : MonoBehaviour
             }
         }
 
+        LiveMatchEventWatcher.TickOnMainThread();
     }
 }

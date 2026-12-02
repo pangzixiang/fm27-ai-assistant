@@ -1217,25 +1217,102 @@ internal static partial class NativeClubAndTransfers
     public static async Task<GameActionApplyResult> ExecuteRespondTransferOfferAsync(ActionStep step, CancellationToken ct)
     {
         var op = step.Parameters.GetValueOrDefault("operation", string.Empty).Trim().ToLowerInvariant();
-        await NativeScreenNavigation.NavigateAsync("transfers", null, ct);
-        await Task.Delay(500, ct);
+        if (op is not ("accept" or "reject" or "stall" or "negotiate"))
+        {
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Failed,
+                Message = $"Unsupported transfer offer operation '{op}'. Expected accept, reject, stall, or negotiate."
+            };
+        }
 
+        // 1. Try clicking on the current screen first (in case Transfer Activity / Review Offer is already open)
+        var ok = await MainThreadDispatcher.RunAsync(() => TryClickTransferOfferActionOnMainThread(op), ct);
+
+        // 2. Otherwise open Transfer Activity via BookmarkButton -> NavigateAsync("transfers") -> continue-button (if grouping=3)
+        if (!ok)
+        {
+            var openedBookmark = await MainThreadDispatcher.RunAsync(TryClickTransferActivityBookmarkOnMainThread, ct);
+            if (!openedBookmark)
+                await NativeScreenNavigation.NavigateAsync("transfers", null, ct);
+            await Task.Delay(600, ct);
+            ok = await MainThreadDispatcher.RunAsync(() => TryClickTransferOfferActionOnMainThread(op), ct);
+        }
+
+        if (!ok)
+        {
+            var isTransferBlocker = await MainThreadDispatcher.RunAsync(() =>
+                string.Equals(BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping"), "3", StringComparison.Ordinal), ct);
+            if (isTransferBlocker)
+            {
+                var jumped = await MainThreadDispatcher.RunAsync(() => ClickButtonWithEvent("ContinueGameEventContext"), ct);
+                if (jumped)
+                {
+                    await Task.Delay(750, ct);
+                    ok = await MainThreadDispatcher.RunAsync(() => TryClickTransferOfferActionOnMainThread(op), ct);
+                }
+            }
+        }
+
+        if (ok)
+        {
+            await Task.Delay(450, ct);
+            var dialog = await MainThreadDispatcher.RunAsync(NativeGameFlow.ReadActiveDialogOnMainThread, ct);
+            if (dialog is { IsOpen: true })
+            {
+                var confirmStep = new ActionStep
+                {
+                    Kind = AssistantActionKind.RespondDialog,
+                    Title = "Confirm transfer offer response dialog",
+                    Parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["action"] = "primary" }
+                };
+                await NativeGameFlow.ExecuteRespondDialogAsync(confirmStep, ct);
+            }
+        }
+
+        return new GameActionApplyResult
+        {
+            Submitted = ok,
+            ObservedStatus = ok ? VerificationStatus.Applied : VerificationStatus.Failed,
+            Message = ok
+                ? $"Transfer offer '{op}' submitted."
+                : $"Could not invoke transfer offer response '{op}' on Transfer Activity. Open Transfers > Transfer Activity in FM27 if the offer requires manual review."
+        };
+    }
+
+    private static bool TryClickTransferOfferActionOnMainThread(string op)
+    {
         var eventName = op switch
         {
             "accept" => "EventFmxTransferCentreResponseAccept",
             "stall" => "EventFmxTransferCentreResponseStall",
             "reject" => "EventFmxTransferCentreResponseCancelReject",
+            "negotiate" => "EventFmxTransferCentreResponseNegotiate",
             _ => string.Empty
         };
 
-        var ok = !string.IsNullOrEmpty(eventName) && await MainThreadDispatcher.RunAsync(() => ClickButtonWithEvent(eventName), ct);
-        await Task.Delay(450, ct);
-        return new GameActionApplyResult
+        if (!string.IsNullOrEmpty(eventName) && ClickButtonWithEvent(eventName))
+            return true;
+
+        try
         {
-            Submitted = ok,
-            ObservedStatus = ok ? VerificationStatus.Applied : VerificationStatus.Failed,
-            Message = ok ? $"Transfer offer '{op}' submitted." : $"Could not invoke transfer offer response '{op}' on Transfer Activity."
-        };
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (el.TryCast<SIButton>() is not { } btn) continue;
+                var ev = NativeGameFlow.DescribeButtonEvents(btn);
+                var label = NativeGameFlow.ReadButtonText(btn);
+                if (string.Equals(ClassifyTransferOfferButton(ev, label), op, StringComparison.OrdinalIgnoreCase))
+                {
+                    btn.SimulateButtonClick(false);
+                    return true;
+                }
+            }
+        }
+        catch { }
+
+        return false;
     }
 
     public static async Task<GameActionApplyResult> ExecuteSubmitTransferOrLoanBidAsync(ActionStep step, CancellationToken ct)

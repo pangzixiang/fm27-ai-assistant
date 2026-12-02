@@ -1,5 +1,30 @@
 # 开发交接
 
+## 2026-12-02 v2.1.0 新增比赛实时事件监控 MCP（`wait_for_match_event` / `get_match_events`）并修复 Bug #13 转会报价 blocker
+
+- **需求与背景**：
+  1. 比赛中（尤其 `commentary_only` + 高倍速 `18x`）AI 原先只能 `sleep` 轮询再查 `get_live_match_state`，导致丢球、红黄牌、伤病、体能下降或阶段切换后战术/换人严重滞后。
+  2. **Bug #13（141 工单 `aa38b2d4cb`）**：`mustRespondGrouping=3`（「评估转会报价」、顶栏 `BookmarkButton[转会活动 1]`、消息栏「任务 (1)」）时，`get_transfer_offers` 调用 `navigate_to_screen("transfers")` 未点开转会活动书签且只扫 `TransferActivity*.Name` 绑定，恒返回 `offers: []`，导致 `advance_game` 被永久拦截。
+- **代码改动（版本 `2.0.13` → `2.1.0`）**：
+  - `Directory.Build.props`、`src/Fm27AiAssistant.Plugin/Plugin.cs`：版本号同步升至 `2.1.0`。
+  - `src/Fm27AiAssistant.Core/Models/MatchEventWatchModels.cs`、`IGameGateway.cs`、`GamePipeProtocol.cs`、`GamePipeGateway.cs`、`GamePipeServer.cs`：
+    - 新增 `MatchEventWatchKinds`、`LiveMatchEventRecord`、`WaitForMatchEventRequest`/`Result`、`MatchEventsQueryResult` 与管道操作 `WaitForMatchEvent`/`MatchEvents`。
+    - 默认监听集合 `MatchEventWatchKinds.Default` 包含 `goal`、`red_card`、`yellow_card`、`injury`、`fatigue`、`half_time`、`full_time`、`phase_change`、`tactics_panel_opened`、`dialog_opened`、`match_paused`（**不含 `dugout_advice`**，需监听教练席建议时可显式传入 `watch_events`）。
+  - `src/Fm27AiAssistant.Plugin/Runtime/LiveMatchEventWatcher.cs`、`MainThreadDispatcher.cs`、`Fm27GameGateway.cs`：
+    - 在 Unity 主线程挂载 ~250ms 轻量事件监视器（O(1) 轻量比赛字段 + `MatchFrame.CommentaryEvents` 增量扫牌 + 1Hz 缓存 11 人槽位伤病/体能/牌双保险），支持单调 `since_seq` 游标、`until_minute`/`minute_interval` 检查点、`resume_first` 先恢复再等、以及 `auto_pause_on_event=true` 命中瞬间自动原生暂停并返回最新比赛快照。
+  - `src/Fm27AiAssistant.Mcp/FmMcpTool.cs`、`GameToolSession.cs`：注册并路由 `wait_for_match_event` 与 `get_match_events`（MCP 工具总数 `85 → 87`）。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeClubAndTransfers.FullAuto.cs`、`NativeClubAndTransfers.cs`、`NativeGameFlow.cs`（Bug #13 修复）：
+    - `QueryTransferOffersAutoNavAsync` 优先点击顶栏 `BookmarkButton[转会活动*]`，回退 `NavigateAsync("transfers")`；在 `mustRespondGrouping=3` 仍为空时切换消息「任务」页签或触发一次 `continue-button` 跳转待评估报价页。
+    - `ReadTransferOffersEnhancedOnMainThread` 新增可见 UI 转会报价卡片/按钮扫描（`EventFmxTransferCentreResponse*` 与中英文报价按钮），并扩展收件箱任务关键词覆盖租借/续租类报价。
+    - `ExecuteRespondTransferOfferAsync` 支持当前页直接点击、书签/跳转回退、按钮文本回退及确认弹窗自动确认。
+  - `skills/fm27-mcp-use/SKILL.md`：更新比赛日流程指引，推荐使用 `wait_for_match_event` + `get_match_events` 替代 `sleep` 轮询。
+- **构建、测试与发行包**：
+  - `scripts/package-release.sh` 通过：Release 构建 0 代码警告、0 错误，离线测试 **81/81 通过**（含 `wait_for_match_event` 默认事件过滤、瞬间唤醒+自动暂停、`get_match_events` 游标流水端到端测试，工具数校验 `87`）。
+  - 发行包：`dist/FM27AiAssistant-v2.1.0-win-x64-full.zip`（SHA-256 `21e3387c8b072c99f03c2ac9018aa42bdf0fc9e279e70bcbf8703c8934ca0c81`）。
+  - 核心二进制与技能 SHA-256：`Fm27AiAssistant.Plugin.dll` `9e3d782ecda1f3718888ed70b0fd7572ef718ca80dbb4b8fbb9ffe16173fa802`、`Fm27AiAssistant.Core.dll` `fefb905d8c9dac613c1865ad63ca2c393b796981b98b799d849b95a6dcce1d39`、`Fm27AiAssistant.Bootstrap.dll` `93be5c91cac2a0536101d8ed4768f0d6bde6fc7a22d64b65760064eda393b66b`、`Fm27AiAssistant.Mcp.exe` `dedcd3d70c3d19249b887f2e1fd3473231e5ef3c8f48ea9755ba4fc0c1f582ed`、`skills/fm27-mcp-use/SKILL.md` `dd05582a6d86bd5371e60ac42bfe7042e8975949a17ca3605df0f9653030aa90`。
+- **后续工作**：
+  - 按需将 `FM27AiAssistant-v2.1.0-win-x64-full.zip` 部署到 141 与本机，并同步更新 Orange Pi 上 Hermes `fm27`/`fm27-local` 的只读技能 `fm27-mcp-use/SKILL.md`；在 141 实机复验比赛 `wait_for_match_event` 自动暂停与 `2026-12-30` Bug #13 报价处理。
+
 ## 2026-12-02 v2.0.13 修复 bug #12 比赛中（含半场暂停）修改球队/球员战术指令被拒
 
 - **实机根因（141 工单 `0785ede168`）**：

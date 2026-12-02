@@ -123,6 +123,12 @@ public interface IGameGateway
     Task<JobCentreSnapshot> QueryJobCentreAsync(string? requestJson, CancellationToken cancellationToken = default) =>
         Task.FromResult(new JobCentreSnapshot { Note = "Job Centre is not supported by this gateway." });
 
+    Task<WaitForMatchEventResult> WaitForMatchEventAsync(WaitForMatchEventRequest request, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new WaitForMatchEventResult { Ok = false, Triggered = false, Reason = "unsupported", Note = "Live match event watching is not supported by this gateway." });
+
+    Task<MatchEventsQueryResult> QueryMatchEventsAsync(long sinceSeq, int limit, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new MatchEventsQueryResult { Ok = true, IsDuringMatch = false, CursorSeq = sinceSeq });
+
     Task<GameActionApplyResult> ExecuteStepAsync(
         ActionStep step,
         GameSnapshot currentSnapshot,

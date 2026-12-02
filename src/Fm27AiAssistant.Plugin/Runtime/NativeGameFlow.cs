@@ -98,10 +98,13 @@ internal static class NativeGameFlow
         }
         if (string.Equals(mustRespondGroup, "3", StringComparison.Ordinal))
         {
+            var label = BindingAccess.CleanRichText(continueText);
             blockers.Add(new PendingBlockerSnapshot
             {
                 Kind = "TransferOffer",
-                Summary = "A transfer or loan offer requires a response.",
+                Summary = string.IsNullOrWhiteSpace(label)
+                    ? "A transfer or loan offer requires a response."
+                    : $"A transfer or loan offer requires a response ({label}). Call get_transfer_offers and propose_transfer_offer_response.",
                 GroupingCode = "3",
                 SuggestedTool = "get_transfer_offers"
             });

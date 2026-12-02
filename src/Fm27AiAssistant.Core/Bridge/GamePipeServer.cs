@@ -166,6 +166,15 @@ public sealed class GamePipeServer : IDisposable
                 return await _game.QueryIgePanelStateAsync(request.Query, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.JobCentre:
                 return await _game.QueryJobCentreAsync(request.Query, cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.WaitForMatchEvent:
+                var watchReq = string.IsNullOrWhiteSpace(request.Query)
+                    ? new WaitForMatchEventRequest()
+                    : JsonSerializer.Deserialize<WaitForMatchEventRequest>(request.Query) ?? new WaitForMatchEventRequest();
+                return await _game.WaitForMatchEventAsync(watchReq, cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.MatchEvents:
+                var since = long.TryParse(request.Query, System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out var parsedSince) ? parsedSince : 0;
+                return await _game.QueryMatchEventsAsync(since, request.Number > 0 ? request.Number : 50, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.Execute or GamePipeOperation.Readback when request.Step is { } step:
                 return await ApplyOrReadAsync(request, step, cancellationToken).ConfigureAwait(false);
             default:

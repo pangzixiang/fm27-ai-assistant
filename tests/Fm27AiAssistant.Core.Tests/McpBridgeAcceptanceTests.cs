@@ -63,8 +63,43 @@ public sealed class McpBridgeAcceptanceTests
             Assert.False(File.Exists(Path.Combine(directory.FullName, "mcp-token.txt")));
             var list = await client.CallAsync("tools/list", new { });
             var names = list.GetProperty("tools").EnumerateArray().Select(tool => tool.GetProperty("name").GetString()).ToArray();
-            Assert.Equal(85, names.Length);
+            Assert.Equal(87, names.Length);
+            Assert.Contains("wait_for_match_event", names);
+            Assert.Contains("get_match_events", names);
             Assert.Contains("get_job_centre", names);
+
+            var defaultWatchSet = MatchEventWatchKinds.ResolveWatchSet(null);
+            Assert.Contains(MatchEventWatchKinds.YellowCard, defaultWatchSet);
+            Assert.DoesNotContain(MatchEventWatchKinds.DugoutAdvice, defaultWatchSet);
+
+            // End-to-end live event watch: emit dugout_advice (ignored by default) then goal (triggers + auto-pauses)
+            var watchTask = client.ToolAsync("wait_for_match_event", new
+            {
+                since_seq = 0,
+                resume_first = true,
+                auto_pause_on_event = true,
+                timeout_seconds = 10
+            });
+            await Task.Delay(150);
+            game.EmitMatchEvent(MatchEventWatchKinds.DugoutAdvice, 32, "Dugout suggests pressing higher");
+            await Task.Delay(100);
+            Assert.False(watchTask.IsCompleted);
+            game.ChangeScore(1);
+            game.EmitMatchEvent(MatchEventWatchKinds.Goal, 33, "GOAL FOR Fixture FC! 1-0");
+            var watchResult = await watchTask;
+            Assert.True(watchResult.GetProperty("ok").GetBoolean());
+            Assert.True(watchResult.GetProperty("triggered").GetBoolean());
+            Assert.Equal("event", watchResult.GetProperty("reason").GetString());
+            Assert.True(watchResult.GetProperty("pausedByTrigger").GetBoolean());
+            Assert.Equal(2L, watchResult.GetProperty("cursorSeq").GetInt64());
+            Assert.Equal("goal", watchResult.GetProperty("events")[0].GetProperty("kind").GetString());
+
+            // Non-blocking journal read returns both events in order
+            var journal = await client.ToolAsync("get_match_events", new { since_seq = 0, limit = 10 });
+            Assert.True(journal.GetProperty("ok").GetBoolean());
+            Assert.Equal(2, journal.GetProperty("total").GetInt32());
+            Assert.Equal(2L, journal.GetProperty("cursorSeq").GetInt64());
+            game.ChangeScore(0);
             Assert.Contains("propose_manager_career_action", names);
             Assert.Contains("propose_player_interaction", names);
             Assert.Contains("manage_shortlist_and_scouting", names);
@@ -417,9 +452,114 @@ public sealed class McpBridgeAcceptanceTests
             }
         };
         private int _submissions;
+        private long _eventSeq;
+        private readonly List<LiveMatchEventRecord> _events = new();
+        private readonly object _eventGate = new();
+        private TaskCompletionSource<bool>? _eventSignal;
         public int Submissions => Volatile.Read(ref _submissions);
 
         public void ChangeScore(int score) => _snapshot = _snapshot with { Match = _snapshot.Match with { HomeScore = score } };
+
+        public LiveMatchEventRecord EmitMatchEvent(string kind, int minute, string summary)
+        {
+            LiveMatchEventRecord ev;
+            TaskCompletionSource<bool>? signal;
+            lock (_eventGate)
+            {
+                ev = new LiveMatchEventRecord
+                {
+                    Seq = ++_eventSeq,
+                    MatchId = _snapshot.Match.MatchId,
+                    Minute = minute,
+                    Period = _snapshot.Match.Period,
+                    Kind = kind,
+                    Severity = kind is MatchEventWatchKinds.Goal or MatchEventWatchKinds.RedCard ? "critical" : "warning",
+                    Score = $"{_snapshot.Match.HomeScore}-{_snapshot.Match.AwayScore}",
+                    Summary = summary
+                };
+                _events.Add(ev);
+                signal = _eventSignal;
+                _eventSignal = null;
+            }
+            signal?.TrySetResult(true);
+            return ev;
+        }
+
+        public async Task<WaitForMatchEventResult> WaitForMatchEventAsync(WaitForMatchEventRequest request, CancellationToken cancellationToken = default)
+        {
+            var watchSet = MatchEventWatchKinds.ResolveWatchSet(request.WatchEvents);
+            var sw = Stopwatch.StartNew();
+            var timeout = TimeSpan.FromSeconds(Math.Clamp(request.TimeoutSeconds, 5, 90));
+            while (true)
+            {
+                List<LiveMatchEventRecord> matched;
+                long cursor;
+                TaskCompletionSource<bool> waiter;
+                lock (_eventGate)
+                {
+                    matched = _events.Where(e => e.Seq > request.SinceSeq && watchSet.Contains(e.Kind)).ToList();
+                    cursor = _eventSeq;
+                    if (matched.Count > 0)
+                    {
+                        var paused = request.AutoPauseOnEvent;
+                        if (paused) _snapshot = _snapshot with { Match = _snapshot.Match with { IsPaused = true, IsPlaying = false } };
+                        return new WaitForMatchEventResult
+                        {
+                            Ok = true,
+                            Triggered = true,
+                            Reason = "event",
+                            CursorSeq = cursor,
+                            PausedByTrigger = paused,
+                            ResumedBeforeWait = request.ResumeFirst,
+                            IsDuringMatch = _snapshot.Match.IsDuringMatch,
+                            IsPaused = _snapshot.Match.IsPaused,
+                            MatchId = _snapshot.Match.MatchId,
+                            Period = _snapshot.Match.Period,
+                            Minute = matched[^1].Minute,
+                            Score = matched[^1].Score,
+                            Events = matched,
+                            LiveMatch = request.IncludeLiveState ? _snapshot.Match : null
+                        };
+                    }
+                    waiter = _eventSignal ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                }
+
+                var remaining = timeout - sw.Elapsed;
+                if (remaining <= TimeSpan.Zero)
+                {
+                    return new WaitForMatchEventResult
+                    {
+                        Ok = true,
+                        Triggered = false,
+                        Reason = "timeout",
+                        CursorSeq = cursor,
+                        IsDuringMatch = _snapshot.Match.IsDuringMatch,
+                        IsPaused = _snapshot.Match.IsPaused,
+                        MatchId = _snapshot.Match.MatchId,
+                        Period = _snapshot.Match.Period,
+                        Minute = _snapshot.Match.Minute
+                    };
+                }
+
+                try { await waiter.Task.WaitAsync(remaining, cancellationToken); }
+                catch (TimeoutException) { }
+            }
+        }
+
+        public Task<MatchEventsQueryResult> QueryMatchEventsAsync(long sinceSeq, int limit, CancellationToken cancellationToken = default)
+        {
+            lock (_eventGate)
+            {
+                return Task.FromResult(new MatchEventsQueryResult
+                {
+                    Ok = true,
+                    IsDuringMatch = _snapshot.Match.IsDuringMatch,
+                    MatchId = _snapshot.Match.MatchId,
+                    CursorSeq = _eventSeq,
+                    Events = _events.Where(e => e.Seq > sinceSeq).TakeLast(Math.Clamp(limit, 1, 200)).ToList()
+                });
+            }
+        }
 
         public void ActivateTweak() => _snapshot = _snapshot with
         {

@@ -170,6 +170,12 @@ internal sealed class Fm27GameGateway : IGameGateway
     public Task<JobCentreSnapshot> QueryJobCentreAsync(string? requestJson, CancellationToken cancellationToken = default) =>
         NativeJobCentreController.QueryJobCentreAsync(requestJson, cancellationToken);
 
+    public Task<WaitForMatchEventResult> WaitForMatchEventAsync(WaitForMatchEventRequest request, CancellationToken cancellationToken = default) =>
+        LiveMatchEventWatcher.WaitForEventAsync(request, cancellationToken);
+
+    public Task<MatchEventsQueryResult> QueryMatchEventsAsync(long sinceSeq, int limit, CancellationToken cancellationToken = default) =>
+        Task.FromResult(LiveMatchEventWatcher.QueryEvents(sinceSeq, limit));
+
     private delegate T ReadWithBindings<T>(out bool newlyBound);
 
     private static async Task<T> ReadWithBindingWarmupAsync<T>(ReadWithBindings<T> read, CancellationToken cancellationToken)

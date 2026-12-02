@@ -42,6 +42,8 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
                 "query_story_moments" => await QueryStoryMomentsAsync(arguments, cancellationToken),
                 "report_issue" => await ReportIssueAsync(arguments, cancellationToken),
                 "get_diagnostics_bundle" => await GetDiagnosticsBundleAsync(arguments, cancellationToken),
+                "wait_for_match_event" => await WaitForMatchEventAsync(arguments, cancellationToken),
+                "get_match_events" => await GetMatchEventsAsync(arguments, cancellationToken),
                 _ => await ReadOrStageAsync(name, arguments, cancellationToken)
             };
         }
@@ -632,6 +634,111 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
             logTails,
             recentIssues = issues
         });
+    }
+
+    private async Task<(JsonElement, bool)> WaitForMatchEventAsync(JsonElement arguments, CancellationToken ct)
+    {
+        var req = new WaitForMatchEventRequest
+        {
+            SinceSeq = ReadLong(arguments, "since_seq", 0, 0, long.MaxValue),
+            WatchEvents = ReadStringList(arguments, "watch_events"),
+            UntilMinute = ReadOptionalInt(arguments, "until_minute", 1, 130),
+            MinuteInterval = ReadOptionalInt(arguments, "minute_interval", 1, 45),
+            FatigueThreshold = ReadInt(arguments, "fatigue_threshold", 68, 40, 85),
+            FatigueMinMinute = ReadInt(arguments, "fatigue_min_minute", 55, 1, 120),
+            TimeoutSeconds = ReadInt(arguments, "timeout_seconds", 45, 5, 90),
+            AutoPauseOnEvent = ReadBool(arguments, "auto_pause_on_event", true),
+            ResumeFirst = ReadBool(arguments, "resume_first", false),
+            IncludeLiveState = ReadBool(arguments, "include_live_state", true)
+        };
+
+        var result = await game.WaitForMatchEventAsync(req, ct);
+        object? compactLive = result.LiveMatch is { IsDuringMatch: true } m
+            ? new
+            {
+                m.IsDuringMatch,
+                m.MatchId,
+                m.Period,
+                m.Minute,
+                m.HomeTeam,
+                m.AwayTeam,
+                m.HomeScore,
+                m.AwayScore,
+                m.IsPaused,
+                m.SubsRemaining,
+                m.HasLiveLineupReadback,
+                playerFields = "id,name,position,condition,yellow,red,rating,slot",
+                lineup = m.KickoffLineup.Select(FormatCompactMatchPlayer).ToList(),
+                bench = m.Bench.Select(FormatCompactMatchPlayer).ToList(),
+                active = m.ActiveTeamTweaks,
+                pending = m.PendingTeamTweaks,
+                activePlayerTweaks = m.ActivePlayerTweaks,
+                pendingPlayerTweaks = m.PendingPlayerTweaks,
+                m.DugoutHint
+            }
+            : null;
+
+        return Reply(new
+        {
+            ok = result.Ok,
+            result.Triggered,
+            result.Reason,
+            result.CursorSeq,
+            result.PausedByTrigger,
+            result.ResumedBeforeWait,
+            result.IsDuringMatch,
+            result.IsPaused,
+            result.MatchId,
+            result.Period,
+            result.Minute,
+            result.Score,
+            events = result.Events,
+            activeDialog = result.ActiveDialog,
+            liveState = compactLive,
+            result.Note
+        }, error: !result.Ok);
+    }
+
+    private async Task<(JsonElement, bool)> GetMatchEventsAsync(JsonElement arguments, CancellationToken ct)
+    {
+        var sinceSeq = ReadLong(arguments, "since_seq", 0, 0, long.MaxValue);
+        var limit = ReadInt(arguments, "limit", 50, 1, 200);
+        var result = await game.QueryMatchEventsAsync(sinceSeq, limit, ct);
+        return Reply(new
+        {
+            ok = result.Ok,
+            result.IsDuringMatch,
+            result.MatchId,
+            result.CursorSeq,
+            total = result.Events.Count,
+            events = result.Events
+        }, error: !result.Ok);
+    }
+
+    private static object?[] FormatCompactMatchPlayer(PlayerSnapshot p) =>
+        [p.PlayerId, p.Name, p.Position, p.Condition, p.HasYellowCard, p.HasRedCard, p.AverageRating, p.SelectionSlotIndex];
+
+    private static long ReadLong(JsonElement args, string key, long defaultValue, long min, long max) =>
+        args.ValueKind == JsonValueKind.Object && args.TryGetProperty(key, out var prop) &&
+        prop.ValueKind == JsonValueKind.Number && prop.TryGetInt64(out var v)
+            ? Math.Clamp(v, min, max) : defaultValue;
+
+    private static int? ReadOptionalInt(JsonElement args, string key, int min, int max) =>
+        args.ValueKind == JsonValueKind.Object && args.TryGetProperty(key, out var prop) &&
+        prop.ValueKind == JsonValueKind.Number && prop.TryGetInt32(out var v)
+            ? Math.Clamp(v, min, max) : null;
+
+    private static List<string> ReadStringList(JsonElement args, string key)
+    {
+        var list = new List<string>();
+        if (args.ValueKind != JsonValueKind.Object || !args.TryGetProperty(key, out var prop) || prop.ValueKind != JsonValueKind.Array)
+            return list;
+        foreach (var item in prop.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString()))
+                list.Add(item.GetString()!.Trim());
+        }
+        return list;
     }
 
     private void RecordAudit(string toolName, JsonElement arguments, JsonElement result, bool isError, long durationMs)

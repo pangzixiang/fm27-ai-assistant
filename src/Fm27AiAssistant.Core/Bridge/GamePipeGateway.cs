@@ -135,6 +135,14 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
     public Task<JobCentreSnapshot> QueryJobCentreAsync(string? requestJson, CancellationToken cancellationToken = default) =>
         RequestAsync<JobCentreSnapshot>(new(GamePipeOperation.JobCentre, Query: requestJson), cancellationToken);
 
+    public Task<WaitForMatchEventResult> WaitForMatchEventAsync(WaitForMatchEventRequest request, CancellationToken cancellationToken = default) =>
+        RequestAsync<WaitForMatchEventResult>(new(GamePipeOperation.WaitForMatchEvent,
+            Query: JsonSerializer.Serialize(request), Number: Math.Clamp(request.TimeoutSeconds, 5, 90)), cancellationToken);
+
+    public Task<MatchEventsQueryResult> QueryMatchEventsAsync(long sinceSeq, int limit, CancellationToken cancellationToken = default) =>
+        RequestAsync<MatchEventsQueryResult>(new(GamePipeOperation.MatchEvents,
+            Query: sinceSeq.ToString(System.Globalization.CultureInfo.InvariantCulture), Number: Math.Clamp(limit, 1, 200)), cancellationToken);
+
     public Task<GameActionApplyResult> ExecuteStepAsync(ActionStep step, GameSnapshot currentSnapshot,
         CancellationToken cancellationToken = default) => RequestAsync<GameActionApplyResult>(
         new(GamePipeOperation.Execute, Step: step, SaveBranchKey: currentSnapshot.Save.SaveBranchKey,
@@ -149,7 +157,9 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
     {
         using var pipe = CreateClient(pipeName);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var seconds = request.Step?.Kind is AssistantActionKind.AdvanceGame or AssistantActionKind.ManageSaveGame ? 120 : 30;
+        var seconds = request.Operation == GamePipeOperation.WaitForMatchEvent
+            ? Math.Clamp(request.Number, 5, 90) + 25
+            : request.Step?.Kind is AssistantActionKind.AdvanceGame or AssistantActionKind.ManageSaveGame ? 120 : 30;
         timeout.CancelAfter(TimeSpan.FromSeconds(seconds));
         await pipe.ConnectAsync(4_000, timeout.Token);
         await GamePipeProtocol.WriteAsync(pipe, request, timeout.Token);
