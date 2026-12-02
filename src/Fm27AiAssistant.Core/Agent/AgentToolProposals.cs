@@ -201,19 +201,19 @@ internal sealed partial class AgentToolExecutor
             before = parameters.GetValueOrDefault("phase") == "oop" ? slot?.OutOfPossessionRole : slot?.InPossessionRole;
             afterValue = parameters.GetValueOrDefault("role") ?? parameters.GetValueOrDefault("value");
         }
-        var outsideMatch = action is not (AssistantActionKind.ApplyPreMatchTeamInstruction
-            or AssistantActionKind.ApplyPlayerInstruction);
         return Single(live, action, Required(args, "title"), Required(args, "rationale"), parameters, playerId,
-            before ?? (_english ? "Current setting" : "当前设置"), afterValue ?? (_english ? "Proposed setting" : "拟改设置"),
-            outsideMatch);
+            before ?? (_english ? "Current setting" : "当前设置"), afterValue ?? (_english ? "Proposed setting" : "拟改设置"));
     }
 
     private static ActionProposal Single(GameSnapshot live, AssistantActionKind action, string title, string rationale,
-        Dictionary<string, string> parameters, int? player, string before, string after, bool outsideMatch = true) =>
-        new()
+        Dictionary<string, string> parameters, int? player, string before, string after)
+    {
+        var duringMatch = live.Match.IsDuringMatch && IsTacticalInstruction(action);
+        return new()
         {
             SaveBranchKey = live.Save.SaveBranchKey,
-            Category = action is AssistantActionKind.ApplyTeamTrainingSession or AssistantActionKind.ApplyIndividualTraining
+            ExpectedMatchFingerprint = duringMatch ? live.Match.StateFingerprint : null,
+            Category = duringMatch ? "Match" : action is AssistantActionKind.ApplyTeamTrainingSession or AssistantActionKind.ApplyIndividualTraining
                 or AssistantActionKind.ApplyTeamTrainingIntensity or AssistantActionKind.ClearIndividualTraining
                 or AssistantActionKind.SetTrainingWeekStyle or AssistantActionKind.ManageCoachAssignments
                 or AssistantActionKind.ManageMentoringGroups or AssistantActionKind.ManagePlayerTrait
@@ -224,11 +224,16 @@ internal sealed partial class AgentToolExecutor
             {
                 new()
                 {
-                    Kind = action, Title = title, RequiresOutsideMatch = outsideMatch, Parameters = parameters, TargetPlayerId = player,
+                    Kind = action, Title = title, RequiresDuringMatch = duringMatch, RequiresOutsideMatch = !duringMatch, Parameters = parameters, TargetPlayerId = player,
                     Diff = new ActionDiffItem { Target = "FM27", Field = title, Before = before, After = after, Reason = rationale }
                 }
             }
         };
+
+    }
+
+    private static bool IsTacticalInstruction(AssistantActionKind kind) =>
+        kind is AssistantActionKind.ApplyPreMatchTeamInstruction or AssistantActionKind.ApplyPlayerInstruction;
 
     private async Task<ActionProposal> BuildTacticProposalAsync(JsonElement args, GameSnapshot live,
         CancellationToken cancellationToken)
@@ -497,7 +502,7 @@ internal sealed partial class AgentToolExecutor
             if (step.Kind is AssistantActionKind.TogglePlayerTacticalTweak or AssistantActionKind.MakeMatchSubstitution)
                 continue;
 
-            if (live.Match.IsDuringMatch)
+            if (live.Match.IsDuringMatch && !IsTacticalInstruction(step.Kind))
                 throw new InvalidOperationException("The action is unavailable in the current match state.");
 
             if (step.Kind is AssistantActionKind.ApplyPreMatchLineupSlot or AssistantActionKind.ApplyIndividualTraining

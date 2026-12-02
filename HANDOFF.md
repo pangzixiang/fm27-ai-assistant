@@ -1,5 +1,23 @@
 # 开发交接
 
+## 2026-12-02 v2.0.13 修复 bug #12 比赛中（含半场暂停）修改球队/球员战术指令被拒
+
+- **实机根因（141 工单 `0785ede168`）**：
+  - `src/Fm27AiAssistant.Core/Agent/AgentToolProposals.cs` 中 `Single(...)` 对 `ApplyPreMatchTeamInstruction` / `ApplyPlayerInstruction` 未设置 `RequiresDuringMatch`、`ExpectedMatchFingerprint` 与 `Category = "Match"`，且提案提交校验（第 505 行）在 `live.Match.IsDuringMatch` 时仅放行 `TogglePlayerTacticalTweak` 与 `MakeMatchSubstitution`，导致比赛中（含半场暂停）调用 `propose_tactic_change(set_team_instruction / set_player_instruction)` 一律报错 `The action is unavailable in the current match state.`。
+- **代码改动（版本 `2.0.12` → `2.0.13`）**：
+  - `Directory.Build.props`、`src/Fm27AiAssistant.Plugin/Plugin.cs`：版本号同步升至 `2.0.13`。
+  - `src/Fm27AiAssistant.Core/Agent/AgentToolProposals.cs`：新增 `IsTacticalInstruction(AssistantActionKind)`（覆盖 `ApplyPreMatchTeamInstruction` 与 `ApplyPlayerInstruction`）；当 `live.Match.IsDuringMatch` 时自动设置 `RequiresDuringMatch = true`、`RequiresOutsideMatch = false`、`ExpectedMatchFingerprint = live.Match.StateFingerprint` 与 `Category = "Match"`，并在 `ValidateProposal` 中对比赛中战术指令放行。
+- **构建、测试与发行包**：
+  - `scripts/package-release.sh` 通过：Release 构建 0 警告、0 错误，离线测试 **81/81 通过**。
+  - 发行包：`dist/FM27AiAssistant-v2.0.13-win-x64-full.zip`（SHA-256 `88c5643d0deb64fa90334df296349a3b5c190c38a100d08cd9f637fa34326158`）。
+  - 核心二进制 SHA-256：`Fm27AiAssistant.Plugin.dll` `e0ff73b0a1b1c6eaa46ddcb013784739fc542afad1b4ac9fcde06ec520a8c012`、`Fm27AiAssistant.Core.dll` `c8264252a40024cd2a2b62af29be1ceab1ada08a72d83adfdc10fff877d723f0`、`Fm27AiAssistant.Bootstrap.dll` `a3179876c5866d350a169e5834a02c7a995907dd22415dab16804098110807eb`、`Fm27AiAssistant.Mcp.exe` `c98016ab28cfca6a3ae9f298fb9c4db397def4d22116031603a0996ae5dea5fe`。
+- **部署与 141 实机验收**：
+  - 141（官方 `install.ps1`）已升级至 `2.0.13`；Hermes `BUGS.md` 工单 #12 已更新为已修复。
+  - **141 实机复验**（独立测试档 `FM27-Bug12-QA.fm` 半场暂停 `HalfTime 45 True`）：
+    - `propose_tactic_change(set_team_instruction, id=3, option=846284410)`（「进攻转换」：`立即反击` → `正常频度`）返回 `Applied` 并回读确认。
+    - `propose_tactic_change(set_player_instruction, slot_index=1, id=3, option=22)`（「向前插上」：`标准` → `增加插上`）返回 `Applied` 并回读确认。
+  - 验收后已清理 `FM27-Bug12-QA.fm`、通过计划任务重启 141 FM27 并重新载入原存档 `FM27-AUTO-2026-07-15.fm`（克鲁足球俱乐部、`2026-12-22`、`fm27-auto-2026-07-15-fm-789fa93b86b2`、`isDuringMatch=false`）。
+
 ## 2026-12-02 v2.0.12 修复 bug #11 冷启动读档时序
 
 - 141 的 2.0.11 在 Steam 刚启动时已报告 MainMenu，但 activeScreen 为空。此时发出的命名读档请求未载入，等真正的主菜单出现后，相同文件名成功载入。Hermes 的工单 4c36282f33 当时仍标为 2.0.10 待修。
