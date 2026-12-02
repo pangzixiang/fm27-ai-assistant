@@ -864,6 +864,9 @@ internal static partial class NativeClubAndTransfers
             };
         }
 
+        if (op is "continue_last" or "load" && !await WaitForLoadControlsAsync(ct))
+            return Fail("FM27 has not finished opening the Main Menu. Retry when its load controls appear.");
+
         if (op == "continue_last")
         {
             await WarmLastSaveBindingAsync(ct);
@@ -944,6 +947,22 @@ internal static partial class NativeClubAndTransfers
         }
 
         return Fail($"Unsupported save operation '{op}'.");
+    }
+
+    private static async Task<bool> WaitForLoadControlsAsync(CancellationToken ct)
+    {
+        var deadline = Environment.TickCount64 + 95_000;
+        while (Environment.TickCount64 < deadline)
+        {
+            var ready = await MainThreadDispatcher.RunAsync(() =>
+                BindingAccess.Events is not null &&
+                (GameStateReader.CaptureLightHeaderOnMainThread().Save.IsLoaded ||
+                 FindButtonWithEvent("LoadGameTileSelection") is not null ||
+                 FindButtonWithEvent("LoadSelectedGame") is not null), ct);
+            if (ready) return true;
+            await Task.Delay(350, ct);
+        }
+        return false;
     }
 
     private static async Task WarmLastSaveBindingAsync(CancellationToken ct)
@@ -1574,7 +1593,10 @@ internal static partial class NativeClubAndTransfers
         return false;
     }
 
-    private static bool ClickButtonWithEvent(string eventSubstring)
+    private static bool ClickButtonWithEvent(string eventSubstring) =>
+        FindButtonWithEvent(eventSubstring) is { } button && PressButton(button);
+
+    private static SIButton? FindButtonWithEvent(string eventSubstring)
     {
         try
         {
@@ -1583,11 +1605,11 @@ internal static partial class NativeClubAndTransfers
                 if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
                 if (el.TryCast<SIButton>() is not { } btn) continue;
                 if (NativeGameFlow.DescribeButtonEvents(btn).Contains(eventSubstring, StringComparison.OrdinalIgnoreCase))
-                    return PressButton(btn);
+                    return btn;
             }
         }
         catch { }
-        return false;
+        return null;
     }
 
     private static bool ClickButtonWithName(string name)
