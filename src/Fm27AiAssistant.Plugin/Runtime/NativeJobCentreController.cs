@@ -19,6 +19,8 @@ internal static class NativeJobCentreController
     private static readonly string[] CareerTabLabels = { "生涯", "Career", "我的个人资料", "My Profile" };
     private static readonly string[] JobCentreLabels = { "经理岗位空缺", "岗位空缺", "工作中心", "职缺", "职位空缺", "求职", "Job Centre", "Job Center", "Job Vacancies", "Manager Jobs", "Available Jobs" };
     private static readonly string[] JobSecurityLabels = { "帅位稳固度", "帅位稳固", "工作安全", "职位稳固", "Job Security", "经理岗位空缺" };
+    private static readonly string[] VacancyPanelKeywords = { "JobCentre", "JobCenter", "JobVacanc", "JobsScreen", "JobMarket" };
+    private static readonly string[] SecurityPanelKeywords = { "JobSecurity", "Job_Security" };
 
     public static bool IsUnemployed(GameSnapshot header) =>
         header.Save.IsLoaded &&
@@ -49,35 +51,46 @@ internal static class NativeJobCentreController
 
     public static async Task<bool> NavigateToJobCentreAsync(string view, CancellationToken ct)
     {
+        var header = await MainThreadDispatcher.RunAsync(GameStateReader.CaptureLightHeaderOnMainThread, ct);
+        if (!header.Save.IsLoaded || header.Match.IsDuringMatch)
+            return false;
+
+        if (view == "vacancies" && await MainThreadDispatcher.RunAsync(() => ReadJobCentreOnMainThread(view, null).IsPageOpen, ct))
+            return true;
+
         var labels = view == "security" ? JobSecurityLabels : JobCentreLabels;
-        var panelKeywords = view == "security"
-            ? new[] { "JobSecurity", "Job_Security" }
-            : new[] { "JobCentre", "JobCenter", "JobVacanc", "JobsScreen", "JobMarket" };
+        var panelKeywords = view == "security" ? SecurityPanelKeywords : VacancyPanelKeywords;
 
-        // 1. Try selecting Job Centre / Job Security directly from any visible nav/secondary dropdown or subtab button
-        var opened = await MainThreadDispatcher.RunAsync(() => TrySelectNavDropdownOrButtonOnMainThread(labels), ct);
+        if (await TryOpenJobViewAsync(view, () => TrySelectNavDropdownOrButtonOnMainThread(labels), ct))
+            return true;
 
-        // 2. Try native PanelID lookup via Resources.FindObjectsOfTypeAll<PanelID>()
-        if (!opened)
-            opened = await MainThreadDispatcher.RunAsync(() => TryOpenPanelByKeywordOnMainThread(panelKeywords), ct);
+        // Post-match news and other full-screen panels can hide Career's navigation controls.
+        var portal = await NativeScreenNavigation.NavigateAsync("portal", null, ct);
+        if (portal.Navigated && await TryOpenJobViewAsync(view, () => TrySelectNavDropdownOrButtonOnMainThread(labels), ct))
+            return true;
 
-        // 3. Open Career ("生涯") tab first, then select "经理岗位空缺" / Job Centre subtab
-        if (!opened)
+        if (await MainThreadDispatcher.RunAsync(() => TrySelectNavDropdownOrButtonOnMainThread(CareerTabLabels), ct))
         {
-            var openedCareer = await MainThreadDispatcher.RunAsync(() => TrySelectNavDropdownOrButtonOnMainThread(CareerTabLabels), ct);
-            if (openedCareer)
-            {
-                await Task.Delay(750, ct);
-                opened = await MainThreadDispatcher.RunAsync(() =>
-                    TrySelectNavDropdownOrButtonOnMainThread(labels) ||
-                    TryOpenPanelByKeywordOnMainThread(panelKeywords), ct);
-            }
+            await Task.Delay(500, ct);
+            if (await TryOpenJobViewAsync(view, () => TrySelectNavDropdownOrButtonOnMainThread(labels), ct))
+                return true;
         }
 
-        if (opened)
-            await Task.Delay(850, ct);
+        return await TryOpenJobViewAsync(view, () => TryOpenPanelByKeywordOnMainThread(panelKeywords), ct);
+    }
 
-        return opened;
+    private static async Task<bool> TryOpenJobViewAsync(string view, Func<bool> open, CancellationToken ct)
+    {
+        if (!await MainThreadDispatcher.RunAsync(open, ct))
+            return false;
+
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            await Task.Delay(250, ct);
+            if (await MainThreadDispatcher.RunAsync(() => ReadJobCentreOnMainThread(view, null).IsPageOpen, ct))
+                return true;
+        }
+        return false;
     }
 
     private static bool TryOpenPanelByKeywordOnMainThread(string[] panelKeywords)
@@ -128,13 +141,19 @@ internal static class NativeJobCentreController
             var seenActions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var el in NativeUiTableHelper.AllElements())
             {
-                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (!NativeUiTableHelper.IsShown(el)) continue;
                 if (el.TryCast<SIButton>() is not { } btn) continue;
                 var text = NativeGameFlow.ReadButtonText(btn);
                 var ev = NativeGameFlow.DescribeButtonEvents(btn);
-                if (ev.Contains("ApplyForJob", StringComparison.OrdinalIgnoreCase) ||
+                var isJobControl = ev.Contains("ApplyForJob", StringComparison.OrdinalIgnoreCase) ||
                     ev.Contains("ApplyForAllJobs", StringComparison.OrdinalIgnoreCase) ||
                     ev.Contains("DeclareInterestInJob", StringComparison.OrdinalIgnoreCase) ||
+                    text.Contains("申请职位", StringComparison.OrdinalIgnoreCase) ||
+                    text.Contains("Apply for Job", StringComparison.OrdinalIgnoreCase);
+                isPageOpen |= isJobControl;
+                if (!el.enabledInHierarchy) continue;
+
+                if (isJobControl ||
                     ev.Contains("Resign", StringComparison.OrdinalIgnoreCase) ||
                     text.Contains("申请", StringComparison.OrdinalIgnoreCase) ||
                     text.Contains("表达兴趣", StringComparison.OrdinalIgnoreCase) ||
@@ -146,14 +165,6 @@ internal static class NativeJobCentreController
                 {
                     var label = string.IsNullOrWhiteSpace(text) ? ev : text;
                     if (seenActions.Add(label)) actions.Add(label);
-                    if (ev.Contains("ApplyForJob", StringComparison.OrdinalIgnoreCase) ||
-                        ev.Contains("ApplyForAllJobs", StringComparison.OrdinalIgnoreCase) ||
-                        ev.Contains("DeclareInterestInJob", StringComparison.OrdinalIgnoreCase) ||
-                        text.Contains("申请职位", StringComparison.OrdinalIgnoreCase) ||
-                        text.Contains("Apply for Job", StringComparison.OrdinalIgnoreCase))
-                    {
-                        isPageOpen = true;
-                    }
                 }
             }
 
@@ -218,9 +229,18 @@ internal static class NativeJobCentreController
             Vacancies = isPageOpen ? vacancies.Take(80).ToList() : new List<JobVacancyEntry>(),
             AvailableActions = actions.Take(20).ToList(),
             Note = !isPageOpen
-                ? $"Job Centre / Job Security page is not currently open. NavChoices: {DumpNavDropdownSummaryOnMainThread()}"
+                ? DescribeJobCentreNavigationFailureOnMainThread()
                 : (vacancies.Count == 0 ? "No matching job vacancies currently listed." : null)
         };
+    }
+
+    internal static string DescribeJobCentreNavigationFailureOnMainThread()
+    {
+        var choices = DumpNavDropdownSummaryOnMainThread();
+        const string hint = "FM27 did not open the requested job view. Open Career > Job Centre or Job Security in FM27. The vacancy list could not be checked.";
+        return string.IsNullOrWhiteSpace(choices)
+            ? hint + " No career navigation choices are visible on the current screen."
+            : $"{hint} Visible navigation choices: {choices}";
     }
 
     private static string DumpNavDropdownSummaryOnMainThread()

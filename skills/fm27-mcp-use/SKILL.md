@@ -31,6 +31,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
   - **被解雇 / 失业找工作与主帅生涯**：`get_game_flow_state` 返回 `isUnemployed=true` 时，调用 `get_job_centre`（自动切入 `生涯 > 经理岗位空缺`）浏览空缺与帅位不稳岗位；用 `propose_manager_career_action` 执行 `apply_job`、`apply_all_jobs`、`declare_interest`、`withdraw_application` 或 `resign_club`/`resign_nation`（辞职必须传 `expected_current`）；随后用 `advance_game` 推进并用 `get_active_conversation`/`respond_conversation` 参加面试、`get_contract_negotiation`/`propose_contract_offer` 签约新俱乐部。
   - **官方核武（IGE，仅限已购买并在当前存档开启 IGE 的玩家，不影响普通玩家）**：常规 `get_player_detail` 仅返回显式属性与星级；精确 CA/PA 与 13 项隐藏属性统一使用 `get_ige_player_hidden_profile`；打开并枚举官方核武面板（主教练/俱乐部/球员/职员）使用 `get_ige_panel_state`，修改字段/动作/关闭面板使用 `propose_ige_edit`，一键治愈/清禁赛/最大化战术理解力与士气/改财政与设施/不可解雇/转会移动使用 `propose_ige_quick_action`。未购买或未开启核武的存档自动返回 `isIgeAvailable: false` 而不影响任何普通功能。
   - **素材截图与短视频分镜**：重要或有趣时刻调用 `capture_game_screenshot` / `record_story_moment` 自动保存高清 PNG 与结构化元数据；阶段结束后调用 `query_story_moments(format="video_storyboard")` 一键导出带画面路径与旁白节奏的分镜脚本。
+  - **赛后查询职位中心**：如果 `get_job_centre` 返回 `isPageOpen=false`，先用 `navigate_to_screen(screen="portal")` 回到经理中心，再查询一次。只有 `isPageOpen=true` 时才能据空列表判断当前筛选无结果。
   - **Bug/卡死自检反馈**：遇到异常、卡住或功能缺口时调用 `report_issue` 自动打包游戏状态、可见 UI 控件探测、最近 MCP 调用审计、日志尾部与截图到 `%LOCALAPPDATA%\FM27AiAssistant\issues\`；排查上下文可用 `get_diagnostics_bundle`。
 - `Applied` 表示已核对生效。`PendingInGame` 或 `Unverified` 用 `get_proposal_status` 回读。`Stale` 时重新取数、生成预览并等待新的确认。断线时先查询原提案的结果。
 

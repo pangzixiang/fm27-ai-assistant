@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.11] - 2026-12-03
+
+- Restore Career navigation from post-match news and distinguish an unopened Job Centre from a successfully opened view with no vacancies.
+
 ## [2.1.10] - 2026-12-03
 
 - Rebuild the Portal once when the post-match Messages screen stops responding to Continue.

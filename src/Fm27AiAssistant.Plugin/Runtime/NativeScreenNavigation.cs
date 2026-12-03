@@ -93,7 +93,9 @@ internal static class NativeScreenNavigation
             {
                 var view = normalized == "job_security" ? "security" : "vacancies";
                 var ok = await NativeJobCentreController.NavigateToJobCentreAsync(view, ct);
-                return ok ? Ok(normalized, target, $"Opened {normalized}.") : Fail(normalized, target, $"Could not find navigation entry for {normalized}.");
+                return ok
+                    ? Ok(normalized, target, $"Opened {normalized}.")
+                    : Fail(normalized, target, await MainThreadDispatcher.RunAsync(NativeJobCentreController.DescribeJobCentreNavigationFailureOnMainThread, ct));
             }
             case "training":
                 return await OpenSimplePageAsync(normalized, target, NativeV101Readers.TrainingPageGuid, ct,
