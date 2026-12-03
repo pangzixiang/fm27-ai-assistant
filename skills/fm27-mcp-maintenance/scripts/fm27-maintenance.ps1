@@ -17,8 +17,18 @@ function Get-FM27ProjectFiles {
         $relative = Join-Path $fm27SkillFolder $name
         $files[(Join-Path 'BepInEx\fm27-mcp' $relative)] = $relative
     }
-    $useSkill = 'skills\fm27-mcp-use\SKILL.md'
-    $files[(Join-Path 'BepInEx\fm27-mcp' $useSkill)] = $useSkill
+    $playerSkills = @(
+        'skills\fm27-mcp-use\SKILL.md'
+        'skills\fm27-career-project\SKILL.md'
+        'skills\fm27-career-project\references\project-layout.md'
+        'skills\fm27-career-project\scripts\init_project.py'
+        'skills\fm27-tactical-coaching\SKILL.md'
+        'skills\fm27-tactical-coaching\references\play-notes-rules.md'
+        'skills\fm27-tactical-coaching\references\post-match-review.md'
+    )
+    foreach ($relative in $playerSkills) {
+        $files[(Join-Path 'BepInEx\fm27-mcp' $relative)] = $relative
+    }
     return $files
 }
 
