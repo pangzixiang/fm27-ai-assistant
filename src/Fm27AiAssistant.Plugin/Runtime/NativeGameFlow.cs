@@ -129,9 +129,7 @@ internal static class NativeGameFlow
                 SuggestedTool = "advance_game"
             });
         }
-        else if (mustRespondGroup is "1" or "14" ||
-                 string.Equals(continueState, "NeedAction", StringComparison.OrdinalIgnoreCase) ||
-                 mustRespondCount > 0)
+        else if (GameFlowRules.IsInboxMessageBlocker(continueState, mustRespondGroup, mustRespondCount))
         {
             blockers.Add(new PendingBlockerSnapshot
             {
@@ -348,6 +346,7 @@ internal static class NativeGameFlow
         var didAnyProcess = false;
         var maxPresses = mode == "step" ? 1 : maxDays * 3;
         var stopReason = "Advanced";
+        var budgetDeadline = Environment.TickCount64 + 40_000;
 
         for (var i = 0; i < maxPresses; i++)
         {
@@ -381,6 +380,11 @@ internal static class NativeGameFlow
                 stopReason = $"Stopped at blocker: {current.Blockers[0].Summary}";
                 break;
             }
+            if (i > 0 && Environment.TickCount64 >= budgetDeadline)
+            {
+                stopReason = $"Advanced to {current.CurrentDate} (time budget reached; call advance_game again to continue).";
+                break;
+            }
 
             if (markRead && current.UnreadInboxCount > 0)
             {
@@ -396,14 +400,22 @@ internal static class NativeGameFlow
             }
             presses++;
 
-            var stepProcessed = await WaitForContinueSettleAsync(ct);
-            if (stepProcessed) didAnyProcess = true;
+            var (stepProcessed, stillProcessing) = await WaitForContinueSettleAsync(ct);
+            if (stepProcessed || stillProcessing) didAnyProcess = true;
 
             var afterStep = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
+            if (stillProcessing || afterStep.IsProcessing)
+            {
+                stopReason = $"FM27 is still processing at {afterStep.CurrentDate}; wait briefly and check get_game_flow_state.";
+                break;
+            }
+
             var unchanged = !stepProcessed &&
                             afterStep.CurrentDate == current.CurrentDate &&
                             string.Equals(afterStep.ContinueState, current.ContinueState, StringComparison.Ordinal) &&
                             afterStep.Stage == current.Stage &&
+                            afterStep.UnreadInboxCount == current.UnreadInboxCount &&
+                            afterStep.MustRespondCount == current.MustRespondCount &&
                             afterStep.Blockers.Count == 0 &&
                             afterStep.ActiveDialog is not { IsOpen: true } &&
                             string.IsNullOrWhiteSpace(afterStep.ActiveConversationType);
@@ -411,12 +423,33 @@ internal static class NativeGameFlow
             if (unchanged)
             {
                 // Overlay panels (e.g. Squad Registration) or non-dismissed Messages state can swallow continue-button clicks.
+                var recoveredProcessed = false;
+                var recoveredStillProcessing = false;
                 var recovered = await MainThreadDispatcher.RunAsync(() => TryRecoverStuckContinueOnMainThread(markRead || current.MustRespondCount == 0), ct);
                 if (recovered)
                 {
-                    var recoveredProcessed = await WaitForContinueSettleAsync(ct);
-                    if (recoveredProcessed) didAnyProcess = true;
+                    (recoveredProcessed, recoveredStillProcessing) = await WaitForContinueSettleAsync(ct);
+                    if (recoveredProcessed || recoveredStillProcessing) didAnyProcess = true;
                     afterStep = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
+                    if (recoveredStillProcessing || afterStep.IsProcessing)
+                    {
+                        stopReason = $"FM27 is still processing at {afterStep.CurrentDate}; wait briefly and check get_game_flow_state.";
+                        break;
+                    }
+                }
+
+                if (!recoveredProcessed &&
+                    afterStep.CurrentDate == current.CurrentDate &&
+                    string.Equals(afterStep.ContinueState, current.ContinueState, StringComparison.Ordinal) &&
+                    afterStep.Stage == current.Stage &&
+                    afterStep.UnreadInboxCount == current.UnreadInboxCount &&
+                    afterStep.MustRespondCount == current.MustRespondCount &&
+                    afterStep.Blockers.Count == 0 &&
+                    afterStep.ActiveDialog is not { IsOpen: true } &&
+                    string.IsNullOrWhiteSpace(afterStep.ActiveConversationType))
+                {
+                    stopReason = $"Continue was triggered at {afterStep.CurrentDate} ({afterStep.ContinueState}), but state did not advance.";
+                    break;
                 }
             }
 
@@ -431,7 +464,7 @@ internal static class NativeGameFlow
         }
 
         var endState = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
-        var noProgress = presses > 0 && !didAnyProcess &&
+        var noProgress = presses > 0 && !didAnyProcess && !endState.IsProcessing &&
                          endState.CurrentDate == startDate &&
                          string.Equals(endState.ContinueState, startState.ContinueState, StringComparison.Ordinal) &&
                          endState.Stage == startState.Stage &&
@@ -453,11 +486,11 @@ internal static class NativeGameFlow
         };
     }
 
-    private static async Task<bool> WaitForContinueSettleAsync(CancellationToken ct)
+    private static async Task<(bool SawProcessing, bool StillProcessing)> WaitForContinueSettleAsync(CancellationToken ct)
     {
         var sawProcessing = false;
         await Task.Delay(350, ct);
-        var settleDeadline = Environment.TickCount64 + 60_000;
+        var settleDeadline = Environment.TickCount64 + 45_000;
         while (Environment.TickCount64 < settleDeadline)
         {
             ct.ThrowIfCancellationRequested();
@@ -470,12 +503,13 @@ internal static class NativeGameFlow
             {
                 await Task.Delay(300, ct);
                 if (!await MainThreadDispatcher.RunAsync(IsProcessingOnMainThread, ct))
-                    break;
+                    return (sawProcessing, false);
                 sawProcessing = true;
             }
             await Task.Delay(250, ct);
         }
-        return sawProcessing;
+        var stillBusy = await MainThreadDispatcher.RunAsync(IsProcessingOnMainThread, ct);
+        return (sawProcessing, stillBusy);
     }
 
     private static bool TryRecoverStuckContinueOnMainThread(bool canForceContinue)
@@ -693,11 +727,18 @@ internal static class NativeGameFlow
         return false;
     }
 
-    internal static string DescribeButtonEvents(SIButton button)
+    internal static string DescribeButtonEvents(SIButton button) => DescribeEventList(button.Events);
+
+    internal static string DescribeDropdownEvents(SIDropdown dropdown)
+    {
+        try { return DescribeEventList(dropdown.SelectionEvents); }
+        catch { return string.Empty; }
+    }
+
+    internal static string DescribeEventList(SI.Bindable.EventList? list)
     {
         try
         {
-            var list = button.Events;
             if (list is null || list.Count == 0) return string.Empty;
             var parts = new List<string>(list.Count * 2);
             for (var i = 0; i < list.Count; i++)

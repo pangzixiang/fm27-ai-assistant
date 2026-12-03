@@ -1,5 +1,33 @@
 # 开发交接
 
+## 2026-12-03 v2.1.5 修复 Bug #15 收件箱下拉动作支持、休赛期 `NeedAction/grp=0` 假阻塞与长推进时间预算保护
+
+- **实机根因（141 工单 `b0b97a9e8c` 及休赛期推进复盘）**：
+  1. **Bug #15（`2027-05-23` 赛季末「季前集训时间待定」`messageId=180792`）**：收件箱内「确认季前周期」等带多选选项的回复控件在 FM27 中是带 `SpeakToActionEventContext` 的 `SIDropdown`（`GenericDropdown`，4 个季前日期选项），而非 `SIButton`；`NativeInboxAndTalk` 原只扫描 `SIButton` 且 `GameActionExecutor.ExtractChoiceText` 对下拉动态属性字段覆盖不足，导致 `get_inbox_message` 返回 `actions: []`、`respond_inbox_message` 失败并永久拦截 `advance_game`。
+  2. **休赛期 `2027-05-30` `NeedAction` 假阻塞**：`continueState == "NeedAction"` 且 `mustRespondGrouping == "0"`、`mustRespondCount == 0`（顶部按钮实际为「继续」）时，`NativeGameFlow.ReadGameFlowStateOnMainThread` 已将 `canContinue` 设为 `true`，却仍同时生成 `MustRespondMessage (0)` blocker 导致 `advance_game` 拒绝执行。
+  3. **长跨赛季推进超时**：`2027-05-28` → `2027-06-16` 跨赛季结算单次 `advance_game(until_match)` 连续多次继续累计超过 `115s/120s` 管道上限（及 Hermes `60s` 工具硬超时），触发 `The FM27 interface did not respond`。
+- **代码改动（版本 `2.1.2` → `2.1.5`，经 `2.1.3`/`2.1.4` 递增验证）**：
+  - `Directory.Build.props`、`src/Fm27AiAssistant.Plugin/Plugin.cs`：版本号升至 `2.1.5`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeInboxAndTalk.cs`、`NativeGameFlow.cs`、`GameActionExecutor.cs`、`NativeScreenshotAndDiagnostics.cs`：
+    - 抽离 `DescribeEventList` / `DescribeDropdownEvents` 与 `internal IsDropdownChoiceDisabled`；增强 `ExtractChoiceText`（支持 `ActionTitle`、`PanelTitle`、`Label`、`Description` 及动态字段回退）。
+    - `TrySelectAndReadInboxMessageOnMainThread` 与 `TryInvokeInboxActionOnMainThread` 同时支持 `SIDropdown`（`SpeakToAction`）展开为 `"<菜单>: <选项>"` `InboxActionOption` 列表及精确/子串匹配选择（禁止裸传下拉菜单名盲猜首项，失败时列出 `Available actions`）；`ExecuteRespondInboxMessageAsync` 补充已答/消失邮件状态检查；`ReadInboxMessageAsync` 对必答且暂未绑出动作的邮件多轮短等待。
+    - `NativeScreenshotAndDiagnostics` 在 `visibleDropdowns` 中补充控件文本、事件与首选项样例以便排障。
+  - `src/Fm27AiAssistant.Core/Models/AutonomousModels.cs`、`NativeGameFlow.cs`：新增 `GameFlowRules.IsInboxMessageBlocker` 区分真正阻塞与 `NeedAction + mustRespondGroup="0" + mustRespondCount=0`；`ExecuteAdvanceGameAsync` 增加 `40s` 总时间预算并将 `WaitForContinueSettleAsync` 单步等待上限收紧至 `45s`，在跨赛季长处理时平滑返回阶段状态或提示续调；若连续 `Continue` + 恢复均无任何状态变化则提前退出避免空转。
+  - `src/Fm27AiAssistant.Core/Agent/AgentToolRegistry.cs`、`skills/fm27-mcp-use/SKILL.md`：更新 `get_inbox_message` / `respond_inbox_message` 说明与技能指引，明确下拉选择型邮件用法。
+  - `tests/Fm27AiAssistant.Core.Tests/V200AutonomousAcceptanceTests.cs`：补充「季前集训时间待定」下拉动作流及 `GameFlowRules.IsInboxMessageBlocker` 单元测试。
+- **构建、测试与发行包**：
+  - `NuGetAudit=false bash scripts/package-release.sh` 通过：Release 构建 0 警告、0 错误，离线测试 **82/82 通过**。
+  - 发行包：`dist/FM27AiAssistant-v2.1.5-win-x64-full.zip`（SHA-256 `802ca8c9004ac2c1cd54f87aa90b6fc57b7554dee50b58958ffa7b7eda97ed48`）。
+  - 核心二进制与技能 SHA-256：`Fm27AiAssistant.Plugin.dll` `a33fe7c3b6a4044f58ec34d00d5d91ce5eb397e16b76470f770a5f06e86d3aae`、`Fm27AiAssistant.Core.dll` `4c91977a65b6daae948392bbd43acf16ef8a6a0c00c30ab37d70b6ae3189b80c`、`Fm27AiAssistant.Bootstrap.dll` `2ed89b04c347016b07a05522dd51158d26c5b85641a496e1afd59e42ea474e97`、`Fm27AiAssistant.Mcp.exe` `cf3d32efadc63936320e916b4ad777970db6c8eda2a970965b975344a7e5f9fb`、`skills/fm27-mcp-use/SKILL.md` `9f9da1079596d6d9a9a30102786fa8a7e6982e29e3ea0e2a1e77c72da3a695b3`。
+- **部署与 141 实机验收（不保存覆盖原存档）**：
+  - **141 实机全流程复验（独立测试档 `FM27-QA-V215.fm`，从 `2027-05-21` 一路推进至下一场季前赛赛前 `2027-07-10` vs 敦刻尔克海岸体育联盟）**：
+    - `2027-05-23`：「季前集训时间待定」`get_inbox_message` 返回全部 4 个选项（如 `确认季前周期: 2027-6-21(季前阶段持续6周)`），裸传 `"确认季前周期"` 按预期报错并提示可选动作，传完整 `actionId` 一次返回 `Applied` 并回读 `mustRespond=false`（「已回应 你已经确认了季前开始日期。」）；
+    - `2027-05-30`：`NeedAction / mustRespondGrouping=0 / mustRespondCount=0` 不再误报阻塞，顺利推进；
+    - `2027-06-03`：转会报价 blocker 正常由 `get_transfer_offers` + `propose_transfer_offer_response` 解阻；
+    - `2027-06-11` / `2027-06-18` / `2027-06-30`：跨赛季长休赛期按 `40s` 预算平滑分段返回 `Applied`，零超时报错；
+    - `2027-06-21` ~ `2027-07-09`：依次通过「确认行为准则」、「季前会议」（多轮 `PlayerChat`）、伤病处理、「赛季期望」及 3 次球员谈话，最终于 `2027-07-10` 稳定停在 `MatchDay / PreMatchLineup`（无新 bug）。
+  - **部署与还原**：141（`C:\games\Steam\steamapps\common\Football Manager 27`，官方 `install.ps1`）已升级至 `2.1.5` 并核对四件二进制及 `SKILL.md` SHA-256 与 `version.txt=2.1.5` 一致；141 临时测试档与安装脚本已清理，FM27 已重新载入原存档 `FM27-AUTO-2026-07-15.fm`（奥尔良体育联盟、`2027-05-21`、`CanContinue`）；Orange Pi `server-hermes` 两个 profile（`fm27`、`fm27-local`）的只读 `fm27-mcp-use/SKILL.md` 已同步为 `9f9da107...`、`BUGS.md` 工单 #15 已标为已修复，容器已重启。
+
 ## 2026-12-03 Hermes 单存档项目规范与新档初始化
 
 - 审查 `/opt/data/workspace/fm` 后新增 [fm27-career-project](skills/fm27-career-project/SKILL.md)。旧项目的日期、待办和阻塞分散在 STATE、BRAIN 与 PROGRESS，且 STATE 的分支 key 落后于 BRAIN 的后续记录。新规范把状态快照、教练判断、历史进度和逐场赛报分开写入，显式记录已确认的分支沿革。

@@ -92,6 +92,23 @@ public sealed class V200AutonomousAcceptanceTests
             Parse("""{"message_id":"msg-101","action_id":"Attend"}"""), CancellationToken.None);
         Assert.True(replyMsg.Data!.Value.GetProperty("ok").GetBoolean());
 
+        var preSeasonMsg = await GameToolCatalog.ExecuteAsync(gateway, "get_inbox_message",
+            Parse("""{"message_id":"msg-180792"}"""), CancellationToken.None);
+        var preSeasonActions = preSeasonMsg.Data!.Value.GetProperty("data").GetProperty("actions");
+        Assert.Equal(2, preSeasonActions.GetArrayLength());
+        Assert.Equal("确认季前周期: 2027年6月28日", preSeasonActions[0].GetProperty("actionId").GetString());
+
+        var replyPreSeason = await GameToolCatalog.ExecuteAsync(gateway, "respond_inbox_message",
+            Parse("""{"message_id":"msg-180792","action_id":"确认季前周期: 2027年6月28日","expected_subject":"季前集训时间待定"}"""),
+            CancellationToken.None);
+        Assert.True(replyPreSeason.Data!.Value.GetProperty("ok").GetBoolean());
+        Assert.Equal("确认季前周期: 2027年6月28日", fakeGame.LastInboxActionId);
+
+        Assert.False(GameFlowRules.IsInboxMessageBlocker("NeedAction", "0", 0));
+        Assert.True(GameFlowRules.IsInboxMessageBlocker("NeedAction", "1", 0));
+        Assert.True(GameFlowRules.IsInboxMessageBlocker("NeedAction", null, 0));
+        Assert.True(GameFlowRules.IsInboxMessageBlocker("Messages", "0", 1));
+
         var conv = await GameToolCatalog.ExecuteAsync(gateway, "get_active_conversation", Parse("{}"), CancellationToken.None);
         Assert.True(conv.Data!.Value.GetProperty("data").GetProperty("isActive").GetBoolean());
 
@@ -211,6 +228,7 @@ public sealed class V200AutonomousAcceptanceTests
     {
         public bool IsLoaded { get; private set; }
         public bool AnimationsDisabled { get; private set; }
+        public string? LastInboxActionId { get; private set; }
         public string CurrentDate { get; private set; } = "2026-02-07";
         private bool _inConversation;
         private bool _dialogOpen;
@@ -261,15 +279,29 @@ public sealed class V200AutonomousAcceptanceTests
             });
 
         public Task<InboxMessageDetailSnapshot> QueryInboxMessageAsync(string messageId, CancellationToken ct = default) =>
-            Task.FromResult(new InboxMessageDetailSnapshot
-            {
-                Found = messageId == "msg-101",
-                MessageId = messageId,
-                Subject = "Press Conference",
-                Body = "Pre-match press conference invitation.",
-                MustRespond = true,
-                Actions = new List<InboxActionOption> { new() { ActionId = "Attend", Label = "Attend", IsPrimary = true } }
-            });
+            messageId == "msg-180792"
+                ? Task.FromResult(new InboxMessageDetailSnapshot
+                {
+                    Found = true,
+                    MessageId = messageId,
+                    Subject = "季前集训时间待定",
+                    Body = "奥尔良体育联盟众将已开启假期。",
+                    MustRespond = true,
+                    Actions = new List<InboxActionOption>
+                    {
+                        new() { ActionId = "确认季前周期: 2027年6月28日", Label = "确认季前周期: 2027年6月28日" },
+                        new() { ActionId = "确认季前周期: 2027年6月21日", Label = "确认季前周期: 2027年6月21日" }
+                    }
+                })
+                : Task.FromResult(new InboxMessageDetailSnapshot
+                {
+                    Found = messageId == "msg-101",
+                    MessageId = messageId,
+                    Subject = "Press Conference",
+                    Body = "Pre-match press conference invitation.",
+                    MustRespond = true,
+                    Actions = new List<InboxActionOption> { new() { ActionId = "Attend", Label = "Attend", IsPrimary = true } }
+                });
 
         public Task<ConversationSnapshot> QueryActiveConversationAsync(CancellationToken ct = default) =>
             Task.FromResult(new ConversationSnapshot
@@ -304,8 +336,10 @@ public sealed class V200AutonomousAcceptanceTests
                     CurrentDate = "2026-02-08";
                     return Task.FromResult(new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied, Message = "Advanced to 2026-02-08." });
                 case AssistantActionKind.RespondInboxMessage:
-                    _inConversation = true;
-                    return Task.FromResult(new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied, Message = "Attended press conference." });
+                    LastInboxActionId = step.Parameters.GetValueOrDefault("actionId");
+                    if (step.Parameters.GetValueOrDefault("messageId") == "msg-101")
+                        _inConversation = true;
+                    return Task.FromResult(new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied, Message = $"Responded {LastInboxActionId}." });
                 case AssistantActionKind.RespondConversation:
                     _inConversation = false;
                     return Task.FromResult(new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied, Message = "Answered press conference." });

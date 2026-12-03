@@ -87,6 +87,7 @@ internal static class NativeInboxAndTalk
 
     public static async Task<InboxMessageDetailSnapshot> ReadInboxMessageAsync(string messageId, CancellationToken ct)
     {
+        InboxMessageDetailSnapshot? lastFound = null;
         for (var attempt = 0; attempt < 2; attempt++)
         {
             if (attempt == 1)
@@ -95,9 +96,15 @@ internal static class NativeInboxAndTalk
             {
                 var detail = await MainThreadDispatcher.RunAsync(
                     () => TrySelectAndReadInboxMessageOnMainThread(messageId, clickRow: poll == 0), ct);
-                if (detail.Found) return detail;
+                if (detail.Found)
+                {
+                    lastFound = detail;
+                    if (!detail.MustRespond || detail.Actions.Count > 0 || poll >= 4)
+                        return detail;
+                }
                 await Task.Delay(150, ct);
             }
+            if (lastFound is not null) return lastFound;
         }
         return new InboxMessageDetailSnapshot { MessageId = messageId, Note = "FM27 did not display the requested message." };
     }
@@ -146,11 +153,14 @@ internal static class NativeInboxAndTalk
             TrySelectAndReadInboxMessageOnMainThread(messageId, false).Found && TryInvokeInboxActionOnMainThread(actionId), ct);
         if (!triggered)
         {
+            var available = detail.Actions.Count > 0
+                ? $" Available actions: {string.Join(", ", detail.Actions.Select(a => a.ActionId))}."
+                : string.Empty;
             return new GameActionApplyResult
             {
                 Submitted = false,
                 ObservedStatus = VerificationStatus.Failed,
-                Message = $"Could not invoke inbox action '{actionId}' on '{detail.Subject}'."
+                Message = $"Could not invoke inbox action '{actionId}' on '{detail.Subject}'.{available}"
             };
         }
 
@@ -164,9 +174,16 @@ internal static class NativeInboxAndTalk
                 if (flow.ActiveDialog is { IsOpen: true } || flow.ActiveConversationType is not null)
                     return flow.ActiveConversationType ?? "Dialog";
                 var current = TrySelectAndReadInboxMessageOnMainThread(messageId, false);
-                if (current.Found && ((detail.MustRespond && !current.MustRespond) ||
-                    !current.Actions.Select(a => a.ActionId).SequenceEqual(detail.Actions.Select(a => a.ActionId))))
-                    return "Inbox response changed";
+                if (current.Found)
+                {
+                    if ((detail.MustRespond && !current.MustRespond) ||
+                        !current.Actions.Select(a => a.ActionId).SequenceEqual(detail.Actions.Select(a => a.ActionId)))
+                        return "Inbox response changed";
+                }
+                else if (detail.MustRespond && !IsMessageAwaitingResponseOnMainThread(messageId))
+                {
+                    return "Inbox response completed";
+                }
                 return null;
             }, ct);
             if (observed is not null)
@@ -334,24 +351,14 @@ internal static class NativeInboxAndTalk
 
         try
         {
-            foreach (var path in BindingAccess.EnumeratePaths())
+            matchedPrefix = TryFindInboxBindingPrefixOnMainThread(messageId);
+            if (matchedPrefix is not null)
             {
-                if (!path.EndsWith(".NewsTitleString", StringComparison.Ordinal)) continue;
-                var prefix = path[..^".NewsTitleString".Length];
-                var uid = BindingAccess.TryReadString($"{prefix}.UniqueId")
-                          ?? BindingAccess.TryReadString($"{prefix}.NewsItemId")
-                          ?? prefix;
-                if (!string.Equals(uid, messageId, StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(prefix, messageId, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                matchedPrefix = prefix;
-                subject = BindingAccess.CleanRichText(BindingAccess.TryReadString(path) ?? string.Empty);
-                sender = BindingAccess.CleanRichText(BindingAccess.TryReadString($"{prefix}.NewsPersonSender.Name") ?? string.Empty);
-                date = BindingAccess.CleanRichText(BindingAccess.TryReadString($"{prefix}.Date") ?? string.Empty);
-                isUnread = !IsTrue($"{prefix}.NewsItemHasBeenRead");
-                mustRespond = IsTrue($"{prefix}.NewsItemIsPriority") && IsTrue($"{prefix}.CanRespond") && !IsTrue($"{prefix}.NewsHasResponded");
-                break;
+                subject = BindingAccess.CleanRichText(BindingAccess.TryReadString($"{matchedPrefix}.NewsTitleString") ?? string.Empty);
+                sender = BindingAccess.CleanRichText(BindingAccess.TryReadString($"{matchedPrefix}.NewsPersonSender.Name") ?? string.Empty);
+                date = BindingAccess.CleanRichText(BindingAccess.TryReadString($"{matchedPrefix}.Date") ?? string.Empty);
+                isUnread = !IsTrue($"{matchedPrefix}.NewsItemHasBeenRead");
+                mustRespond = IsPrefixAwaitingResponse(matchedPrefix);
             }
 
             if (clickRow && !string.IsNullOrWhiteSpace(subject))
@@ -382,19 +389,41 @@ internal static class NativeInboxAndTalk
                     var att = NativeGameFlow.ReadButtonText(el);
                     if (!string.IsNullOrWhiteSpace(att)) attachments.Add(att);
                 }
-                else if (el.enabledInHierarchy && el.TryCast<SIButton>() is { } btn && el.name != "StandardButton")
+                if (el.enabledInHierarchy && el.TryCast<SIButton>() is { } btn && el.name != "StandardButton")
                 {
                     var ev = NativeGameFlow.DescribeButtonEvents(btn);
                     if (ev.Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase))
                     {
                         var label = NativeGameFlow.ReadButtonText(btn);
-                        if (string.IsNullOrWhiteSpace(label) || !seenActions.Add(label)) continue;
+                        if (!string.IsNullOrWhiteSpace(label) && seenActions.Add(label))
+                        {
+                            actions.Add(new InboxActionOption
+                            {
+                                ActionId = label,
+                                Label = label,
+                                IsPrimary = btn.name?.Contains("primary", StringComparison.OrdinalIgnoreCase) ?? false,
+                                IsEnabled = true
+                            });
+                        }
+                    }
+                }
+                if (IsInboxResponseDropdown(el, out var dd))
+                {
+                    var dropdownLabel = NativeGameFlow.ReadButtonText(el);
+                    var choices = dd!.m_choices!;
+                    for (var i = 0; i < choices.Count; i++)
+                    {
+                        var choice = choices[i];
+                        var choiceText = BindingAccess.CleanRichText(GameActionExecutor.ExtractChoiceText(choice)).Trim();
+                        if (string.IsNullOrWhiteSpace(choiceText)) continue;
+                        var optionLabel = FormatDropdownActionLabel(dropdownLabel, choiceText);
+                        if (!seenActions.Add(optionLabel)) continue;
                         actions.Add(new InboxActionOption
                         {
-                            ActionId = label,
-                            Label = label,
-                            IsPrimary = btn.name?.Contains("primary", StringComparison.OrdinalIgnoreCase) ?? false,
-                            IsEnabled = true
+                            ActionId = optionLabel,
+                            Label = optionLabel,
+                            IsPrimary = false,
+                            IsEnabled = !GameActionExecutor.IsDropdownChoiceDisabled(choice)
                         });
                     }
                 }
@@ -425,25 +454,136 @@ internal static class NativeInboxAndTalk
 
     private static bool TryInvokeInboxActionOnMainThread(string actionId)
     {
+        if (string.IsNullOrWhiteSpace(actionId)) return false;
+        var wanted = actionId.Trim();
+
         try
         {
-            foreach (var el in NativeUiTableHelper.AllElements())
+            var elements = NativeUiTableHelper.AllElements();
+            SIButton? partialBtn = null;
+            (SIDropdown Dropdown, int Index)? partialDropdown = null;
+
+            foreach (var el in elements)
             {
                 if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
-                if (el.TryCast<SIButton>() is not { } btn || el.name == "StandardButton") continue;
-                var ev = NativeGameFlow.DescribeButtonEvents(btn);
-                if (!ev.Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase)) continue;
-                var label = NativeGameFlow.ReadButtonText(btn);
-                if (label.Equals(actionId, StringComparison.OrdinalIgnoreCase) ||
-                    label.Contains(actionId, StringComparison.OrdinalIgnoreCase))
+
+                if (el.TryCast<SIButton>() is { } btn && el.name != "StandardButton")
                 {
-                    btn.SimulateButtonClick(false);
-                    return true;
+                    var ev = NativeGameFlow.DescribeButtonEvents(btn);
+                    if (ev.Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var label = NativeGameFlow.ReadButtonText(btn);
+                        if (label.Equals(wanted, StringComparison.OrdinalIgnoreCase))
+                        {
+                            btn.SimulateButtonClick(false);
+                            return true;
+                        }
+                        if (partialBtn is null && label.Contains(wanted, StringComparison.OrdinalIgnoreCase))
+                            partialBtn = btn;
+                    }
                 }
+                if (IsInboxResponseDropdown(el, out var dd))
+                {
+                    var dropdownLabel = NativeGameFlow.ReadButtonText(el);
+                    var needle = StripDropdownPrefix(wanted, dropdownLabel);
+                    var choices = dd!.m_choices!;
+                    for (var i = 0; i < choices.Count; i++)
+                    {
+                        var choice = choices[i];
+                        if (GameActionExecutor.IsDropdownChoiceDisabled(choice)) continue;
+                        var choiceText = BindingAccess.CleanRichText(GameActionExecutor.ExtractChoiceText(choice)).Trim();
+                        if (string.IsNullOrWhiteSpace(choiceText)) continue;
+                        var fullLabel = FormatDropdownActionLabel(dropdownLabel, choiceText);
+                        if (fullLabel.Equals(wanted, StringComparison.OrdinalIgnoreCase) ||
+                            choiceText.Equals(wanted, StringComparison.OrdinalIgnoreCase))
+                        {
+                            SelectInboxDropdownChoice(dd, i);
+                            return true;
+                        }
+                        if (partialDropdown is null && !string.IsNullOrEmpty(needle) &&
+                            choiceText.Contains(needle, StringComparison.OrdinalIgnoreCase))
+                        {
+                            partialDropdown = (dd, i);
+                        }
+                    }
+                }
+            }
+
+            if (partialBtn is not null)
+            {
+                partialBtn.SimulateButtonClick(false);
+                return true;
+            }
+            if (partialDropdown is { } match)
+            {
+                SelectInboxDropdownChoice(match.Dropdown, match.Index);
+                return true;
             }
         }
         catch { }
         return false;
+    }
+
+    private static bool IsInboxResponseDropdown(VisualElement el, out SIDropdown? dropdown)
+    {
+        dropdown = null;
+        if (!el.enabledInHierarchy ||
+            (el.name?.Contains("Gesture", StringComparison.OrdinalIgnoreCase) ?? false))
+            return false;
+        var dd = el.TryCast<SIDropdown>();
+        if (dd?.m_choices is not { Count: > 0 }) return false;
+        if (!NativeGameFlow.DescribeDropdownEvents(dd).Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase))
+            return false;
+        dropdown = dd;
+        return true;
+    }
+
+    private static string FormatDropdownActionLabel(string dropdownLabel, string choiceText) =>
+        string.IsNullOrWhiteSpace(dropdownLabel) ? choiceText : $"{dropdownLabel}: {choiceText}";
+
+    private static string StripDropdownPrefix(string actionId, string dropdownLabel)
+    {
+        if (string.IsNullOrWhiteSpace(dropdownLabel)) return actionId;
+        if (actionId.Equals(dropdownLabel, StringComparison.OrdinalIgnoreCase)) return string.Empty;
+        foreach (var sep in new[] { ':', '：' })
+        {
+            var prefix = dropdownLabel + sep;
+            if (actionId.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                return actionId[prefix.Length..].Trim();
+        }
+        return actionId;
+    }
+
+    private static void SelectInboxDropdownChoice(SIDropdown dd, int index)
+    {
+        dd.OnSelectionChangedInternal(index);
+        if (dd.SelectionEvents is { Count: > 0 } evs)
+            BindingAccess.UiEvents?.QueueEvents(evs);
+    }
+
+    private static string? TryFindInboxBindingPrefixOnMainThread(string messageId)
+    {
+        foreach (var path in BindingAccess.EnumeratePaths())
+        {
+            if (!path.EndsWith(".NewsTitleString", StringComparison.Ordinal)) continue;
+            var prefix = path[..^".NewsTitleString".Length];
+            var uid = BindingAccess.TryReadString($"{prefix}.UniqueId")
+                      ?? BindingAccess.TryReadString($"{prefix}.NewsItemId")
+                      ?? prefix;
+            if (string.Equals(uid, messageId, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(prefix, messageId, StringComparison.OrdinalIgnoreCase))
+                return prefix;
+        }
+        return null;
+    }
+
+    private static bool IsPrefixAwaitingResponse(string prefix) =>
+        IsTrue($"{prefix}.NewsItemIsPriority") && IsTrue($"{prefix}.CanRespond") && !IsTrue($"{prefix}.NewsHasResponded");
+
+    private static bool IsMessageAwaitingResponseOnMainThread(string messageId)
+    {
+        var prefix = TryFindInboxBindingPrefixOnMainThread(messageId);
+        return prefix is not null && IsPrefixAwaitingResponse(prefix);
     }
 
     private static bool TryRespondConversationOnMainThread(string action, int optionIndex, string? gesture)

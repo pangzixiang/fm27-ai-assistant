@@ -2540,9 +2540,10 @@ internal static partial class GameActionExecutor
         ? plan.IsIntensityAutomatic == true
         : plan.IntensityCode == code && plan.IsIntensityAutomatic == false;
 
-    private static bool IsDropdownChoiceDisabled(TypedValue? choice)
+    internal static bool IsDropdownChoiceDisabled(TypedValue? choice)
     {
-        if (choice?.Get()?.TryCast<DynamicReference>() is not { } outer) return true;
+        if (choice is null || choice.IsNull) return true;
+        if (choice.Get()?.TryCast<DynamicReference>() is not { } outer) return false;
         var row = BindingAccess.TryGetDynamicProperty(outer, "RowData")?.Get()?.TryCast<DynamicReference>();
         return BindingAccess.FormatTypedValue(BindingAccess.TryGetDynamicProperty(outer, "Disabled")) == "True" ||
             row is not null && BindingAccess.FormatTypedValue(BindingAccess.TryGetDynamicProperty(row, "Disabled")) == "True";
@@ -2567,11 +2568,24 @@ internal static partial class GameActionExecutor
         {
             if (row.Get()?.TryCast<DynamicReference>() is { } rec)
             {
-                foreach (var key in new[] { "RowData", "DisplayValue", "TacticsRoleName", "Name", "Text", "Title" })
+                foreach (var key in new[] { "RowData", "DisplayValue", "TacticsRoleName", "ActionTitle", "PanelTitle", "Name", "Text", "Title", "Label", "Description" })
                 {
                     if (BindingAccess.TryGetDynamicProperty(rec, key) is not { } field) continue;
                     var value = ExtractChoiceText(field, depth + 1);
                     if (!string.IsNullOrWhiteSpace(value)) return value;
+                }
+                foreach (var (k, v) in BindingAccess.ReadDynamicRecordFields(rec))
+                {
+                    if (k is "Disabled" or "Selected" or "PropertyValue" or "ChildList" or "Index" or "IsEnabled")
+                        continue;
+                    if (BindingAccess.TryGetDynamicProperty(rec, k) is { } sub && sub.Get()?.TryCast<DynamicReference>() is not null)
+                    {
+                        var nested = ExtractChoiceText(sub, depth + 1);
+                        if (!string.IsNullOrWhiteSpace(nested)) return nested;
+                    }
+                    if (!string.IsNullOrWhiteSpace(v) && !v.Contains("DynamicReference", StringComparison.Ordinal) &&
+                        !v.Contains("TypedValue", StringComparison.Ordinal))
+                        return v;
                 }
                 return string.Empty;
             }

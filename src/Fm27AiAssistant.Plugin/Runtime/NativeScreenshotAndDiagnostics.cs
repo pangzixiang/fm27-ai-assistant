@@ -127,7 +127,17 @@ internal static class NativeScreenshotAndDiagnostics
                 }
                 else if (dropdowns.Count < 25 && el.TryCast<SIDropdown>() is { } dd)
                 {
-                    var entry = $"{(string.IsNullOrWhiteSpace(el.name) ? "SIDropdown" : el.name)}({dd.m_choices?.Count ?? 0} choices)";
+                    var text = NativeGameFlow.ReadButtonText(dd);
+                    var ev = NativeGameFlow.DescribeDropdownEvents(dd);
+                    var extra = string.Empty;
+                    if (ev.Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase) && dd.m_choices is { Count: > 0 } ch)
+                    {
+                        var sample = GameActionExecutor.ExtractChoiceText(ch[0]);
+                        extra = string.IsNullOrWhiteSpace(sample)
+                            ? $"|raw0={BindingAccess.FormatTypedValue(ch[0])}"
+                            : $"|opt0={sample}";
+                    }
+                    var entry = $"{(string.IsNullOrWhiteSpace(el.name) ? "SIDropdown" : el.name)}[{text}]({dd.m_choices?.Count ?? 0} choices,{ev}{extra})";
                     if (seenDd.Add(entry)) dropdowns.Add(entry);
                 }
             }

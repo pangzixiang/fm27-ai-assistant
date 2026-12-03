@@ -60,6 +60,19 @@ public sealed record GameFlowStateSnapshot
     public string? NextMatchDate { get; init; }
 }
 
+public static class GameFlowRules
+{
+    /// <summary>
+    /// FM27 sets continue.State=NeedAction with ContinueButtonMustRespondGrouping="0" and 0 must-respond items
+    /// when a message only needs to be opened/continued past; only non-zero groupings or positive counts block Continue.
+    /// </summary>
+    public static bool IsInboxMessageBlocker(string? continueState, string? mustRespondGroup, int mustRespondCount) =>
+        mustRespondGroup is "1" or "14" ||
+        mustRespondCount > 0 ||
+        (string.Equals(continueState, "NeedAction", StringComparison.OrdinalIgnoreCase) &&
+         !string.Equals(mustRespondGroup, "0", StringComparison.Ordinal));
+}
+
 public sealed record InboxMessageListItem
 {
     public string MessageId { get; init; } = string.Empty;
