@@ -1,5 +1,12 @@
 # 开发交接
 
+## 2026-12-03 Hermes 战术执教、笔记维护与赛后复盘
+
+- 新增 [fm27-tactical-coaching](skills/fm27-tactical-coaching/SKILL.md)，把 MCPFM 社区的阵容适配、对手分析与赛果验证思路接到本项目已暴露的 MCP 工具。包括赛前预案、临场事件决策、调整回读，以及按存档和比赛去重的复盘。
+- 通过 [笔记维护规则](skills/fm27-tactical-coaching/references/play-notes-rules.md) 约定玩家偏好、已验证操作、单场观察、待验证假设及已替代条目的写法。保留原笔记的属主和可写权限，针对性更正 Bug #12 半场验证状态、事件监听参数，以及提速个案的适用范围。
+- Orange Pi 的 `fm27` 和 `fm27-local` 均已安装该只读技能及两份引用，并在各自 `fm27-play-notes` 接入维护规则。`fm27` 原有同名 MCP 技能备份造成加载冲突，完整移到该 profile 的 `backups/fm27-tactical-coaching-20261203T030920Z/`，主技能内容未修改。原笔记备份也在各自 profile 的同名备份目录。
+- Skill 格式校验和两个 profile 以 Hermes 用户加载入口与两份引用通过。141 的 MCP 2.1.5.0 只读验收取得当前 QA 分支最近赛报（奥尔良 0–1 奎维利，xG 0.26–0.34），示范复盘放在 `fm27/workspace/fm27-reviews/fm27-qa-v215-fm-279325c9b1dc/`。220 当时的 5728 连接超时。未推进比赛或写入游戏存档，战绩效果待后续场次检验。
+
 ## 2026-12-03 v2.1.2 修复 Bug #14 新俱乐部定位球向导阻断、`propose_setup_wizard` 入口与邮件串读/误报 `Applied`
 
 - **实机根因（141 工单 `80186a93db`）**：
