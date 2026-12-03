@@ -1,5 +1,12 @@
 # 开发交接
 
+## 2026-12-03 Hermes 单存档项目规范与新档初始化
+
+- 审查 `/opt/data/workspace/fm` 后新增 [fm27-career-project](skills/fm27-career-project/SKILL.md)。旧项目的日期、待办和阻塞分散在 STATE、BRAIN 与 PROGRESS，且 STATE 的分支 key 落后于 BRAIN 的后续记录。新规范把状态快照、教练判断、历史进度和逐场赛报分开写入，显式记录已确认的分支沿革。
+- [项目规则](skills/fm27-career-project/references/project-layout.md) 定义 5 个基础文件、按需的 BUGS／IGE／STORY 和按分支去重的 `reports/matches/`。初始化脚本只按已载入状态补建缺失文件，已有内容不覆盖；分支不匹配或目录身份不明时退出。战术复盘在绑定项目时优先写项目目录。
+- Orange Pi 两个 FM27 profile 安装了只读技能，各自 `SOUL.md` 追加开局／恢复时的技能入口。旧项目补 `AGENTS.md` 作为入口，未迁移其历史或刷新旧快照。两 profile 的原提示及战术复盘引用备份在各自 `backups/fm27-career-project-20261203/`。
+- Skill 格式校验、Hermes profile 实际加载入口与脚本、隔离项目的创建／重复创建复用／切换、可选文件、旧状态保留和跨档拒绝均通过。验收使用模拟读回与隔离项目数据库，没有占用正式新档或运行比赛。
+
 ## 2026-12-03 Hermes 战术执教、笔记维护与赛后复盘
 
 - 新增 [fm27-tactical-coaching](skills/fm27-tactical-coaching/SKILL.md)，把 MCPFM 社区的阵容适配、对手分析与赛果验证思路接到本项目已暴露的 MCP 工具。包括赛前预案、临场事件决策、调整回读，以及按存档和比赛去重的复盘。
