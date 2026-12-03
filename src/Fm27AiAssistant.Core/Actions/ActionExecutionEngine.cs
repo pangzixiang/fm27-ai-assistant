@@ -19,7 +19,8 @@ public sealed class ActionExecutionEngine
 
     public async Task<ActionExecutionResult> ConfirmAndApplyAsync(
         ActionProposal proposal,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool includeReadbackSnapshot = true)
     {
         var live = await _gateway.CaptureSnapshotAsync(cancellationToken);
 
@@ -133,8 +134,9 @@ public sealed class ActionExecutionEngine
         var current = live;
         var hadAnySuccess = false;
 
-        foreach (var step in proposal.Steps)
+        for (var index = 0; index < proposal.Steps.Count; index++)
         {
+            var step = proposal.Steps[index];
             var stepKey = $"{proposal.ProposalId}:{step.StepId}";
 
             // Prevent blind double-submit on an unverified toggle action: read back first!
@@ -188,7 +190,8 @@ public sealed class ActionExecutionEngine
             {
                 hadAnySuccess = true;
                 _unverifiedToggleSteps.Remove(stepKey);
-                current = await _gateway.CaptureSnapshotAsync(cancellationToken);
+                if (index < proposal.Steps.Count - 1)
+                    current = await _gateway.CaptureSnapshotAsync(cancellationToken);
                 continue;
             }
 
@@ -198,7 +201,9 @@ public sealed class ActionExecutionEngine
             }
 
             // Partial-apply halt: stop remaining steps immediately, read back actual state, and report!
-            var readbackOnStop = await _gateway.CaptureSnapshotAsync(cancellationToken);
+            var readbackOnStop = includeReadbackSnapshot
+                ? await _gateway.CaptureSnapshotAsync(cancellationToken)
+                : null;
             var overall = hadAnySuccess
                 ? VerificationStatus.PartialStopped
                 : applyResult.ObservedStatus switch
@@ -232,7 +237,9 @@ public sealed class ActionExecutionEngine
             };
         }
 
-        var finalSnapshot = await _gateway.CaptureSnapshotAsync(cancellationToken);
+        var finalSnapshot = includeReadbackSnapshot
+            ? await _gateway.CaptureSnapshotAsync(cancellationToken)
+            : null;
         var finalStatus = outcomes.All(o => o.Status == VerificationStatus.Applied)
             ? VerificationStatus.Applied
             : outcomes.Any(o => o.Status == VerificationStatus.PendingInGame)
@@ -260,7 +267,9 @@ public sealed class ActionExecutionEngine
         ActionProposal proposal,
         CancellationToken cancellationToken = default)
     {
-        var current = await _gateway.CaptureSnapshotAsync(cancellationToken);
+        var current = proposal.Steps.Count == 1 && proposal.Steps[0].Kind == AssistantActionKind.ApplyPreMatchLineupSlot
+            ? await _gateway.CaptureLightHeaderAsync(cancellationToken)
+            : await _gateway.CaptureSnapshotAsync(cancellationToken);
         var matchId = proposal.ExpectedMatchFingerprint?.Split('|', 2)[0];
         if ((proposal.SaveBranchKey.Length > 0 && proposal.SaveBranchKey != current.Save.SaveBranchKey) ||
             (proposal.Steps.Any(s => s.RequiresDuringMatch) && (!current.Match.IsDuringMatch ||
@@ -332,7 +341,7 @@ public sealed class ActionExecutionEngine
                     return "FM27 未核对剩余换人次数、下场槽位或可登场的替补（当前不在进行中的比赛）。";
                 if (!live.Match.HasLiveLineupReadback)
                     return $"当前比赛画面（{live.Match.Period}）未显示实时阵容底栏（hasLiveLineupReadback=false，常见于中场休息/喊话界面），暂无法提交临场换人；请先推进到比赛画面（proceed_stage）并暂停后再调用 propose_match_substitution。";
-                if (live.Match.SubsRemaining is not > 0 ||
+                if (!(live.Match.CanMakeSubstitution ?? (live.Match.SubsRemaining is > 0)) ||
                     step.TargetPlayerId is not > 0 ||
                     !int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var substitutionSlot) || substitutionSlot is < 0 or > 10 ||
                     !int.TryParse(step.Parameters.GetValueOrDefault("offPlayerId"), out var offId) ||

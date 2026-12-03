@@ -308,6 +308,11 @@ public sealed record MatchSnapshot
     public string? OpponentShapeNote { get; init; }
     public string? DugoutHint { get; init; }
     public int? SubsRemaining { get; init; }
+    public int? SubsUsed { get; init; }
+    public int? SubsAllowed { get; init; }
+    public int? SubstitutionStoppagesRemaining { get; init; }
+    public int? NativeSubsRemaining { get; init; }
+    public bool? CanMakeSubstitution { get; init; }
     public bool HasLiveLineupReadback { get; init; }
     public List<PlayerSnapshot> KickoffLineup { get; init; } = new();
     public List<PlayerSnapshot> Bench { get; init; } = new();

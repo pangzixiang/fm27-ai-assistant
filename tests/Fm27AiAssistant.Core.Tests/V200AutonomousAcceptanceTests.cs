@@ -10,6 +10,18 @@ namespace Fm27AiAssistant.Core.Tests;
 
 public sealed class V200AutonomousAcceptanceTests
 {
+    [Theory]
+    [InlineData(0, 5, 0, 3, 2, 3)]
+    [InlineData(0, 5, 0, 5, 0, 5)]
+    [InlineData(3, 5, 1, 2, 3, 2)]
+    [InlineData(0, 5, 0, null, null, null)]
+    [InlineData(0, 5, 1, 5, 0, 5)]
+    public void MatchSubstitutionQuotaDistinguishesPlayersFromStoppages(
+        int? nativeRemaining, int? allowed, int? stoppages, int? applied, int? remaining, int? used)
+    {
+        Assert.Equal((remaining, used), MatchSubstitutionCounts.Read(nativeRemaining, allowed, stoppages, applied));
+    }
+
     [Fact]
     public void CatalogIncludesAllV200AutonomousToolsAndExcludesHolidayAndInstantResult()
     {

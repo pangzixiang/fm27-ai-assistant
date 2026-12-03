@@ -11,7 +11,7 @@ internal static class NativeMatchSubstitution
     internal static async Task<GameActionApplyResult> ApplyAsync(ActionStep step, GameSnapshot snapshot, CancellationToken token)
     {
         if (!TryIdentify(step, out var slot, out var leaving, out var entering) ||
-            !snapshot.Match.IsDuringMatch || snapshot.Match.SubsRemaining is not > 0 ||
+            !snapshot.Match.IsDuringMatch || (snapshot.Match.CanMakeSubstitution ?? (snapshot.Match.SubsRemaining is > 0)) == false ||
             !snapshot.Match.HasLiveLineupReadback ||
             !snapshot.Match.KickoffLineup.Any(p => p.SelectionSlotIndex == slot && p.PlayerId == leaving && !p.HasRedCard) ||
             !snapshot.Match.Bench.Any(p => p.PlayerId == entering && !p.IsInjured && !p.IsIneligible && !p.IsSuspended))
@@ -117,7 +117,7 @@ internal static class NativeMatchSubstitution
     {
         var live = GameStateReader.CaptureLightHeaderOnMainThread();
         var bound = false;
-        var tacticPath = GameStateReader.FindMatchTacticPath();
+        var tacticPath = GameStateReader.FindHumanMatchTacticPath();
         if (!SameMatch(live, expected) || string.IsNullOrWhiteSpace(tacticPath) ||
             FindLivePerson(slot, leaving, ref bound) is not { } person ||
             !BindingAccess.TrySetNode($"{MenuPath}.Person", TypedValue.Create(person)) ||

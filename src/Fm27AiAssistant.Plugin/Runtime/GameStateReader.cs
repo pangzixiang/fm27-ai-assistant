@@ -1444,7 +1444,7 @@ internal static class GameStateReader
 
         string? matchTacticPath = null;
         var matchPlayers = new Dictionary<string, SortedDictionary<int, string>>(StringComparer.Ordinal);
-        int? substitutionsRemaining = null;
+        var matchTacticCandidates = new List<string>();
 
         foreach (var (path, node) in BindingAccess.WalkTree(50000))
         {
@@ -1460,9 +1460,9 @@ internal static class GameStateReader
                     matchPlayers[group] = rows = new SortedDictionary<int, string>();
                 rows.TryAdd(slot, path.TrimStart('.'));
             }
-            else if (name == "SubsRemaining" && path.EndsWith(".Match.Tactic.SubsRemaining", StringComparison.OrdinalIgnoreCase))
+            if (IsMatchTacticNode(path, node))
             {
-                substitutionsRemaining ??= TryParseInt(BindingAccess.FormatTypedValue(node.Value));
+                matchTacticCandidates.Add(path.TrimStart('.'));
             }
 
             if (matchTacticPath is null && node.Value is { IsNull: false } held)
@@ -1527,8 +1527,16 @@ internal static class GameStateReader
                     };
             })
             .ToList();
-        substitutionsRemaining ??= string.IsNullOrWhiteSpace(matchTacticPath) ? null :
-            TryParseInt(BindingAccess.TryReadOrBindString($"{matchTacticPath.TrimStart('.')}.SubsRemaining", ref newlyBound));
+        var humanTactic = SelectHumanMatchTacticPath(matchTacticCandidates, ref newlyBound);
+        int? nativeRemaining = null, allowed = null, stoppages = null;
+        if (humanTactic is not null)
+        {
+            nativeRemaining = TryParseInt(BindingAccess.TryReadOrBindString($"{humanTactic}.SubsRemaining", ref newlyBound));
+            allowed = TryParseInt(BindingAccess.TryReadOrBindString($"{humanTactic}.TotalSubsAllowed", ref newlyBound));
+            stoppages = TryParseInt(BindingAccess.TryReadOrBindString($"{humanTactic}.StoppagesRemaining", ref newlyBound));
+        }
+
+        var appliedSubstitutes = new HashSet<int>();
         var bench = tactic.Bench.Where(slot => slot.PlayerId is > 0)
             .Select(slot => squad.FirstOrDefault(player => player.PlayerId == slot.PlayerId)
                 ?? new PlayerSnapshot { PlayerId = slot.PlayerId!.Value, Name = slot.PlayerName ?? string.Empty })
@@ -1552,6 +1560,16 @@ internal static class GameStateReader
         {
             kickoffLineup = liveStarters;
             bench.RemoveAll(substitute => liveStarters.Any(active => active.PlayerId == substitute.PlayerId));
+            if (nativeRemaining == 0 && stoppages == 0)
+            {
+                foreach (var path in matchPlayers.Values.SelectMany(rows => rows.Values))
+                {
+                    if (BindingAccess.TryReadOrBindString($"{path}.MatchWasSubbedOn", ref newlyBound) == "True" &&
+                        GameMatchPlayback.ReadHumanMatchPlayerId(path, ref newlyBound) is { } id &&
+                        squad.Any(player => player.PlayerId == id))
+                        appliedSubstitutes.Add(id);
+                }
+            }
         }
         else
         {
@@ -1575,6 +1593,8 @@ internal static class GameStateReader
                 incidents.Add(card);
         }
 
+        var (subsRemaining, subsUsed) = MatchSubstitutionCounts.Read(nativeRemaining, allowed, stoppages,
+            liveStarters is null ? null : appliedSubstitutes.Count);
         return new MatchSnapshot
         {
             IsDuringMatch = true,
@@ -1592,7 +1612,12 @@ internal static class GameStateReader
             ActiveMatchScreen = ReadMatchScreen(nativeUi),
             Commentary = fields.GetValueOrDefault("MatchHighlightCommentary", string.Empty),
             DugoutHint = dugoutHint,
-            SubsRemaining = substitutionsRemaining,
+            SubsRemaining = subsRemaining,
+            SubsUsed = subsUsed,
+            SubsAllowed = allowed,
+            SubstitutionStoppagesRemaining = stoppages,
+            NativeSubsRemaining = nativeRemaining,
+            CanMakeSubstitution = nativeRemaining is null ? null : nativeRemaining > 0,
             HasLiveLineupReadback = liveStarters is not null,
             KickoffLineup = kickoffLineup,
             Bench = bench,
@@ -1884,6 +1909,39 @@ internal static class GameStateReader
         return null;
     }
 
+    internal static string? FindHumanMatchTacticPath()
+    {
+        var candidates = new List<string>();
+        foreach (var (path, node) in BindingAccess.WalkTree(50000))
+            if (IsMatchTacticNode(path, node)) candidates.Add(path.TrimStart('.'));
+        var bound = false;
+        return SelectHumanMatchTacticPath(candidates, ref bound);
+    }
+
+    private static bool IsMatchTacticNode(string path, IReadOnlyNode node)
+    {
+        if (!string.Equals(node.Name, "Tactic", StringComparison.OrdinalIgnoreCase) ||
+            path.TrimStart('.').StartsWith("fm27ai.", StringComparison.Ordinal))
+            return false;
+        try { return node.Value?.Get()?.TryCast<FM.UI.MatchTacticReference>() is not null; }
+        catch { return false; }
+    }
+
+    private static string? SelectHumanMatchTacticPath(List<string> candidates, ref bool bound)
+    {
+        var team = BindingAccess.TryReadOrBindString("Human.Team.UniqueId", ref bound);
+        if (int.TryParse(team, out var id) && id > 0)
+        {
+            foreach (var path in candidates)
+            {
+                var candidateTeam = BindingAccess.TryReadOrBindString($"{path}.Team.UniqueId", ref bound);
+                if (int.TryParse(candidateTeam, out var candidateId) && candidateId == id)
+                    return path;
+            }
+        }
+        return null;
+    }
+
     private static string ReadMatchPeriod(FM.Match.FMMatchUIComponent? component)
     {
         try
@@ -2116,12 +2174,7 @@ internal static class GameStateReader
 
         for (var i = 0; i < 20; i++)
         {
-            var slotScope = $"fm27ai.g{_pullGen}.tactic.slot{i}";
-            BindingAccess.TryCopyNode($"{slotScope}.Boolean", "const.True", ref newlyBound);
-            BindingAccess.TryCopyNode($"{slotScope}.team", "Human.Team", ref newlyBound);
-            BindingAccess.TrySetIntNode($"{slotScope}.TeamSelectionIndex", i);
-
-            var st = $"{slotScope}.team.Tactic";
+            var st = BindLineupSlot(i, ref newlyBound);
             var playerName = BindingAccess.TryReadOrBindString($"{st}.PlayerFromTeamSelectionIndex.Name", ref newlyBound);
             var playerUidRaw = BindingAccess.TryReadOrBindString($"{st}.PlayerFromTeamSelectionIndex.UniqueId", ref newlyBound);
             var selPlayerIdxRaw = BindingAccess.TryReadOrBindString($"{st}.TacticsTeamSelectionForIndex.PlayerIndex", ref newlyBound);
@@ -2183,6 +2236,15 @@ internal static class GameStateReader
             InPossessionRoleOptions = ReadRoleOptions(withoutBall: false),
             OutOfPossessionRoleOptions = ReadRoleOptions(withoutBall: true)
         };
+    }
+
+    internal static string BindLineupSlot(int slot, ref bool newlyBound)
+    {
+        var scope = $"fm27ai.g{_pullGen}.tactic.slot{slot}";
+        BindingAccess.TryCopyNode($"{scope}.Boolean", "const.True", ref newlyBound);
+        BindingAccess.TryCopyNode($"{scope}.team", "Human.Team", ref newlyBound);
+        BindingAccess.TrySetIntNode($"{scope}.TeamSelectionIndex", slot);
+        return $"{scope}.team.Tactic";
     }
 
     internal static string DecodePositionMask(string rawMask)

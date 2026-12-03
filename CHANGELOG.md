@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.12] - 2026-12-03
+
+- Verify pre-match lineup changes against the target slot. A slow confirmation returns its proposal ID for status checks.
+- Read substitution quotas from the managed team and report player allowances separately from remaining stoppages and native availability.
+
 ## [2.1.11] - 2026-12-03
 
 - Restore Career navigation from post-match news and distinguish an unopened Job Centre from a successfully opened view with no vacancies.

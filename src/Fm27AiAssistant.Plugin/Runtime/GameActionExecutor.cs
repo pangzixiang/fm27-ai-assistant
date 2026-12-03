@@ -32,7 +32,7 @@ internal static partial class GameActionExecutor
             AssistantActionKind.MakeMatchSubstitution =>
                 await NativeMatchSubstitution.ApplyAsync(step, currentSnapshot, cancellationToken),
             AssistantActionKind.ApplyPreMatchLineupSlot =>
-                await ExecutePreMatchLineupPickAsync(step, cancellationToken),
+                await ExecutePreMatchLineupPickAsync(step, currentSnapshot, cancellationToken),
             AssistantActionKind.InitializeTacticAndLineup =>
                 await ExecuteInitializeTacticAndLineupAsync(step, cancellationToken),
             AssistantActionKind.InitializeSetPieces =>
@@ -194,24 +194,9 @@ internal static partial class GameActionExecutor
 
         if (step.Kind == AssistantActionKind.ApplyPreMatchLineupSlot)
         {
-            return await MainThreadDispatcher.RunAsync(() =>
-            {
-                var slot = int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var s) ? s : -1;
-                var pid = step.TargetPlayerId ?? (int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var p) ? p : -1);
-                var snap = GameStateReader.CaptureOnMainThread();
-                var found = snap.Tactic.Starters.FirstOrDefault(x => x.SlotIndex == slot)
-                            ?? snap.Tactic.Bench.FirstOrDefault(x => x.SlotIndex == slot);
-                var matched = found?.PlayerId == pid;
-                return new GameActionApplyResult
-                {
-                    Submitted = false,
-                    ObservedStatus = matched ? VerificationStatus.Applied : VerificationStatus.Unverified,
-                    Message = matched
-                        ? $"回读确认槽位 {slot} 已为球员 #{pid} ({found?.PlayerName})。"
-                        : $"回读槽位 {slot} 当前为 {found?.PlayerName ?? "空"} (#{found?.PlayerId})，尚未确认变更。",
-                    ReadbackAfter = found is null ? "空" : $"{found.PlayerName} (#{found.PlayerId})"
-                };
-            }, cancellationToken);
+            var slot = int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var s) ? s : -1;
+            var player = step.TargetPlayerId ?? (int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var p) ? p : -1);
+            return await VerifyLineupSlotAsync(currentSnapshot, slot, player, submitted: false, cancellationToken);
         }
 
         if (step.Kind == AssistantActionKind.ApplyPreMatchRole)
@@ -756,9 +741,10 @@ internal static partial class GameActionExecutor
 
     private static async Task<GameActionApplyResult> ExecutePreMatchLineupPickAsync(
         ActionStep step,
+        GameSnapshot expected,
         CancellationToken cancellationToken)
     {
-        if (!int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var slotIndex))
+        if (!int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var slotIndex) || slotIndex is < 0 or >= 20)
         {
             return new GameActionApplyResult
             {
@@ -779,17 +765,38 @@ internal static partial class GameActionExecutor
             };
         }
 
+        var existing = await MainThreadDispatcher.RunAsync(() =>
+        {
+            if (!SameLineupContext(expected, GameStateReader.CaptureLightHeaderOnMainThread()))
+                return false;
+            var bound = false;
+            var path = GameStateReader.BindLineupSlot(slotIndex, ref bound);
+            return int.TryParse(BindingAccess.TryReadOrBindString(path + ".PlayerFromTeamSelectionIndex.UniqueId", ref bound), out var id)
+                && id == playerId;
+        }, cancellationToken);
+        if (existing)
+            return new()
+            {
+                ObservedStatus = VerificationStatus.Applied, ReadbackAfter = $"#{playerId}",
+                Message = $"槽位 {slotIndex} 已是球员 #{playerId}。"
+            };
+
         await MainThreadDispatcher.RunAsync(() =>
         {
             var bound = false;
-            var scope = $"fm27ai.g{GameStateReader.PullGen}.tactic.slot{slotIndex}";
+            var path = GameStateReader.BindLineupSlot(slotIndex, ref bound);
+            var scope = path[..^".team.Tactic".Length];
             BindingAccess.TrySetNode(scope + ".InPossession", TypedValue.Create(true));
-            BindingAccess.TryGetOrBindValue(scope + ".team.Tactic.TeamSelectionIndexDropdown", ref bound);
+            BindingAccess.TryGetOrBindValue(path + ".TeamSelectionIndexDropdown", ref bound);
             EnsureTacticsPageOpen();
         }, cancellationToken);
         await Task.Delay(SettleDelayMs, cancellationToken);
         var submit = await MainThreadDispatcher.RunAsync<(bool Submitted, string? Error)>(() =>
         {
+            var live = GameStateReader.CaptureLightHeaderOnMainThread();
+            if (!SameLineupContext(expected, live) || !live.CanApplyWrites)
+                return (false, "赛前阵容操作的存档、日期或战术槽位已变化，请刷新后生成新提案。");
+
             var queue = BindingAccess.UiEvents;
             if (queue is null)
             {
@@ -883,7 +890,48 @@ internal static partial class GameActionExecutor
         }
 
         await Task.Delay(SettleDelayMs, cancellationToken);
-        return (await ReadbackAsync(step, new GameSnapshot(), cancellationToken)) with { Submitted = true };
+        return await VerifyLineupSlotAsync(expected, slotIndex, playerId, submitted: true, cancellationToken);
+    }
+
+    private static bool SameLineupContext(GameSnapshot expected, GameSnapshot current) =>
+        current.Save.IsLoaded && !current.Match.IsDuringMatch &&
+        current.Save.SaveBranchKey == expected.Save.SaveBranchKey && current.CurrentDate == expected.CurrentDate &&
+        current.Tactic.ActiveSlot == expected.Tactic.ActiveSlot;
+
+    private static async Task<GameActionApplyResult> VerifyLineupSlotAsync(
+        GameSnapshot expected, int slot, int player, bool submitted, CancellationToken ct)
+    {
+        if (slot is < 0 or >= 20 || player <= 0)
+            return new() { Submitted = submitted, ObservedStatus = VerificationStatus.Unverified, Message = "无法核对目标槽位或球员。" };
+
+        string? actual = null;
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            var result = await MainThreadDispatcher.RunAsync(() =>
+            {
+                if (!SameLineupContext(expected, GameStateReader.CaptureLightHeaderOnMainThread()))
+                    return (Current: false, Player: (string?)null);
+                var bound = false;
+                var path = GameStateReader.BindLineupSlot(slot, ref bound);
+                return (Current: true, Player: BindingAccess.TryReadOrBindString(path + ".PlayerFromTeamSelectionIndex.UniqueId", ref bound));
+            }, ct);
+            if (!result.Current)
+                break;
+            actual = result.Player;
+            if (int.TryParse(actual, out var id) && id == player)
+                return new()
+                {
+                    Submitted = submitted, ObservedStatus = VerificationStatus.Applied,
+                    Message = $"已回读确认槽位 {slot} 为球员 #{player}。", ReadbackAfter = $"#{player}"
+                };
+            if (attempt < 3) await Task.Delay(250, ct);
+        }
+
+        return new()
+        {
+            Submitted = submitted, ObservedStatus = VerificationStatus.Unverified, ReadbackAfter = actual,
+            Message = $"尚未回读确认槽位 {slot} 为球员 #{player}。请查询原提案状态或用 get_tactics 核对后再操作。"
+        };
     }
 
     internal static bool IsSetPieceCreatorVisible() =>
