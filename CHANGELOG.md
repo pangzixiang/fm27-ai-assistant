@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.13] - 2026-12-03
+
+- Return the original PNG from `capture_game_screenshot` as MCP image content so remote clients can receive and save it.
+
 ## [2.1.12] - 2026-12-03
 
 - Verify pre-match lineup changes against the target slot. A slow confirmation returns its proposal ID for status checks.

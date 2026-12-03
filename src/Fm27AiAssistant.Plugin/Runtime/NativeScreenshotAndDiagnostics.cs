@@ -60,10 +60,10 @@ internal static class NativeScreenshotAndDiagnostics
             {
                 try
                 {
-                    var fi = new FileInfo(filePath);
-                    if (fi.Length > 0)
+                    using var png = File.OpenRead(filePath);
+                    if (png.Length > 0)
                     {
-                        size = fi.Length;
+                        size = png.Length;
                         break;
                     }
                 }

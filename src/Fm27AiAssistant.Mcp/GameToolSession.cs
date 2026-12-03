@@ -8,7 +8,7 @@ using Fm27AiAssistant.Core.Models;
 namespace Fm27AiAssistant.Mcp;
 
 /// <summary>Owns previews and receipts for the current game process, across MCP client reconnects.</summary>
-internal sealed class GameToolSession(IGameGateway game, CancellationToken gameStopping)
+internal sealed class GameToolSession(IGameGateway game, CancellationToken gameStopping, string dataDirectory)
 {
     private const int PreviewVersion = 1;
     private const int MaxAuditEntries = 60;
@@ -18,17 +18,18 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
     private readonly Dictionary<string, ProposalRecord> _proposals = new(StringComparer.Ordinal);
     private ProposalRecord? _activeLineup;
     private readonly Queue<McpToolAuditEntry> _auditTrail = new(MaxAuditEntries + 1);
-    private readonly StoryChronicleStore _chronicle = new();
+    private readonly StoryChronicleStore _chronicle = new(Path.Combine(dataDirectory, "chronicle"));
     private readonly IssueReportStore _issues = new();
     private AutonomyPolicyState _autonomy = new();
 
-    public async Task<(JsonElement Data, bool Error)> InvokeAsync(string name, JsonElement arguments, CancellationToken requestToken)
+    public async Task<(JsonElement Data, bool Error, byte[]? Png)> InvokeAsync(string name, JsonElement arguments, CancellationToken requestToken)
     {
         using var requestStop = CancellationTokenSource.CreateLinkedTokenSource(requestToken, gameStopping);
         var cancellationToken = requestStop.Token;
         await _gate.WaitAsync(cancellationToken);
         var sw = Stopwatch.StartNew();
         (JsonElement Data, bool Error) outcome;
+        byte[]? png = null;
         try
         {
             if (_activeLineup is { Execution: { } running } lineup)
@@ -41,29 +42,37 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
                 else if (name is "get_proposal_status" or "confirm_proposal" or "cancel_proposal" &&
                          ReferenceEquals(Find(arguments), lineup))
                 {
-                    return Show(lineup);
+                    var (data, error) = Show(lineup);
+                    return (data, error, null);
                 }
                 else
                 {
-                    return Reply(new { ok = false, lineup.Proposal.ProposalId, error = "A lineup proposal is still running. Query its status before submitting another action." }, error: true);
+                    var (data, error) = Reply(new { ok = false, lineup.Proposal.ProposalId, error = "A lineup proposal is still running. Query its status before submitting another action." }, error: true);
+                    return (data, error, null);
                 }
             }
-            outcome = name switch
+            if (name == "capture_game_screenshot")
             {
-                "get_status" => await StatusAsync(arguments, cancellationToken),
-                "confirm_proposal" => await ConfirmAsync(arguments, cancellationToken),
-                "get_proposal_status" => await ReadbackAsync(arguments, cancellationToken),
-                "cancel_proposal" => Cancel(arguments),
-                "set_autonomy_policy" => SetAutonomyPolicy(arguments),
-                "capture_game_screenshot" => await CaptureScreenshotToolAsync(arguments, cancellationToken),
-                "record_story_moment" => await RecordStoryMomentAsync(arguments, cancellationToken),
-                "query_story_moments" => await QueryStoryMomentsAsync(arguments, cancellationToken),
-                "report_issue" => await ReportIssueAsync(arguments, cancellationToken),
-                "get_diagnostics_bundle" => await GetDiagnosticsBundleAsync(arguments, cancellationToken),
-                "wait_for_match_event" => await WaitForMatchEventAsync(arguments, cancellationToken),
-                "get_match_events" => await GetMatchEventsAsync(arguments, cancellationToken),
-                _ => await ReadOrStageAsync(name, arguments, cancellationToken)
-            };
+                (outcome, png) = await CaptureScreenshotToolAsync(arguments, cancellationToken);
+            }
+            else
+            {
+                outcome = name switch
+                {
+                    "get_status" => await StatusAsync(arguments, cancellationToken),
+                    "confirm_proposal" => await ConfirmAsync(arguments, cancellationToken),
+                    "get_proposal_status" => await ReadbackAsync(arguments, cancellationToken),
+                    "cancel_proposal" => Cancel(arguments),
+                    "set_autonomy_policy" => SetAutonomyPolicy(arguments),
+                    "record_story_moment" => await RecordStoryMomentAsync(arguments, cancellationToken),
+                    "query_story_moments" => await QueryStoryMomentsAsync(arguments, cancellationToken),
+                    "report_issue" => await ReportIssueAsync(arguments, cancellationToken),
+                    "get_diagnostics_bundle" => await GetDiagnosticsBundleAsync(arguments, cancellationToken),
+                    "wait_for_match_event" => await WaitForMatchEventAsync(arguments, cancellationToken),
+                    "get_match_events" => await GetMatchEventsAsync(arguments, cancellationToken),
+                    _ => await ReadOrStageAsync(name, arguments, cancellationToken)
+                };
+            }
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
                                    ex is ArgumentException or InvalidOperationException or IOException or InvalidDataException or TimeoutException or JsonException or OperationCanceledException)
@@ -80,7 +89,7 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
 
         if (name != "get_diagnostics_bundle")
             RecordAudit(name, arguments, outcome.Data, outcome.Error, sw.ElapsedMilliseconds);
-        return outcome;
+        return (outcome.Data, outcome.Error, png);
     }
 
     private async Task<(JsonElement, bool)> StatusAsync(JsonElement arguments, CancellationToken cancellationToken)
@@ -460,18 +469,36 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
 
     private static (JsonElement, bool) Reply(object payload, bool error = false) => (JsonSerializer.SerializeToElement(payload, Json), error);
 
-    private async Task<(JsonElement, bool)> CaptureScreenshotToolAsync(JsonElement arguments, CancellationToken ct)
+    private async Task<((JsonElement Data, bool Error) Outcome, byte[]? Png)> CaptureScreenshotToolAsync(JsonElement arguments, CancellationToken ct)
     {
         var label = ReadString(arguments, "label");
         var category = ReadString(arguments, "category") ?? "general";
         var header = await game.CaptureLightHeaderAsync(ct);
         var path = _chronicle.BuildScreenshotPath(header.Save.SaveBranchKey, header.CurrentDate, category, label);
         var shot = await game.CaptureScreenshotAsync(path, ct);
-        return Reply(new
+        var error = shot.Error;
+        byte[]? png = null;
+        if (shot.Captured)
         {
-            ok = shot.Captured,
+            try
+            {
+                var bytes = await File.ReadAllBytesAsync(path, ct);
+                if (IsCompletePng(bytes))
+                    png = bytes;
+                else
+                    error = "The game did not write a complete screenshot PNG.";
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                error = "The screenshot PNG could not be read on the game host.";
+            }
+        }
+
+        return (Reply(new
+        {
+            ok = png is not null,
             shot.FilePath,
-            shot.SizeBytes,
+            sizeBytes = png?.LongLength ?? shot.SizeBytes,
             shot.Width,
             shot.Height,
             shot.CaptureMethod,
@@ -481,9 +508,14 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
             shot.ActiveScreen,
             shot.MatchScore,
             shot.MatchMinute,
-            shot.Error
-        }, error: !shot.Captured);
+            error
+        }, error: png is null), png);
     }
+
+    private static bool IsCompletePng(ReadOnlySpan<byte> bytes) =>
+        bytes.Length >= 45 &&
+        bytes.StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }) &&
+        bytes.EndsWith(new byte[] { 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130 });
 
     private async Task<(JsonElement, bool)> RecordStoryMomentAsync(JsonElement arguments, CancellationToken ct)
     {

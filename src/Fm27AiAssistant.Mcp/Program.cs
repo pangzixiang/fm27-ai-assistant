@@ -50,7 +50,7 @@ try
         await ready.Task;
         if (ownerExited.IsCompleted || lifetimeEnded.IsCompleted) return 0;
 
-        var session = new GameToolSession(gateway, stopping.Token);
+        var session = new GameToolSession(gateway, stopping.Token, dataDirectory);
         await using var app = await StartHostAsync(session, stopping.Token);
         var running = app.WaitForShutdownAsync(stopping.Token);
         Report($"MCP listening for FM27 PID {ownerPid} at http://0.0.0.0:{port}/mcp");

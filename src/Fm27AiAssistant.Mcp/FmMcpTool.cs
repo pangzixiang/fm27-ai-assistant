@@ -22,7 +22,7 @@ internal sealed class FmMcpTool : McpServerTool
             """{"type":"object","properties":{"proposal_id":{"type":"string"}},"required":["proposal_id"],"additionalProperties":false}"""),
         new LlmToolDefinition("set_autonomy_policy", "Configure this MCP session's autonomy policy: 'assisted' (default, stage all proposals for human confirmation), 'supervised' (direct flow tools + staged proposals), or 'full_auto' (auto-confirm proposals with optional automatic pre-match save_as checkpoints).",
             """{"type":"object","properties":{"policy":{"type":"string","enum":["assisted","supervised","full_auto"]},"auto_checkpoint_before_match":{"type":"boolean"},"checkpoint_prefix":{"type":"string"}},"required":["policy"],"additionalProperties":false}"""),
-        new LlmToolDefinition("capture_game_screenshot", "Capture the live FM27 game frame to a PNG file via Unity native ScreenCapture (works at Main Menu or in-save; zero desktop click/OCR dependency). Useful for recording memorable moments, match highlights, tables, or visual bug evidence.",
+        new LlmToolDefinition("capture_game_screenshot", "Capture the live FM27 game frame at the main menu or in a save. Returns the PNG directly as an MCP image and includes metadata about the archived copy on the game host.",
             """{"type":"object","properties":{"label":{"type":"string","description":"Short slug for filename, e.g. derby-winner-90min."},"category":{"type":"string","enum":["highlight","tactics","transfer","table","trophy","bug","general"],"default":"general"}},"additionalProperties":false}"""),
         new LlmToolDefinition("record_story_moment", "Record a structured highlight/story moment (with optional automatic screenshot and live match/date metadata) into the save's chronicle for later AI recall or short-video generation.",
             """{"type":"object","properties":{"title":{"type":"string"},"summary":{"type":"string"},"category":{"type":"string","enum":["goal","match_result","comeback","tactical_masterclass","transfer","youth_debut","injury_drama","press_quote","trophy","milestone","funny","other"],"default":"other"},"importance":{"type":"integer","minimum":1,"maximum":5,"default":3},"tags":{"type":"string","description":"Comma-separated tags."},"players":{"type":"string","description":"Comma-separated player names."},"quote":{"type":"string","description":"Optional memorable commentary or press quote."},"take_screenshot":{"type":"boolean","default":true}},"required":["title","summary"],"additionalProperties":false}"""),
@@ -58,12 +58,13 @@ internal sealed class FmMcpTool : McpServerTool
         CancellationToken cancellationToken = default)
     {
         var arguments = JsonSerializer.SerializeToElement(request.Params?.Arguments ?? new Dictionary<string, JsonElement>());
-        var (data, error) = await _session.InvokeAsync(ProtocolTool.Name, arguments, cancellationToken);
+        var (data, error, png) = await _session.InvokeAsync(ProtocolTool.Name, arguments, cancellationToken);
+        var metadata = new TextContentBlock { Text = data.GetRawText() };
         return new CallToolResult
         {
             IsError = error,
             StructuredContent = data,
-            Content = [new TextContentBlock { Text = data.GetRawText() }]
+            Content = png is null ? [metadata] : [metadata, ImageContentBlock.FromBytes(png, "image/png")]
         };
     }
 }

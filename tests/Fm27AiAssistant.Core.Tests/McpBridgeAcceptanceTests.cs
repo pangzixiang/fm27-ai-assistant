@@ -17,6 +17,42 @@ namespace Fm27AiAssistant.Core.Tests;
 public sealed class McpBridgeAcceptanceTests
 {
     [Fact]
+    public async Task ScreenshotReturnsTheOriginalPngOverMcpAndRejectsIncompleteFiles()
+    {
+        using var owner = Process.GetCurrentProcess();
+        var directory = Directory.CreateTempSubdirectory("fm27-mcp-screenshot-");
+        var port = UnusedPort();
+        var game = new FakeGame();
+        try
+        {
+            using var fixture = new CompanionFixture(owner, game, directory.FullName, port);
+            await fixture.WaitForStartupAsync();
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
+            var client = new JsonRpcClient(http);
+            await client.InitializeAsync();
+
+            var result = await client.CallAsync("tools/call", new { name = "capture_game_screenshot", arguments = new { } });
+            Assert.False(result.GetProperty("isError").GetBoolean());
+            var metadata = result.GetProperty("structuredContent");
+            Assert.True(metadata.GetProperty("ok").GetBoolean());
+            var image = Assert.Single(result.GetProperty("content").EnumerateArray(), block => block.GetProperty("type").GetString() == "image");
+            Assert.Equal("image/png", image.GetProperty("mimeType").GetString());
+            Assert.Equal(FakeGame.ScreenshotPng, image.GetProperty("data").GetBytesFromBase64());
+            Assert.Equal(FakeGame.ScreenshotPng.Length, metadata.GetProperty("sizeBytes").GetInt64());
+            Assert.Equal(FakeGame.ScreenshotPng, File.ReadAllBytes(metadata.GetProperty("filePath").GetString()!));
+
+            game.IncompleteScreenshot = true;
+            var failed = await client.CallAsync("tools/call", new { name = "capture_game_screenshot", arguments = new { label = "incomplete" } });
+            Assert.True(failed.GetProperty("isError").GetBoolean());
+            var error = failed.GetProperty("structuredContent");
+            Assert.False(error.GetProperty("ok").GetBoolean());
+            Assert.Contains("complete screenshot PNG", error.GetProperty("error").GetString());
+            Assert.All(failed.GetProperty("content").EnumerateArray(), block => Assert.Equal("text", block.GetProperty("type").GetString()));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void BootstrapStopsUnknownBuildsAndChangedFilesBeforeLoadingTheBridge()
     {
         var temporary = Directory.CreateTempSubdirectory("fm27-bootstrap-");
@@ -441,6 +477,17 @@ public sealed class McpBridgeAcceptanceTests
 
     private sealed class FakeGame : IGameGateway
     {
+        public static readonly byte[] ScreenshotPng = Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR9sAAAAASUVORK5CYII=");
+        public bool IncompleteScreenshot { get; set; }
+
+        public async Task<ScreenshotResultSnapshot> CaptureScreenshotAsync(string filePath, CancellationToken cancellationToken = default)
+        {
+            var bytes = IncompleteScreenshot ? ScreenshotPng[..^12] : ScreenshotPng;
+            await File.WriteAllBytesAsync(filePath, bytes, cancellationToken);
+            return new ScreenshotResultSnapshot { Captured = true, FilePath = filePath, SizeBytes = bytes.Length, Width = 1, Height = 1 };
+        }
+
         private GameSnapshot _snapshot = new()
         {
             Save = new() { ClubId = "1", ClubName = "Fixture FC", SaveFileName = "fixture.fm", GameVersion = "27.1.1" },
