@@ -6,9 +6,9 @@ An MCP server for Football Manager 27 on Windows. Open the game from Steam and u
 
 ## Install and connect
 
-Download the full package and checksum from the [v1.0.1 release](https://github.com/pangzixiang/fm27-ai-assistant/releases/tag/v1.0.1). Copy the [installation prompt](INSTALL.md) to your agent to verify and install the package on Windows.
+Download the full package and checksum from the [v2.1.7 release](https://github.com/pangzixiang/fm27-ai-assistant/releases/tag/v2.1.7). Copy the [installation prompt](INSTALL.md) to your agent to verify and install the package on Windows.
 
-1. Save and close FM27. Check `FM27AiAssistant-v1.0.1-win-x64-full.zip` against the accompanying `SHA256SUMS.txt`, then extract it.
+1. Save and close FM27. Check `FM27AiAssistant-v2.1.7-win-x64-full.zip` against the accompanying `SHA256SUMS.txt`, then extract it.
 2. Open PowerShell in the extracted folder and run `powershell -ExecutionPolicy Bypass -File .\install.ps1`. Pass `-FM27Dir` for a custom Steam game directory. The same installer upgrades a supported installation and backs up the files it replaces.
 3. Start FM27 from Steam and load a career. The interface plugin starts the MCP once the game interface is ready. The MCP exits when FM27 closes.
 4. Add a Streamable HTTP MCP in your chosen client at `http://127.0.0.1:5728/mcp`. Manage projects, models and conversations in the client.
@@ -18,6 +18,8 @@ Startup diagnostics are in `%LOCALAPPDATA%\FM27AiAssistant\bootstrap.log` and `m
 Both Skills are installed under `BepInEx\fm27-mcp\skills`. Import the folders into your chosen Agent project. Use `fm27-mcp-use` to connect, check the active save, preview actions and reconnect. [Usage Skill](skills/fm27-mcp-use/SKILL.md)
 
 The MCP listens on all IPv4 interfaces (`0.0.0.0:5728`). Agents on the network use `http://<game computer IPv4>:5728/mcp` directly. Use `fm27-mcp-maintenance` for the Windows firewall rule, updates or uninstall. [Maintenance Skill](skills/fm27-mcp-maintenance/SKILL.md)
+
+The optional `FM27AiAssistant-v2.1.7-hermes.zip` enables career session rotation and progress updates for the `fm27` profile. See the [Hermes integration guide](integrations/hermes/fm27-career-rotation/README.md).
 
 ## Game tools
 

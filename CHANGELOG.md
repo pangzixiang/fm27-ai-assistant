@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.7] - 2026-12-03
+
+- Add a separate Hermes integration package for the `fm27` profile. Career runs rotate to a fresh conversation after a completed match or up to seven in-game days without a match. Continuations verify the save and honor the player's target, authorization and stop conditions.
+- Report progress in the original chat before advancing, at halftime, after material decisions, and at the end of each segment. Pause for decisions that need the player's input.
+- Ship the Windows x64 full package with the existing FM27 MCP tools, career and tactical skills, and the recent inbox, match-day and off-season fixes.
+
 ## [2.0.0] - 2026-12-01
 
 - **Pure-MCP Autonomous FM27 Gameplay + Media Chronicle, Self-Diagnostics, Official IGE & Unemployed Job Hunting (85 MCP tools total, +45 new tools; zero OS mouse/keyboard simulation)**:

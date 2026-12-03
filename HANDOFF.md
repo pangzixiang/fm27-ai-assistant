@@ -1,5 +1,10 @@
 # 开发交接
 
+## 2026-12-03 v2.1.7 GitHub 发行
+
+- Windows 完整包更新到 v2.1.7，并新增独立的 Hermes ZIP，包含会话轮换钩子、主动汇报规则、三套技能与安装说明。两份归档共用 `SHA256SUMS.txt`。
+- WSL Release 构建 0 警告、0 错误，82/82 离线测试通过。此次只发布 GitHub。已运行的 Hermes 配置沿用下文的部署与验收记录。
+
 ## 2026-12-03 Hermes fm27 推进期间主动汇报
 
 - 在 `fm27` 的 [SOUL 追加规则](integrations/hermes/fm27-career-rotation/SOUL-addendum.md) 指定开场、半场或关键决策、赛后和阻塞时的可见进度。长时间处理中约五分钟补一条有事实依据的简讯。沿用 Hermes 原聊天的中间回复通道。

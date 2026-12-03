@@ -38,19 +38,30 @@ fi
 printf '%s  %s\n' "$BEP_SHA256" "$BEP_ZIP" | sha256sum --check --status
 
 ZIP="$DIST_DIR/FM27AiAssistant-v${VERSION}-win-x64-full.zip"
-python3 - "$BEP_ZIP" "$STAGE" "$ZIP" <<'PY'
+HERMES_ZIP="$DIST_DIR/FM27AiAssistant-v${VERSION}-hermes.zip"
+python3 - "$BEP_ZIP" "$STAGE" "$ZIP" "$HERMES_ZIP" <<'PY'
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 import sys
 
-loader, staging, archive = map(Path, sys.argv[1:])
+loader, staging, archive, hermes_archive = map(Path, sys.argv[1:])
 with ZipFile(loader) as bundle:
     bundle.extractall(staging / "bepinex")
 with ZipFile(archive, "w", ZIP_DEFLATED, compresslevel=6) as bundle:
     for item in sorted(staging.rglob("*")):
         if item.is_file():
             bundle.write(item, item.relative_to(staging).as_posix())
+integration = Path("integrations/hermes/fm27-career-rotation")
+with ZipFile(hermes_archive, "w", ZIP_DEFLATED, compresslevel=6) as bundle:
+    for name in ("HOOK.yaml", "handler.py", "SOUL-addendum.md", "README.md"):
+        bundle.write(integration / name, f"fm27-career-rotation/{name}")
+    for skill in ("fm27-mcp-use", "fm27-career-project", "fm27-tactical-coaching"):
+        for item in sorted((Path("skills") / skill).rglob("*")):
+            if item.is_file() and "__pycache__" not in item.parts and item.suffix != ".pyc":
+                bundle.write(item, item.as_posix())
+    bundle.write(staging / "version.txt", "version.txt")
+    bundle.write("LICENSE", "LICENSE")
 PY
 
-(cd "$DIST_DIR" && sha256sum "$(basename "$ZIP")" > SHA256SUMS.txt)
-ls -lh "$ZIP" "$DIST_DIR/SHA256SUMS.txt"
+(cd "$DIST_DIR" && sha256sum "$(basename "$ZIP")" "$(basename "$HERMES_ZIP")" > SHA256SUMS.txt)
+ls -lh "$ZIP" "$HERMES_ZIP" "$DIST_DIR/SHA256SUMS.txt"

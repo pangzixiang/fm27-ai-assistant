@@ -6,9 +6,9 @@
 
 ## 安装与连接
 
-从 [v1.0.1 发行页](https://github.com/pangzixiang/fm27-ai-assistant/releases/tag/v1.0.1) 下载完整包和校验文件。把 [安装提示](INSTALL.md) 复制给你的 Agent，让它校验安装包并完成安装。
+从 [v2.1.7 发行页](https://github.com/pangzixiang/fm27-ai-assistant/releases/tag/v2.1.7) 下载完整包和校验文件。把 [安装提示](INSTALL.md) 复制给你的 Agent，让它校验安装包并完成安装。
 
-1. 保存并关闭 FM27。用同批 `SHA256SUMS.txt` 核对 `FM27AiAssistant-v1.0.1-win-x64-full.zip`，然后解压。
+1. 保存并关闭 FM27。用同批 `SHA256SUMS.txt` 核对 `FM27AiAssistant-v2.1.7-win-x64-full.zip`，然后解压。
 2. 在解压目录打开 PowerShell，运行 `powershell -ExecutionPolicy Bypass -File .\install.ps1`。自定义 Steam 安装目录可传 `-FM27Dir`。升级同样运行此安装入口，安装器会备份它替换的文件。
 3. 从 Steam 正常打开 FM27，载入职业存档。游戏接口就绪时会启动本机 MCP 进程。FM27 退出后，MCP 端口随之关闭。
 4. 在你选择的客户端添加 Streamable HTTP MCP，填入 `http://127.0.0.1:5728/mcp` 即可连接。客户端负责模型、项目和会话配置。
@@ -18,6 +18,8 @@
 安装后可把 `BepInEx\fm27-mcp\skills` 下的两个目录导入你选定的客户端项目。首次连接、查询阵容、提案确认与断线重连使用 `fm27-mcp-use`。[使用 Skill](skills/fm27-mcp-use/SKILL.md)
 
 MCP 默认监听所有 IPv4 接口（`0.0.0.0:5728`），同网段的电脑直接填入 `http://<游戏电脑的 IPv4>:5728/mcp` 即可使用整套工具。Windows 防火墙规则、更新或卸载使用 `fm27-mcp-maintenance`。[维护 Skill](skills/fm27-mcp-maintenance/SKILL.md)
+
+Hermes 用户可另外下载发行页的 `FM27AiAssistant-v2.1.7-hermes.zip`，为 `fm27` profile 启用自动换会话和推进期间汇报。见 [Hermes 集成](integrations/hermes/fm27-career-rotation/README.md)。
 
 ## 游戏工具
 

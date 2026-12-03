@@ -1,0 +1,16 @@
+# FM27 Hermes 集成
+
+此包为 Hermes 的 `fm27` profile 提供生涯会话自动轮换和原聊天进度汇报。已用 Hermes Agent v0.23.4（上游 `8fc03744`）验证。轮换钩子调用该版本的网关内部接口。升级 Hermes 后，先用独立会话验证再恢复长时间推进。
+
+## 安装
+
+1. 用发行页同批 `SHA256SUMS.txt` 核对 Hermes ZIP 并解压。
+2. 确认已有名为 `fm27` 的 Hermes profile，并且该 profile 能通过 FM27 MCP 回读已载入存档。以下目录均相对于该 profile 的 Hermes home。
+3. 把 `fm27-career-rotation/HOOK.yaml` 和 `handler.py` 放入 `hooks/fm27-career-rotation/`。创建 `fm27-rotation/`，让运行 Hermes 的账户能写入，权限设为 `0700`。
+4. 将包内 `skills/` 中的三个技能安装到 profile 的 `skills/`。保留已有的生涯记录和实战笔记。
+5. 备份 `SOUL.md`，追加 `fm27-career-rotation/SOUL-addendum.md`。如果已有同名章节，按包内内容更新一次。
+6. 在网关空闲时重启以加载钩子。运行 `hermes -p fm27 sessions refresh-prompts`，使已有会话在下一回合加载新规则。
+
+给 bot 一个明确的终点，例如「继续执教到本月最后一场比赛结束」。它在赛后交接，无比赛时每段最多七个游戏日。新会话先核对存档与项目状态，再继续原目标。遇到需要玩家决定的事项时，在原聊天汇报并暂停。到达目标后，新会话保持空闲。
+
+移除时在空闲期移出钩子，恢复 `SOUL.md` 的相应章节，再重启网关。
