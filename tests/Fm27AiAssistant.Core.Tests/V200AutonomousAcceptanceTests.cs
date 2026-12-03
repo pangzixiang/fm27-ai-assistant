@@ -105,9 +105,14 @@ public sealed class V200AutonomousAcceptanceTests
         Assert.Equal("确认季前周期: 2027年6月28日", fakeGame.LastInboxActionId);
 
         Assert.False(GameFlowRules.IsInboxMessageBlocker("NeedAction", "0", 0));
-        Assert.True(GameFlowRules.IsInboxMessageBlocker("NeedAction", "1", 0));
+        Assert.False(GameFlowRules.IsInboxMessageBlocker("NeedAction", "1", 0));
+        Assert.True(GameFlowRules.IsInboxMessageBlocker("NeedAction", "1", 1));
         Assert.True(GameFlowRules.IsInboxMessageBlocker("NeedAction", null, 0));
         Assert.True(GameFlowRules.IsInboxMessageBlocker("Messages", "0", 1));
+        Assert.True(GameFlowRules.NeedsNativeResponsePrompt("NeedAction", "1", 0));
+        Assert.False(GameFlowRules.NeedsNativeResponsePrompt("NeedAction", "1", 1));
+        Assert.False(GameFlowRules.NeedsNativeResponsePrompt("NeedAction", "0", 0));
+        Assert.False(GameFlowRules.NeedsNativeResponsePrompt("NeedAction", "14", 0));
 
         var conv = await GameToolCatalog.ExecuteAsync(gateway, "get_active_conversation", Parse("{}"), CancellationToken.None);
         Assert.True(conv.Data!.Value.GetProperty("data").GetProperty("isActive").GetBoolean());

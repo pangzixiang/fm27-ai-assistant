@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.8] - 2026-12-03
+
+- Expose the native response when FM27 requires action and the inbox shows zero required items. A single-step advance presses the native response button once and checks the result.
+
 ## [2.1.7] - 2026-12-03
 
 - Add a separate Hermes integration package for the `fm27` profile. Career runs rotate to a fresh conversation after a completed match or up to seven in-game days without a match. Continuations verify the save and honor the player's target, authorization and stop conditions.

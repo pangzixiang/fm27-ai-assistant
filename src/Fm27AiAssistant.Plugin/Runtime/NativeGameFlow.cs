@@ -129,6 +129,16 @@ internal static class NativeGameFlow
                 SuggestedTool = "advance_game"
             });
         }
+        else if (GameFlowRules.NeedsNativeResponsePrompt(continueState, mustRespondGroup, mustRespondCount))
+        {
+            blockers.Add(new PendingBlockerSnapshot
+            {
+                Kind = "NativeResponseRequired",
+                Summary = "FM27 requires a response, but the inbox exposes no required item. Call advance_game in step mode once to open the native response.",
+                GroupingCode = mustRespondGroup,
+                SuggestedTool = "advance_game"
+            });
+        }
         else if (GameFlowRules.IsInboxMessageBlocker(continueState, mustRespondGroup, mustRespondCount))
         {
             blockers.Add(new PendingBlockerSnapshot
@@ -375,6 +385,14 @@ internal static class NativeGameFlow
                 stopReason = $"Reached target date {current.CurrentDate}";
                 break;
             }
+            var nativeResponse = current.Blockers.FirstOrDefault(b => b.Kind == "NativeResponseRequired");
+            if (nativeResponse is not null)
+            {
+                if (mode == "step")
+                    return await OpenNativeResponseAsync(current, ct);
+                stopReason = nativeResponse.Summary;
+                break;
+            }
             if (current.Blockers.Any(b => b.Kind is "MustRespondMessage" or "TransferOffer" or "ShirtNumbers" or "SetPieceWizard"))
             {
                 stopReason = $"Stopped at blocker: {current.Blockers[0].Summary}";
@@ -483,6 +501,47 @@ internal static class NativeGameFlow
                 : stopReason,
             ReadbackBefore = $"{startDate} ({startState.ContinueState})",
             ReadbackAfter = $"{endState.CurrentDate} ({endState.Stage} / {endState.ContinueState})"
+        };
+    }
+
+    private static async Task<GameActionApplyResult> OpenNativeResponseAsync(GameFlowStateSnapshot before, CancellationToken ct)
+    {
+        var submitted = await MainThreadDispatcher.RunAsync(() =>
+        {
+            var current = ReadGameFlowStateOnMainThread();
+            return current.IsLoaded && current.Stage == "Daily" &&
+                   current.SaveBranchKey == before.SaveBranchKey && current.CurrentDate == before.CurrentDate &&
+                   current.Blockers.Any(b => b.Kind == "NativeResponseRequired") &&
+                   TryClickContinueButtonOnMainThread();
+        }, ct);
+        if (submitted)
+            await WaitForContinueSettleAsync(ct);
+
+        var after = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
+        var response = submitted && after.SaveBranchKey == before.SaveBranchKey && after.Stage == "Daily" &&
+                       after.Blockers.Any(b => b.Kind == "NativeResponseRequired")
+            ? await MainThreadDispatcher.RunAsync(NativeInboxAndTalk.ReadSelectedResponseOnMainThread, ct)
+            : null;
+        var changed = after.CurrentDate != before.CurrentDate ||
+                      after.ContinueState != before.ContinueState ||
+                      after.Stage != before.Stage ||
+                      !after.Blockers.Any(b => b.Kind == "NativeResponseRequired");
+        return new GameActionApplyResult
+        {
+            Submitted = submitted,
+            ObservedStatus = !submitted ? VerificationStatus.Rejected : changed || response is not null
+                ? VerificationStatus.Applied : VerificationStatus.Unverified,
+            Message = !submitted
+                ? "The native response state changed or its enabled Continue button was not available."
+                : response is not null
+                    ? $"FM27 opened '{response.Subject}'. Call get_inbox_message with message_id='{response.MessageId}' and choose a response."
+                : changed
+                    ? "Opened the native response once. Inspect the returned flow state before continuing."
+                    : "Pressed the native response button once, but FM27 still reports a required response without an inbox item. Inspect the in-game panel before retrying.",
+            ReadbackBefore = $"{before.CurrentDate} ({before.ContinueState})",
+            ReadbackAfter = response is null
+                ? $"{after.CurrentDate} ({after.Stage} / {after.ContinueState})"
+                : $"Inbox message {response.MessageId}: {response.Subject}"
         };
     }
 
@@ -621,7 +680,24 @@ internal static class NativeGameFlow
     internal static bool TryTriggerContinueOnMainThread()
     {
         DismissTutorialOverlayOnMainThread();
-        // Prefer enabled continue-button with ContinueGame event (works reliably on Today's Fixtures & matchday too)
+        if (TryClickContinueButtonOnMainThread())
+            return true;
+
+        try
+        {
+            if (BindingAccess.Events is not null)
+            {
+                BindingAccess.Events.SendEvent(new ContinueGameEvent());
+                return true;
+            }
+        }
+        catch { }
+
+        return false;
+    }
+
+    private static bool TryClickContinueButtonOnMainThread()
+    {
         try
         {
             foreach (var el in NativeUiTableHelper.AllElements())
@@ -636,16 +712,6 @@ internal static class NativeGameFlow
                     btn.SimulateButtonClick(false);
                     return true;
                 }
-            }
-        }
-        catch { }
-
-        try
-        {
-            if (BindingAccess.Events is not null)
-            {
-                BindingAccess.Events.SendEvent(new ContinueGameEvent());
-                return true;
             }
         }
         catch { }

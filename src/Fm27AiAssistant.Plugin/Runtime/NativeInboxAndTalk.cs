@@ -109,6 +109,35 @@ internal static class NativeInboxAndTalk
         return new InboxMessageDetailSnapshot { MessageId = messageId, Note = "FM27 did not display the requested message." };
     }
 
+    internal static InboxMessageDetailSnapshot? ReadSelectedResponseOnMainThread()
+    {
+        var content = NativeUiTableHelper.AllElements().FirstOrDefault(element =>
+            element.name == "MessagesToolBlockMessageContent" && NativeUiTableHelper.IsShown(element));
+        if (content is null)
+            return null;
+
+        var body = NativeGameFlow.ReadButtonText(content);
+        var matchingIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in BindingAccess.EnumeratePaths())
+        {
+            if (!path.EndsWith(".NewsTitleString", StringComparison.Ordinal))
+                continue;
+            var prefix = path[..^".NewsTitleString".Length];
+            var subject = BindingAccess.CleanRichText(BindingAccess.TryReadString(path) ?? string.Empty).Trim();
+            if (subject.Length == 0 || !body.Contains(subject, StringComparison.OrdinalIgnoreCase) ||
+                !IsTrue($"{prefix}.CanRespond"))
+                continue;
+            var id = BindingAccess.TryReadString($"{prefix}.UniqueId") ?? BindingAccess.TryReadString($"{prefix}.NewsItemId");
+            if (!string.IsNullOrWhiteSpace(id))
+                matchingIds.Add(id);
+        }
+
+        if (matchingIds.Count != 1)
+            return null;
+        var detail = TrySelectAndReadInboxMessageOnMainThread(matchingIds.Single(), clickRow: false);
+        return detail.Found && detail.Actions.Any(a => a.IsEnabled) ? detail : null;
+    }
+
     public static async Task<GameActionApplyResult> ExecuteRespondInboxMessageAsync(ActionStep step, CancellationToken ct)
     {
         if (bool.TryParse(step.Parameters.GetValueOrDefault("markAllRead"), out var markAll) && markAll)
