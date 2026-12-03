@@ -1,5 +1,12 @@
 # 开发交接
 
+## 2026-12-03 Hermes fm27 生涯会话自动轮换
+
+- [网关钩子](integrations/hermes/fm27-career-rotation/handler.py) 仅部署到 Orange Pi 的 `fm27` profile。普通比赛以赛后退出比赛画面、复盘和状态落盘为交接点，无比赛时每段最多七个游戏日。已有玩家目标未完成时，从新会话回读同一存档并接续。目标完成时新会话保持空闲。
+- 使用 Hermes v0.23.4（`8fc03744`）的回合结算回调和原生会话轮换。交接快照必须与项目的 `STATE.json` 分支、日期一致。失败、已中断、待确认、结果未知或已有下一条玩家输入时停止自动接续。Hermes 升级后复核私有网关接口。
+- 在真实共享网关内用独立 CLI 会话、假模型和临时项目验收。连续目标首次结算后切换到新 transcript，仅产生一条成功的续接 admission。模型收到交接目标且没有旧回合消息。目标完成用例创建空 transcript，未提交续接。针对中断、失败、排队、结果未知和变更后的路由执行了守卫验证。正式 FM27 存档未用于本次试跑。
+- 部署文件位于 `/opt/data/profiles/fm27/hooks/fm27-career-rotation/`，同 profile 的 `SOUL.md` 应用 [会话交接规则](integrations/hermes/fm27-career-rotation/SOUL-addendum.md)，运行收件目录是 `fm27-rotation/`。SOUL 备份位于 `backups/fm27-career-rotation.WWsKAE/SOUL.md`。确认各 profile 无已启动或排队的回合后重启共享网关（PID 831 → 2451），两个 FM27 验收回合由重启后的网关处理。回退时移出该钩子并还原备份中的 SOUL，再于空闲期重启共享网关。
+
 ## 2026-12-03 v2.1.6 将战术和生涯技能纳入完整安装
 
 - 代码提交 `c25fc08` 基于 Bug #15 修复 `bf4549f` 及两项技能提交。2.1.5 成品缺少生涯项目技能，旧安装映射也未安装两个新技能。2.1.6 将两套技能和引用／脚本纳入安装、更新及卸载清单，同步版本与安装说明。

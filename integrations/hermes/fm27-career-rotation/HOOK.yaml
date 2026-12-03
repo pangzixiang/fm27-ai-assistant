@@ -1,0 +1,4 @@
+name: fm27-career-rotation
+description: Rotate FM27 career chats after a committed checkpoint
+events:
+  - agent:end
