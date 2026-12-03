@@ -449,8 +449,9 @@ internal static class NativeGameFlow
                 // Overlay panels (e.g. Squad Registration) or non-dismissed Messages state can swallow continue-button clicks.
                 var recoveredProcessed = false;
                 var recoveredStillProcessing = false;
-                var recovered = await MainThreadDispatcher.RunAsync(
-                    () => TryRecoverStuckContinueOnMainThread(current, markRead), ct);
+                var recovered = current.ContinueState == "Messages"
+                    ? await RecoverMessagesContinueAsync(current, markRead, ct)
+                    : await MainThreadDispatcher.RunAsync(() => TryRecoverStuckContinueOnMainThread(current, markRead), ct);
                 if (recovered)
                 {
                     (recoveredProcessed, recoveredStillProcessing) = await WaitForContinueSettleAsync(ct);
@@ -583,9 +584,7 @@ internal static class NativeGameFlow
         try
         {
             var current = ReadGameFlowStateOnMainThread();
-            if (!current.CanContinue || current.Stage != "Daily" || current.Blockers.Count != 0 ||
-                current.SaveBranchKey != expected.SaveBranchKey || current.CurrentDate != expected.CurrentDate ||
-                current.ContinueState != expected.ContinueState)
+            if (!CanRetryDailyContinue(expected, current))
                 return false;
 
             ContinueManagerModule? mod = null;
@@ -600,12 +599,9 @@ internal static class NativeGameFlow
 
             if (mod is null) return false;
 
-            // The Portal can already be open behind the Fixtures panel.
-            var portalOpen = mod.IsPortalPanelOpenOrOpening;
-            if (current.ContinueState == "Messages" || !portalOpen)
-                mod.ClosePanelsForPortal(false, false);
-            if (!portalOpen)
+            if (!mod.IsPortalPanelOpenOrOpening)
             {
+                mod.ClosePanelsForPortal(false, false);
                 mod.GoToPortalScreen(false, false);
             }
 
@@ -619,6 +615,52 @@ internal static class NativeGameFlow
         {
             return false;
         }
+    }
+
+    private static bool CanRetryDailyContinue(GameFlowStateSnapshot expected, GameFlowStateSnapshot current) =>
+        current.CanContinue && current.Stage == "Daily" && current.Blockers.Count == 0 &&
+        current.SaveBranchKey == expected.SaveBranchKey && current.CurrentDate == expected.CurrentDate &&
+        current.ContinueState == expected.ContinueState;
+
+    private static async Task<bool> RecoverMessagesContinueAsync(
+        GameFlowStateSnapshot expected, bool markRead, CancellationToken ct)
+    {
+        // A Portal left open by the post-match flow can keep stale controls even after its covering layers close.
+        var reset = await MainThreadDispatcher.RunAsync(() =>
+        {
+            if (!CanRetryDailyContinue(expected, ReadGameFlowStateOnMainThread()))
+                return false;
+            var manager = Resources.FindObjectsOfTypeAll<ContinueManagerModule>()
+                .FirstOrDefault(module => module is not null && module.isActiveAndEnabled);
+            if (manager is null || manager.m_hasDeferredTaskAction)
+                return false;
+            manager.ClosePanelsForPortal(false, false);
+            if (manager.IsPortalPanelOpenOrOpening)
+                manager.ClosePortalPanel();
+            return true;
+        }, ct);
+        if (!reset)
+            return false;
+
+        await Task.Delay(350, ct);
+        await NativeScreenNavigation.NavigateAsync(markRead ? "inbox" : "portal", null, ct);
+        if (markRead)
+        {
+            await MainThreadDispatcher.RunAsync(NativeInboxAndTalk.TryMarkAllMessagesReadOnMainThread, ct);
+            await Task.Delay(250, ct);
+        }
+
+        return await MainThreadDispatcher.RunAsync(() =>
+        {
+            var current = ReadGameFlowStateOnMainThread();
+            if (!CanRetryDailyContinue(expected, current))
+                return false;
+            // Dispatch through the gameplay event subsystem after rebuilding the Portal.
+            if (BindingAccess.Events is not { } events)
+                return false;
+            events.SendEvent(new ContinueGameEvent());
+            return true;
+        }, ct);
     }
 
     public static async Task<GameActionApplyResult> ExecuteRespondDialogAsync(ActionStep step, CancellationToken ct)
@@ -716,6 +758,25 @@ internal static class NativeGameFlow
         }
         catch { }
 
+        return false;
+    }
+
+    internal static bool TryOpenTransferResponseOnMainThread()
+    {
+        if (BindingAccess.TryReadString("continue.State") != "NeedAction" ||
+            BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping") != "3" ||
+            IsProcessingOnMainThread() || ReadActiveDialogOnMainThread() is { IsOpen: true })
+            return false;
+
+        foreach (var element in NativeUiTableHelper.AllElements())
+        {
+            if (element.name != "continue-button" || !NativeUiTableHelper.IsShown(element) || !element.enabledInHierarchy ||
+                element.TryCast<SIButton>() is not { } button || !DescribeButtonEvents(button).Contains("ContinueGameEventContext", StringComparison.Ordinal))
+                continue;
+            // In NeedAction group 3 the HUD button selects the pending transfer response.
+            button.SimulateButtonClick(false);
+            return true;
+        }
         return false;
     }
 

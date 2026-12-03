@@ -91,7 +91,12 @@ internal static class NativeInboxAndTalk
         for (var attempt = 0; attempt < 2; attempt++)
         {
             if (attempt == 1)
-                await NativeScreenNavigation.NavigateAsync("inbox", null, ct);
+            {
+                if (await MainThreadDispatcher.RunAsync(NativeGameFlow.TryOpenTransferResponseOnMainThread, ct))
+                    await Task.Delay(500, ct);
+                else
+                    await NativeScreenNavigation.NavigateAsync("inbox", null, ct);
+            }
 
             var clickedOnAttempt = false;
             for (var poll = 0; poll < 12; poll++)

@@ -160,9 +160,9 @@ internal static class NativeScreenNavigation
         var alreadyInbox = await MainThreadDispatcher.RunAsync(IsMessagesViewOpenOnMainThread, ct);
         if (!alreadyInbox)
         {
-            var clickedInbox = await MainThreadDispatcher.RunAsync(TryClickInboxTabOrBookmarkOnMainThread, ct);
+            var clickedInbox = await MainThreadDispatcher.RunAsync(TryClickInboxTabOnMainThread, ct);
             if (!clickedInbox)
-                return Fail(screen, target, "Portal opened, but the Inbox ('消息') subtab or bookmark button was not found.");
+                clickedInbox = await MainThreadDispatcher.RunAsync(() => TryOpenPortalBookmarkOnMainThread("消息", "Messages", "Inbox"), ct);
 
             for (var i = 0; i < 14; i++)
             {
@@ -172,6 +172,8 @@ internal static class NativeScreenNavigation
                     alreadyInbox = true;
                     break;
                 }
+                if (i == 4 && clickedInbox)
+                    await MainThreadDispatcher.RunAsync(() => TryOpenPortalBookmarkOnMainThread("消息", "Messages", "Inbox"), ct);
             }
         }
 
@@ -241,7 +243,7 @@ internal static class NativeScreenNavigation
         return false;
     }
 
-    private static bool TryClickInboxTabOrBookmarkOnMainThread()
+    private static bool TryClickInboxTabOnMainThread()
     {
         foreach (var el in NativeUiTableHelper.AllElements())
         {
@@ -259,19 +261,33 @@ internal static class NativeScreenNavigation
             }
         }
 
+        return false;
+    }
+
+    private static bool TryOpenPortalBookmarkOnMainThread(params string[] labels)
+    {
+        if (BindingAccess.Events is not { } events)
+            return false;
         foreach (var el in NativeUiTableHelper.AllElements())
         {
-            if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
-            if (el.TryCast<SIButton>() is not { } btn) continue;
-            var ev = NativeGameFlow.DescribeButtonEvents(btn);
-            var label = NativeGameFlow.ReadButtonText(btn).Trim();
-            if (el.name == "BookmarkButton" &&
-                ev.Contains("OpenBookmark", StringComparison.OrdinalIgnoreCase) &&
-                (label.StartsWith("消息", StringComparison.OrdinalIgnoreCase) ||
-                 label.StartsWith("Messages", StringComparison.OrdinalIgnoreCase) ||
-                 label.StartsWith("Inbox", StringComparison.OrdinalIgnoreCase)))
+            if (el.name != "BookmarkButton" || !NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy)
+                continue;
+            var label = NativeGameFlow.ReadButtonText(el).Trim();
+            if (!labels.Any(prefix => label.Equals(prefix, StringComparison.OrdinalIgnoreCase) ||
+                                      label.StartsWith(prefix + " ", StringComparison.OrdinalIgnoreCase)))
+                continue;
+            foreach (var context in NativeUiTableHelper.EnumerateEventContexts(el))
             {
-                if (NativeUiTableHelper.ClickButton(btn)) return true;
+                if (context.TryCast<OpenBookmarkEventContext>() is not { } bookmark)
+                    continue;
+                try
+                {
+                    var evt = new OpenBookmarkEvent();
+                    bookmark.FillEvent(evt);
+                    events.SendEvent(evt);
+                    return true;
+                }
+                catch { }
             }
         }
         return false;

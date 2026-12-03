@@ -291,6 +291,7 @@ public sealed record StaffSearchSnapshot
 public sealed record TransferOfferEntry
 {
     public string OfferId { get; init; } = string.Empty;
+    public string? InboxMessageId { get; init; }
     public string Direction { get; init; } = "Incoming"; // Incoming, Outgoing
     public string OfferType { get; init; } = "Transfer"; // Transfer, Loan
     public int? PlayerId { get; init; }

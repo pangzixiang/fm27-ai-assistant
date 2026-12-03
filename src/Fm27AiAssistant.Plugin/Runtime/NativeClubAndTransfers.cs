@@ -1227,6 +1227,18 @@ internal static partial class NativeClubAndTransfers
             };
         }
 
+        var requestedId = step.Parameters.GetValueOrDefault("offerId", string.Empty);
+        // Transfer Activity offers use binding paths or UI IDs. A bare numeric ID identifies inbox mail.
+        if (long.TryParse(requestedId, out _) ||
+            await MainThreadDispatcher.RunAsync(() => ReadTransferOfferInboxEntriesOnMainThread()
+                .Any(offer => string.Equals(offer.InboxMessageId, requestedId, StringComparison.OrdinalIgnoreCase)), ct))
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Rejected,
+                Message = $"'{requestedId}' is a transfer inbox message. Call get_inbox_message with this ID and use respond_inbox_message for the exact confirmed action. The message may contain more than one bid."
+            };
+
         // 1. Try clicking on the current screen first (in case Transfer Activity / Review Offer is already open)
         var ok = await MainThreadDispatcher.RunAsync(() => TryClickTransferOfferActionOnMainThread(op), ct);
 

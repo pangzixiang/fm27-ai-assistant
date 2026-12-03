@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.10] - 2026-12-03
+
+- Rebuild the Portal once when the post-match Messages screen stops responding to Continue.
+- Identify transfer correspondence by inbox message ID and direct responses through the actual inbox options, including mail covering several bids.
+
 ## [2.1.9] - 2026-12-03
 
 - Restore native Inbox navigation and forwarded-news readback when another page covers the Portal. Report whether the requested Inbox actually opened.

@@ -48,6 +48,21 @@ internal static partial class NativeClubAndTransfers
     public static async Task<TransferOffersSnapshot> QueryTransferOffersAutoNavAsync(CancellationToken ct)
     {
         var snap = await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
+        var isTransferBlocker = await MainThreadDispatcher.RunAsync(() =>
+            BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping") == "3", ct);
+        if (isTransferBlocker && !HasIdentifiedOffer(snap))
+        {
+            if (await MainThreadDispatcher.RunAsync(NativeGameFlow.TryOpenTransferResponseOnMainThread, ct))
+            {
+                for (var attempt = 0; attempt < 5; attempt++)
+                {
+                    await Task.Delay(200, ct);
+                    var inboxOffers = await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
+                    if (HasIdentifiedOffer(inboxOffers))
+                        return inboxOffers;
+                }
+            }
+        }
         if (snap.Offers.Count > 0) return snap;
 
         // 1. Prefer the top-bar Transfer Activity bookmark ("转会活动 1" / "Transfer Activity")
@@ -61,8 +76,6 @@ internal static partial class NativeClubAndTransfers
 
         // 2. If FM27 is blocked on mustRespondGrouping=3 ("评估转会报价"), trigger continue-button to jump directly
         //    to the pending transfer/loan offer screen, or switch Portal inbox to the Tasks tab.
-        var isTransferBlocker = await MainThreadDispatcher.RunAsync(() =>
-            string.Equals(BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping"), "3", StringComparison.Ordinal), ct);
         if (isTransferBlocker)
         {
             await MainThreadDispatcher.RunAsync(TryClickInboxTasksTabOnMainThread, ct);
@@ -70,8 +83,7 @@ internal static partial class NativeClubAndTransfers
             snap = await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
             if (snap.Offers.Count > 0) return snap;
 
-            var jumped = await MainThreadDispatcher.RunAsync(() =>
-                ClickButtonWithEvent("ContinueGameEventContext"), ct);
+            var jumped = await MainThreadDispatcher.RunAsync(NativeGameFlow.TryOpenTransferResponseOnMainThread, ct);
             if (jumped)
             {
                 await Task.Delay(750, ct);
@@ -82,26 +94,21 @@ internal static partial class NativeClubAndTransfers
         return snap;
     }
 
+    private static bool HasIdentifiedOffer(TransferOffersSnapshot snapshot) =>
+        snapshot.Offers.Any(offer => !offer.OfferId.StartsWith("ui-offer-", StringComparison.Ordinal));
+
     internal static bool TryClickTransferActivityBookmarkOnMainThread()
     {
-        try
+        foreach (var element in NativeUiTableHelper.AllElements())
         {
-            foreach (var el in NativeUiTableHelper.AllElements())
-            {
-                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
-                if (el.TryCast<SIButton>() is not { } btn) continue;
-                if (!string.Equals(el.name, "BookmarkButton", StringComparison.OrdinalIgnoreCase)) continue;
-                var label = NativeGameFlow.ReadButtonText(btn);
-                if (label.Contains("转会活动", StringComparison.OrdinalIgnoreCase) ||
-                    label.Contains("Transfer Activity", StringComparison.OrdinalIgnoreCase) ||
-                    label.Contains("Transfer Centre", StringComparison.OrdinalIgnoreCase))
-                {
-                    btn.SimulateButtonClick(false);
-                    return true;
-                }
-            }
+            if (element.name != "BookmarkButton" || !NativeUiTableHelper.IsShown(element) || !element.enabledInHierarchy)
+                continue;
+            var label = NativeGameFlow.ReadButtonText(element);
+            if (label.Contains("转会活动", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Transfer Activity", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Transfer Centre", StringComparison.OrdinalIgnoreCase))
+                return NativeUiTableHelper.ClickButton(element.TryCast<SIButton>());
         }
-        catch { }
         return false;
     }
 
@@ -118,8 +125,7 @@ internal static partial class NativeClubAndTransfers
                     label.StartsWith("Tasks", StringComparison.OrdinalIgnoreCase) ||
                     label.StartsWith("Must Respond", StringComparison.OrdinalIgnoreCase))
                 {
-                    btn.SimulateButtonClick(false);
-                    return true;
+                    return NativeUiTableHelper.ClickButton(btn);
                 }
             }
         }
@@ -186,15 +192,30 @@ internal static partial class NativeClubAndTransfers
         var baseSnap = ReadTransferOffersOnMainThread();
         if (baseSnap.Offers.Count > 0) return baseSnap;
 
-        // 1. Scan visible UI transfer-offer action cards/buttons (e.g. Transfer Activity / Review Offer screen)
-        var fromUi = ReadVisibleTransferOfferUiOnMainThread();
-        if (fromUi.Count > 0)
-            return baseSnap with { Offers = fromUi };
+        var fromInbox = ReadTransferOfferInboxEntriesOnMainThread();
+        // Prefer a stable required message over anonymous action buttons from the same offer screen.
+        if (fromInbox.Count == 0 ||
+            (!fromInbox.Any(offer => offer.MustRespond) && BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping") != "3"))
+        {
+            var fromUi = ReadVisibleTransferOfferUiOnMainThread();
+            if (fromUi.Count > 0)
+                return baseSnap with { Offers = fromUi };
+        }
 
-        // 2. Scan inbox tasks / must-respond transfer or loan items (MustRespondGrouping == 3)
-        var inbox = NativeInboxAndTalk.ReadInboxListOnMainThread("tasks", 30);
-        var fromInbox = inbox.Messages
-            .Where(m => m.MustRespond ||
+        return baseSnap with
+        {
+            Offers = fromInbox,
+            Note = fromInbox.Count == 0 ? baseSnap.Note
+                : "Entries with inboxMessageId are inbox messages. Use get_inbox_message for the actual choices and respond_inbox_message for the exact confirmed action. One message may cover several bids."
+        };
+    }
+
+    private static List<TransferOfferEntry> ReadTransferOfferInboxEntriesOnMainThread()
+    {
+        // Inbox message IDs identify correspondence and can cover several individual bids.
+        var requiresTransferResponse = BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping") == "3";
+        return NativeInboxAndTalk.ReadInboxListOnMainThread("tasks", 100).Messages
+            .Where(m => (requiresTransferResponse && m.MustRespond) ||
                         m.Subject.Contains("报价", StringComparison.OrdinalIgnoreCase) ||
                         m.Subject.Contains("求租", StringComparison.OrdinalIgnoreCase) ||
                         m.Subject.Contains("租借", StringComparison.OrdinalIgnoreCase) ||
@@ -206,16 +227,14 @@ internal static partial class NativeClubAndTransfers
             .Select(m => new TransferOfferEntry
             {
                 OfferId = m.MessageId,
+                InboxMessageId = m.MessageId,
                 Direction = "Incoming",
                 OfferType = m.Subject.Contains("租", StringComparison.OrdinalIgnoreCase) || m.Subject.Contains("Loan", StringComparison.OrdinalIgnoreCase) ? "Loan" : "Transfer",
                 PlayerName = m.Subject,
                 Status = m.MustRespond ? "MustRespond" : "Pending",
-                MustRespond = m.MustRespond,
-                AvailableActions = new List<string> { "accept", "reject", "stall", "negotiate" }
+                MustRespond = m.MustRespond
             })
             .ToList();
-
-        return baseSnap with { Offers = fromInbox };
     }
 
     private static List<TransferOfferEntry> ReadVisibleTransferOfferUiOnMainThread()
