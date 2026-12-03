@@ -1,5 +1,11 @@
 # 开发交接
 
+## 2026-12-03 Hermes fm27 推进期间主动汇报
+
+- 在 `fm27` 的 [SOUL 追加规则](integrations/hermes/fm27-career-rotation/SOUL-addendum.md) 指定开场、半场或关键决策、赛后和阻塞时的可见进度。长时间处理中约五分钟补一条有事实依据的简讯。沿用 Hermes 原聊天的中间回复通道。
+- Orange Pi 已更新 SOUL 并校验与仓库一致。通过原生 `hermes -p fm27 sessions refresh-prompts` 请求已有会话从下一回合加载新规则，当前回合继续执行，共享网关未重启。SOUL 备份为 `backups/fm27-progress.zSQbjn/SOUL.md`。
+- 用现有网关、隔离 CLI 会话与模拟模型验证了规则进入模型系统提示，以及调用生涯技能时中间回复在最终回复前出现在聊天。验收没有调用 FM27 写入工具，正式比赛的汇报频率待后续实际回合观察。
+
 ## 2026-12-03 Hermes fm27 生涯会话自动轮换
 
 - [网关钩子](integrations/hermes/fm27-career-rotation/handler.py) 仅部署到 Orange Pi 的 `fm27` profile。普通比赛以赛后退出比赛画面、复盘和状态落盘为交接点，无比赛时每段最多七个游戏日。已有玩家目标未完成时，从新会话回读同一存档并接续。目标完成时新会话保持空闲。
