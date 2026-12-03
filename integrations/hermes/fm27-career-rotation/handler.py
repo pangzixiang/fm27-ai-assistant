@@ -142,7 +142,7 @@ async def rotate(authority, ref, key, entry, admission_id, run_generation, epoch
 
         if objective is None:
             return
-        owner = authority.logical_owner(fresh.session_id)
+        owner = ref.session_id if source.platform == Platform.LOCAL else authority.logical_owner(fresh.session_id)
         if await has_pending(owner) or not current(fresh.session_id):
             return
         admitted = await runner._admit_plugin_injection(
@@ -177,13 +177,25 @@ async def handle(event_type, context):
     if authority is None:
         return
     session_id = context["session_id"]
-    owner = authority.logical_owner(session_id)
+    platform = context.get("platform")
+    if platform in {"api_server", "webhook"}:
+        return
+    # A local chat keeps its admission owner across resets, while the active
+    # transcript starts a new compression lineage each time.
+    owner = context.get("chat_id") if platform == "local" else authority.logical_owner(session_id)
     live = authority.sessions.get(owner)
-    if live is None or live.detached or context.get("platform") in {"api_server", "webhook"}:
+    if live is None or live.detached:
         return
     key = live.route
     entry = runner.session_store.lookup_by_session_key(key)
-    if entry is None or authority.logical_owner(entry.session_id) != owner:
+    if entry is None:
+        return
+    if platform == "local":
+        from gateway.session_persistence import authority_persistence
+        receipt = authority_persistence(authority).bindings.receipt(owner)
+        if receipt.current_target != entry.session_id or session_id not in receipt.lineage:
+            return
+    elif authority.logical_owner(entry.session_id) != owner:
         return
 
     # The same settlement slot Hermes uses for a local post-turn reset. The callback is
