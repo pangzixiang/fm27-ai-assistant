@@ -92,14 +92,29 @@ internal static class NativeInboxAndTalk
         {
             if (attempt == 1)
                 await NativeScreenNavigation.NavigateAsync("inbox", null, ct);
-            for (var poll = 0; poll < 8; poll++)
+
+            var clickedOnAttempt = false;
+            for (var poll = 0; poll < 12; poll++)
             {
-                var detail = await MainThreadDispatcher.RunAsync(
-                    () => TrySelectAndReadInboxMessageOnMainThread(messageId, clickRow: poll == 0), ct);
+                var shouldClick = poll == 0 || (poll == 2 && !clickedOnAttempt);
+                var (detail, clicked) = await MainThreadDispatcher.RunAsync(
+                    () =>
+                    {
+                        var didClick = false;
+                        var snap = TrySelectAndReadInboxMessageOnMainThread(messageId, clickRow: shouldClick, out didClick);
+                        return (snap, didClick);
+                    }, ct);
+                if (clicked) clickedOnAttempt = true;
+
+                // If the message row isn't even visible on screen yet (e.g. a covering screen like Fixtures is open),
+                // don't burn all 12 polls on attempt 0 — jump straight to NavigateAsync("inbox") on attempt 1.
+                if (attempt == 0 && !clickedOnAttempt && !detail.Found && poll >= 1)
+                    break;
+
                 if (detail.Found)
                 {
                     lastFound = detail;
-                    if (!detail.MustRespond || detail.Actions.Count > 0 || poll >= 4)
+                    if (!detail.MustRespond || detail.Actions.Count > 0 || poll >= 5)
                         return detail;
                 }
                 await Task.Delay(150, ct);
@@ -142,19 +157,47 @@ internal static class NativeInboxAndTalk
     {
         if (bool.TryParse(step.Parameters.GetValueOrDefault("markAllRead"), out var markAll) && markAll)
         {
+            var beforeUnread = await MainThreadDispatcher.RunAsync(ReadHumanPortalUnreadCountOnMainThread, ct);
+            if (beforeUnread == 0)
+                return new GameActionApplyResult
+                {
+                    ObservedStatus = VerificationStatus.Applied,
+                    Message = "FM27 reports zero unread portal messages.",
+                    ReadbackBefore = "portalUnread=0",
+                    ReadbackAfter = "portalUnread=0"
+                };
             var marked = await MainThreadDispatcher.RunAsync(TryMarkAllMessagesReadOnMainThread, ct);
             if (!marked)
             {
-                await NativeScreenNavigation.NavigateAsync("portal", null, ct);
-                await Task.Delay(400, ct);
-                marked = await MainThreadDispatcher.RunAsync(TryMarkAllMessagesReadOnMainThread, ct);
+                var inbox = await NativeScreenNavigation.NavigateAsync("inbox", null, ct);
+                if (inbox.Navigated)
+                    marked = await MainThreadDispatcher.RunAsync(TryMarkAllMessagesReadOnMainThread, ct);
             }
-            await Task.Delay(350, ct);
+
+            var afterUnread = beforeUnread;
+            if (marked)
+            {
+                for (var poll = 0; poll < 8; poll++)
+                {
+                    await Task.Delay(150, ct);
+                    afterUnread = await MainThreadDispatcher.RunAsync(ReadHumanPortalUnreadCountOnMainThread, ct);
+                    if (afterUnread == 0)
+                        break;
+                }
+            }
+
+            var cleared = marked && afterUnread == 0;
             return new GameActionApplyResult
             {
                 Submitted = marked,
-                ObservedStatus = marked ? VerificationStatus.Applied : VerificationStatus.Failed,
-                Message = marked ? "Marked all inbox messages as read." : "Mark-all-read button was not available on Inbox."
+                ObservedStatus = cleared ? VerificationStatus.Applied : marked ? VerificationStatus.Unverified : VerificationStatus.Failed,
+                ReadbackBefore = $"portalUnread={beforeUnread?.ToString() ?? "unknown"}",
+                ReadbackAfter = $"portalUnread={afterUnread?.ToString() ?? "unknown"}",
+                Message = !marked
+                    ? "Mark-all-read button was not available on Inbox."
+                    : cleared
+                        ? "Marked all inbox messages as read."
+                        : "FM27 did not confirm that all portal messages were read."
             };
         }
 
@@ -349,6 +392,13 @@ internal static class NativeInboxAndTalk
         };
     }
 
+    private static int? ReadHumanPortalUnreadCountOnMainThread()
+    {
+        var newlyBound = false;
+        var messages = BindingAccess.TryGetOrBindValue("Human.HumanPortalUnreadMessages", ref newlyBound);
+        return BindingAccess.TryGetValueList(messages)?.Count;
+    }
+
     internal static bool TryMarkAllMessagesReadOnMainThread()
     {
         try
@@ -359,18 +409,19 @@ internal static class NativeInboxAndTalk
                 if (el.TryCast<SIButton>() is not { } btn) continue;
                 var ev = NativeGameFlow.DescribeButtonEvents(btn);
                 if (ev.Contains("MarkAllHumanMessagesAsRead", StringComparison.OrdinalIgnoreCase))
-                {
-                    btn.SimulateButtonClick(false);
-                    return true;
-                }
+                    return NativeUiTableHelper.ClickButton(btn);
             }
         }
         catch { }
         return false;
     }
 
-    private static InboxMessageDetailSnapshot TrySelectAndReadInboxMessageOnMainThread(string messageId, bool clickRow)
+    private static InboxMessageDetailSnapshot TrySelectAndReadInboxMessageOnMainThread(string messageId, bool clickRow) =>
+        TrySelectAndReadInboxMessageOnMainThread(messageId, clickRow, out _);
+
+    private static InboxMessageDetailSnapshot TrySelectAndReadInboxMessageOnMainThread(string messageId, bool clickRow, out bool clickedRow)
     {
+        clickedRow = false;
         string? matchedPrefix = null;
         string subject = string.Empty;
         string sender = string.Empty;
@@ -397,7 +448,8 @@ internal static class NativeInboxAndTalk
                     if (el.name != "NewsItemButton" || !NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
                     if (NativeGameFlow.ReadButtonText(el).Contains(subject, StringComparison.OrdinalIgnoreCase))
                     {
-                        el.TryCast<SIButton>()?.SimulateButtonClick(false);
+                        if (el.TryCast<SIButton>() is { } btn && NativeUiTableHelper.ClickButton(btn))
+                            clickedRow = true;
                         break;
                     }
                 }
@@ -418,10 +470,10 @@ internal static class NativeInboxAndTalk
                     var att = NativeGameFlow.ReadButtonText(el);
                     if (!string.IsNullOrWhiteSpace(att)) attachments.Add(att);
                 }
-                if (el.enabledInHierarchy && el.TryCast<SIButton>() is { } btn && el.name != "StandardButton")
+                if (el.enabledInHierarchy && el.TryCast<SIButton>() is { } btn && el.name != "StandardButton" && el.name != "NewsItemButton")
                 {
                     var ev = NativeGameFlow.DescribeButtonEvents(btn);
-                    if (ev.Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase))
+                    if (IsInboxActionEvent(el, ev))
                     {
                         var label = NativeGameFlow.ReadButtonText(btn);
                         if (!string.IsNullOrWhiteSpace(label) && seenActions.Add(label))
@@ -458,7 +510,10 @@ internal static class NativeInboxAndTalk
                 }
             }
 
-            if (matchedPrefix is null || string.IsNullOrWhiteSpace(subject) || !body.Contains(subject, StringComparison.OrdinalIgnoreCase))
+            var contentMatches = !string.IsNullOrWhiteSpace(body) &&
+                                 (body.Contains(subject, StringComparison.OrdinalIgnoreCase) ||
+                                  IsNewsItemSelectedInHandlerOnMainThread(messageId));
+            if (matchedPrefix is null || string.IsNullOrWhiteSpace(subject) || !contentMatches)
                 return new InboxMessageDetailSnapshot { Found = false, MessageId = messageId, Note = "Message not found in active inbox." };
 
             return new InboxMessageDetailSnapshot
@@ -496,17 +551,14 @@ internal static class NativeInboxAndTalk
             {
                 if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
 
-                if (el.TryCast<SIButton>() is { } btn && el.name != "StandardButton")
+                if (el.TryCast<SIButton>() is { } btn && el.name != "StandardButton" && el.name != "NewsItemButton")
                 {
                     var ev = NativeGameFlow.DescribeButtonEvents(btn);
-                    if (ev.Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase))
+                    if (IsInboxActionEvent(el, ev))
                     {
                         var label = NativeGameFlow.ReadButtonText(btn);
                         if (label.Equals(wanted, StringComparison.OrdinalIgnoreCase))
-                        {
-                            btn.SimulateButtonClick(false);
-                            return true;
-                        }
+                            return NativeUiTableHelper.ClickButton(btn);
                         if (partialBtn is null && label.Contains(wanted, StringComparison.OrdinalIgnoreCase))
                             partialBtn = btn;
                     }
@@ -539,10 +591,7 @@ internal static class NativeInboxAndTalk
             }
 
             if (partialBtn is not null)
-            {
-                partialBtn.SimulateButtonClick(false);
-                return true;
-            }
+                return NativeUiTableHelper.ClickButton(partialBtn);
             if (partialDropdown is { } match)
             {
                 SelectInboxDropdownChoice(match.Dropdown, match.Index);
@@ -552,6 +601,30 @@ internal static class NativeInboxAndTalk
         catch { }
         return false;
     }
+
+    private static bool IsNewsItemSelectedInHandlerOnMainThread(string messageId)
+    {
+        if (string.IsNullOrWhiteSpace(messageId)) return false;
+        try
+        {
+            foreach (var mod in UnityEngine.Resources.FindObjectsOfTypeAll<NewsActionHandlerModule>())
+            {
+                if (mod is null || !mod.m_messagesToolOpenAndReady) continue;
+                var uid = mod.m_newsItemReference?.m_uniqueID.ToString();
+                if (string.Equals(uid, messageId, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool IsInboxActionEvent(VisualElement element, string eventsText) =>
+        eventsText.Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase) ||
+        ((eventsText.Contains("NewsResponseAction", StringComparison.OrdinalIgnoreCase) ||
+          eventsText.Contains("RunNewsAction", StringComparison.OrdinalIgnoreCase)) &&
+         (NativeUiTableHelper.HasAncestorNamed(element, "MessagesToolBlockMessageContent", 30) ||
+          NativeUiTableHelper.HasAncestorNamed(element, "MessagesTool", 30)));
 
     private static bool IsInboxResponseDropdown(VisualElement el, out SIDropdown? dropdown)
     {
@@ -627,10 +700,7 @@ internal static class NativeInboxAndTalk
                     if (el.TryCast<SIButton>() is not { } btn) continue;
                     var ev = NativeGameFlow.DescribeButtonEvents(btn);
                     if (el.name == "continue-button" && ev.Contains("ClosePanel", StringComparison.OrdinalIgnoreCase))
-                    {
-                        btn.SimulateButtonClick(false);
-                        return true;
-                    }
+                        return NativeUiTableHelper.ClickButton(btn);
                 }
             }
 
@@ -668,18 +738,12 @@ internal static class NativeInboxAndTalk
 
                 if (action == "delegate_assistant" &&
                     (text.Contains("助教", StringComparison.OrdinalIgnoreCase) || text.Contains("Assistant", StringComparison.OrdinalIgnoreCase)))
-                {
-                    btn.SimulateButtonClick(false);
-                    return true;
-                }
+                    return NativeUiTableHelper.ClickButton(btn);
                 buttons.Add(btn);
             }
 
             if (action == "reply" && optionIndex >= 0 && optionIndex < buttons.Count)
-            {
-                buttons[optionIndex].SimulateButtonClick(false);
-                return true;
-            }
+                return NativeUiTableHelper.ClickButton(buttons[optionIndex]);
         }
         catch { }
         return false;

@@ -3691,12 +3691,71 @@ internal static class GameStateReader
             return "MainMenu";
         }
 
-        if (!string.IsNullOrWhiteSpace(tactic.InPossessionFormation) || tactic.Starters.Count > 0)
+        try
         {
-            return "Tactics";
+            if (NativeScreenNavigation.IsMessagesViewOpenOnMainThread())
+            {
+                return "Inbox";
+            }
+
+            if (NativeScreenNavigation.IsPortalControlsVisibleOnMainThread())
+            {
+                return "Portal";
+            }
+
+            if (NativeClubAndTransfers.ReadSquadRegistrationOnMainThread().IsPageOpen)
+            {
+                return "Registration";
+            }
+
+            if (NativeV101Readers.ReadTrainingWeekStyles(out _).IsPageOpen)
+            {
+                return "Training";
+            }
+
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el)) continue;
+                if (el.TryCast<SIDropdown>() is { } dd &&
+                    NativeGameFlow.DescribeDropdownEvents(dd).Contains("ModifyTactic", StringComparison.OrdinalIgnoreCase))
+                {
+                    return "Tactics";
+                }
+                if (el.name == "SIButton" && el.TryCast<SIButton>() is { } btn)
+                {
+                    var ev = NativeGameFlow.DescribeButtonEvents(btn);
+                    if (ev.Contains("OpenSubtab", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var label = NativeGameFlow.ReadButtonText(btn).Trim();
+                        if (label.Equals("战术反馈", StringComparison.OrdinalIgnoreCase) ||
+                            label.Equals("Tactical Feedback", StringComparison.OrdinalIgnoreCase) ||
+                            label.Equals("定位球", StringComparison.OrdinalIgnoreCase) ||
+                            label.Equals("Set Pieces", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return "Tactics";
+                        }
+                        if (label.Equals("一线队", StringComparison.OrdinalIgnoreCase) ||
+                            label.Equals("First Team", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return "Squad";
+                        }
+                        if (label.Equals("球探中心", StringComparison.OrdinalIgnoreCase) ||
+                            label.Equals("Scouting Centre", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return "Recruitment";
+                        }
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Fall through to flowState if UI tree probe isn't ready.
         }
 
-        return flowState;
+        return flowState is "CanContinue" or "NewsAggregator" or "Portal"
+            ? "Portal"
+            : flowState;
     }
 
     private static string SafeGameVersion()

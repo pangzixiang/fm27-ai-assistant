@@ -71,32 +71,7 @@ internal static class NativeScreenNavigation
                 return await OpenSimplePageAsync(normalized, target, StaffGuid, ct);
             case "portal":
             case "inbox":
-            {
-                var closed = await MainThreadDispatcher.RunAsync(() =>
-                {
-                    try
-                    {
-                        foreach (var mod in Resources.FindObjectsOfTypeAll<ContinueManagerModule>())
-                        {
-                            if (mod is null || !mod.isActiveAndEnabled) continue;
-                            if (!mod.IsPortalPanelOpenOrOpening)
-                            {
-                                mod.ClosePanelsForPortal(true, false);
-                                mod.GoToPortalScreen(false, false);
-                                return true;
-                            }
-                        }
-                    }
-                    catch { }
-                    return false;
-                }, ct);
-                if (closed)
-                {
-                    await Task.Delay(600, ct);
-                    return Ok(normalized, target, $"Navigated to {normalized}.");
-                }
-                return await OpenSimplePageAsync(normalized, target, PortalGuid, ct);
-            }
+                return await OpenPortalOrInboxAsync(normalized, target, openInbox: normalized == "inbox", ct);
             case "registration":
                 return await OpenSubpageAsync(normalized, target, NativeClubAndTransfers.SquadPageGuid, NativeClubAndTransfers.RegistrationPageGuid, ct,
                     () => NativeClubAndTransfers.ReadSquadRegistrationOnMainThread().IsPageOpen);
@@ -149,18 +124,233 @@ internal static class NativeScreenNavigation
         }
     }
 
+    private static async Task<NavigationResultSnapshot> OpenPortalOrInboxAsync(
+        string screen, string? target, bool openInbox, CancellationToken ct)
+    {
+        await MainThreadDispatcher.RunAsync(() =>
+        {
+            var closed = ClosePanelsForPortalOnMainThread();
+            if (!closed || !IsPortalControlsVisibleOnMainThread())
+                TryClickPrimaryTabOnMainThread(PortalGuid);
+        }, ct);
+
+        var portalReady = false;
+        for (var i = 0; i < 12; i++)
+        {
+            await Task.Delay(150, ct);
+            portalReady = await MainThreadDispatcher.RunAsync(IsPortalControlsVisibleOnMainThread, ct);
+            if (portalReady) break;
+            if (i == 4)
+            {
+                await MainThreadDispatcher.RunAsync(() =>
+                {
+                    ClosePanelsForPortalOnMainThread();
+                    TryClickPrimaryTabOnMainThread(PortalGuid);
+                    TryOpenPageGuidOnMainThread(PortalGuid);
+                }, ct);
+            }
+        }
+
+        if (!portalReady)
+            return Fail(screen, target, "FM27 did not display Portal controls (a blocking panel may still be active).");
+
+        if (!openInbox)
+            return Ok(screen, target, $"Navigated to {screen}.");
+
+        var alreadyInbox = await MainThreadDispatcher.RunAsync(IsMessagesViewOpenOnMainThread, ct);
+        if (!alreadyInbox)
+        {
+            var clickedInbox = await MainThreadDispatcher.RunAsync(TryClickInboxTabOrBookmarkOnMainThread, ct);
+            if (!clickedInbox)
+                return Fail(screen, target, "Portal opened, but the Inbox ('消息') subtab or bookmark button was not found.");
+
+            for (var i = 0; i < 14; i++)
+            {
+                await Task.Delay(150, ct);
+                if (await MainThreadDispatcher.RunAsync(IsMessagesViewOpenOnMainThread, ct))
+                {
+                    alreadyInbox = true;
+                    break;
+                }
+            }
+        }
+
+        return alreadyInbox
+            ? Ok(screen, target, $"Navigated to {screen}.")
+            : Fail(screen, target, "Clicked Inbox ('消息'), but the full Messages panel did not become ready.");
+    }
+
+    private static bool ClosePanelsForPortalOnMainThread()
+    {
+        try
+        {
+            foreach (var mod in Resources.FindObjectsOfTypeAll<ContinueManagerModule>())
+            {
+                if (mod is null || !mod.isActiveAndEnabled) continue;
+                try { mod.ClosePanelsForPortal(false, false); } catch { }
+                if (!mod.IsPortalPanelOpenOrOpening)
+                {
+                    try { mod.GoToPortalScreen(false, false); } catch { }
+                }
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    internal static bool IsPortalControlsVisibleOnMainThread()
+    {
+        foreach (var el in NativeUiTableHelper.AllElements())
+        {
+            if (!NativeUiTableHelper.IsShown(el)) continue;
+            if (el.name is "NewsItemButton" or "MarkAllReadButton" or "MessagesToolBlockMessageContent")
+                return true;
+            if (el.name == "SIButton" && el.TryCast<SIButton>() is { } btn)
+            {
+                var ev = NativeGameFlow.DescribeButtonEvents(btn);
+                var label = NativeGameFlow.ReadButtonText(btn);
+                if (ev.Contains("OpenSubtab", StringComparison.OrdinalIgnoreCase) &&
+                    (label.Equals("消息", StringComparison.OrdinalIgnoreCase) ||
+                     label.Equals("Inbox", StringComparison.OrdinalIgnoreCase) ||
+                     label.Equals("Messages", StringComparison.OrdinalIgnoreCase)))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    internal static bool IsMessagesViewOpenOnMainThread()
+    {
+        try
+        {
+            foreach (var mod in Resources.FindObjectsOfTypeAll<NewsActionHandlerModule>())
+            {
+                if (mod is not null && mod.m_messagesToolOpenAndReady)
+                    return true;
+            }
+        }
+        catch { }
+
+        foreach (var el in NativeUiTableHelper.AllElements())
+        {
+            if (!NativeUiTableHelper.IsShown(el)) continue;
+            if (el.name == "MessagesToolBlockMessageContent")
+                return true;
+        }
+        return false;
+    }
+
+    private static bool TryClickInboxTabOrBookmarkOnMainThread()
+    {
+        foreach (var el in NativeUiTableHelper.AllElements())
+        {
+            if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+            if (el.TryCast<SIButton>() is not { } btn) continue;
+            var ev = NativeGameFlow.DescribeButtonEvents(btn);
+            var label = NativeGameFlow.ReadButtonText(btn).Trim();
+            if (el.name == "SIButton" &&
+                ev.Contains("OpenSubtab", StringComparison.OrdinalIgnoreCase) &&
+                (label.Equals("消息", StringComparison.OrdinalIgnoreCase) ||
+                 label.Equals("Messages", StringComparison.OrdinalIgnoreCase) ||
+                 label.Equals("Inbox", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (NativeUiTableHelper.ClickButton(btn)) return true;
+            }
+        }
+
+        foreach (var el in NativeUiTableHelper.AllElements())
+        {
+            if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+            if (el.TryCast<SIButton>() is not { } btn) continue;
+            var ev = NativeGameFlow.DescribeButtonEvents(btn);
+            var label = NativeGameFlow.ReadButtonText(btn).Trim();
+            if (el.name == "BookmarkButton" &&
+                ev.Contains("OpenBookmark", StringComparison.OrdinalIgnoreCase) &&
+                (label.StartsWith("消息", StringComparison.OrdinalIgnoreCase) ||
+                 label.StartsWith("Messages", StringComparison.OrdinalIgnoreCase) ||
+                 label.StartsWith("Inbox", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (NativeUiTableHelper.ClickButton(btn)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool TryClickPrimaryTabOnMainThread(string pageGuid)
+    {
+        var expectedLabels = pageGuid.ToLowerInvariant() switch
+        {
+            PortalGuid => new[] { "经理中心", "Portal", "Home" },
+            _ when string.Equals(pageGuid, NativeClubAndTransfers.SquadPageGuid, StringComparison.OrdinalIgnoreCase) => new[] { "阵容", "Squad" },
+            _ when string.Equals(pageGuid, TacticsGuid, StringComparison.OrdinalIgnoreCase) => new[] { "战术", "Tactics" },
+            _ when string.Equals(pageGuid, RecruitmentGuid, StringComparison.OrdinalIgnoreCase) => new[] { "招募", "Recruitment" },
+            _ when string.Equals(pageGuid, StaffGuid, StringComparison.OrdinalIgnoreCase) => new[] { "职员", "Staff" },
+            _ when string.Equals(pageGuid, NativeV101Readers.TrainingPageGuid, StringComparison.OrdinalIgnoreCase) => new[] { "训练", "Training" },
+            _ => Array.Empty<string>()
+        };
+
+        foreach (var el in NativeUiTableHelper.AllElements())
+        {
+            if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+            if (el.TryCast<SIButton>() is not { } btn) continue;
+            var ev = NativeGameFlow.DescribeButtonEvents(btn);
+            if (!ev.Contains("OpenPrimaryTab", StringComparison.OrdinalIgnoreCase)) continue;
+
+            if (expectedLabels.Length > 0)
+            {
+                var label = NativeGameFlow.ReadButtonText(btn).Trim();
+                if (expectedLabels.Any(wanted => label.Equals(wanted, StringComparison.OrdinalIgnoreCase)))
+                    return NativeUiTableHelper.ClickButton(btn);
+            }
+        }
+        return false;
+    }
+
     private static async Task<NavigationResultSnapshot> OpenSimplePageAsync(
         string screen, string? target, string guid, CancellationToken ct, Func<bool>? readyCheck = null)
     {
         if (readyCheck is not null && await MainThreadDispatcher.RunAsync(readyCheck, ct))
             return Ok(screen, target, $"Already on {screen}.");
 
-        var sent = await MainThreadDispatcher.RunAsync(() => TryOpenSubtabOnMainThread(guid, barOnly: false) || TryOpenPageGuidOnMainThread(guid), ct);
+        var wasOnPortal = await MainThreadDispatcher.RunAsync(IsPortalControlsVisibleOnMainThread, ct);
+        var sent = await MainThreadDispatcher.RunAsync(() =>
+        {
+            ClosePanelsForPortalOnMainThread();
+            return TryClickPrimaryTabOnMainThread(guid) ||
+                   TryOpenSubtabOnMainThread(guid, barOnly: true) ||
+                   TryOpenPageGuidOnMainThread(guid);
+        }, ct);
         if (!sent) return Fail(screen, target, $"Could not find navigation entry for {screen} ({guid}).");
 
         if (readyCheck is null)
         {
-            await Task.Delay(700, ct);
+            if (string.Equals(guid, PortalGuid, StringComparison.OrdinalIgnoreCase))
+            {
+                for (var i = 0; i < 8; i++)
+                {
+                    await Task.Delay(150, ct);
+                    if (await MainThreadDispatcher.RunAsync(IsPortalControlsVisibleOnMainThread, ct))
+                        return Ok(screen, target, $"Navigated to {screen}.");
+                }
+                return Fail(screen, target, $"Triggered navigation to {screen}, but Portal controls did not appear.");
+            }
+
+            if (wasOnPortal)
+            {
+                for (var i = 0; i < 8; i++)
+                {
+                    await Task.Delay(150, ct);
+                    if (await MainThreadDispatcher.RunAsync(() => !IsPortalControlsVisibleOnMainThread(), ct))
+                    {
+                        await Task.Delay(300, ct);
+                        return Ok(screen, target, $"Navigated to {screen}.");
+                    }
+                }
+                return Fail(screen, target, $"Triggered navigation to {screen}, but FM27 remained on Portal.");
+            }
+
+            await Task.Delay(600, ct);
             return Ok(screen, target, $"Navigated to {screen}.");
         }
 
@@ -171,7 +361,7 @@ internal static class NativeScreenNavigation
             if (await MainThreadDispatcher.RunAsync(readyCheck, ct))
                 return Ok(screen, target, $"Navigated to {screen}.");
         }
-        return Ok(screen, target, $"Requested navigation to {screen} (page may still be loading or unavailable for current match state).");
+        return Fail(screen, target, $"Requested navigation to {screen}, but target page did not become ready.");
     }
 
     internal static async Task<NavigationResultSnapshot> OpenSubpageAsync(
@@ -324,6 +514,8 @@ internal static class NativeScreenNavigation
 
     internal static bool TryOpenPageGuidOnMainThread(string pageGuid)
     {
+        if (TryClickPrimaryTabOnMainThread(pageGuid)) return true;
+
         var events = BindingAccess.Events;
         var queue = BindingAccess.UiEvents;
         if (events is null && queue is null) return false;
@@ -463,7 +655,7 @@ internal static class NativeScreenNavigation
                 if (!string.Equals(e.name, "EndTutorialButton", StringComparison.Ordinal)) continue;
                 if (e.TryCast<SIButton>() is { } btn)
                 {
-                    btn.SimulateButtonClick(false);
+                    NativeUiTableHelper.ClickButton(btn);
                     return;
                 }
             }

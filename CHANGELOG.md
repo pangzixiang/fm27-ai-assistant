@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.9] - 2026-12-03
+
+- Restore native Inbox navigation and forwarded-news readback when another page covers the Portal. Report whether the requested Inbox actually opened.
+- Recover stalled Continue on the Messages screen through the normal FM27 action and verify mark-all-read against the game's unread count.
+
 ## [2.1.8] - 2026-12-03
 
 - Expose the native response when FM27 requires action and the inbox shows zero required items. A single-step advance presses the native response button once and checks the result.

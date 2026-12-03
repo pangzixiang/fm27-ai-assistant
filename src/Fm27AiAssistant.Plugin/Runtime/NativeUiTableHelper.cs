@@ -299,6 +299,19 @@ internal static class NativeUiTableHelper
         return result;
     }
 
+    public static bool ClickButton(SIButton? btn)
+    {
+        if (btn is null) return false;
+        try
+        {
+            if (btn.Events is { Count: > 0 } events)
+                return PressControlEventList(btn, events);
+            btn.SimulateButtonClick(false);
+            return true;
+        }
+        catch { return false; }
+    }
+
     public static bool PressControlEventList(VisualElement element, EventList list)
     {
         try

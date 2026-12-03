@@ -406,7 +406,13 @@ internal static class NativeGameFlow
 
             if (markRead && current.UnreadInboxCount > 0)
             {
-                await MainThreadDispatcher.RunAsync(NativeInboxAndTalk.TryMarkAllMessagesReadOnMainThread, ct);
+                var clickedMarkRead = await MainThreadDispatcher.RunAsync(NativeInboxAndTalk.TryMarkAllMessagesReadOnMainThread, ct);
+                if (!clickedMarkRead)
+                {
+                    var inbox = await NativeScreenNavigation.NavigateAsync("inbox", null, ct);
+                    if (inbox.Navigated)
+                        await MainThreadDispatcher.RunAsync(NativeInboxAndTalk.TryMarkAllMessagesReadOnMainThread, ct);
+                }
                 await Task.Delay(250, ct);
             }
 
@@ -443,7 +449,8 @@ internal static class NativeGameFlow
                 // Overlay panels (e.g. Squad Registration) or non-dismissed Messages state can swallow continue-button clicks.
                 var recoveredProcessed = false;
                 var recoveredStillProcessing = false;
-                var recovered = await MainThreadDispatcher.RunAsync(() => TryRecoverStuckContinueOnMainThread(markRead || current.MustRespondCount == 0), ct);
+                var recovered = await MainThreadDispatcher.RunAsync(
+                    () => TryRecoverStuckContinueOnMainThread(current, markRead), ct);
                 if (recovered)
                 {
                     (recoveredProcessed, recoveredStillProcessing) = await WaitForContinueSettleAsync(ct);
@@ -571,10 +578,16 @@ internal static class NativeGameFlow
         return (sawProcessing, stillBusy);
     }
 
-    private static bool TryRecoverStuckContinueOnMainThread(bool canForceContinue)
+    private static bool TryRecoverStuckContinueOnMainThread(GameFlowStateSnapshot expected, bool markRead)
     {
         try
         {
+            var current = ReadGameFlowStateOnMainThread();
+            if (!current.CanContinue || current.Stage != "Daily" || current.Blockers.Count != 0 ||
+                current.SaveBranchKey != expected.SaveBranchKey || current.CurrentDate != expected.CurrentDate ||
+                current.ContinueState != expected.ContinueState)
+                return false;
+
             ContinueManagerModule? mod = null;
             foreach (var candidate in Resources.FindObjectsOfTypeAll<ContinueManagerModule>())
             {
@@ -587,29 +600,19 @@ internal static class NativeGameFlow
 
             if (mod is null) return false;
 
-            if (!mod.IsPortalPanelOpenOrOpening)
+            // The Portal can already be open behind the Fixtures panel.
+            var portalOpen = mod.IsPortalPanelOpenOrOpening;
+            if (current.ContinueState == "Messages" || !portalOpen)
+                mod.ClosePanelsForPortal(false, false);
+            if (!portalOpen)
             {
-                try { mod.ClosePanelsForPortal(true, false); } catch { }
-                try { mod.GoToPortalScreen(false, false); } catch { }
+                mod.GoToPortalScreen(false, false);
             }
 
-            if (canForceContinue)
-            {
+            if (markRead)
                 NativeInboxAndTalk.TryMarkAllMessagesReadOnMainThread();
-                try
-                {
-                    mod.ContinueGame(ContinueManagerModule.TimerType.None);
-                    return true;
-                }
-                catch { }
-                try
-                {
-                    mod.ContinueOnNoAction();
-                    return true;
-                }
-                catch { }
-            }
 
+            mod.ContinueGame(ContinueManagerModule.TimerType.None);
             return true;
         }
         catch
@@ -708,10 +711,7 @@ internal static class NativeGameFlow
                 var eventsText = DescribeButtonEvents(btn);
                 if (eventsText.Contains("ContinueGame", StringComparison.OrdinalIgnoreCase) &&
                     !eventsText.Contains("ClosePanel", StringComparison.OrdinalIgnoreCase))
-                {
-                    btn.SimulateButtonClick(false);
-                    return true;
-                }
+                    return NativeUiTableHelper.ClickButton(btn);
             }
         }
         catch { }
@@ -728,7 +728,7 @@ internal static class NativeGameFlow
                 if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
                 if (el.name == "EndTutorialButton")
                 {
-                    el.TryCast<SIButton>()?.SimulateButtonClick(false);
+                    NativeUiTableHelper.ClickButton(el.TryCast<SIButton>());
                     return;
                 }
                 if (el.name == "ContinueSection" && HasAncestorNamed(el, "TutorialPopup"))
@@ -736,7 +736,7 @@ internal static class NativeGameFlow
                     CollectButtonsUnder(el, b =>
                     {
                         if (NativeUiTableHelper.IsShown(b) && b.enabledInHierarchy)
-                            b.SimulateButtonClick(false);
+                            NativeUiTableHelper.ClickButton(b);
                     });
                     return;
                 }
@@ -782,10 +782,7 @@ internal static class NativeGameFlow
                     _ => null
                 };
                 if (target is not null)
-                {
-                    target.SimulateButtonClick(false);
-                    return true;
-                }
+                    return NativeUiTableHelper.ClickButton(target);
             }
         }
         catch { }
