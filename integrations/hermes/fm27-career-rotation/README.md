@@ -9,9 +9,9 @@
 3. 把 `fm27-career-rotation/HOOK.yaml` 和 `handler.py` 放入 `hooks/fm27-career-rotation/`。创建 `fm27-rotation/`，让运行 Hermes 的账户能写入，权限设为 `0700`。
 4. 将包内 `skills/` 中的三个技能安装到 profile 的 `skills/`。保留已有的生涯记录和实战笔记。
 5. 备份 `SOUL.md`，追加 `fm27-career-rotation/SOUL-addendum.md`。如果已有同名章节，按包内内容更新一次。
-6. 在网关空闲时重启以加载钩子。运行 `hermes -p fm27 sessions refresh-prompts`，使已有会话在下一回合加载新规则。
+6. 在 fm27 profile 的 config.yaml 设定 `compression.threshold: 0.80`，在网关空闲时重启以加载钩子。运行 `hermes -p fm27 sessions refresh-prompts`，使已有会话在下一回合加载新规则。
 
-给 bot 一个明确的终点，例如「继续执教到本月最后一场比赛结束」。它在赛后交接，无比赛时每段最多七个游戏日。新会话先核对存档与项目状态，再继续原目标。遇到需要玩家决定的事项时，在原聊天汇报并暂停。到达目标后，新会话保持空闲。
+给 bot 一个明确的终点，例如「继续执教到本月最后一场比赛结束」。它在每场赛后保存和交接，无比赛时每段最多七个游戏日。赛后输入低于 50 万 token 时，网关可在同一会话接下一场，最多连续三场。达到门槛、没有可用的 token 读数或进入无比赛的七日交接点时轮换。每次续接先核对存档与项目状态，再继续原目标。遇到需要玩家决定的事项时，在原聊天汇报并暂停。到达目标后，新会话保持空闲。
 
 交接 JSON 上限为 64 KiB，项目 STATE.json 上限为 4 MiB。若文件超限，网关日志会记录文件名和对应上限，交接文件会保留。
 

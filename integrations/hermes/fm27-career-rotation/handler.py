@@ -1,4 +1,4 @@
-"""Start a fresh Hermes transcript at an FM27 career checkpoint."""
+"""Continue the FM27 career at a checkpoint and rotate the transcript when needed."""
 
 import asyncio
 from datetime import date
@@ -14,6 +14,8 @@ CONTINUATION = "【FM27 自动续接】"
 INBOX = "fm27-rotation"
 MAX_CHECKPOINT_SIZE = 64 * 1024
 MAX_STATE_SIZE = 4 * 1024 * 1024
+MATCH_CONTINUATION_TOKEN_LIMIT = 500_000
+MAX_MATCHES_PER_TRANSCRIPT = 3
 
 
 def read_json(path, max_size):
@@ -60,10 +62,11 @@ def read_checkpoint(home, token):
     return path, project, branch, game_date, boundary, objective
 
 
-def continuation(project, branch, game_date, boundary, objective):
+def continuation(project, branch, game_date, boundary, objective, *, transcript_id=None, matches=0):
     payload = json.dumps(
         {"project": str(project), "save_branch_key": branch, "game_date": game_date,
-         "boundary": boundary, "objective": objective},
+         "boundary": boundary, "objective": objective,
+         "transcript_id": transcript_id, "matches_in_transcript": matches},
         ensure_ascii=False,
     )
     return (
@@ -76,14 +79,28 @@ def continuation(project, branch, game_date, boundary, objective):
     )
 
 
-def previous_boundary(request):
+def previous_checkpoint(request):
     if request.startswith(CONTINUATION + "\n"):
-        payload = json.loads(request.splitlines()[1])
-        return payload["game_date"], payload["boundary"]
-    return None
+        return json.loads(request.splitlines()[1])
+    return {}
 
 
-async def rotate(authority, ref, key, entry, admission_id, run_generation, epoch, token, home):
+def matches_at_checkpoint(previous, transcript_id, boundary):
+    matches = previous.get("matches_in_transcript", 0)
+    if previous.get("transcript_id") != transcript_id or type(matches) is not int or not 0 <= matches < MAX_MATCHES_PER_TRANSCRIPT:
+        matches = 0
+    return matches + int(boundary.startswith("match:"))
+
+
+def keep_match_transcript(boundary, matches, prompt_tokens):
+    return (
+        boundary.startswith("match:")
+        and 1 <= matches < MAX_MATCHES_PER_TRANSCRIPT
+        and 0 < prompt_tokens < MATCH_CONTINUATION_TOKEN_LIMIT
+    )
+
+
+async def settle_checkpoint(authority, ref, key, entry, admission_id, run_generation, epoch, token, home):
     from gateway.config import Platform
     from gateway.session_persistence import authority_persistence
 
@@ -115,10 +132,10 @@ async def rotate(authority, ref, key, entry, admission_id, run_generation, epoch
         path, project, branch, game_date, boundary, objective = await asyncio.to_thread(
             read_checkpoint, home, token
         )
-        previous = previous_boundary(admission.payload.get("text") or "")
+        previous = previous_checkpoint(admission.payload.get("text") or "")
         if objective is not None and previous and (
-            game_date < previous[0] or boundary == previous[1]
-            or (boundary.startswith("week:") and game_date == previous[0])
+            game_date < previous["game_date"] or boundary == previous["boundary"]
+            or (boundary.startswith("week:") and game_date == previous["game_date"])
         ):
             raise ValueError("career did not progress")
     except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
@@ -134,26 +151,41 @@ async def rotate(authority, ref, key, entry, admission_id, run_generation, epoch
         if not current(entry.session_id):
             return
 
-        # Consume before switching so a lost outcome cannot replay a game segment on restart.
+        active = runner.session_store.lookup_by_session_key(key)
+        if active is None or active.session_id != entry.session_id:
+            return
+        matches = matches_at_checkpoint(previous, active.session_id, boundary)
+        prompt_tokens = active.last_prompt_tokens
+        reuse = objective is not None and keep_match_transcript(boundary, matches, prompt_tokens)
+
+        # Consume before the next admission so an unknown outcome cannot replay the segment.
         path.unlink()
-        fresh = await runner._hmwa_rotate_exhausted_session(entry, key, source)
-        if fresh is None or fresh.session_id == entry.session_id:
-            raise RuntimeError("FM27 fresh transcript was not created")
-        LOG.info("FM27 rotation %s -> %s (%s)", entry.session_id, fresh.session_id, boundary)
+        if reuse:
+            target = active
+            LOG.info("FM27 continuing in transcript %s after %d match(es), prompt tokens=%d",
+                     active.session_id, matches, prompt_tokens)
+        else:
+            target = await runner._hmwa_rotate_exhausted_session(active, key, source)
+            if target is None or target.session_id == active.session_id:
+                raise RuntimeError("FM27 fresh transcript was not created")
+            LOG.info("FM27 rotation %s -> %s (%s, matches=%d, prompt tokens=%d)",
+                     active.session_id, target.session_id, boundary, matches, prompt_tokens)
+            matches = 0
 
         if objective is None:
             return
-        owner = ref.session_id if source.platform == Platform.LOCAL else authority.logical_owner(fresh.session_id)
-        if await has_pending(owner) or not current(fresh.session_id):
+        owner = ref.session_id if source.platform == Platform.LOCAL else authority.logical_owner(target.session_id)
+        if await has_pending(owner) or not current(target.session_id):
             return
         admitted = await runner._admit_plugin_injection(
             runner._adapter_for_source(source), source, session_key=key,
-            session_id=fresh.session_id,
-            content=continuation(project, branch, game_date, boundary, objective),
+            session_id=target.session_id,
+            content=continuation(project, branch, game_date, boundary, objective,
+                                 transcript_id=target.session_id, matches=matches),
             plugin_id=HOOK,
         )
         if not admitted:
-            LOG.warning("FM27 rotation finished but continuation was not admitted")
+            LOG.warning("FM27 continuation was not admitted")
 
 
 async def handle(event_type, context):
@@ -205,6 +237,6 @@ async def handle(event_type, context):
     generation = runner._current_session_run_generation(key)
     epoch = authority.route_epoch(key)
     authority.deferred_resets.setdefault(
-        key, lambda: rotate(authority, ref, key, entry, bound[0], generation, epoch,
+        key, lambda: settle_checkpoint(authority, ref, key, entry, bound[0], generation, epoch,
                             marker[1], home)
     )
