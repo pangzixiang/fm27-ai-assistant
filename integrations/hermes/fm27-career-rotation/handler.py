@@ -50,7 +50,18 @@ def read_checkpoint(home, token):
         raise ValueError("checkpoint has unresolved blockers")
 
     boundary = data["boundary"]
-    if not isinstance(boundary, str) or not re.fullmatch(r"(match|week|target):[\w.-]{1,100}", boundary):
+    if not isinstance(boundary, str):
+        raise ValueError("invalid checkpoint boundary")
+    kind, _, identifier = boundary.partition(":")
+    if kind == "match":
+        valid = (
+            1 <= len(identifier) <= 100
+            and identifier.isprintable()
+            and identifier == identifier.strip()
+        )
+    else:
+        valid = kind in {"week", "target"} and re.fullmatch(r"[\w.-]{1,100}", identifier)
+    if not valid:
         raise ValueError("invalid checkpoint boundary")
     objective = data.get("objective")
     if objective is not None and (
