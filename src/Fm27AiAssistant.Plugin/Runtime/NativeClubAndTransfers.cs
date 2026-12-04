@@ -32,40 +32,24 @@ internal static partial class NativeClubAndTransfers
     private static readonly float[] RegistrationScrollStops = [0f, 0.25f, 0.5f, 0.75f, 1.0f];
     private static readonly Regex RegistrationRatioRegex = new(@"\b(\d+)\s*/\s*(\d+)\b", RegexOptions.Compiled);
 
-    public static SquadRegistrationSnapshot ReadSquadRegistrationOnMainThread()
-    {
-        var (isPageOpen, competitionName, allMet, canConfirm, rules) = ReadRegistrationHeaderOnMainThread();
-        var players = isPageOpen
-            ? ReadVisibleRegistrationRowsOnMainThread(BuildSquadIdLookupOnMainThread())
-            : new List<RegistrationPlayerEntry>();
-        if (!isPageOpen && players.Count > 0)
-            isPageOpen = true;
+    public static bool IsRegistrationPageOpenOnMainThread() =>
+        NativeUiTableHelper.AllElements().Any(IsRegistrationCompetitionSelector);
 
-        return new SquadRegistrationSnapshot
-        {
-            IsPageOpen = isPageOpen,
-            CompetitionName = competitionName,
-            AllRulesMet = allMet && rules.Count > 0,
-            CanConfirm = canConfirm,
-            Rules = rules,
-            Players = players,
-            NavigationHint = isPageOpen ? null : "Navigate to 'registration' via navigate_to_screen first."
-        };
-    }
+    private static bool IsRegistrationCompetitionSelector(VisualElement element) =>
+        element.name == "futureSelectionr-dropdown" && NativeUiTableHelper.IsShown(element);
 
     public static async Task<SquadRegistrationSnapshot> ReadSquadRegistrationScrolledAsync(CancellationToken ct)
     {
         await EnsureRegistrationPageOpenAsync(ct);
 
         var squadByName = await MainThreadDispatcher.RunAsync(BuildSquadIdLookupOnMainThread, ct);
-        var collected = new Dictionary<string, RegistrationPlayerEntry>(StringComparer.OrdinalIgnoreCase);
-        var order = new List<string>();
+        var collected = new Dictionary<(int PlayerId, string FallbackName), RegistrationPlayerEntry>();
         var didScroll = false;
 
         foreach (var stop in RegistrationScrollStops)
         {
             var (_, high) = await MainThreadDispatcher.RunAsync(() => ScrollRegistrationTableOnMainThread(stop), ct);
-            if (stop > 0f && high > 0f)
+            if (high > 0f)
             {
                 didScroll = true;
                 await Task.Delay(180, ct);
@@ -73,11 +57,7 @@ internal static partial class NativeClubAndTransfers
 
             var visible = await MainThreadDispatcher.RunAsync(() => ReadVisibleRegistrationRowsOnMainThread(squadByName), ct);
             foreach (var entry in visible)
-            {
-                if (!collected.ContainsKey(entry.Name))
-                    order.Add(entry.Name);
-                collected[entry.Name] = entry;
-            }
+                collected[RegistrationPlayerKey(entry.PlayerId, entry.Name)] = entry;
 
             if (high <= 0f)
                 break;
@@ -89,30 +69,13 @@ internal static partial class NativeClubAndTransfers
             await Task.Delay(120, ct);
         }
 
-        var (isPageOpen, competitionName, allMet, canConfirm, rules) = await MainThreadDispatcher.RunAsync(ReadRegistrationHeaderOnMainThread, ct);
-        var players = order.Select(name => collected[name]).ToList();
-        if (!isPageOpen && players.Count > 0)
-            isPageOpen = true;
-
-        return new SquadRegistrationSnapshot
-        {
-            IsPageOpen = isPageOpen,
-            CompetitionName = competitionName,
-            AllRulesMet = allMet && rules.Count > 0,
-            CanConfirm = canConfirm,
-            Rules = rules,
-            Players = players,
-            NavigationHint = isPageOpen ? null : "Navigate to 'registration' via navigate_to_screen first."
-        };
+        var header = await MainThreadDispatcher.RunAsync(ReadRegistrationHeaderOnMainThread, ct);
+        return header with { Players = header.IsPageOpen ? collected.Values.ToList() : [] };
     }
 
     private static async Task EnsureRegistrationPageOpenAsync(CancellationToken ct)
     {
-        var ready = await MainThreadDispatcher.RunAsync(() =>
-        {
-            var (open, _, _, _, _) = ReadRegistrationHeaderOnMainThread();
-            return open && FindRegistrationSwitchesOnMainThread().Count > 0;
-        }, ct);
+        var ready = await MainThreadDispatcher.RunAsync(IsRegistrationPageOpenOnMainThread, ct);
         if (ready) return;
 
         await NativeScreenNavigation.NavigateAsync("registration", null, ct);
@@ -134,14 +97,21 @@ internal static partial class NativeClubAndTransfers
         }
     }
 
-    private static (bool IsPageOpen, string CompetitionName, bool AllRulesMet, bool CanConfirm, List<string> Rules) ReadRegistrationHeaderOnMainThread()
+    private static SquadRegistrationSnapshot ReadRegistrationHeaderOnMainThread()
     {
+        var elements = NativeUiTableHelper.AllElements();
+        var selector = elements.FirstOrDefault(IsRegistrationCompetitionSelector);
+        if (selector is null)
+            return new SquadRegistrationSnapshot { NavigationHint = "Open the competition registration page first." };
+
         var rules = new List<string>();
         var seenRuleKeys = new HashSet<string>(StringComparer.Ordinal);
         var allMet = true;
-        var isPageOpen = false;
         var canConfirm = false;
-        var competitionName = string.Empty;
+        bool? windowOpen = null;
+        var hasUnconfirmedChanges = false;
+        string? windowStatus = null;
+        var competitionName = NativeGameFlow.ReadButtonText(selector).Trim();
 
         try
         {
@@ -149,7 +119,6 @@ internal static partial class NativeClubAndTransfers
             {
                 if (path.EndsWith(".SquadSelectionRuleTitle", StringComparison.Ordinal))
                 {
-                    isPageOpen = true;
                     var prefix = path[..^".SquadSelectionRuleTitle".Length];
                     var title = BindingAccess.CleanRichText(BindingAccess.TryReadString(path) ?? string.Empty);
                     var val = BindingAccess.CleanRichText(BindingAccess.TryReadString($"{prefix}.SquadSelectionRuleValue") ?? string.Empty);
@@ -162,6 +131,17 @@ internal static partial class NativeClubAndTransfers
                         rules.Add($"{title}: {val} ({(met ? "OK" : "NOT MET")})");
                     }
                     continue;
+                }
+
+                if (path.EndsWith(".IsWindowOpen", StringComparison.Ordinal) &&
+                    path.Contains("SquadRegistration", StringComparison.OrdinalIgnoreCase))
+                {
+                    windowOpen = BindingAccess.TryReadString(path) switch
+                    {
+                        "True" or "true" or "1" => true,
+                        "False" or "false" or "0" => false,
+                        _ => windowOpen
+                    };
                 }
 
                 if (string.IsNullOrEmpty(competitionName) &&
@@ -177,20 +157,28 @@ internal static partial class NativeClubAndTransfers
                 }
             }
 
-            foreach (var el in NativeUiTableHelper.AllElements())
+            foreach (var el in elements)
             {
-                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
-                if (el.TryCast<SIButton>() is { } btn)
+                if (!NativeUiTableHelper.IsShown(el)) continue;
+                if (el.enabledInHierarchy && el.TryCast<SIButton>() is { } btn)
                 {
                     var ev = NativeGameFlow.DescribeButtonEvents(btn);
-                    if (ev.Contains("EventFmxAutoSelect", StringComparison.OrdinalIgnoreCase)) isPageOpen = true;
-                    if ((btn.name?.StartsWith("button-primary", StringComparison.OrdinalIgnoreCase) ?? false) &&
-                        ev.Contains("TriggerDialog", StringComparison.OrdinalIgnoreCase))
+                    if (ev.Contains("EventFmxRevertChanges", StringComparison.Ordinal))
+                        hasUnconfirmedChanges = true;
+                    if (IsRegistrationConfirmButton(btn, ev))
                         canConfirm = true;
+                }
+
+                if (el.TryCast<TextElement>() is not { } text) continue;
+                var label = NativeUiTableHelper.ReadPlainText(text).Trim();
+                if (label == "注册关闭中" || label.Equals("Registration Closed", StringComparison.OrdinalIgnoreCase))
+                {
+                    windowOpen = false;
+                    windowStatus = label;
                 }
             }
 
-            if (isPageOpen && string.IsNullOrWhiteSpace(competitionName))
+            if (string.IsNullOrWhiteSpace(competitionName))
             {
                 var dummy = false;
                 var mainComp = BindingAccess.TryReadOrBindString("Human.Team.MainCompetition.Name", ref dummy);
@@ -208,8 +196,25 @@ internal static partial class NativeClubAndTransfers
         }
         catch { }
 
-        return (isPageOpen, competitionName, allMet, canConfirm, rules);
+        return new SquadRegistrationSnapshot
+        {
+            IsPageOpen = true,
+            CompetitionName = competitionName,
+            AllRulesMet = allMet && rules.Count > 0,
+            CanConfirm = canConfirm && windowOpen != false,
+            IsWindowOpen = windowOpen ?? (canConfirm ? true : null),
+            HasUnconfirmedChanges = hasUnconfirmedChanges,
+            WindowStatus = windowStatus,
+            Rules = rules
+        };
     }
+
+    private static bool IsRegistrationConfirmButton(SIButton button, string events) =>
+        (button.name?.StartsWith("button-primary", StringComparison.OrdinalIgnoreCase) ?? false) &&
+        events.Contains("TriggerDialog", StringComparison.OrdinalIgnoreCase);
+
+    private static (int PlayerId, string FallbackName) RegistrationPlayerKey(int playerId, string name) =>
+        (playerId, playerId > 0 ? string.Empty : name.ToUpperInvariant());
 
     private static Dictionary<string, int> BuildSquadIdLookupOnMainThread()
     {
@@ -235,10 +240,13 @@ internal static partial class NativeClubAndTransfers
         var result = new List<(VisualElement, SICheckBox)>();
         try
         {
-            foreach (var (row, _, _) in NativeUiTableHelper.LaidRows())
+            var elements = NativeUiTableHelper.AllElements();
+            if (!elements.Any(IsRegistrationCompetitionSelector)) return result;
+            foreach (var (row, table, _) in NativeUiTableHelper.LaidRows(elements))
             {
-                if (FindDescendantTextNamed(row, "primary-text") is null) continue;
-                if (FindInnerCheckBox(row) is { } box)
+                if (!NativeUiTableHelper.IsShown(table) || !NativeUiTableHelper.IsShown(row) ||
+                    FindDescendantTextNamed(row, "primary-text") is null) continue;
+                if (FindInnerCheckBox(row) is { } box && NativeUiTableHelper.IsShown(box))
                     result.Add((row, box));
             }
         }
@@ -249,7 +257,7 @@ internal static partial class NativeClubAndTransfers
     private static List<RegistrationPlayerEntry> ReadVisibleRegistrationRowsOnMainThread(Dictionary<string, int> squadByName)
     {
         var entries = new List<RegistrationPlayerEntry>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<(int PlayerId, string FallbackName)>();
 
         foreach (var (row, box) in FindRegistrationSwitchesOnMainThread())
         {
@@ -257,7 +265,9 @@ internal static partial class NativeClubAndTransfers
             {
                 var nameEl = FindDescendantTextNamed(row, "primary-text");
                 var name = BindingAccess.CleanRichText(nameEl?.text ?? string.Empty).Trim();
-                if (string.IsNullOrWhiteSpace(name) || !seen.Add(name)) continue;
+                if (string.IsNullOrWhiteSpace(name)) continue;
+                var playerId = ReadRegistrationPlayerId(nameEl, name, squadByName);
+                if (!seen.Add(RegistrationPlayerKey(playerId, name))) continue;
 
                 var isRegistered = ReadCheckBoxBoundState(box);
                 var isEligible = false;
@@ -293,7 +303,6 @@ internal static partial class NativeClubAndTransfers
                 }
 
                 var statusTag = flags.Count > 0 ? string.Join(" ", flags) : (string.IsNullOrWhiteSpace(status) ? null : status);
-                var playerId = ReadRegistrationPlayerId(nameEl, name, squadByName);
 
                 entries.Add(new RegistrationPlayerEntry
                 {
@@ -435,8 +444,21 @@ internal static partial class NativeClubAndTransfers
     {
         var op = step.Parameters.GetValueOrDefault("operation", string.Empty).Trim().ToLowerInvariant();
         await EnsureRegistrationPageOpenAsync(ct);
+        var header = await MainThreadDispatcher.RunAsync(ReadRegistrationHeaderOnMainThread, ct);
+        if (!header.IsPageOpen || header.IsWindowOpen == false)
+        {
+            return new GameActionApplyResult
+            {
+                ObservedStatus = VerificationStatus.Rejected,
+                Message = header.IsPageOpen
+                    ? $"FM27 has closed registration for {header.CompetitionName}. Check the competition's registration exemptions and verify the lineup in FM27."
+                    : "FM27 did not open the competition registration page."
+            };
+        }
 
         var ok = false;
+        var confirmClicked = false;
+        List<string> missingTargets = [];
         string detail;
 
         if (op == "auto_select")
@@ -471,22 +493,21 @@ internal static partial class NativeClubAndTransfers
                 }
 
                 detail = toppedUp.Count > 0
-                    ? $"Squad registration 'auto_select' executed and topped up {toppedUp.Count} eligible player(s) to meet minimum rule ({string.Join(", ", toppedUp)})."
-                    : "Squad registration 'auto_select' executed.";
+                    ? $"Squad registration 'auto_select' executed and topped up {toppedUp.Count} eligible player(s) in the draft ({string.Join(", ", toppedUp)}). Use confirm to submit the list."
+                    : "Squad registration draft auto-selected. Use confirm to submit the list.";
             }
         }
         else if (op == "confirm")
         {
-            var clicked = false;
-            for (var attempt = 0; attempt < 6 && !clicked; attempt++)
+            for (var attempt = 0; attempt < 6 && !confirmClicked; attempt++)
             {
-                clicked = await MainThreadDispatcher.RunAsync(TryClickConfirmRegistrationButtonOnMainThread, ct);
-                if (!clicked) await Task.Delay(250, ct);
+                confirmClicked = await MainThreadDispatcher.RunAsync(TryClickConfirmRegistrationButtonOnMainThread, ct);
+                if (!confirmClicked) await Task.Delay(250, ct);
             }
 
-            if (!clicked)
+            if (!confirmClicked)
             {
-                detail = "Confirm button is not available or disabled (check that all registration rules are met first).";
+                detail = "FM27 did not enable Confirm. Check the registration window and competition rules; any checkbox changes are still a draft.";
             }
             else
             {
@@ -518,12 +539,9 @@ internal static partial class NativeClubAndTransfers
                     }
                 }
 
-                if (!sawDialog && !ok)
-                    ok = true; // Button clicked and no blocking dialog remained.
-
                 detail = ok
                     ? (sawDialog ? "Squad registration confirmed and confirmation dialog accepted." : "Squad registration confirm button submitted.")
-                    : "Clicked confirm, but confirmation dialog could not be accepted.";
+                    : "Clicked Confirm, but could not verify that FM27 accepted the registration list.";
             }
         }
         else if (op is "register" or "unregister")
@@ -543,10 +561,11 @@ internal static partial class NativeClubAndTransfers
                 if (result.Toggled.Count > 0) parts.Add($"toggled=[{string.Join(", ", result.Toggled)}]");
                 if (result.AlreadyDesired.Count > 0) parts.Add($"already_{op}=[{string.Join(", ", result.AlreadyDesired)}]");
                 if (result.Ineligible.Count > 0) parts.Add($"ineligible=[{string.Join(", ", result.Ineligible)}]");
-                if (result.NotFound.Count > 0) parts.Add($"not_found=[{string.Join(", ", result.NotFound)}]");
+                missingTargets = result.NotFound;
+                if (missingTargets.Count > 0) parts.Add($"not_found=[{string.Join(", ", missingTargets)}]");
                 detail = ok
-                    ? $"Squad registration '{op}' executed ({string.Join("; ", parts)})."
-                    : $"Could not execute squad registration '{op}' ({string.Join("; ", parts)}).";
+                    ? $"Squad registration draft updated ({string.Join("; ", parts)}). Use confirm to submit the list to FM27."
+                    : $"Could not update the registration draft ({string.Join("; ", parts)}).";
             }
         }
         else
@@ -555,17 +574,23 @@ internal static partial class NativeClubAndTransfers
         }
 
         var after = op == "confirm" && ok
-            ? await MainThreadDispatcher.RunAsync(ReadSquadRegistrationOnMainThread, ct)
+            ? await MainThreadDispatcher.RunAsync(ReadRegistrationHeaderOnMainThread, ct)
             : await ReadSquadRegistrationScrolledAsync(ct);
+        if (missingTargets.Count > 0 && after.IsPageOpen)
+        {
+            var availableIds = after.Players.Where(p => p.PlayerId > 0 && p.IsEligible).Select(p => p.PlayerId);
+            detail += $" Editable player IDs on {after.CompetitionName}: [{string.Join(", ", availableIds)}].";
+        }
         var registeredCount = after.Players.Count(p => p.IsRegistered);
         return new GameActionApplyResult
         {
-            Submitted = ok,
-            ObservedStatus = ok ? VerificationStatus.Applied : VerificationStatus.Failed,
+            Submitted = ok || confirmClicked,
+            ObservedStatus = ok ? VerificationStatus.Applied :
+                confirmClicked ? VerificationStatus.Unverified : VerificationStatus.Failed,
             Message = detail,
             ReadbackAfter = op == "confirm" && ok && !after.IsPageOpen
                 ? "confirmed, pageClosed=true"
-                : $"allRulesMet={after.AllRulesMet}, canConfirm={after.CanConfirm}, registered={registeredCount}/{after.Players.Count}, rules=[{string.Join("; ", after.Rules)}]"
+                : $"allRulesMet={after.AllRulesMet}, canConfirm={after.CanConfirm}, selected={registeredCount}/{after.Players.Count}, rules=[{string.Join("; ", after.Rules)}]"
         };
     }
 
@@ -577,8 +602,7 @@ internal static partial class NativeClubAndTransfers
             {
                 if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
                 if (el.TryCast<SIButton>() is not { } btn) continue;
-                if ((btn.name?.StartsWith("button-primary", StringComparison.OrdinalIgnoreCase) ?? false) &&
-                    NativeGameFlow.DescribeButtonEvents(btn).Contains("TriggerDialog", StringComparison.OrdinalIgnoreCase))
+                if (IsRegistrationConfirmButton(btn, NativeGameFlow.DescribeButtonEvents(btn)))
                 {
                     btn.SimulateButtonClick(false);
                     return true;
@@ -604,7 +628,7 @@ internal static partial class NativeClubAndTransfers
             if (pending.Count == 0) break;
 
             var (_, high) = await MainThreadDispatcher.RunAsync(() => ScrollRegistrationTableOnMainThread(stop), ct);
-            if (stop > 0f && high > 0f)
+            if (high > 0f)
             {
                 didScroll = true;
                 await Task.Delay(200, ct);
@@ -626,7 +650,6 @@ internal static partial class NativeClubAndTransfers
                         : string.Equals(t, name, StringComparison.OrdinalIgnoreCase));
                     if (matchIndex < 0) continue;
 
-                    var matchedTarget = pending[matchIndex];
                     pending.RemoveAt(matchIndex);
 
                     var enabled = false;
@@ -647,7 +670,6 @@ internal static partial class NativeClubAndTransfers
                     box.SimulateCheckboxClick();
                     toggled.Add(name);
                     clickedHere++;
-                    _ = matchedTarget;
                 }
                 return clickedHere;
             }, ct);

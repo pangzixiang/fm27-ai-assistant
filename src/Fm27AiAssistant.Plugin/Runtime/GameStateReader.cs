@@ -3813,7 +3813,7 @@ internal static class GameStateReader
                 return "Portal";
             }
 
-            if (NativeClubAndTransfers.ReadSquadRegistrationOnMainThread().IsPageOpen)
+            if (NativeClubAndTransfers.IsRegistrationPageOpenOnMainThread())
             {
                 return "Registration";
             }

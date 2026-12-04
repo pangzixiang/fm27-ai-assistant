@@ -202,6 +202,9 @@ public sealed record SquadRegistrationSnapshot
     public string CompetitionName { get; init; } = string.Empty;
     public bool AllRulesMet { get; init; }
     public bool CanConfirm { get; init; }
+    public bool? IsWindowOpen { get; init; }
+    public bool HasUnconfirmedChanges { get; init; }
+    public string? WindowStatus { get; init; }
     public List<string> Rules { get; init; } = new();
     public List<RegistrationPlayerEntry> Players { get; init; } = new();
     public string? NavigationHint { get; init; }

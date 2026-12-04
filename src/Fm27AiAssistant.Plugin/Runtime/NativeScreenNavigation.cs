@@ -74,7 +74,7 @@ internal static class NativeScreenNavigation
                 return await OpenPortalOrInboxAsync(normalized, target, openInbox: normalized == "inbox", ct);
             case "registration":
                 return await OpenSubpageAsync(normalized, target, NativeClubAndTransfers.SquadPageGuid, NativeClubAndTransfers.RegistrationPageGuid, ct,
-                    () => NativeClubAndTransfers.ReadSquadRegistrationOnMainThread().IsPageOpen);
+                    NativeClubAndTransfers.IsRegistrationPageOpenOnMainThread);
             case "shirt_numbers":
                 return await OpenSubpageAsync(normalized, target, NativeClubAndTransfers.SquadPageGuid, NativeClubAndTransfers.ShirtNumbersPageGuid, ct,
                     () => NativeClubAndTransfers.ReadShirtNumbersOnMainThread().IsPageOpen);
