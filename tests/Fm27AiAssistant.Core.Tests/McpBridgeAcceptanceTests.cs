@@ -53,6 +53,64 @@ public sealed class McpBridgeAcceptanceTests
     }
 
     [Fact]
+    public async Task SlowTacticProposalReturnsAReceiptThatSurvivesReconnect()
+    {
+        using var owner = Process.GetCurrentProcess();
+        var directory = Directory.CreateTempSubdirectory("fm27-mcp-tactic-");
+        var port = UnusedPort();
+        var game = new FakeGame();
+        game.LeaveMatch();
+        try
+        {
+            using var fixture = new CompanionFixture(owner, game, directory.FullName, port);
+            await fixture.WaitForStartupAsync();
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
+            var client = new JsonRpcClient(http, timeoutSeconds: 20);
+            await client.InitializeAsync();
+            await client.ToolAsync("set_autonomy_policy", new { policy = "full_auto" });
+            var change = new
+            {
+                operation = "set_team_instruction", instruction_id = 9, option_id = 1,
+                title = "Lower the line of engagement", rationale = "Regression fixture"
+            };
+
+            var receipt = await client.ToolAsync("propose_tactic_change", change);
+            Assert.True(receipt.GetProperty("ok").GetBoolean(), receipt.GetRawText());
+            Assert.Equal("Processing", Status(receipt));
+            var id = receipt.GetProperty("proposalId").GetString();
+            Assert.False(string.IsNullOrWhiteSpace(id));
+
+            using var secondHttp = new HttpClient { BaseAddress = http.BaseAddress };
+            var reconnected = new JsonRpcClient(secondHttp);
+            await reconnected.InitializeAsync();
+            var query = new { proposal_id = id };
+            Assert.Equal("Processing", Status(await reconnected.ToolAsync("get_proposal_status", query)));
+            var blocked = await reconnected.ToolAsync("propose_tactic_change", change);
+            Assert.False(blocked.GetProperty("ok").GetBoolean());
+            Assert.Equal(id, blocked.GetProperty("proposalId").GetString());
+            Assert.Equal(1, game.Submissions);
+
+            game.ReleaseTacticWrite.TrySetResult();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            do
+            {
+                receipt = await reconnected.ToolAsync("get_proposal_status", query).WaitAsync(deadline.Token);
+                if (Status(receipt) == "Applied")
+                    break;
+                Assert.Equal("Processing", Status(receipt));
+                await Task.Delay(50, deadline.Token);
+            } while (true);
+            Assert.True(receipt.GetProperty("steps")[0].GetProperty("submittedToGame").GetBoolean());
+            Assert.Equal(1, game.Submissions);
+        }
+        finally
+        {
+            game.ReleaseTacticWrite.TrySetResult();
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void BootstrapStopsUnknownBuildsAndChangedFilesBeforeLoadingTheBridge()
     {
         var temporary = Directory.CreateTempSubdirectory("fm27-bootstrap-");
@@ -420,7 +478,7 @@ public sealed class McpBridgeAcceptanceTests
         }
     }
 
-    private sealed class JsonRpcClient(HttpClient http)
+    private sealed class JsonRpcClient(HttpClient http, int timeoutSeconds = 7)
     {
         private int _sequence;
         private string? _sessionId;
@@ -442,7 +500,7 @@ public sealed class McpBridgeAcceptanceTests
         public async Task<JsonElement> CallAsync(string method, object args)
         {
             using var request = Request(new { jsonrpc = "2.0", id = ++_sequence, method, @params = args });
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(7));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             response.EnsureSuccessStatusCode();
             if (response.Headers.TryGetValues("Mcp-Session-Id", out var sessions)) _sessionId = sessions.Single();
@@ -480,6 +538,9 @@ public sealed class McpBridgeAcceptanceTests
         public static readonly byte[] ScreenshotPng = Convert.FromBase64String(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR9sAAAAASUVORK5CYII=");
         public bool IncompleteScreenshot { get; set; }
+        public TaskCompletionSource ReleaseTacticWrite { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void LeaveMatch() => _snapshot = _snapshot with { Match = new(), Tactic = new() { InPossessionFormation = "4-3-3" } };
 
         public async Task<ScreenshotResultSnapshot> CaptureScreenshotAsync(string filePath, CancellationToken cancellationToken = default)
         {
@@ -626,7 +687,7 @@ public sealed class McpBridgeAcceptanceTests
                     new InstructionSettingSnapshot
                     {
                         Id = 9, Name = "Line of Engagement", Value = "Standard", ValueId = 0,
-                        Options = [new InstructionOptionSnapshot { Id = 0, Name = "Standard" }]
+                        Options = [new InstructionOptionSnapshot { Id = 0, Name = "Standard" }, new InstructionOptionSnapshot { Id = 1, Name = "Lower" }]
                     }
                 ]
             });
@@ -717,15 +778,20 @@ public sealed class McpBridgeAcceptanceTests
         public Task<NavigationResultSnapshot> NavigateToScreenAsync(string screen, string? target = null, CancellationToken cancellationToken = default) =>
             Task.FromResult(new NavigationResultSnapshot { Navigated = true, Screen = screen, Target = target, Message = $"Navigated to {screen}." });
 
-        public Task<GameActionApplyResult> ExecuteStepAsync(ActionStep step, GameSnapshot currentSnapshot,
+        public async Task<GameActionApplyResult> ExecuteStepAsync(ActionStep step, GameSnapshot currentSnapshot,
             CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref _submissions);
+            if (step.Kind == AssistantActionKind.ApplyPreMatchTeamInstruction)
+            {
+                await ReleaseTacticWrite.Task.WaitAsync(cancellationToken);
+                return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied };
+            }
             _snapshot = _snapshot with { Match = _snapshot.Match with
             {
                 PendingTeamTweaks = [new PendingTweakOperation { TweakId = "EaseOffPressing", Operation = "Apply" }]
             } };
-            return Task.FromResult(new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.PendingInGame });
+            return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.PendingInGame };
         }
 
         public Task<GameActionApplyResult> ReadbackStepAsync(ActionStep step, GameSnapshot currentSnapshot,

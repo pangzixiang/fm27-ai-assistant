@@ -16,7 +16,7 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
     private readonly SemaphoreSlim _gate = new(1);
     private readonly ActionExecutionEngine _engine = new(game);
     private readonly Dictionary<string, ProposalRecord> _proposals = new(StringComparer.Ordinal);
-    private ProposalRecord? _activeLineup;
+    private ProposalRecord? _activeProposal;
     private readonly Queue<McpToolAuditEntry> _auditTrail = new(MaxAuditEntries + 1);
     private readonly StoryChronicleStore _chronicle = new(Path.Combine(dataDirectory, "chronicle"));
     private readonly IssueReportStore _issues = new();
@@ -32,22 +32,22 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
         byte[]? png = null;
         try
         {
-            if (_activeLineup is { Execution: { } running } lineup)
+            if (_activeProposal is { Execution: { } running } active)
             {
                 if (running.IsCompleted)
                 {
-                    lineup.Result = await running;
-                    _activeLineup = null;
+                    active.Result = await running;
+                    _activeProposal = null;
                 }
                 else if (name is "get_proposal_status" or "confirm_proposal" or "cancel_proposal" &&
-                         ReferenceEquals(Find(arguments), lineup))
+                         ReferenceEquals(Find(arguments), active))
                 {
-                    var (data, error) = Show(lineup);
+                    var (data, error) = Show(active);
                     return (data, error, null);
                 }
                 else
                 {
-                    var (data, error) = Reply(new { ok = false, lineup.Proposal.ProposalId, error = "A lineup proposal is still running. Query its status before submitting another action." }, error: true);
+                    var (data, error) = Reply(new { ok = false, active.Proposal.ProposalId, error = "An FM27 proposal is still running. Query its status before submitting another action." }, error: true);
                     return (data, error, null);
                 }
             }
@@ -263,8 +263,8 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
     private async Task<(JsonElement, bool)> AutoConfirmAsync(ProposalRecord entry, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (IsLineupProposal(entry))
-            return await StartLineupAsync(entry, cancellationToken);
+        if (UsesProcessingReceipt(entry))
+            return await StartProposalAsync(entry, cancellationToken);
         entry.Result = new ActionExecutionResult
         {
             ProposalId = entry.Proposal.ProposalId,
@@ -315,8 +315,8 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
         }
 
         requestToken.ThrowIfCancellationRequested();
-        if (IsLineupProposal(entry))
-            return await StartLineupAsync(entry, requestToken);
+        if (UsesProcessingReceipt(entry))
+            return await StartProposalAsync(entry, requestToken);
         // Record the uncertain receipt before submitting. A client disconnect after this point must not
         // cancel the receipt or turn a retry into a second submission.
         entry.Result = new ActionExecutionResult
@@ -337,23 +337,24 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
         return Show(entry);
     }
 
-    private static bool IsLineupProposal(ProposalRecord entry) =>
-        entry.Proposal.Steps.Count == 1 && entry.Proposal.Steps[0].Kind == AssistantActionKind.ApplyPreMatchLineupSlot;
+    private static bool UsesProcessingReceipt(ProposalRecord entry) =>
+        entry.Name == "propose_tactic_change" ||
+        (entry.Proposal.Steps.Count == 1 && entry.Proposal.Steps[0].Kind == AssistantActionKind.ApplyPreMatchLineupSlot);
 
-    private async Task<(JsonElement, bool)> StartLineupAsync(ProposalRecord entry, CancellationToken ct)
+    private async Task<(JsonElement, bool)> StartProposalAsync(ProposalRecord entry, CancellationToken ct)
     {
-        _activeLineup = entry;
-        var execution = ApplyLineupAsync(entry);
+        _activeProposal = entry;
+        var execution = ApplyProposalAsync(entry);
         entry.Execution = execution;
         if (await Task.WhenAny(execution, Task.Delay(TimeSpan.FromSeconds(8), ct)) == execution)
         {
             entry.Result = await execution;
-            _activeLineup = null;
+            _activeProposal = null;
         }
         return Show(entry);
     }
 
-    private async Task<ActionExecutionResult> ApplyLineupAsync(ProposalRecord entry)
+    private async Task<ActionExecutionResult> ApplyProposalAsync(ProposalRecord entry)
     {
         try
         {
@@ -365,7 +366,7 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
             {
                 ProposalId = entry.Proposal.ProposalId,
                 OverallStatus = VerificationStatus.Unverified,
-                Summary = "FM27 may have updated the slot. Check this proposal or get_tactics before retrying."
+                Summary = "FM27 may have applied the action. Check this proposal with get_proposal_status before retrying."
             };
         }
     }
@@ -441,7 +442,7 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
     {
         if (entry.Execution is not null && entry.Result is null)
             return Reply(new { ok = true, entry.Proposal.ProposalId, status = "Processing",
-                summary = "Check get_proposal_status with this proposal_id. The slot has not yet been verified.",
+                summary = "Check get_proposal_status with this proposal_id. The action has not yet been verified.",
                 entry.Proposal.SaveBranchKey });
 
         if (entry.Result is not { } result)
