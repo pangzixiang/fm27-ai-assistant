@@ -12,14 +12,15 @@ HOOK = "fm27-career-rotation"
 MARKER = re.compile(r"FM27-HANDOFF ([0-9a-f-]{36})")
 CONTINUATION = "【FM27 自动续接】"
 INBOX = "fm27-rotation"
-MAX_FILE_SIZE = 64 * 1024
+MAX_CHECKPOINT_SIZE = 64 * 1024
+MAX_STATE_SIZE = 4 * 1024 * 1024
 
 
-def read_json(path):
+def read_json(path, max_size):
     with path.open("rb") as stream:
-        data = stream.read(MAX_FILE_SIZE + 1)
-    if len(data) > MAX_FILE_SIZE:
-        raise ValueError("checkpoint file too large")
+        data = stream.read(max_size + 1)
+    if len(data) > max_size:
+        raise ValueError(f"{path.name} exceeds the {max_size:,}-byte limit")
     value = json.loads(data)
     if not isinstance(value, dict):
         raise ValueError("expected a JSON object")
@@ -30,12 +31,12 @@ def read_checkpoint(home, token):
     path = home / INBOX / f"{token}.json"
     if path.is_symlink():
         raise ValueError("checkpoint must be a regular file")
-    data = read_json(path)
+    data = read_json(path, MAX_CHECKPOINT_SIZE)
     project = Path(data["project"]).resolve(strict=True)
     roots = (home / "workspace", home.parent.parent / "workspace")
     if not any(project.is_relative_to(root.resolve()) for root in roots):
         raise ValueError("project outside the FM27 workspaces")
-    state = read_json(project / "STATE.json")
+    state = read_json(project / "STATE.json", MAX_STATE_SIZE)
     branch, game_date = data["save_branch_key"], data["game_date"]
     if not isinstance(branch, str) or not branch or len(branch) > 240:
         raise ValueError("missing branch")
