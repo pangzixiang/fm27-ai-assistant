@@ -96,6 +96,9 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
     public Task<MatchDayFlowSnapshot> QueryMatchDayFlowAsync(CancellationToken cancellationToken = default) =>
         RequestAsync<MatchDayFlowSnapshot>(new(GamePipeOperation.MatchDayFlow), cancellationToken);
 
+    public Task<List<PlayerSnapshot>> QueryDevelopmentSquadAsync(string squad, CancellationToken cancellationToken = default) =>
+        RequestAsync<List<PlayerSnapshot>>(new(GamePipeOperation.DevelopmentSquad, Query: squad), cancellationToken);
+
     public Task<SquadRegistrationSnapshot> QuerySquadRegistrationAsync(CancellationToken cancellationToken = default) =>
         RequestAsync<SquadRegistrationSnapshot>(new(GamePipeOperation.SquadRegistration), cancellationToken);
 

@@ -44,7 +44,8 @@ public enum GamePipeOperation
     IgePanelState,
     JobCentre,
     WaitForMatchEvent,
-    MatchEvents
+    MatchEvents,
+    DevelopmentSquad
 }
 
 public sealed record GamePipeRequest(GamePipeOperation Operation, string? Query = null, int Number = 0,

@@ -131,6 +131,16 @@ internal sealed class Fm27GameGateway : IGameGateway
     public Task<MatchDayFlowSnapshot> QueryMatchDayFlowAsync(CancellationToken cancellationToken = default) =>
         MainThreadDispatcher.RunAsync(NativeMatchDayFlow.ReadMatchDayFlowOnMainThread, cancellationToken);
 
+    public Task<List<PlayerSnapshot>> QueryDevelopmentSquadAsync(string squad, CancellationToken cancellationToken = default) =>
+        ReadWithBindingWarmupAsync((out bool bound) =>
+        {
+            var development = GameStateReader.ReadDevelopmentSquadOnMainThread(squad, out bound);
+            if (squad == "youth")
+                development = development.Concat(GameStateReader.ReadSquadListOnMainThread().Where(player => player.IsYouthProspect))
+                    .DistinctBy(player => player.PlayerId).ToList();
+            return development;
+        }, cancellationToken);
+
     public Task<SquadRegistrationSnapshot> QuerySquadRegistrationAsync(CancellationToken cancellationToken = default) =>
         NativeClubAndTransfers.QuerySquadRegistrationAutoNavAsync(cancellationToken);
 

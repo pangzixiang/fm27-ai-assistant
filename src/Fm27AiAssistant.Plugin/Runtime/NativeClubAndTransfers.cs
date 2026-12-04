@@ -34,9 +34,10 @@ internal static partial class NativeClubAndTransfers
 
     public static SquadRegistrationSnapshot ReadSquadRegistrationOnMainThread()
     {
-        var squadByName = BuildSquadIdLookupOnMainThread();
         var (isPageOpen, competitionName, allMet, canConfirm, rules) = ReadRegistrationHeaderOnMainThread();
-        var players = isPageOpen ? ReadVisibleRegistrationRowsOnMainThread(squadByName) : new List<RegistrationPlayerEntry>();
+        var players = isPageOpen
+            ? ReadVisibleRegistrationRowsOnMainThread(BuildSquadIdLookupOnMainThread())
+            : new List<RegistrationPlayerEntry>();
         if (!isPageOpen && players.Count > 0)
             isPageOpen = true;
 
@@ -215,10 +216,14 @@ internal static partial class NativeClubAndTransfers
         var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            foreach (var p in GameStateReader.ReadSquadListOnMainThread())
+            var players = GameStateReader.ReadSquadListOnMainThread()
+                .Concat(GameStateReader.ReadDevelopmentSquadOnMainThread("reserves", out _))
+                .Concat(GameStateReader.ReadDevelopmentSquadOnMainThread("youth", out _));
+            foreach (var group in players.Where(p => p.PlayerId > 0 && !string.IsNullOrWhiteSpace(p.Name))
+                         .GroupBy(p => p.Name.Trim(), StringComparer.OrdinalIgnoreCase))
             {
-                if (!string.IsNullOrWhiteSpace(p.Name) && p.PlayerId > 0)
-                    map.TryAdd(p.Name.Trim(), p.PlayerId);
+                var ids = group.Select(p => p.PlayerId).Distinct().Take(2).ToArray();
+                if (ids.Length == 1) map.Add(group.Key, ids[0]);
             }
         }
         catch { }
@@ -288,7 +293,7 @@ internal static partial class NativeClubAndTransfers
                 }
 
                 var statusTag = flags.Count > 0 ? string.Join(" ", flags) : (string.IsNullOrWhiteSpace(status) ? null : status);
-                squadByName.TryGetValue(name, out var playerId);
+                var playerId = ReadRegistrationPlayerId(nameEl, name, squadByName);
 
                 entries.Add(new RegistrationPlayerEntry
                 {
@@ -305,6 +310,18 @@ internal static partial class NativeClubAndTransfers
         }
 
         return entries;
+    }
+
+    private static int ReadRegistrationPlayerId(TextElement? nameElement, string name, Dictionary<string, int> roster)
+    {
+        var path = NativeUiTableHelper.TextBindingPath(nameElement);
+        if (path?.EndsWith(".Name", StringComparison.Ordinal) == true)
+        {
+            var bound = false;
+            if (int.TryParse(BindingAccess.TryReadOrBindString($"{path[..^5]}.UniqueId", ref bound), out var id) && id > 0)
+                return id;
+        }
+        return roster.GetValueOrDefault(name);
     }
 
     private static bool ReadCheckBoxBoundState(SICheckBox box)
@@ -520,8 +537,7 @@ internal static partial class NativeClubAndTransfers
             }
             else
             {
-                var targets = await MainThreadDispatcher.RunAsync(() => ResolveRegistrationTargetNamesOnMainThread(rawTokens), ct);
-                var result = await ToggleRegistrationTargetsAsync(targets, wantRegistered: op == "register", ct);
+                var result = await ToggleRegistrationTargetsAsync(rawTokens, wantRegistered: op == "register", ct);
                 ok = result.Toggled.Count > 0 || (result.AlreadyDesired.Count > 0 && result.NotFound.Count == 0 && result.Ineligible.Count == 0);
                 var parts = new List<string>();
                 if (result.Toggled.Count > 0) parts.Add($"toggled=[{string.Join(", ", result.Toggled)}]");
@@ -573,33 +589,10 @@ internal static partial class NativeClubAndTransfers
         return false;
     }
 
-    private static List<string> ResolveRegistrationTargetNamesOnMainThread(List<string> rawTokens)
-    {
-        var byId = new Dictionary<int, string>();
-        try
-        {
-            foreach (var p in GameStateReader.ReadSquadListOnMainThread())
-            {
-                if (p.PlayerId > 0 && !string.IsNullOrWhiteSpace(p.Name))
-                    byId.TryAdd(p.PlayerId, p.Name.Trim());
-            }
-        }
-        catch { }
-
-        var resolved = new List<string>(rawTokens.Count);
-        foreach (var token in rawTokens)
-        {
-            if (int.TryParse(token, out var id) && byId.TryGetValue(id, out var name))
-                resolved.Add(name);
-            else
-                resolved.Add(token);
-        }
-        return resolved;
-    }
-
     private static async Task<(List<string> Toggled, List<string> AlreadyDesired, List<string> Ineligible, List<string> NotFound)>
         ToggleRegistrationTargetsAsync(List<string> targets, bool wantRegistered, CancellationToken ct)
     {
+        var roster = await MainThreadDispatcher.RunAsync(BuildSquadIdLookupOnMainThread, ct);
         var pending = new List<string>(targets);
         var toggled = new List<string>();
         var alreadyDesired = new List<string>();
@@ -623,12 +616,14 @@ internal static partial class NativeClubAndTransfers
                 foreach (var (row, box) in FindRegistrationSwitchesOnMainThread())
                 {
                     if (pending.Count == 0) break;
-                    var name = BindingAccess.CleanRichText(FindDescendantTextNamed(row, "primary-text")?.text ?? string.Empty).Trim();
+                    var nameElement = FindDescendantTextNamed(row, "primary-text");
+                    var name = NativeUiTableHelper.ReadPlainText(nameElement).Trim();
                     if (string.IsNullOrWhiteSpace(name)) continue;
 
-                    var matchIndex = pending.FindIndex(t =>
-                        string.Equals(t, name, StringComparison.OrdinalIgnoreCase) ||
-                        name.Contains(t, StringComparison.OrdinalIgnoreCase));
+                    var playerId = ReadRegistrationPlayerId(nameElement, name, roster);
+                    var matchIndex = pending.FindIndex(t => int.TryParse(t, out var id)
+                        ? id > 0 && id == playerId
+                        : string.Equals(t, name, StringComparison.OrdinalIgnoreCase));
                     if (matchIndex < 0) continue;
 
                     var matchedTarget = pending[matchIndex];
@@ -1091,13 +1086,23 @@ internal static partial class NativeClubAndTransfers
 
     // ==================== Search, Transfers, Contracts, Responsibilities & Board ====================
 
+    internal static bool IsRecruitmentDatabaseOpenOnMainThread() =>
+        NativeUiTableHelper.AllElements().Any(element =>
+            NativeUiTableHelper.IsShown(element) &&
+            element.name == "playertable" &&
+            !NativeUiTableHelper.HasAncestorNamed(element, "SquadScreen") &&
+            element.TryCast<StreamedListView>() is not null);
+
     public static PlayerSearchSnapshot ReadSearchPlayersOnMainThread(string? filterJson, int limit)
     {
-        var snap = GameStateReader.CaptureOnMainThread(out _);
+        var isDatabaseOpen = IsRecruitmentDatabaseOpenOnMainThread();
+        var bound = false;
+        var players = GameStateReader.ReadVisibleRecruitmentPlayers([], ref bound);
         string? query = null;
         string? position = null;
         int? minAge = null;
         int? maxAge = null;
+        int? maxValue = null;
         try
         {
             if (!string.IsNullOrWhiteSpace(filterJson))
@@ -1108,11 +1113,12 @@ internal static partial class NativeClubAndTransfers
                 if (root.TryGetProperty("position", out var p) && p.ValueKind == JsonValueKind.String) position = p.GetString();
                 if (root.TryGetProperty("min_age", out var ma) && ma.ValueKind == JsonValueKind.Number) minAge = ma.GetInt32();
                 if (root.TryGetProperty("max_age", out var xa) && xa.ValueKind == JsonValueKind.Number) maxAge = xa.GetInt32();
+                if (root.TryGetProperty("max_value", out var mv) && mv.TryGetInt32(out var value)) maxValue = value;
             }
         }
         catch { }
 
-        var candidates = snap.Scouting.Candidates
+        var candidates = players
             .Select(t => new PlayerSearchResultEntry
             {
                 PlayerId = t.PlayerId,
@@ -1126,19 +1132,52 @@ internal static partial class NativeClubAndTransfers
                 ScoutGrade = t.ScoutGrade
             })
             .Where(r => (string.IsNullOrWhiteSpace(query) || r.Name.Contains(query, StringComparison.OrdinalIgnoreCase)) &&
-                        (string.IsNullOrWhiteSpace(position) || r.Position.Contains(position, StringComparison.OrdinalIgnoreCase)) &&
+                        MatchesPlayerSearchPosition(r.Position, position) &&
                         (!minAge.HasValue || r.Age >= minAge.Value) &&
-                        (!maxAge.HasValue || r.Age <= maxAge.Value))
-            .Take(Math.Clamp(limit, 1, 50))
+                        (!maxAge.HasValue || r.Age <= maxAge.Value) &&
+                        (!maxValue.HasValue || (ReadSearchUpperValue(r.ValueText) is { } upper && upper <= maxValue.Value)))
             .ToList();
 
         return new PlayerSearchSnapshot
         {
-            IsPageOpen = snap.Scouting.Candidates.Count > 0,
+            IsPageOpen = isDatabaseOpen,
             TotalMatches = candidates.Count,
-            Results = candidates,
-            NavigationHint = snap.Scouting.Candidates.Count > 0 ? null : "Navigate to 'recruitment' via navigate_to_screen first."
+            Results = candidates.Take(Math.Clamp(limit, 1, 50)).ToList(),
+            NavigationHint = isDatabaseOpen ? null : "FM27 did not show the Player Database.",
+            Note = isDatabaseOpen ? "Matches are counted among the currently readable rows in FM27's Player Database." : null
         };
+    }
+
+    private static bool MatchesPlayerSearchPosition(string position, string? requested)
+    {
+        if (string.IsNullOrWhiteSpace(requested)) return true;
+        static bool IsGoalkeeper(string text) => text.Trim().Equals("GK", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("门将", StringComparison.Ordinal) || text.Contains("Goalkeeper", StringComparison.OrdinalIgnoreCase);
+        return IsGoalkeeper(requested) ? IsGoalkeeper(position) : position.Contains(requested, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static decimal? ReadSearchUpperValue(string? display)
+    {
+        if (string.IsNullOrWhiteSpace(display)) return null;
+        var upper = display.Split(['-', '–', '—'], StringSplitOptions.TrimEntries)[^1];
+        var match = Regex.Match(upper, @"^[\p{Sc}\s]*(?<amount>\d+(?:[.,]\d+)?)[\s]*(?<unit>[kKmMbB千万亿]?)[\p{Sc}\s]*$");
+        if (!match.Success) return null;
+        var amount = match.Groups["amount"].Value.Replace(',', '.');
+        if (!decimal.TryParse(amount, System.Globalization.NumberStyles.AllowDecimalPoint,
+                System.Globalization.CultureInfo.InvariantCulture, out var value))
+            return null;
+        var unit = match.Groups["unit"].Value.ToLowerInvariant();
+        if (unit.Length == 0 && display.Contains(',') && amount.Split('.')[^1].Length == 3)
+            value *= 1000;
+        return value * (unit switch
+        {
+            "k" or "千" => 1_000m,
+            "万" => 10_000m,
+            "m" => 1_000_000m,
+            "亿" => 100_000_000m,
+            "b" => 1_000_000_000m,
+            _ => 1m
+        });
     }
 
     public static StaffSearchSnapshot ReadSearchStaffOnMainThread(string? filterJson, int limit)

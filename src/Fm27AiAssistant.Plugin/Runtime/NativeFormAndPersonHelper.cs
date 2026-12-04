@@ -98,11 +98,35 @@ internal static class NativeFormAndPersonHelper
         return true;
     }
 
+    internal static async Task<bool> WaitForPlayerProfileAsync(string name, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < 16; attempt++)
+        {
+            if (await MainThreadDispatcher.RunAsync(() => NativeUiTableHelper.AllElements().Any(element =>
+                element.name == "PlayerName" && NativeUiTableHelper.IsShown(element) &&
+                string.Equals(NativeUiTableHelper.ReadPlainText(element.TryCast<TextElement>()), name, StringComparison.OrdinalIgnoreCase)), ct))
+                return true;
+            await Task.Delay(250, ct);
+        }
+        return false;
+    }
+
     private static bool TryOpenPersonProfileOnMainThread(int? personId, string? personName)
     {
         try
         {
             if (BindingAccess.Events is null) return false;
+            if (personId is { } id)
+            {
+                var bound = false;
+                if (GameStateReader.VerifiedSquadPersonPath(id, ref bound) is { } verified &&
+                    BindingAccess.TryGetValue(verified) is { } personValue &&
+                    personValue.Get()?.TryCast<PersonReference>() is not null)
+                {
+                    BindingAccess.Events.SendEvent(new EmbeddedDataClickedEvent { Record = EmbeddedDataClickedEvent.PackValueInRecordForEvent(personValue) });
+                    return true;
+                }
+            }
             var idStr = personId?.ToString();
             foreach (var (path, node) in BindingAccess.WalkTree(60000))
             {
@@ -121,7 +145,7 @@ internal static class NativeFormAndPersonHelper
                         personPath = path[..^".UniqueId".Length];
                     }
                 }
-                else if (!string.IsNullOrWhiteSpace(personName) && path.EndsWith(".Name", StringComparison.Ordinal))
+                else if (idStr is null && !string.IsNullOrWhiteSpace(personName) && path.EndsWith(".Name", StringComparison.Ordinal))
                 {
                     var val = BindingAccess.CleanRichText(BindingAccess.TryReadString(path) ?? string.Empty);
                     if (val.Equals(personName, StringComparison.OrdinalIgnoreCase) ||
@@ -149,28 +173,50 @@ internal static class NativeFormAndPersonHelper
         string[] candidateActionIds,
         string[] fallbackKeywords,
         CancellationToken ct,
-        bool confirmDialogAfter = false)
+        bool confirmDialogAfter = false,
+        Func<NativeMenuEntry, bool>? matchEntry = null,
+        int? personId = null)
     {
-        var opened = await MainThreadDispatcher.RunAsync(() =>
+        var opened = false;
+        var attempts = personId.HasValue ? 12 : 1;
+        for (var attempt = 0; attempt < attempts && !opened; attempt++)
         {
-            NativeContextMenuHelper.CloseMenu();
-            PluginContextMenuBindings? menu =
-                NativeContextMenuHelper.FindActionsMenu("ActionsDropdown") ??
-                NativeContextMenuHelper.FindActionsMenu("FrameActions") ??
-                NativeContextMenuHelper.FindActionsMenu("ActionsBar") ??
-                FindAnyVisibleContextMenu();
-            return menu is not null && NativeContextMenuHelper.TryOpenMenu(menu);
-        }, ct);
+            opened = await MainThreadDispatcher.RunAsync(() =>
+            {
+                NativeContextMenuHelper.CloseMenu();
+                var menu = personId is { } id
+                    ? NativeContextMenuHelper.FindPersonMenuOnMainThread(id)
+                    : NativeContextMenuHelper.FindActionsMenu("ActionsDropdown") ??
+                      NativeContextMenuHelper.FindActionsMenu("FrameActions") ??
+                      NativeContextMenuHelper.FindActionsMenu("ActionsBar") ??
+                      FindAnyVisibleContextMenu();
+                return menu is not null && NativeContextMenuHelper.TryOpenMenu(menu, verifiedRecord: personId.HasValue);
+            }, ct);
+            if (!opened) await Task.Delay(250, ct);
+        }
 
-        if (!opened) return (false, "No context menu control found on current screen.");
+        if (!opened) return (false, "No context menu was bound to the requested record.");
         await Task.Delay(350, ct);
+        if (personId.HasValue)
+        {
+            for (var attempt = 0; attempt < 16; attempt++)
+            {
+                if (await MainThreadDispatcher.RunAsync(() => NativeContextMenuHelper.ReadOpenMenuEntries()
+                        .Any(entry => !entry.IsFolder && entry.Enabled && (matchEntry?.Invoke(entry) ?? true)), ct))
+                    break;
+                await Task.Delay(200, ct);
+            }
+        }
 
         var (ok, matched) = await MainThreadDispatcher.RunAsync(() =>
         {
             var entries = NativeContextMenuHelper.ReadOpenMenuEntries();
             NativeMenuEntry? hit = null;
 
-            // 1. Exact/substring match on language-independent FM.GamePlugin.ActionID
+            if (matchEntry is not null)
+                hit = entries.FirstOrDefault(e => !e.IsFolder && e.Enabled && matchEntry(e));
+
+            // Exact/substring match on language-independent FM.GamePlugin.ActionID
             foreach (var actionId in candidateActionIds)
             {
                 hit = entries.FirstOrDefault(e =>

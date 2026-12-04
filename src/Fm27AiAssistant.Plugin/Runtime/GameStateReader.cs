@@ -46,6 +46,54 @@ internal static class GameStateReader
         return squad;
     }
 
+    internal static List<PlayerSnapshot> ReadDevelopmentSquadOnMainThread(string squad, out bool newlyBound)
+    {
+        newlyBound = false;
+        var players = new List<PlayerSnapshot>();
+        var ids = new HashSet<int>();
+        string[] teams = squad switch
+        {
+            "reserves" => ["ReservesTeam"],
+            "youth" => ["HighestLevelYouthTeam", "SecondHighestLevelYouthTeam"],
+            _ => []
+        };
+        // Team references are populated lazily after a save loads. Bind the parent
+        // before asking for its list so the first read does not cache an empty path.
+        _ = BindingAccess.TryGetOrBindValue("Human.Club.Teams", ref newlyBound);
+        foreach (var team in teams)
+        {
+            var teamPath = $"Human.Club.{team}";
+            if (BindingAccess.TryGetOrBindValue(teamPath, ref newlyBound) is null)
+            {
+                if (BindingAccess.TryBindPath(teamPath)) newlyBound = true;
+                continue;
+            }
+            var listPath = $"{teamPath}.Players";
+            if (BindingAccess.TryGetValue(listPath) is null && BindingAccess.TryBindPath(listPath))
+                newlyBound = true;
+            var rows = BindingAccess.TryPullList(listPath, $"fm27ai.g{_pullGen}.development.{team}",
+                ["Name", "UniqueId", "Age", "PositionCombinedString", "IsInjured", "FullContract.EndDate"],
+                ref newlyBound, maxItems: 80);
+            foreach (var row in rows)
+            {
+                var id = ParseInt(row.GetValueOrDefault("UniqueId"));
+                var name = row.GetValueOrDefault("Name");
+                if (id <= 0 || string.IsNullOrWhiteSpace(name) || !ids.Add(id)) continue;
+                SquadRowPaths[id] = row["_row"];
+                var expiry = ReadPackedIsoDate(row.GetValueOrDefault("FullContract.EndDate"));
+                players.Add(new PlayerSnapshot
+                {
+                    PlayerId = id, Name = name, Age = ParseInt(row.GetValueOrDefault("Age")),
+                    Position = row.GetValueOrDefault("PositionCombinedString") ?? string.Empty,
+                    IsYouthProspect = squad == "youth",
+                    IsInjured = string.Equals(row.GetValueOrDefault("IsInjured"), "True", StringComparison.OrdinalIgnoreCase),
+                    ContractExpiry = expiry is not null && expiry.StartsWith("1900-", StringComparison.Ordinal) ? null : expiry
+                });
+            }
+        }
+        return players;
+    }
+
     public static GameSnapshot CaptureLightHeaderOnMainThread()
     {
         if (BindingAccess.Bindings is null)

@@ -648,6 +648,7 @@ internal sealed partial class AgentToolExecutor
             "expiring" => DateTime.TryParse(s.CurrentDate, out var date) && DateTime.TryParse(p.ContractExpiry, out var expiry)
                 && expiry >= date && expiry <= date.AddMonths(12),
             "youth" => p.IsYouthProspect,
+            "reserves" => true,
             "loan" => p.IsOnLoan,
             _ => throw new ArgumentException("Invalid squad filter.")
         }).Where(p => string.IsNullOrEmpty(position) || p.Position.Contains(position, StringComparison.OrdinalIgnoreCase)).ToList();

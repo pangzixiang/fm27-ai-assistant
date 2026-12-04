@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.15] - 2026-12-04
+
+- Scope Official IGE controls to the native editor card and verify the selected player before removing injuries. Slow editor writes return a proposal receipt for status checks.
+- Expose the club's reserve and youth squads by player ID. Resolve squad actions against the intended player's native menu and match registration rows by ID.
+- Open the Recruitment Player Database before reading search results. Recognize both `GK` and `门将`, and support a maximum value of zero for rows with a confirmed price.
+
 ## [2.1.13] - 2026-12-03
 
 - Return the original PNG from `capture_game_screenshot` as MCP image content so remote clients can receive and save it.

@@ -140,6 +140,8 @@ public sealed class GamePipeServer : IDisposable
                 return await _game.QueryActiveConversationAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.MatchDayFlow:
                 return await _game.QueryMatchDayFlowAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.DevelopmentSquad:
+                return await _game.QueryDevelopmentSquadAsync(request.Query ?? "youth", cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.SquadRegistration:
                 return await _game.QuerySquadRegistrationAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.ShirtNumbers:

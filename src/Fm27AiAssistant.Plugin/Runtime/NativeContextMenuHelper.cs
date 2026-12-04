@@ -72,12 +72,54 @@ internal static class NativeContextMenuHelper
         return null;
     }
 
-    public static bool TryOpenMenu(PluginContextMenuBindings menu)
+    internal static PluginContextMenuBindings? FindPersonMenuOnMainThread(int playerId)
+    {
+        var bound = false;
+        var path = GameStateReader.VerifiedSquadPersonPath(playerId, ref bound);
+        if (path is null || BindingAccess.TryGetValue(path)?.Get()?.TryCast<PersonReference>() is not { } person)
+            return null;
+
+        PluginContextMenuBindings? matchingRow = null;
+        foreach (var element in NativeUiTableHelper.AllElements())
+        {
+            if (!NativeUiTableHelper.IsShown(element) || !element.enabledInHierarchy ||
+                element.TryCast<PluginContextMenuBindings>() is not { m_manipulator: not null } menu)
+                continue;
+            var contexts = new Il2CppSystem.Collections.Generic.List<TypedValue>();
+            menu.GetContextValues(contexts);
+            var hasTarget = false;
+            var hasOtherPerson = false;
+            foreach (var context in contexts)
+            {
+                if (context?.Get()?.TryCast<PersonReference>() is not { } target) continue;
+                if (target.CombinedIndexAndType == person.CombinedIndexAndType) hasTarget = true;
+                else hasOtherPerson = true;
+            }
+            if (!hasTarget || hasOtherPerson) continue;
+            if (NativeUiTableHelper.HasAncestorNamed(element, "FrameActions") ||
+                NativeUiTableHelper.HasAncestorNamed(element, "ActionsBar"))
+                return menu;
+            matchingRow ??= menu;
+        }
+        return matchingRow;
+    }
+
+    public static bool TryOpenMenu(PluginContextMenuBindings menu, bool verifiedRecord = false)
     {
         try
         {
             var manipulator = menu.m_manipulator;
             if (manipulator is null) return false;
+            if (verifiedRecord && GetSubsystem() is { } subsystem)
+            {
+                subsystem.OpenContextMenu(new MenuContext
+                {
+                    Target = menu, TargetWasPicked = true, Description = new MenuDescription(32),
+                    PreferredFolderAnchor = manipulator.PreferredFolderAnchor,
+                    CascadeDirection = manipulator.CascadeDirection
+                });
+                return true;
+            }
             var evt = NavigationEventBase<NavigationSubmitEvent>.GetPooled(EventModifiers.None);
             evt.elementTarget = menu;
             manipulator.OpenOnShortcutEvent(evt);

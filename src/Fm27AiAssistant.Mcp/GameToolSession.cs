@@ -338,7 +338,7 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
     }
 
     private static bool UsesProcessingReceipt(ProposalRecord entry) =>
-        entry.Name == "propose_tactic_change" ||
+        entry.Name is "propose_tactic_change" or "propose_ige_edit" or "propose_ige_quick_action" ||
         (entry.Proposal.Steps.Count == 1 && entry.Proposal.Steps[0].Kind == AssistantActionKind.ApplyPreMatchLineupSlot);
 
     private async Task<(JsonElement, bool)> StartProposalAsync(ProposalRecord entry, CancellationToken ct)

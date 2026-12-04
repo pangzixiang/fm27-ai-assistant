@@ -84,6 +84,9 @@ public interface IGameGateway
     Task<MatchDayFlowSnapshot> QueryMatchDayFlowAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(new MatchDayFlowSnapshot());
 
+    Task<List<PlayerSnapshot>> QueryDevelopmentSquadAsync(string squad, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new List<PlayerSnapshot>());
+
     Task<SquadRegistrationSnapshot> QuerySquadRegistrationAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(new SquadRegistrationSnapshot());
 

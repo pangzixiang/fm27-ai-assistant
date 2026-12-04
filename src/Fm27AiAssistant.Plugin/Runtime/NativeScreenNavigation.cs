@@ -66,7 +66,7 @@ internal static class NativeScreenNavigation
             case "tactics":
                 return await OpenSimplePageAsync(normalized, target, TacticsGuid, ct);
             case "recruitment":
-                return await OpenSimplePageAsync(normalized, target, RecruitmentGuid, ct);
+                return await OpenRecruitmentDatabaseAsync(target, ct);
             case "staff":
                 return await OpenSimplePageAsync(normalized, target, StaffGuid, ct);
             case "portal":
@@ -324,6 +324,42 @@ internal static class NativeScreenNavigation
         }
         return false;
     }
+
+    private static async Task<NavigationResultSnapshot> OpenRecruitmentDatabaseAsync(string? target, CancellationToken ct)
+    {
+        const string screen = "recruitment";
+        if (await MainThreadDispatcher.RunAsync(NativeClubAndTransfers.IsRecruitmentDatabaseOpenOnMainThread, ct))
+            return Ok(screen, target, "Already on the Player Database.");
+
+        await MainThreadDispatcher.RunAsync(NativeIgeController.TryCloseIgePanelOnMainThread, ct);
+        await Task.Delay(300, ct);
+        if (!await MainThreadDispatcher.RunAsync(TryClickPlayerDatabaseOnMainThread, ct))
+        {
+            var overview = await OpenSimplePageAsync(screen, target, RecruitmentGuid, ct,
+                () => NativeUiTableHelper.AllElements().Any(IsPlayerDatabaseTab));
+            if (!overview.Navigated) return overview;
+            if (!await MainThreadDispatcher.RunAsync(TryClickPlayerDatabaseOnMainThread, ct))
+                return Fail(screen, target, "The Recruitment screen did not expose a Player Database tab.");
+        }
+
+        for (var attempt = 0; attempt < 24; attempt++)
+        {
+            await Task.Delay(250, ct);
+            if (await MainThreadDispatcher.RunAsync(NativeClubAndTransfers.IsRecruitmentDatabaseOpenOnMainThread, ct))
+                return Ok(screen, target, "Opened the Player Database.");
+        }
+        return Fail(screen, target, "FM27 did not display the Player Database.");
+    }
+
+    private static bool IsPlayerDatabaseTab(VisualElement element) =>
+        NativeUiTableHelper.IsShown(element) && element.enabledInHierarchy &&
+        element.TryCast<SIButton>() is { } button &&
+        NativeGameFlow.ReadButtonText(button).Trim() is "球员数据库" or "Player Database" or "Players in Range" &&
+        NativeGameFlow.DescribeButtonEvents(button).Contains("OpenSubtab", StringComparison.Ordinal);
+
+    private static bool TryClickPlayerDatabaseOnMainThread() =>
+        NativeUiTableHelper.AllElements().Where(IsPlayerDatabaseTab).Any(element =>
+            NativeUiTableHelper.ClickButton(element.TryCast<SIButton>()));
 
     private static async Task<NavigationResultSnapshot> OpenSimplePageAsync(
         string screen, string? target, string guid, CancellationToken ct, Func<bool>? readyCheck = null)

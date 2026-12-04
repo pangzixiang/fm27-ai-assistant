@@ -4,6 +4,8 @@ using FM.UI.Widgets;
 using Fm27AiAssistant.Core.Actions;
 using Fm27AiAssistant.Core.Models;
 using SI.Bindable;
+using SI.Bindable.Events;
+using UnityEngine;
 using UnityEngine.UIElements;
 
 namespace Fm27AiAssistant.Plugin.Runtime;
@@ -70,11 +72,13 @@ internal static class NativeIgeController
             };
         }
 
-        await NavigateToTargetAsync(targetType, targetId, targetName, ct);
+        var targetReady = !openPanel || await NavigateToTargetAsync(targetType, targetId, targetName, ct);
+        if (!targetReady)
+            return new IgePanelStateSnapshot { IsIgeAvailable = true, TargetType = targetType, Note = "FM27 did not open the requested IGE target." };
 
         if (openPanel)
         {
-            await EnsureIgePanelOpenAsync(ct);
+            await EnsureIgePanelOpenAsync(ct, targetType == "player" ? targetId : null);
             if (!string.IsNullOrWhiteSpace(tab))
             {
                 await MainThreadDispatcher.RunAsync(() => TryClickIgeTabOrButtonOnMainThread(tab), ct);
@@ -82,7 +86,12 @@ internal static class NativeIgeController
             }
         }
 
-        return await MainThreadDispatcher.RunAsync(() => ReadCurrentIgePanelOnMainThread(targetType), ct);
+        return await MainThreadDispatcher.RunAsync(() =>
+        {
+            if (targetType == "player" && targetId.HasValue && ReadIgePlayerIdOnMainThread() != targetId)
+                return new IgePanelStateSnapshot { IsIgeAvailable = true, TargetType = targetType, Note = "Requested player was not verified in the IGE panel." };
+            return ReadCurrentIgePanelOnMainThread(targetType);
+        }, ct);
     }
 
     public static async Task<GameActionApplyResult> ExecuteIgeEditAsync(ActionStep step, CancellationToken ct)
@@ -116,12 +125,19 @@ internal static class NativeIgeController
         var fieldName = step.Parameters.GetValueOrDefault("fieldName", string.Empty).Trim();
         var value = step.Parameters.GetValueOrDefault("value", string.Empty).Trim();
 
-        await NavigateToTargetAsync(targetType, targetId, targetName, ct);
-        await EnsureIgePanelOpenAsync(ct);
+        if (!await NavigateToTargetAsync(targetType, targetId, targetName, ct))
+            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected, Message = "FM27 did not open the requested IGE target." };
+        await EnsureIgePanelOpenAsync(ct, targetType == "player" ? targetId : null);
+        var verifiedPlayer = await MainThreadDispatcher.RunAsync(ReadIgePlayerIdOnMainThread, ct);
+        if (targetType == "player" && targetId.HasValue && verifiedPlayer != targetId)
+            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected, Message = "FM27 did not verify the requested player in the IGE panel." };
+        if (op == "click_action" && IsRemoveInjuriesAction(fieldName) && verifiedPlayer is { } playerId)
+            return await HealPlayerAsync(playerId, ct);
 
         if (!string.IsNullOrWhiteSpace(tab))
         {
-            await MainThreadDispatcher.RunAsync(() => TryClickIgeTabOrButtonOnMainThread(tab), ct);
+            if (!await MainThreadDispatcher.RunAsync(() => TryClickIgeTabOrButtonOnMainThread(tab), ct))
+                return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected, Message = $"IGE tab '{tab}' was not found." };
             await Task.Delay(450, ct);
         }
 
@@ -170,16 +186,19 @@ internal static class NativeIgeController
 
         var isPlayerAction = action is "heal_player" or "remove_ban" or "set_ca_pa" or "move_player_to_club";
         var navTarget = action == "toggle_unsackable" ? "current" : (isPlayerAction ? "player" : "club");
-        await NavigateToTargetAsync(navTarget, playerId, playerName, ct);
-        await EnsureIgePanelOpenAsync(ct);
+        if (!await NavigateToTargetAsync(navTarget, playerId, playerName, ct))
+            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected, Message = "FM27 did not open the requested IGE target." };
+        await EnsureIgePanelOpenAsync(ct, isPlayerAction ? playerId : null);
+        if (action == "heal_player")
+        {
+            var id = playerId ?? await MainThreadDispatcher.RunAsync(ReadIgePlayerIdOnMainThread, ct);
+            return id is { } target ? await HealPlayerAsync(target, ct) :
+                new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected, Message = "FM27 did not identify the player in the IGE panel." };
+        }
 
         var applied = new List<string>();
         switch (action)
         {
-            case "heal_player":
-                if (await ClickAnyMatchingIgeActionAsync(new[] { "移除所有伤病", "治愈", "伤病", "Heal", "Remove All Injuries", "Remove Injury" }, ct))
-                    applied.Add("healed");
-                break;
             case "heal_all_squad":
                 if (await ClickAnyMatchingIgeActionAsync(new[] { "移除所有伤病", "治愈全队", "解除伤病", "Heal Team", "Heal All", "Remove All Injuries" }, ct))
                     applied.Add("healed_squad");
@@ -278,175 +297,160 @@ internal static class NativeIgeController
         };
     }
 
-    private static async Task NavigateToTargetAsync(string targetType, int? targetId, string? targetName, CancellationToken ct)
+    private static bool IsRemoveInjuriesAction(string action) =>
+        action.Equals("移除所有伤病", StringComparison.OrdinalIgnoreCase) ||
+        action.Equals("Remove All Injuries", StringComparison.OrdinalIgnoreCase) ||
+        action.Equals("PlayerRemoveAllInjuries", StringComparison.OrdinalIgnoreCase);
+
+    private static int? ReadIgePlayerIdOnMainThread()
     {
-        if (targetType is "player" or "staff" or "club")
+        if (FindIgePanelRootOnMainThread() is not { } root ||
+            NativeUiTableHelper.FindDescendantNamed(root, "EditingPlayerName", 35)?.TryCast<TextElement>() is not { } nameElement)
+            return null;
+        var name = NativeUiTableHelper.ReadPlainText(nameElement);
+        var bound = false;
+        if (int.TryParse(BindingAccess.TryReadOrBindString("IGE.IGEObject.UniqueId", ref bound), out var id) && id > 0)
+            return id;
+        var matches = GameStateReader.ReadSquadListOnMainThread().Where(player => player.Name == name).ToArray();
+        return matches.Length == 1 ? matches[0].PlayerId : null;
+    }
+
+    private static SIButton? FindEnabledIgeActionButton(VisualElement action)
+    {
+        SIButton? button = null;
+        WalkSubtree(action, element =>
         {
-            var closed = await MainThreadDispatcher.RunAsync(TryCloseIgePanelOnMainThread, ct);
-            if (closed) await Task.Delay(400, ct);
+            if (button is null && NativeUiTableHelper.IsShown(element) && element.enabledInHierarchy &&
+                element.TryCast<SIButton>() is { } candidate)
+                button = candidate;
+        });
+        return button;
+    }
+
+    private static async Task<GameActionApplyResult> HealPlayerAsync(int playerId, CancellationToken ct)
+    {
+        var submitted = false;
+        for (var attempt = 0; attempt < 12 && !submitted; attempt++)
+        {
+            submitted = await MainThreadDispatcher.RunAsync(() =>
+            {
+                if (ReadIgePlayerIdOnMainThread() != playerId ||
+                    FindIgePanelRootOnMainThread() is not { } root ||
+                    NativeUiTableHelper.FindDescendantNamed(root, "RemoveAllInjuriesButton", 40) is not { } action)
+                    return false;
+                return NativeUiTableHelper.ClickButton(FindEnabledIgeActionButton(action));
+            }, ct);
+            if (!submitted) await Task.Delay(200, ct);
         }
+
+        if (!submitted)
+            return new GameActionApplyResult
+            {
+                ObservedStatus = VerificationStatus.Rejected,
+                Message = "FM27 did not expose an enabled Remove All Injuries action for the requested player."
+            };
+
+        for (var attempt = 0; attempt < 12; attempt++)
+        {
+            await Task.Delay(250, ct);
+            var injured = await MainThreadDispatcher.RunAsync(() =>
+            {
+                var bound = false;
+                var path = GameStateReader.VerifiedSquadPersonPath(playerId, ref bound);
+                return path is null ? null : BindingAccess.TryReadOrBindString($"{path}.IsInjured", ref bound);
+            }, ct);
+            if (bool.TryParse(injured, out var hasInjury) && !hasInjury)
+                return new GameActionApplyResult
+                {
+                    Submitted = true, ObservedStatus = VerificationStatus.Applied,
+                    Message = "FM27 confirmed that the player has no remaining injury.", ReadbackAfter = "IsInjured=false"
+                };
+        }
+
+        return new GameActionApplyResult
+        {
+            Submitted = true, ObservedStatus = VerificationStatus.Unverified,
+            Message = "FM27 received Remove All Injuries. Check the player and any active dialog before retrying."
+        };
+    }
+
+    private static async Task<bool> NavigateToTargetAsync(string targetType, int? targetId, string? targetName, CancellationToken ct)
+    {
+        if (targetType == "current") return true;
+        if (targetType == "player" && targetId.HasValue &&
+            await MainThreadDispatcher.RunAsync(ReadIgePlayerIdOnMainThread, ct) == targetId)
+            return true;
+
+        var closed = await MainThreadDispatcher.RunAsync(TryCloseIgePanelOnMainThread, ct);
+        if (closed)
+        {
+            for (var attempt = 0; attempt < 12; attempt++)
+            {
+                await Task.Delay(200, ct);
+                if (await MainThreadDispatcher.RunAsync(() => FindIgePanelRootOnMainThread() is null, ct))
+                    break;
+            }
+        }
+        if (await MainThreadDispatcher.RunAsync(() => FindIgePanelRootOnMainThread() is not null, ct))
+            return false;
 
         if (targetType is "player" or "staff" && (targetId.HasValue || !string.IsNullOrWhiteSpace(targetName)))
         {
-            _lastOpenedIgeRoot = null;
-            if (targetType == "player")
-            {
-                await NativeScreenNavigation.NavigateAsync("squad", null, ct);
-                await Task.Delay(450, ct);
-            }
-            await NativeFormAndPersonHelper.OpenPersonProfileAsync(targetId, targetName, ct);
-            await Task.Delay(450, ct);
+            await NativeScreenNavigation.NavigateAsync("portal", null, ct);
+            var player = targetType == "player" && targetId is { } id
+                ? await new Fm27GameGateway().QueryPlayerDetailAsync(id.ToString(), ct) : null;
+            if (!await NativeFormAndPersonHelper.OpenPersonProfileAsync(targetId, targetName, ct)) return false;
+            return targetType != "player" ||
+                await NativeFormAndPersonHelper.WaitForPlayerProfileAsync(player?.Name ?? targetName ?? "", ct);
         }
-        else if (targetType == "club")
+
+        if (targetType == "club")
         {
-            _lastOpenedIgeRoot = null;
-            // Click ClubButton in top HUD to open Club Overview (where Official IGE edits Club data)
-            var clickedClub = await MainThreadDispatcher.RunAsync(() =>
+            return await MainThreadDispatcher.RunAsync(() =>
             {
-                foreach (var el in NativeUiTableHelper.AllElements())
-                {
-                    if (el.name == "ClubButton" && NativeUiTableHelper.IsShown(el) && el.enabledInHierarchy &&
-                        el.TryCast<SIButton>() is { } btn &&
-                        NativeGameFlow.DescribeButtonEvents(btn).Contains("OpenPanel", StringComparison.OrdinalIgnoreCase))
-                    {
-                        try { btn.SimulateButtonClick(true); return true; } catch { }
-                    }
-                }
+                foreach (var element in NativeUiTableHelper.AllElements())
+                    if (element.name == "ClubButton" && NativeUiTableHelper.IsShown(element) && element.enabledInHierarchy &&
+                        element.TryCast<SIButton>() is { } button &&
+                        NativeGameFlow.DescribeButtonEvents(button).Contains("OpenPanel", StringComparison.OrdinalIgnoreCase) &&
+                        NativeUiTableHelper.ClickButton(button))
+                        return true;
                 return false;
             }, ct);
-            if (!clickedClub)
-                await NativeScreenNavigation.NavigateAsync("board", null, ct);
-            await Task.Delay(600, ct);
         }
+        return true;
     }
 
-    private static VisualElement? _lastOpenedIgeRoot;
-
-    private static async Task EnsureIgePanelOpenAsync(CancellationToken ct)
+    private static async Task EnsureIgePanelOpenAsync(CancellationToken ct, int? expectedPlayerId)
     {
-        if (await MainThreadDispatcher.RunAsync(() => FindIgePanelRootOnMainThread() is not null, ct))
+        bool IsReady() => expectedPlayerId is { } id
+            ? ReadIgePlayerIdOnMainThread() == id
+            : FindIgePanelRootOnMainThread() is not null;
+        if (await MainThreadDispatcher.RunAsync(IsReady, ct))
             return;
 
-        HashSet<nint> beforeShownPtrs = await MainThreadDispatcher.RunAsync(() =>
+        for (var attempt = 0; attempt < 20; attempt++)
         {
-            var set = new HashSet<nint>();
-            foreach (var el in NativeUiTableHelper.AllElements())
-            {
-                if (NativeUiTableHelper.IsShown(el))
-                    set.Add(el.Pointer);
-            }
-            return set;
-        }, ct);
-
-        await MainThreadDispatcher.RunAsync(() =>
-        {
-            SIButton? targetBtn = null;
-            foreach (var el in NativeUiTableHelper.AllElements())
-            {
-                if (el.name == "dashboard-hud-edit-button" && NativeUiTableHelper.IsShown(el) && el.enabledInHierarchy &&
-                    el.TryCast<SIButton>() is { } btn)
-                {
-                    targetBtn = btn; // take topmost/last matching HUD edit button
-                }
-            }
-            if (targetBtn is not null)
-            {
-                try { targetBtn.SimulateButtonClick(true); } catch { }
-            }
-        }, ct);
-        await Task.Delay(750, ct);
-
-        bool TryCaptureOpenedRoot()
-        {
-            if (FindIgePanelRootOnMainThread() is not null) return true;
-            VisualElement? best = null;
-            int bestScore = 0;
-            foreach (var el in NativeUiTableHelper.AllElements())
-            {
-                if (!NativeUiTableHelper.IsShown(el) || beforeShownPtrs.Contains(el.Pointer)) continue;
-                if (IsInsideDashboardHud(el)) continue;
-                var interactiveCount = CountInteractiveDescendants(el);
-                if (interactiveCount >= 2 && interactiveCount > bestScore)
-                {
-                    bestScore = interactiveCount;
-                    best = el;
-                }
-            }
-            if (best is not null)
-            {
-                _lastOpenedIgeRoot = best;
-                return true;
-            }
-            return false;
+            var opened = await MainThreadDispatcher.RunAsync(() => FindIgePanelRootOnMainThread() is not null ||
+                NativeUiTableHelper.AllElements().Any(element =>
+                    element.name == "dashboard-hud-edit-button" && NativeUiTableHelper.IsShown(element) && element.enabledInHierarchy &&
+                    element.TryCast<SIButton>() is { } button &&
+                    NativeGameFlow.DescribeButtonEvents(button).Contains("OpenIGEPanel", StringComparison.Ordinal) &&
+                    NativeUiTableHelper.ClickButton(button)), ct);
+            if (opened) break;
+            await Task.Delay(200, ct);
         }
 
-        var opened = await MainThreadDispatcher.RunAsync(TryCaptureOpenedRoot, ct);
-        if (!opened)
+        for (var attempt = 0; attempt < 24; attempt++)
         {
-            // Wait a bit longer in case IGE panel animates/loads asynchronously (never double-click!)
-            await Task.Delay(750, ct);
-            await MainThreadDispatcher.RunAsync(TryCaptureOpenedRoot, ct);
+            await Task.Delay(250, ct);
+            if (await MainThreadDispatcher.RunAsync(IsReady, ct))
+                return;
         }
     }
 
-    private static bool IsInsideDashboardHud(VisualElement el)
-    {
-        for (var cur = el; cur is not null; cur = cur.parent)
-        {
-            var n = cur.name ?? string.Empty;
-            if (n.Contains("dashboard-hud", StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-        return false;
-    }
-
-    private static int CountInteractiveDescendants(VisualElement root)
-    {
-        int count = 0;
-        WalkSubtree(root, el =>
-        {
-            if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) return;
-            if (el.TryCast<SIButton>() is not null || el.TryCast<SICheckBox>() is not null ||
-                el.TryCast<FMCombobox>() is not null || el.TryCast<BindableTextEditBox>() is not null ||
-                el.TryCast<SIDropdown>() is not null)
-            {
-                count++;
-            }
-        });
-        return count;
-    }
-
-    private static VisualElement? FindIgePanelRootOnMainThread()
-    {
-        if (_lastOpenedIgeRoot is not null && NativeUiTableHelper.IsShown(_lastOpenedIgeRoot) &&
-            CountInteractiveDescendants(_lastOpenedIgeRoot) >= 2)
-        {
-            return _lastOpenedIgeRoot;
-        }
-
-        VisualElement? best = null;
-        int bestScore = 0;
-        foreach (var el in NativeUiTableHelper.AllElements())
-        {
-            if (!NativeUiTableHelper.IsShown(el) || IsInsideDashboardHud(el)) continue;
-            var name = el.name ?? string.Empty;
-            if ((name.Contains("IGE", StringComparison.OrdinalIgnoreCase) ||
-                 name.Contains("InGameEditor", StringComparison.OrdinalIgnoreCase) ||
-                 name.Contains("EditorPanel", StringComparison.OrdinalIgnoreCase)) &&
-                !name.Equals("dashboard-hud-edit-button", StringComparison.OrdinalIgnoreCase))
-            {
-                var count = CountInteractiveDescendants(el);
-                if (count >= 2 && count > bestScore)
-                {
-                    bestScore = count;
-                    best = el;
-                }
-            }
-        }
-        if (best is not null)
-            _lastOpenedIgeRoot = best;
-        return best;
-    }
+    private static VisualElement? FindIgePanelRootOnMainThread() =>
+        NativeUiTableHelper.AllElements().LastOrDefault(element =>
+            element.name == "IGEGenericCard" && NativeUiTableHelper.IsShown(element));
 
     private static IgePanelStateSnapshot ReadCurrentIgePanelOnMainThread(string targetType)
     {
@@ -459,6 +463,7 @@ internal static class NativeIgeController
 
         if (root is not null)
         {
+            title = NativeUiTableHelper.ReadPlainText(NativeUiTableHelper.FindDescendantNamed(root, "EditingPlayerName", 35)?.TryCast<TextElement>());
             var seenActions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var seenFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             WalkSubtree(root, el =>
@@ -469,11 +474,16 @@ internal static class NativeIgeController
                 {
                     title = BindingAccess.CleanRichText(te.text);
                 }
+                else if (el.name == "RemoveAllInjuriesButton" && FindEnabledIgeActionButton(el) is not null)
+                {
+                    var label = GameStateReader.IsEnglishGame ? "Remove All Injuries" : "移除所有伤病";
+                    if (seenActions.Add(label)) actions.Add(label);
+                }
                 else if (el.enabledInHierarchy && el.TryCast<SIButton>() is { } btn)
                 {
                     var text = NativeGameFlow.ReadButtonText(btn);
                     if (string.IsNullOrWhiteSpace(text)) return;
-                    if (el.name?.Contains("tab", StringComparison.OrdinalIgnoreCase) ?? false)
+                    if (NativeUiTableHelper.HasAncestorNamed(el, "TabButtons"))
                     {
                         if (!tabs.Contains(text, StringComparer.OrdinalIgnoreCase)) tabs.Add(text);
                     }
@@ -550,9 +560,8 @@ internal static class NativeIgeController
                 if (text.Contains(fieldName, StringComparison.OrdinalIgnoreCase) ||
                     ev.Contains(fieldName, StringComparison.OrdinalIgnoreCase))
                 {
-                    try { btn.SimulateButtonClick(true); } catch { }
-                    matched = true;
-                    message = $"Clicked Official IGE action '{text}'.";
+                    matched = NativeUiTableHelper.ClickButton(btn);
+                    if (matched) message = $"Clicked Official IGE action '{text}'.";
                 }
             }
             else if (op == "toggle" && el.TryCast<SICheckBox>() is { } cb)
@@ -644,7 +653,8 @@ internal static class NativeIgeController
         {
             if (clicked || !NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) return;
             if (el.TryCast<SIButton>() is { } btn &&
-                NativeGameFlow.ReadButtonText(btn).Contains(label, StringComparison.OrdinalIgnoreCase))
+                NativeUiTableHelper.HasAncestorNamed(el, "TabButtons") &&
+                NativeGameFlow.ReadButtonText(btn).Equals(label, StringComparison.OrdinalIgnoreCase))
             {
                 try { btn.SimulateButtonClick(true); clicked = true; } catch { }
             }
@@ -652,7 +662,7 @@ internal static class NativeIgeController
         return clicked;
     }
 
-    private static bool TryCloseIgePanelOnMainThread()
+    internal static bool TryCloseIgePanelOnMainThread()
     {
         var root = FindIgePanelRootOnMainThread();
         if (root is null) return false;
@@ -665,32 +675,20 @@ internal static class NativeIgeController
                 var ev = NativeGameFlow.DescribeButtonEvents(btn);
                 var text = NativeGameFlow.ReadButtonText(btn);
                 if (ev.Contains("ClosePanel", StringComparison.OrdinalIgnoreCase) ||
-                    ev.Contains("Cancel", StringComparison.OrdinalIgnoreCase) ||
-                    ev.Contains("Close", StringComparison.OrdinalIgnoreCase) ||
+                    el.name is "close-button" or "CloseButton" ||
                     text.Equals("关闭", StringComparison.OrdinalIgnoreCase) ||
-                    text.Equals("取消", StringComparison.OrdinalIgnoreCase) ||
-                    text.Equals("Close", StringComparison.OrdinalIgnoreCase) ||
-                    text.Equals("X", StringComparison.OrdinalIgnoreCase))
+                    text.Equals("Close", StringComparison.OrdinalIgnoreCase))
                 {
                     try { btn.SimulateButtonClick(true); closed = true; } catch { }
                 }
             }
         });
-        if (!closed)
+        if (!closed && BindingAccess.Events is { } events &&
+            Resources.FindObjectsOfTypeAll<IGEModule>().FirstOrDefault(module => module?.m_igePanelRef is not null)?.m_igePanelRef is { } panel)
         {
-            // Fallback: toggle dashboard-hud-edit-button or click BackButton
-            foreach (var el in NativeUiTableHelper.AllElements())
-            {
-                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
-                if ((el.name == "BackButton" || el.name == "close-button" || el.name == "CloseButton") &&
-                    el.TryCast<SIButton>() is { } btn)
-                {
-                    try { btn.SimulateButtonClick(true); closed = true; } catch { }
-                    break;
-                }
-            }
+            events.SendEvent(new ClosePanelEvent { PanelID = panel });
+            closed = true;
         }
-        if (closed) _lastOpenedIgeRoot = null;
         return closed;
     }
 

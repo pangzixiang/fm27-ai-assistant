@@ -30,6 +30,9 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
   - **转会报价邮件**：`get_transfer_offers` 返回 `inboxMessageId` 时，先用该 ID 读 `get_inbox_message`。一封邮件可以列出多家俱乐部的报价；读取实际选项，确认批量操作范围后，用 `respond_inbox_message` 和准确的 `actionId` 处理。
   - **被解雇 / 失业找工作与主帅生涯**：`get_game_flow_state` 返回 `isUnemployed=true` 时，调用 `get_job_centre`（自动切入 `生涯 > 经理岗位空缺`）浏览空缺与帅位不稳岗位；用 `propose_manager_career_action` 执行 `apply_job`、`apply_all_jobs`、`declare_interest`、`withdraw_application` 或 `resign_club`/`resign_nation`（辞职必须传 `expected_current`）；随后用 `advance_game` 推进并用 `get_active_conversation`/`respond_conversation` 参加面试、`get_contract_negotiation`/`propose_contract_offer` 签约新俱乐部。
   - **官方核武（IGE，仅限已购买并在当前存档开启 IGE 的玩家，不影响普通玩家）**：常规 `get_player_detail` 仅返回显式属性与星级；精确 CA/PA 与 13 项隐藏属性统一使用 `get_ige_player_hidden_profile`；打开并枚举官方核武面板（主教练/俱乐部/球员/职员）使用 `get_ige_panel_state`，修改字段/动作/关闭面板使用 `propose_ige_edit`，一键治愈/清禁赛/最大化战术理解力与士气/改财政与设施/不可解雇/转会移动使用 `propose_ige_quick_action`。未购买或未开启核武的存档自动返回 `isIgeAvailable: false` 而不影响任何普通功能。
+  - **预备队和青训**：用 `get_squad(filter="reserves")` 或 `get_squad(filter="youth")` 获取原生名单和球员 ID。提升后先回读一线队，再从 `get_squad_registration` 核对该球员是否出现在当前赛事的可报名名单。
+  - **招募球员搜索**：用 `search_players` 打开球员数据库，可用「门将」或 `GK`。结果和数量来自当前可读取的游戏列表。用 `max_value=0` 时只保留明确显示零身价的球员。
+  - **IGE 治疗回执**：用球员 ID 指定目标。返回 `Processing` 时用同一提案 ID 查询 `get_proposal_status`，再用 `get_player_detail` 核对伤病。
   - **素材截图与短视频分镜**：`capture_game_screenshot` 直接返回 MCP 图片（PNG）并在游戏机归档。远程使用时取返回的图片，Hermes 可使用响应中的 `MEDIA:` 媒体缓存路径。`filePath` 指向游戏机上的归档。用 `record_story_moment` 记录故事素材，阶段结束后用 `query_story_moments(format="video_storyboard")` 导出分镜脚本。
   - **赛前选人和战术回执**：`ApplyPreMatchLineupSlot` 或 `propose_tactic_change` 返回 `Processing` 时，用同一 `proposal_id` 查询 `get_proposal_status`，待回读后再提交后续操作。遇到超时或 `Unverified`，先回读实际槽位或战术指令再决定是否补提。
   - **比赛换人限制**：按 `canMakeSubstitution` 判断原生当前是否可提交，结合 `subsRemaining`（人数）和 `substitutionStoppagesRemaining`（停表机会）解释原因。替补名单仅用于核对可选球员。
