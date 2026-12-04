@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.17] - 2026-12-04
+
+- Expose additional rules shown on the selected competition's registration page, including age cutoffs and homegrown exemptions where FM27 displays them.
+
 ## [2.1.16] - 2026-12-04
 
 - Read players from the visible competition registration page, preserving distinct players with the same name. Report the registration window and distinguish draft selection from confirmation. Reject changes when FM27 has closed registration.

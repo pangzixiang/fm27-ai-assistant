@@ -206,6 +206,8 @@ public sealed record SquadRegistrationSnapshot
     public bool HasUnconfirmedChanges { get; init; }
     public string? WindowStatus { get; init; }
     public List<string> Rules { get; init; } = new();
+    // Native competition rule text, including any visible exemptions. An empty list is inconclusive.
+    public List<string> AdditionalRules { get; init; } = new();
     public List<RegistrationPlayerEntry> Players { get; init; } = new();
     public string? NavigationHint { get; init; }
     public string? Note { get; init; }

@@ -105,6 +105,7 @@ internal static partial class NativeClubAndTransfers
             return new SquadRegistrationSnapshot { NavigationHint = "Open the competition registration page first." };
 
         var rules = new List<string>();
+        var additionalRules = new List<string>();
         var seenRuleKeys = new HashSet<string>(StringComparer.Ordinal);
         var allMet = true;
         var canConfirm = false;
@@ -176,6 +177,17 @@ internal static partial class NativeClubAndTransfers
                     windowOpen = false;
                     windowStatus = label;
                 }
+
+                if (label.Length == 0) continue;
+                var path = NativeUiTableHelper.TextBindingPath(text);
+                var boundToExtraRules = path?.Split('.').Contains("ExtraSquadRules", StringComparer.Ordinal) == true;
+                // Some FM27 versions render rule strings through a generic list item binding.
+                foreach (var line in label.Split(['\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if ((boundToExtraRules || IsRegistrationExemptionText(line)) &&
+                        !additionalRules.Contains(line, StringComparer.Ordinal))
+                        additionalRules.Add(line);
+                }
             }
 
             if (string.IsNullOrWhiteSpace(competitionName))
@@ -205,9 +217,21 @@ internal static partial class NativeClubAndTransfers
             IsWindowOpen = windowOpen ?? (canConfirm ? true : null),
             HasUnconfirmedChanges = hasUnconfirmedChanges,
             WindowStatus = windowStatus,
-            Rules = rules
+            Rules = rules,
+            AdditionalRules = additionalRules
         };
     }
+
+    private static bool IsRegistrationExemptionText(string text) =>
+        text.Length > 16 &&
+        (text.Contains("无需注册", StringComparison.Ordinal) ||
+         text.Contains("无须注册", StringComparison.Ordinal) ||
+         text.Contains("无需报名", StringComparison.Ordinal) ||
+         text.Contains("无须报名", StringComparison.Ordinal) ||
+         text.Contains("do not need to be registered", StringComparison.OrdinalIgnoreCase) ||
+         text.Contains("do not have to be registered", StringComparison.OrdinalIgnoreCase) ||
+         text.Contains("can play without being registered", StringComparison.OrdinalIgnoreCase) ||
+         text.Contains("exempt from registration", StringComparison.OrdinalIgnoreCase));
 
     private static bool IsRegistrationConfirmButton(SIButton button, string events) =>
         (button.name?.StartsWith("button-primary", StringComparison.OrdinalIgnoreCase) ?? false) &&
