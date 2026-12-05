@@ -22,6 +22,11 @@ internal static class NativeGameFlow
         "NewsForYou", "CompetitionOverview", "DataHub", "YouthSetup"
     };
 
+    private static readonly string[] TransferConfirmationKeywords =
+    {
+        "确认", "Confirm", "转会", "Transfer", "接受", "Accept", "拒绝", "Reject", "继续", "Continue"
+    };
+
     private static readonly HashSet<string> MatchDayContinueStates = new(StringComparer.OrdinalIgnoreCase)
     {
         "Tactics", "SubmitTeam", "TeamNews", "TeamTalk", "TunnelInterview", "Match"
@@ -125,6 +130,19 @@ internal static class NativeGameFlow
             {
                 Kind = "InjuryDecision",
                 Summary = BindingAccess.CleanRichText(continueText),
+                GroupingCode = mustRespondGroup,
+                SuggestedTool = "advance_game"
+            });
+        }
+        else if (GameFlowRules.IsTransferConfirmationBlocker(continueState, mustRespondGroup, mustRespondCount))
+        {
+            var confirmLabel = BindingAccess.CleanRichText(continueText);
+            blockers.Add(new PendingBlockerSnapshot
+            {
+                Kind = "TransferConfirmation",
+                Summary = string.IsNullOrWhiteSpace(confirmLabel)
+                    ? "FM27 requires confirming pending transfers. Call advance_game in step mode to open the native transfer confirmation, then read it with get_transfer_offers."
+                    : $"FM27 requires confirming pending transfers ({confirmLabel}). Call advance_game in step mode to open the native transfer confirmation, then read it with get_transfer_offers.",
                 GroupingCode = mustRespondGroup,
                 SuggestedTool = "advance_game"
             });
@@ -397,6 +415,8 @@ internal static class NativeGameFlow
         var targetReached = false;
         var maxPresses = mode == "step" ? 1 : maxDays * 3;
         var stopReason = "Advanced";
+        var pendingMessagesNote = string.Empty;
+        var pendingMessagesHold = false;
 
         for (var i = 0; i < maxPresses; i++)
         {
@@ -440,6 +460,14 @@ internal static class NativeGameFlow
                 if (mode == "step")
                     return await OpenNativeResponseAsync(current, progress, ct);
                 stopReason = nativeResponse.Summary;
+                break;
+            }
+            var transferConfirmation = current.Blockers.FirstOrDefault(b => b.Kind == "TransferConfirmation");
+            if (transferConfirmation is not null)
+            {
+                if (mode == "step")
+                    return await OpenTransferConfirmationAsync(current, progress, ct);
+                stopReason = transferConfirmation.Summary;
                 break;
             }
             var blocker = current.Blockers.FirstOrDefault(b =>
@@ -501,14 +529,13 @@ internal static class NativeGameFlow
                 break;
             }
 
+            // Continue that moves counters but neither the date nor the continue state is still stuck.
             var unchanged = !stepProcessed &&
                             afterStep.SaveBranchKey == current.SaveBranchKey &&
                             afterStep.ClubName == current.ClubName &&
                             afterStep.CurrentDate == current.CurrentDate &&
                             string.Equals(afterStep.ContinueState, current.ContinueState, StringComparison.Ordinal) &&
                             afterStep.Stage == current.Stage &&
-                            afterStep.UnreadInboxCount == current.UnreadInboxCount &&
-                            afterStep.MustRespondCount == current.MustRespondCount &&
                             afterStep.Blockers.Count == 0 &&
                             afterStep.ActiveDialog is not { IsOpen: true } &&
                             string.IsNullOrWhiteSpace(afterStep.ActiveConversationType);
@@ -538,13 +565,23 @@ internal static class NativeGameFlow
                     afterStep.CurrentDate == current.CurrentDate &&
                     string.Equals(afterStep.ContinueState, current.ContinueState, StringComparison.Ordinal) &&
                     afterStep.Stage == current.Stage &&
-                    afterStep.UnreadInboxCount == current.UnreadInboxCount &&
-                    afterStep.MustRespondCount == current.MustRespondCount &&
                     afterStep.Blockers.Count == 0 &&
                     afterStep.ActiveDialog is not { IsOpen: true } &&
                     string.IsNullOrWhiteSpace(afterStep.ActiveConversationType))
                 {
                     stopReason = $"Continue was triggered at {afterStep.CurrentDate} ({afterStep.ContinueState}), but state did not advance.";
+                    if (current.ContinueState == "Messages")
+                    {
+                        // FM27 holds Continue until these messages are read and handled; never read them for the caller.
+                        var pending = await MainThreadDispatcher.RunAsync(GameStateReader.ReadPendingHumanUnreadMessagesOnMainThread, ct);
+                        if (pending.Count > 0)
+                        {
+                            pendingMessagesHold = true;
+                            var parts = pending.Take(6).Select(message =>
+                                $"'{message.Subject}' (id {message.MessageId}{(message.CanRespond ? ", response actions available" : string.Empty)})");
+                            pendingMessagesNote = $" FM27 holds Continue until these unread messages are read and handled: {string.Join("; ", parts)}. Read each with get_inbox_message, answer with respond_inbox_message where a response is offered, then call advance_game again.";
+                        }
+                    }
                     break;
                 }
             }
@@ -575,11 +612,14 @@ internal static class NativeGameFlow
         {
             Submitted = presses > 0,
             ObservedStatus = endState.IsProcessing && presses > 0 ? VerificationStatus.PendingInGame
+                : pendingMessagesHold ? VerificationStatus.Rejected
                 : noProgress ? VerificationStatus.Unverified
                 : presses > 0 || targetReached ? VerificationStatus.Applied : VerificationStatus.Rejected,
-            Message = noProgress
-                ? $"Continue was triggered, but FM27 remained at {endState.CurrentDate} ({endState.ContinueState}); an overlay panel or unread message may be blocking progression."
-                : stopReason,
+            Message = pendingMessagesHold
+                ? $"Continue did not advance at {endState.CurrentDate} ({endState.ContinueState}).{pendingMessagesNote}"
+                : noProgress
+                    ? $"Continue was triggered, but FM27 remained at {endState.CurrentDate} ({endState.ContinueState}); an overlay panel may be blocking progression.{pendingMessagesNote}"
+                    : stopReason + pendingMessagesNote,
             ReadbackBefore = $"{startDate} ({startState.ContinueState})",
             ReadbackAfter = DescribeAdvanceState(endState),
             FlowState = endState
@@ -917,6 +957,83 @@ internal static class NativeGameFlow
             return true;
         }
         return false;
+    }
+
+    internal static bool TryOpenTransferConfirmationOnMainThread()
+    {
+        if (BindingAccess.TryReadString("continue.State") != "NeedAction" ||
+            BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping") != "8" ||
+            IsProcessingOnMainThread() || ReadActiveDialogOnMainThread() is { IsOpen: true })
+            return false;
+
+        foreach (var element in NativeUiTableHelper.AllElements())
+        {
+            if (element.name != "continue-button" || !NativeUiTableHelper.IsShown(element) || !element.enabledInHierarchy ||
+                element.TryCast<SIButton>() is not { } button || !DescribeButtonEvents(button).Contains("ContinueGameEventContext", StringComparison.Ordinal))
+                continue;
+            // In NeedAction group 8 the HUD button opens the pending transfer confirmation.
+            button.SimulateButtonClick(false);
+            return true;
+        }
+        return false;
+    }
+
+    private static async Task<GameActionApplyResult> OpenTransferConfirmationAsync(
+        GameFlowStateSnapshot before, AdvanceProgress progress, CancellationToken ct)
+    {
+        var submitted = await MainThreadDispatcher.RunAsync(() =>
+        {
+            var current = ReadGameFlowStateOnMainThread();
+            if (!current.IsLoaded || current.Stage != "Daily" ||
+                current.SaveBranchKey != before.SaveBranchKey || current.CurrentDate != before.CurrentDate ||
+                current.ClubName != before.ClubName ||
+                !current.Blockers.Any(b => b.Kind == "TransferConfirmation") ||
+                ct.IsCancellationRequested || !TryOpenTransferConfirmationOnMainThread())
+                return false;
+            progress.Presses++;
+            return true;
+        }, ct);
+        if (submitted)
+            await WaitForContinueSettleAsync(ct);
+
+        var after = progress.Latest = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
+        var offers = await MainThreadDispatcher.RunAsync(NativeClubAndTransfers.ReadTransferConfirmationOffersOnMainThread, ct);
+        var probe = await MainThreadDispatcher.RunAsync(NativeScreenshotAndDiagnostics.ReadUiDiagnosticsProbeOnMainThread, ct);
+        var controls = probe.VisibleButtons
+            .Where(entry => TransferConfirmationKeywords.Any(keyword => entry.Contains(keyword, StringComparison.OrdinalIgnoreCase)))
+            .Take(12)
+            .ToList();
+        var stillBlocked = after.Blockers.Any(b => b.Kind == "TransferConfirmation");
+        var dialog = after.ActiveDialog is { IsOpen: true } ? after.ActiveDialog : null;
+        var changed = after.CurrentDate != before.CurrentDate || after.ContinueState != before.ContinueState ||
+                      after.Stage != before.Stage || !stillBlocked || dialog is not null;
+
+        var detail = new List<string>();
+        if (dialog is not null)
+            detail.Add($"dialog '{dialog.Title}'");
+        if (offers.Offers.Count > 0)
+            detail.Add($"{offers.Offers.Count} transfer entr{(offers.Offers.Count == 1 ? "y" : "ies")}: " +
+                        string.Join("; ", offers.Offers.Take(4).Select(offer => $"{offer.PlayerName} ({offer.Status})")));
+        if (controls.Count > 0)
+            detail.Add("controls: " + string.Join(" | ", controls));
+        detail.Add($"screen={after.ActiveScreen}");
+
+        return new GameActionApplyResult
+        {
+            Submitted = submitted,
+            ObservedStatus = !submitted ? VerificationStatus.Rejected
+                : after.IsProcessing ? VerificationStatus.PendingInGame
+                : changed || offers.Offers.Count > 0 || controls.Count > 0 ? VerificationStatus.Applied
+                : VerificationStatus.Unverified,
+            Message = !submitted
+                ? "The transfer confirmation state changed or its native Continue button was not available."
+                : stillBlocked
+                    ? $"Pressed native Continue once for the pending transfer confirmation; FM27 still requires it ({string.Join("; ", detail)}). Inspect the in-game confirmation before retrying."
+                    : $"Opened the native transfer confirmation ({string.Join("; ", detail)}). Inspect the returned flow state before continuing.",
+            ReadbackBefore = DescribeAdvanceState(before),
+            ReadbackAfter = DescribeAdvanceState(after),
+            FlowState = after
+        };
     }
 
     internal static void DismissTutorialOverlayOnMainThread()

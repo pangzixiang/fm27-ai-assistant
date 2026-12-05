@@ -2767,6 +2767,47 @@ internal static class GameStateReader
         }
     }
 
+    internal static List<(string MessageId, string Subject, bool CanRespond)> ReadPendingHumanUnreadMessagesOnMainThread()
+    {
+        var pending = new List<(string, string, bool)>();
+        try
+        {
+            var newlyBound = false;
+            foreach (var listPath in new[] { "Human.HumanPortalUnreadMessages", "Human.HumanPortalNewMessages" })
+            {
+                foreach (var row in PullDynamicRows(listPath,
+                             new[] { "UniqueId", "NewsTitleString", "NewsItemHasBeenRead", "CanRespond" }, ref newlyBound, maxItems: 12))
+                {
+                    if (string.Equals(row.GetValueOrDefault("NewsItemHasBeenRead"), "True", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var id = row.GetValueOrDefault("UniqueId");
+                    if (string.IsNullOrWhiteSpace(id) ||
+                        pending.Any(entry => string.Equals(entry.Item1, id, StringComparison.OrdinalIgnoreCase)))
+                        continue;
+                    pending.Add((id, FirstNonEmpty(row, "NewsTitleString"),
+                        string.Equals(row.GetValueOrDefault("CanRespond"), "True", StringComparison.OrdinalIgnoreCase)));
+                }
+            }
+        }
+        catch { }
+
+        try
+        {
+            // The inbox scan also sees messages the portal lists do not expose; keep only real message ids.
+            foreach (var item in NativeInboxAndTalk.ReadInboxListOnMainThread("unread", 25).Messages)
+            {
+                if (!item.IsUnread || !long.TryParse(item.MessageId, out _))
+                    continue;
+                if (pending.Any(entry => string.Equals(entry.Item1, item.MessageId, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                pending.Add((item.MessageId, item.Subject, item.HasActionButtons));
+            }
+        }
+        catch { }
+
+        return pending;
+    }
+
     internal static GlobalAlertsSnapshot ReadGlobalAlerts(ref bool newlyBound)
     {
         var alerts = new GlobalAlertsSnapshot();

@@ -79,7 +79,14 @@ internal static class NativeScreenNavigation
                 return await OpenSubpageAsync(normalized, target, NativeClubAndTransfers.SquadPageGuid, NativeClubAndTransfers.ShirtNumbersPageGuid, ct,
                     () => NativeClubAndTransfers.ReadShirtNumbersOnMainThread().IsPageOpen);
             case "transfers":
-                return await OpenSimplePageAsync(normalized, target, NativeClubAndTransfers.TransferActivityPageGuid, ct);
+            {
+                var page = await OpenSimplePageAsync(normalized, target, NativeClubAndTransfers.TransferActivityPageGuid, ct);
+                if (page.Navigated) return page;
+                var opened = await MainThreadDispatcher.RunAsync(NativeClubAndTransfers.TryClickTransferActivityBookmarkOnMainThread, ct);
+                if (!opened) return page;
+                await Task.Delay(650, ct);
+                return Ok(normalized, target, "Opened Transfer Activity from the bookmark bar.");
+            }
             case "responsibilities":
                 return await OpenSimplePageAsync(normalized, target, NativeClubAndTransfers.ResponsibilitiesPageGuid, ct,
                     () => NativeClubAndTransfers.ReadStaffResponsibilitiesOnMainThread().IsPageOpen);

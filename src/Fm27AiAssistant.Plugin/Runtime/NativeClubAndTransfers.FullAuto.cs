@@ -48,11 +48,14 @@ internal static partial class NativeClubAndTransfers
     public static async Task<TransferOffersSnapshot> QueryTransferOffersAutoNavAsync(CancellationToken ct)
     {
         var snap = await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
-        var isTransferBlocker = await MainThreadDispatcher.RunAsync(() =>
-            BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping") == "3", ct);
+        var grouping = await MainThreadDispatcher.RunAsync(() =>
+            BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping"), ct);
+        var isTransferBlocker = grouping is "3" or "8";
         if (isTransferBlocker && !HasIdentifiedOffer(snap))
         {
-            if (await MainThreadDispatcher.RunAsync(NativeGameFlow.TryOpenTransferResponseOnMainThread, ct))
+            if (await MainThreadDispatcher.RunAsync(() => grouping == "8"
+                    ? NativeGameFlow.TryOpenTransferConfirmationOnMainThread()
+                    : NativeGameFlow.TryOpenTransferResponseOnMainThread(), ct))
             {
                 for (var attempt = 0; attempt < 5; attempt++)
                 {
@@ -83,7 +86,9 @@ internal static partial class NativeClubAndTransfers
             snap = await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
             if (snap.Offers.Count > 0) return snap;
 
-            var jumped = await MainThreadDispatcher.RunAsync(NativeGameFlow.TryOpenTransferResponseOnMainThread, ct);
+            var jumped = await MainThreadDispatcher.RunAsync(() => grouping == "8"
+                ? NativeGameFlow.TryOpenTransferConfirmationOnMainThread()
+                : NativeGameFlow.TryOpenTransferResponseOnMainThread(), ct);
             if (jumped)
             {
                 await Task.Delay(750, ct);
@@ -93,6 +98,9 @@ internal static partial class NativeClubAndTransfers
 
         return snap;
     }
+
+    internal static TransferOffersSnapshot ReadTransferConfirmationOffersOnMainThread() =>
+        ReadTransferOffersEnhancedOnMainThread();
 
     private static bool HasIdentifiedOffer(TransferOffersSnapshot snapshot) =>
         snapshot.Offers.Any(offer => !offer.OfferId.StartsWith("ui-offer-", StringComparison.Ordinal));

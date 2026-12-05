@@ -83,10 +83,19 @@ public static class GameFlowRules
     /// </summary>
     public static bool IsInboxMessageBlocker(string? continueState, string? mustRespondGroup, int mustRespondCount) =>
         !NeedsNativeResponsePrompt(continueState, mustRespondGroup, mustRespondCount) &&
+        !IsTransferConfirmationBlocker(continueState, mustRespondGroup, mustRespondCount) &&
         (mustRespondGroup is "1" or "14" ||
         mustRespondCount > 0 ||
         (string.Equals(continueState, "NeedAction", StringComparison.OrdinalIgnoreCase) &&
          !string.Equals(mustRespondGroup, "0", StringComparison.Ordinal)));
+
+    /// <summary>
+    /// FM27 sets continue.State=NeedAction with ContinueButtonMustRespondGrouping="8" and 0 must-respond items
+    /// while completed transfers wait for the manager's confirmation in Transfer Activity ("确认转会").
+    /// </summary>
+    public static bool IsTransferConfirmationBlocker(string? continueState, string? mustRespondGroup, int mustRespondCount) =>
+        mustRespondGroup == "8" && mustRespondCount == 0 &&
+        string.Equals(continueState, "NeedAction", StringComparison.OrdinalIgnoreCase);
 }
 
 public sealed record InboxMessageListItem

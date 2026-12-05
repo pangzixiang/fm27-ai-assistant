@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.21] - 2026-12-06
+
+- Stop and report the unread messages when FM27 holds Continue in Messages mode, so they are read and handled before advancing.
+- Recognize a pending transfer confirmation (grouping 8) as its own blocker and open it with a single native Continue in step mode.
+
 ## [2.1.20] - 2026-12-05
 
 - Pause once at the opening of an automated match and announce readiness while paused.

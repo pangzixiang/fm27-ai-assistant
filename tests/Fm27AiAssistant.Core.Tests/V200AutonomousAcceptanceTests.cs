@@ -184,6 +184,13 @@ public sealed class V200AutonomousAcceptanceTests
         Assert.False(GameFlowRules.NeedsNativeResponsePrompt("NeedAction", "0", 0));
         Assert.False(GameFlowRules.NeedsNativeResponsePrompt("NeedAction", "14", 0));
 
+        Assert.True(GameFlowRules.IsTransferConfirmationBlocker("NeedAction", "8", 0));
+        Assert.False(GameFlowRules.IsTransferConfirmationBlocker("NeedAction", "8", 1));
+        Assert.False(GameFlowRules.IsTransferConfirmationBlocker("CanContinue", "8", 0));
+        Assert.False(GameFlowRules.IsTransferConfirmationBlocker("NeedAction", "3", 0));
+        Assert.False(GameFlowRules.IsTransferConfirmationBlocker("NeedAction", null, 0));
+        Assert.False(GameFlowRules.IsInboxMessageBlocker("NeedAction", "8", 0));
+
         var conv = await GameToolCatalog.ExecuteAsync(gateway, "get_active_conversation", Parse("{}"), CancellationToken.None);
         Assert.True(conv.Data!.Value.GetProperty("data").GetProperty("isActive").GetBoolean());
 
