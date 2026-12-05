@@ -7,6 +7,7 @@ Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATC
 
 - Return the latest verified date and flow state when a long Continue request uses its time budget. A pending response tells the caller to refresh the state before continuing.
 - Allow a single native Continue when the game permits it and the sole required inbox message is visible with no enabled response. Stop for current dialogs, conversations and available inbox actions.
+- Open the verified player's context menu for squad contract renewals and report the native menu result, game date and Continue state if renewal is unavailable.
 
 ## [2.1.17] - 2026-12-04
 

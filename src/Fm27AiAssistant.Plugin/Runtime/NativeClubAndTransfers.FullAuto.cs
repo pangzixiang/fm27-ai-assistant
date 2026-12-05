@@ -398,9 +398,23 @@ internal static partial class NativeClubAndTransfers
 
             var (ids, kws) = op == "ask_agent"
                 ? (new[] { "AskAgentAboutAvailability", "PersonAskAgent" }, new[] { "询问经纪人", "Ask Agent" })
-                : (new[] { "PersonOfferContract", "PersonApproachToSign" }, new[] { "提供新合同", "提供合同", "签约", "Offer New Contract", "Approach to Sign" });
+                : (new[] { "PersonOfferContract", "PersonApproachToSign" }, new[] { "开始合同协商", "提供新合同", "提供合同", "Offer New Contract", "Enter Contract Negotiations", "Approach to Sign" });
 
-            var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(ids, kws, ct);
+            var verifiedSquadId = op == "start_renewal" && playerId is { } targetId &&
+                await MainThreadDispatcher.RunAsync(() =>
+                {
+                    var newlyBound = false;
+                    return GameStateReader.VerifiedSquadPersonPath(targetId, ref newlyBound) is not null;
+                }, ct)
+                ? playerId
+                : null;
+            var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(ids, kws, ct, personId: verifiedSquadId);
+            if (!ok && op == "start_renewal")
+            {
+                var header = await MainThreadDispatcher.RunAsync(GameStateReader.CaptureLightHeaderOnMainThread, ct);
+                var scope = verifiedSquadId is not null ? "the requested player's verified menu" : "the visible profile menu";
+                return Fail($"FM27 did not expose an enabled renewal action in {scope} for '{playerName ?? playerId?.ToString()}' on {header.CurrentDate} ({header.ContinueFlowState}). {matched}");
+            }
             await Task.Delay(500, ct);
             return new GameActionApplyResult
             {

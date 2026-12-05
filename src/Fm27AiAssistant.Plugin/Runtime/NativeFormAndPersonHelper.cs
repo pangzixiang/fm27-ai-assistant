@@ -243,7 +243,9 @@ internal static class NativeFormAndPersonHelper
             {
                 NativeContextMenuHelper.CloseMenu();
                 var sample = string.Join(", ", entries.Where(e => !e.IsFolder && e.Enabled).Take(12).Select(e => $"{e.Shown}({e.Action})"));
-                return (false, $"Action not found in menu. Available: {sample}");
+                return (false, string.IsNullOrEmpty(sample)
+                    ? "FM27 returned no enabled entries in the menu."
+                    : $"Action not found in menu. Available: {sample}");
             }
 
             var invoked = NativeContextMenuHelper.TryInvokeEntry(hit.RawEntry, closeAfter: true);
