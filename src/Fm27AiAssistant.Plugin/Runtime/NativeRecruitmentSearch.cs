@@ -398,26 +398,52 @@ internal static partial class NativeClubAndTransfers
     private static async Task<bool> ApplyAgeBoundAsync(string rule, string edge, int? age, InteropEventIDs action, CancellationToken ct)
     {
         if (age is null) return true;
+        var target = (ulong)age.Value;
+        bool HasAge(string item, ref bool bound) =>
+            ReadMarketNumber(item + ".ID", ref bound) == target ||
+            ReadMarketNumber(item + ".PropertyValue", ref bound) == target ||
+            ulong.TryParse(BindingAccess.TryReadOrBindString(item + ".Name", ref bound), out var namedAge) && namedAge == target;
+
+        bool ReadSelectedAge()
+        {
+            var bound = false;
+            return HasAge($"{rule}.{edge}Value", ref bound);
+        }
+
         TypedValue? FindAge()
         {
             var bound = false;
-            var values = BindingAccess.TryGetValueList(BindingAccess.TryGetOrBindValue($"{rule}.{edge}Items", ref bound));
+            var listPath = $"{rule}.{edge}Items";
+            var values = BindingAccess.TryGetValueList(BindingAccess.TryGetOrBindValue(listPath, ref bound));
             if (values is null) return null;
             for (var i = 0; i < values.Count; i++)
             {
                 var row = $"{Market}.age{edge}.{i}";
-                if (values[i] is { IsNull: false } item && PlaceRecruitmentRow(row, item) &&
-                    int.TryParse(BindingAccess.TryReadOrBindString(row + ".ID", ref bound), out var candidate) &&
-                    candidate == age) return item;
+                if (values[i] is { IsNull: false } item && PlaceRecruitmentRow(row, item) && HasAge(row, ref bound))
+                    return item;
             }
             return null;
         }
-        return await SendMarketRuleAsync(rule, action, FindAge, ct) &&
-            await MainThreadDispatcher.RunAsync(() =>
+
+        if (await MainThreadDispatcher.RunAsync(ReadSelectedAge, ct)) return true;
+        if (await SendMarketRuleAsync(rule, action, FindAge, ct))
+        {
+            for (var attempt = 0; attempt < 4; attempt++)
             {
-                var bound = false;
-                return int.TryParse(BindingAccess.TryReadOrBindString($"{rule}.{edge}Value.ID", ref bound), out var value) && value == age;
-            }, ct);
+                if (await MainThreadDispatcher.RunAsync(ReadSelectedAge, ct)) return true;
+                await Task.Delay(180, ct);
+            }
+        }
+
+        // The assigned value is checked in FM27 before the search can commit this criterion.
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var sent = await SendMarketRuleAsync(rule, action,
+                () => attempt == 0 ? TypedValue.Create(target) : TypedValue.Create(age.Value), ct);
+            if (sent && await MainThreadDispatcher.RunAsync(ReadSelectedAge, ct)) return true;
+        }
+        AssistantDiagnostics.Record("recruitment.age", $"edge={edge} verified=false");
+        return false;
     }
 
     private static async Task<bool> SendMarketRuleAsync(string rule, InteropEventIDs action, Func<TypedValue?> getData,

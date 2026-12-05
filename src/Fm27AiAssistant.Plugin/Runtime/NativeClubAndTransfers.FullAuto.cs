@@ -399,6 +399,24 @@ internal static partial class NativeClubAndTransfers
                 ["PersonApproachToSign", "PersonOfferContract"],
                 ["接洽签约", "接触签约", "提供合同", "Approach to Sign", "Offer Contract"],
                 ct, personId: playerId);
+            if (!invoked && await NativeFormAndPersonHelper.WaitForPlayerProfileAsync(target.Player.Name, ct))
+            {
+                invoked = await MainThreadDispatcher.RunAsync(() =>
+                {
+                    var button = FindButtonWithEvent("PersonApproachToSign") ?? FindButtonWithEvent("PersonOfferContract");
+                    if (button is null)
+                    {
+                        button = NativeUiTableHelper.AllElements()
+                            .Where(element => NativeUiTableHelper.IsShown(element) && element.enabledInHierarchy)
+                            .Select(element => element.TryCast<SIButton>())
+                            .FirstOrDefault(candidate => candidate is not null &&
+                                NativeGameFlow.ReadButtonText(candidate).Trim() is "接洽签约" or "接触签约" or "提供合同" or
+                                    "Approach to Sign" or "Offer Contract");
+                    }
+                    return button is not null && PressButton(button);
+                }, ct);
+                if (invoked) detail = "player profile contract action";
+            }
             if (!invoked)
                 return RejectRecruitment($"FM27 did not expose an enabled contract approach for '{target.Player.Name}'. {detail}");
 
