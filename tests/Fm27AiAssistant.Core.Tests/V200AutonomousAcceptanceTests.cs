@@ -68,6 +68,64 @@ public sealed class V200AutonomousAcceptanceTests
     }
 
     [Fact]
+    public async Task AdvanceBudgetReceiptTravelsOverPipeWithoutAnotherGameRead()
+    {
+        var pipeName = $"fm27-advance-budget-{Guid.NewGuid():N}";
+        var fakeGame = new AutonomousFakeGateway();
+        using var server = new GamePipeServer(pipeName, fakeGame);
+        var gateway = new GamePipeGateway(pipeName);
+        await GameToolCatalog.ExecuteAsync(gateway, "manage_save_game",
+            Parse("""{"operation":"load","save_name":"beijing-auto"}"""), CancellationToken.None);
+        var flowReadsBefore = fakeGame.FlowReads;
+        fakeGame.AdvanceOutcome = new GameActionApplyResult
+        {
+            Submitted = true,
+            ObservedStatus = VerificationStatus.PendingInGame,
+            Message = "Time budget reached.",
+            FlowState = new() { CurrentDate = "2026-02-08" },
+            FlowStateNeedsRefresh = true
+        };
+
+        var result = await GameToolCatalog.ExecuteAsync(gateway, "advance_game",
+            Parse("""{"mode":"until_date","target_date":"2026-02-12"}"""), CancellationToken.None);
+
+        var receipt = result.Data!.Value;
+        Assert.True(receipt.GetProperty("ok").GetBoolean());
+        Assert.Equal("PendingInGame", receipt.GetProperty("status").GetString());
+        Assert.True(receipt.GetProperty("flowStateNeedsRefresh").GetBoolean());
+        Assert.Equal("2026-02-08", receipt.GetProperty("flowState").GetProperty("currentDate").GetString());
+        Assert.Equal(flowReadsBefore, fakeGame.FlowReads);
+    }
+
+    [Theory]
+    [InlineData("CanContinue", "0", 1, "Daily", true)]
+    [InlineData("CanContinue", "1", 1, "Daily", false)]
+    [InlineData("CanContinue", "0", 2, "Daily", false)]
+    [InlineData("CanContinue", "0", 1, "Conversation", false)]
+    [InlineData("NeedAction", "0", 1, "Daily", false)]
+    [InlineData("Messages", "0", 1, "Daily", false)]
+    public void CheckingUnavailableInboxResponseRequiresNativeContinue(
+        string continueState, string grouping, int requiredMessages, string stage, bool expected)
+    {
+        var state = new GameFlowStateSnapshot
+        {
+            IsLoaded = true,
+            Stage = stage,
+            CanContinue = true,
+            ContinueState = continueState,
+            MustRespondGrouping = grouping,
+            MustRespondCount = requiredMessages,
+            Blockers = new() { new() { Kind = "MustRespondMessage" } }
+        };
+
+        Assert.Equal(expected, GameFlowRules.CanCheckUnavailableInboxResponse(state));
+        Assert.False(GameFlowRules.CanCheckUnavailableInboxResponse(state with
+        {
+            ActiveDialog = new() { IsOpen = true }
+        }));
+    }
+
+    [Fact]
     public async Task PureMcpAutonomousLoopWorksFromMainMenuThroughMatchDayAndClubOpsOverPipe()
     {
         var pipeName = $"fm27-v200-test-{Guid.NewGuid():N}";
@@ -245,6 +303,8 @@ public sealed class V200AutonomousAcceptanceTests
     {
         public bool IsLoaded { get; private set; }
         public bool AnimationsDisabled { get; private set; }
+        public int FlowReads { get; private set; }
+        public GameActionApplyResult? AdvanceOutcome { get; set; }
         public string? LastInboxActionId { get; private set; }
         public string CurrentDate { get; private set; } = "2026-02-07";
         private bool _inConversation;
@@ -265,8 +325,10 @@ public sealed class V200AutonomousAcceptanceTests
         public Task<GameSnapshot> CaptureSnapshotAsync(CancellationToken ct = default) => Task.FromResult(BuildSnapshot());
         public Task<GameSnapshot> CaptureLightHeaderAsync(CancellationToken ct = default) => Task.FromResult(BuildSnapshot());
 
-        public Task<GameFlowStateSnapshot> QueryGameFlowStateAsync(CancellationToken ct = default) =>
-            Task.FromResult(new GameFlowStateSnapshot
+        public Task<GameFlowStateSnapshot> QueryGameFlowStateAsync(CancellationToken ct = default)
+        {
+            FlowReads++;
+            return Task.FromResult(new GameFlowStateSnapshot
             {
                 IsLoaded = IsLoaded,
                 Stage = !IsLoaded ? "MainMenu" : _dialogOpen ? "Dialog" : _inConversation ? "Conversation" : "Daily",
@@ -275,6 +337,7 @@ public sealed class V200AutonomousAcceptanceTests
                 SaveBranchKey = BuildSnapshot().Save.SaveBranchKey,
                 CanContinue = IsLoaded && !_dialogOpen && !_inConversation
             });
+        }
 
         public Task<SaveListSnapshot> QuerySaveListAsync(CancellationToken ct = default) =>
             Task.FromResult(new SaveListSnapshot
@@ -350,6 +413,8 @@ public sealed class V200AutonomousAcceptanceTests
                     IsLoaded = true;
                     return Task.FromResult(new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied, Message = "Loaded save." });
                 case AssistantActionKind.AdvanceGame:
+                    if (AdvanceOutcome is not null)
+                        return Task.FromResult(AdvanceOutcome);
                     CurrentDate = "2026-02-08";
                     return Task.FromResult(new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied, Message = "Advanced to 2026-02-08." });
                 case AssistantActionKind.RespondInboxMessage:

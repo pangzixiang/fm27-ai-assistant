@@ -190,7 +190,7 @@ public sealed class GamePipeServer : IDisposable
         if (!Enum.IsDefined(typeof(AssistantActionKind), step.Kind) || step.Parameters.ContainsKey("bindingPath"))
             throw new ArgumentException("This FM27 bridge accepts only supported game actions and their semantic parameters.");
 
-        var live = step.Kind == AssistantActionKind.ApplyPreMatchLineupSlot
+        var live = step.Kind is AssistantActionKind.ApplyPreMatchLineupSlot or AssistantActionKind.AdvanceGame
             ? await _game.CaptureLightHeaderAsync(cancellationToken).ConfigureAwait(false)
             : await _game.CaptureSnapshotAsync(cancellationToken).ConfigureAwait(false);
         var allowWithoutSave = step.Kind is AssistantActionKind.ManageSaveGame or AssistantActionKind.RespondDialog;

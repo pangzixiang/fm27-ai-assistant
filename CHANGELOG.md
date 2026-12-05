@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.18] - 2026-12-05
+
+- Return the latest verified date and flow state when a long Continue request uses its time budget. A pending response tells the caller to refresh the state before continuing.
+- Allow a single native Continue when the game permits it and the sole required inbox message is visible with no enabled response. Stop for current dialogs, conversations and available inbox actions.
+
 ## [2.1.17] - 2026-12-04
 
 - Expose additional rules shown on the selected competition's registration page, including age cutoffs and homegrown exemptions where FM27 displays them.

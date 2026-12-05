@@ -66,6 +66,14 @@ public static class GameFlowRules
         mustRespondGroup == "1" && mustRespondCount == 0 &&
         string.Equals(continueState, "NeedAction", StringComparison.OrdinalIgnoreCase);
 
+    public static bool CanCheckUnavailableInboxResponse(GameFlowStateSnapshot state) =>
+        state.IsLoaded && state.Stage == "Daily" && state.CanContinue &&
+        !state.IsProcessing && !state.IsSaving && !state.IsDuringMatch &&
+        state.ActiveDialog is not { IsOpen: true } && string.IsNullOrEmpty(state.ActiveConversationType) &&
+        state.ContinueState == "CanContinue" && state.MustRespondGrouping == "0" &&
+        state.MustRespondCount == 1 && state.Blockers.Count == 1 &&
+        state.Blockers[0].Kind == "MustRespondMessage";
+
     /// <summary>
     /// FM27 sets continue.State=NeedAction with ContinueButtonMustRespondGrouping="0" and 0 must-respond items
     /// when a message only needs to be opened/continued past; only non-zero groupings or positive counts block Continue.

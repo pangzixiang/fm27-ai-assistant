@@ -315,7 +315,9 @@ internal sealed partial class AgentToolExecutor
         };
         var outcome = await _gateway.ExecuteStepAsync(step, _header, ct);
         var ok = outcome.ObservedStatus is VerificationStatus.Applied or VerificationStatus.PendingInGame;
-        var flow = returnFlowState ? await _gateway.QueryGameFlowStateAsync(ct) : null;
+        var flow = returnFlowState
+            ? outcome.FlowState ?? (outcome.FlowStateNeedsRefresh ? null : await _gateway.QueryGameFlowStateAsync(ct))
+            : null;
         return new ToolValue(new
         {
             ok,
@@ -324,7 +326,8 @@ internal sealed partial class AgentToolExecutor
             outcome.Message,
             outcome.ReadbackBefore,
             outcome.ReadbackAfter,
-            flowState = flow
+            flowState = flow,
+            flowStateNeedsRefresh = outcome.FlowStateNeedsRefresh ? true : (bool?)null
         }, $"{outcome.ObservedStatus}: {outcome.Message}", Success: ok);
     }
 }

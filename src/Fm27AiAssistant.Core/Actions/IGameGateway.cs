@@ -9,6 +9,8 @@ public sealed record GameActionApplyResult
     public string Message { get; init; } = string.Empty;
     public string? ReadbackBefore { get; init; }
     public string? ReadbackAfter { get; init; }
+    public GameFlowStateSnapshot? FlowState { get; init; }
+    public bool FlowStateNeedsRefresh { get; init; }
 }
 
 /// <summary>

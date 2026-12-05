@@ -340,30 +340,75 @@ internal static class NativeGameFlow
          name.Contains("cancel", StringComparison.OrdinalIgnoreCase) ||
          name.Contains("decline", StringComparison.OrdinalIgnoreCase));
 
+    private sealed class AdvanceProgress
+    {
+        public GameFlowStateSnapshot? Start { get; set; }
+        public GameFlowStateSnapshot? Latest { get; set; }
+        public int Presses { get; set; }
+    }
+
     public static async Task<GameActionApplyResult> ExecuteAdvanceGameAsync(ActionStep step, CancellationToken ct)
+    {
+        // Leave room for the companion and transport to return before the client's 60-second timeout.
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(35));
+        var progress = new AdvanceProgress();
+        try
+        {
+            return await AdvanceGameBatchAsync(step, progress, budget.Token);
+        }
+        catch (OperationCanceledException) when (budget.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            var last = progress.Latest;
+            return new GameActionApplyResult
+            {
+                Submitted = progress.Presses > 0,
+                ObservedStatus = progress.Presses > 0 ? VerificationStatus.PendingInGame : VerificationStatus.Unverified,
+                Message = last is null
+                    ? "The time budget expired before FM27 returned its flow state. Check get_game_flow_state before trying again."
+                    : $"Time budget reached. Last verified date: {last.CurrentDate}; Continue presses submitted: {progress.Presses}. Check get_game_flow_state and wait for FM27 to settle before resuming.",
+                ReadbackBefore = progress.Start is { } start ? DescribeAdvanceState(start) : null,
+                ReadbackAfter = last is null ? null : DescribeAdvanceState(last),
+                FlowState = last,
+                FlowStateNeedsRefresh = true
+            };
+        }
+    }
+
+    private static string DescribeAdvanceState(GameFlowStateSnapshot state) =>
+        $"{state.CurrentDate} ({state.Stage} / {state.ContinueState})";
+
+    private static async Task<GameActionApplyResult> AdvanceGameBatchAsync(ActionStep step, AdvanceProgress progress, CancellationToken ct)
     {
         var mode = step.Parameters.GetValueOrDefault("mode", "step").Trim().ToLowerInvariant();
         var targetDate = step.Parameters.GetValueOrDefault("targetDate");
         var maxDays = int.TryParse(step.Parameters.GetValueOrDefault("maxDays"), out var md) && md > 0 ? Math.Min(md, 60) : 14;
         var markRead = bool.TryParse(step.Parameters.GetValueOrDefault("markReadBeforeContinue"), out var mr) && mr;
 
-        var startState = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
+        var startState = progress.Start = progress.Latest = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
         if (!startState.IsLoaded)
             return Fail("Load a save in FM27 before advancing the game.");
 
         var startDate = startState.CurrentDate;
-        var presses = 0;
         var didAnyProcess = false;
+        var targetReached = false;
         var maxPresses = mode == "step" ? 1 : maxDays * 3;
         var stopReason = "Advanced";
-        var budgetDeadline = Environment.TickCount64 + 40_000;
 
         for (var i = 0; i < maxPresses; i++)
         {
             ct.ThrowIfCancellationRequested();
-            await MainThreadDispatcher.RunAsync(DismissTutorialOverlayOnMainThread, ct);
-
-            var current = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
+            var current = progress.Latest = i == 0 ? startState : await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
+            if (!current.IsLoaded || current.SaveBranchKey != startState.SaveBranchKey || current.ClubName != startState.ClubName)
+            {
+                stopReason = "The active career or club changed. Inspect the returned flow state before continuing.";
+                break;
+            }
+            if (current.IsProcessing || current.IsSaving)
+            {
+                stopReason = $"FM27 is busy at {current.CurrentDate}; check get_game_flow_state before continuing.";
+                break;
+            }
             if (current.ActiveDialog is { IsOpen: true })
             {
                 stopReason = $"Stopped at dialog: {current.ActiveDialog.Title}";
@@ -379,9 +424,10 @@ internal static class NativeGameFlow
                 stopReason = $"Stopped at match day ({current.ContinueState})";
                 break;
             }
-            if (i > 0 && mode == "until_date" && !string.IsNullOrWhiteSpace(targetDate) &&
+            if (mode == "until_date" && !string.IsNullOrWhiteSpace(targetDate) &&
                 string.Compare(current.CurrentDate, targetDate, StringComparison.Ordinal) >= 0)
             {
+                targetReached = true;
                 stopReason = $"Reached target date {current.CurrentDate}";
                 break;
             }
@@ -389,18 +435,23 @@ internal static class NativeGameFlow
             if (nativeResponse is not null)
             {
                 if (mode == "step")
-                    return await OpenNativeResponseAsync(current, ct);
+                    return await OpenNativeResponseAsync(current, progress, ct);
                 stopReason = nativeResponse.Summary;
                 break;
             }
-            if (current.Blockers.Any(b => b.Kind is "MustRespondMessage" or "TransferOffer" or "ShirtNumbers" or "SetPieceWizard"))
+            var blocker = current.Blockers.FirstOrDefault(b =>
+                b.Kind is "MustRespondMessage" or "TransferOffer" or "ShirtNumbers" or "SetPieceWizard");
+            if (blocker is not null)
             {
-                stopReason = $"Stopped at blocker: {current.Blockers[0].Summary}";
-                break;
-            }
-            if (i > 0 && Environment.TickCount64 >= budgetDeadline)
-            {
-                stopReason = $"Advanced to {current.CurrentDate} (time budget reached; call advance_game again to continue).";
+                if (GameFlowRules.CanCheckUnavailableInboxResponse(current))
+                {
+                    if (mode == "step")
+                        return await OpenUnavailableInboxResponseAsync(current, progress, ct);
+                    stopReason = $"{blocker.Summary} If the message has no available response, call advance_game in step mode to check the native Continue control.";
+                    break;
+                }
+
+                stopReason = $"Stopped at blocker: {blocker.Summary}";
                 break;
             }
 
@@ -416,18 +467,31 @@ internal static class NativeGameFlow
                 await Task.Delay(250, ct);
             }
 
-            var sent = await MainThreadDispatcher.RunAsync(TryTriggerContinueOnMainThread, ct);
+            var sent = await MainThreadDispatcher.RunAsync(() =>
+            {
+                if (markRead && current.UnreadInboxCount > 0)
+                {
+                    var ready = progress.Latest = ReadGameFlowStateOnMainThread();
+                    if (!ready.IsLoaded || ready.Stage != "Daily" || ready.SaveBranchKey != current.SaveBranchKey ||
+                        ready.ClubName != current.ClubName || ready.CurrentDate != current.CurrentDate ||
+                        ready.Blockers.Any(b => b.Kind != "InjuryDecision"))
+                        return false;
+                }
+                if (ct.IsCancellationRequested || IsProcessingOnMainThread() || !TryTriggerContinueOnMainThread())
+                    return false;
+                progress.Presses++;
+                return true;
+            }, ct);
             if (!sent)
             {
                 stopReason = "Continue event/button was not available.";
                 break;
             }
-            presses++;
 
             var (stepProcessed, stillProcessing) = await WaitForContinueSettleAsync(ct);
             if (stepProcessed || stillProcessing) didAnyProcess = true;
 
-            var afterStep = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
+            var afterStep = progress.Latest = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
             if (stillProcessing || afterStep.IsProcessing)
             {
                 stopReason = $"FM27 is still processing at {afterStep.CurrentDate}; wait briefly and check get_game_flow_state.";
@@ -435,6 +499,8 @@ internal static class NativeGameFlow
             }
 
             var unchanged = !stepProcessed &&
+                            afterStep.SaveBranchKey == current.SaveBranchKey &&
+                            afterStep.ClubName == current.ClubName &&
                             afterStep.CurrentDate == current.CurrentDate &&
                             string.Equals(afterStep.ContinueState, current.ContinueState, StringComparison.Ordinal) &&
                             afterStep.Stage == current.Stage &&
@@ -454,9 +520,10 @@ internal static class NativeGameFlow
                     : await MainThreadDispatcher.RunAsync(() => TryRecoverStuckContinueOnMainThread(current, markRead), ct);
                 if (recovered)
                 {
+                    progress.Presses++;
                     (recoveredProcessed, recoveredStillProcessing) = await WaitForContinueSettleAsync(ct);
                     if (recoveredProcessed || recoveredStillProcessing) didAnyProcess = true;
-                    afterStep = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
+                    afterStep = progress.Latest = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
                     if (recoveredStillProcessing || afterStep.IsProcessing)
                     {
                         stopReason = $"FM27 is still processing at {afterStep.CurrentDate}; wait briefly and check get_game_flow_state.";
@@ -489,7 +556,8 @@ internal static class NativeGameFlow
             }
         }
 
-        var endState = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
+        var endState = progress.Latest!;
+        var presses = progress.Presses;
         var noProgress = presses > 0 && !didAnyProcess && !endState.IsProcessing &&
                          endState.CurrentDate == startDate &&
                          string.Equals(endState.ContinueState, startState.ContinueState, StringComparison.Ordinal) &&
@@ -503,34 +571,101 @@ internal static class NativeGameFlow
         return new GameActionApplyResult
         {
             Submitted = presses > 0,
-            ObservedStatus = presses == 0 ? VerificationStatus.Rejected : (noProgress ? VerificationStatus.Unverified : VerificationStatus.Applied),
+            ObservedStatus = endState.IsProcessing && presses > 0 ? VerificationStatus.PendingInGame
+                : noProgress ? VerificationStatus.Unverified
+                : presses > 0 || targetReached ? VerificationStatus.Applied : VerificationStatus.Rejected,
             Message = noProgress
                 ? $"Continue was triggered, but FM27 remained at {endState.CurrentDate} ({endState.ContinueState}); an overlay panel or unread message may be blocking progression."
                 : stopReason,
             ReadbackBefore = $"{startDate} ({startState.ContinueState})",
-            ReadbackAfter = $"{endState.CurrentDate} ({endState.Stage} / {endState.ContinueState})"
+            ReadbackAfter = DescribeAdvanceState(endState),
+            FlowState = endState
         };
     }
 
-    private static async Task<GameActionApplyResult> OpenNativeResponseAsync(GameFlowStateSnapshot before, CancellationToken ct)
+    private static async Task<GameActionApplyResult> OpenUnavailableInboxResponseAsync(
+        GameFlowStateSnapshot before, AdvanceProgress progress, CancellationToken ct)
+    {
+        var inbox = await MainThreadDispatcher.RunAsync(() => NativeInboxAndTalk.ReadInboxListOnMainThread("must_respond", 2), ct);
+        if (inbox.Messages.Count != 1)
+            return InboxResponseStopped(before, "FM27 did not expose a single required inbox message.");
+
+        var item = inbox.Messages[0];
+        var detail = await NativeInboxAndTalk.ReadInboxMessageAsync(item.MessageId, ct);
+        if (!detail.Found || !detail.MustRespond || detail.Actions.Any(action => action.IsEnabled))
+        {
+            var state = progress.Latest = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
+            var message = detail.Found && detail.Actions.Any(action => action.IsEnabled)
+                ? $"Inbox message '{item.Subject}' ({item.MessageId}) has an available response. Choose it with respond_inbox_message."
+                : $"FM27 did not display inbox message '{item.Subject}' ({item.MessageId}). Inspect the in-game response before continuing.";
+            return InboxResponseStopped(state, message);
+        }
+
+        var submitted = await MainThreadDispatcher.RunAsync(() =>
+        {
+            var current = ReadGameFlowStateOnMainThread();
+            if (!GameFlowRules.CanCheckUnavailableInboxResponse(current) ||
+                current.SaveBranchKey != before.SaveBranchKey || current.CurrentDate != before.CurrentDate ||
+                current.ClubName != before.ClubName)
+                return false;
+            var selected = NativeInboxAndTalk.ReadSelectedInboxMessageOnMainThread(item.MessageId);
+            if (!selected.Found || !selected.MustRespond || selected.Actions.Any(action => action.IsEnabled) ||
+                ct.IsCancellationRequested || !TryClickContinueButtonOnMainThread())
+                return false;
+            progress.Presses++;
+            return true;
+        }, ct);
+        if (!submitted)
+        {
+            var state = progress.Latest = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
+            return InboxResponseStopped(state, "The inbox or native Continue control changed. Inspect the returned flow state.");
+        }
+
+        var (_, stillProcessing) = await WaitForContinueSettleAsync(ct);
+        var after = progress.Latest = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
+        var changed = after.CurrentDate != before.CurrentDate || after.ClubName != before.ClubName ||
+                      after.ContinueState != before.ContinueState || after.Stage != before.Stage ||
+                      after.MustRespondCount != before.MustRespondCount;
+        return new GameActionApplyResult
+        {
+            Submitted = true,
+            ObservedStatus = stillProcessing || after.IsProcessing ? VerificationStatus.PendingInGame
+                : changed ? VerificationStatus.Applied : VerificationStatus.Unverified,
+            Message = changed
+                ? $"Pressed native Continue once with no enabled response on inbox message {item.MessageId}. Inspect the returned flow state."
+                : $"Pressed native Continue once for inbox message {item.MessageId}. Check get_game_flow_state before retrying.",
+            ReadbackBefore = DescribeAdvanceState(before),
+            ReadbackAfter = DescribeAdvanceState(after),
+            FlowState = after
+        };
+    }
+
+    private static GameActionApplyResult InboxResponseStopped(GameFlowStateSnapshot state, string message) =>
+        Fail(message) with { FlowState = state, ReadbackAfter = DescribeAdvanceState(state) };
+
+    private static async Task<GameActionApplyResult> OpenNativeResponseAsync(GameFlowStateSnapshot before, AdvanceProgress progress, CancellationToken ct)
     {
         var submitted = await MainThreadDispatcher.RunAsync(() =>
         {
             var current = ReadGameFlowStateOnMainThread();
-            return current.IsLoaded && current.Stage == "Daily" &&
-                   current.SaveBranchKey == before.SaveBranchKey && current.CurrentDate == before.CurrentDate &&
-                   current.Blockers.Any(b => b.Kind == "NativeResponseRequired") &&
-                   TryClickContinueButtonOnMainThread();
+            if (!current.IsLoaded || current.Stage != "Daily" ||
+                current.SaveBranchKey != before.SaveBranchKey || current.CurrentDate != before.CurrentDate ||
+                current.ClubName != before.ClubName ||
+                !current.Blockers.Any(b => b.Kind == "NativeResponseRequired") ||
+                ct.IsCancellationRequested || !TryClickContinueButtonOnMainThread())
+                return false;
+            progress.Presses++;
+            return true;
         }, ct);
         if (submitted)
             await WaitForContinueSettleAsync(ct);
 
-        var after = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
+        var after = progress.Latest = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
         var response = submitted && after.SaveBranchKey == before.SaveBranchKey && after.Stage == "Daily" &&
                        after.Blockers.Any(b => b.Kind == "NativeResponseRequired")
             ? await MainThreadDispatcher.RunAsync(NativeInboxAndTalk.ReadSelectedResponseOnMainThread, ct)
             : null;
-        var changed = after.CurrentDate != before.CurrentDate ||
+        var changed = after.CurrentDate != before.CurrentDate || after.ClubName != before.ClubName ||
                       after.ContinueState != before.ContinueState ||
                       after.Stage != before.Stage ||
                       !after.Blockers.Any(b => b.Kind == "NativeResponseRequired");
@@ -549,7 +684,8 @@ internal static class NativeGameFlow
             ReadbackBefore = $"{before.CurrentDate} ({before.ContinueState})",
             ReadbackAfter = response is null
                 ? $"{after.CurrentDate} ({after.Stage} / {after.ContinueState})"
-                : $"Inbox message {response.MessageId}: {response.Subject}"
+                : $"Inbox message {response.MessageId}: {response.Subject}",
+            FlowState = after
         };
     }
 

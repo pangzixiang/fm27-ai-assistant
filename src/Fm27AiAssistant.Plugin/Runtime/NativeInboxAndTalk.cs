@@ -226,8 +226,22 @@ internal static class NativeInboxAndTalk
             };
         }
 
-        var triggered = await MainThreadDispatcher.RunAsync(() =>
-            TrySelectAndReadInboxMessageOnMainThread(messageId, false).Found && TryInvokeInboxActionOnMainThread(actionId), ct);
+        var (selection, triggered) = await MainThreadDispatcher.RunAsync(() =>
+        {
+            var selected = ReadSelectedInboxMessageOnMainThread(messageId);
+            return (selected, selected.Found && selected.Actions.Any(action => action.IsEnabled) &&
+                              TryInvokeInboxActionOnMainThread(actionId));
+        }, ct);
+        if (selection.Found && !selection.Actions.Any(action => action.IsEnabled))
+        {
+            return new GameActionApplyResult
+            {
+                ObservedStatus = VerificationStatus.Rejected,
+                Message = selection.MustRespond
+                    ? $"FM27 exposes no enabled response for '{selection.Subject}' ({messageId}). Call advance_game in step mode to check native Continue, or inspect the message in FM27."
+                    : $"FM27 exposes no enabled response for '{selection.Subject}' ({messageId}). Refresh the inbox to see the current message state."
+            };
+        }
         if (!triggered)
         {
             var available = detail.Actions.Count > 0
@@ -420,6 +434,9 @@ internal static class NativeInboxAndTalk
         catch { }
         return false;
     }
+
+    internal static InboxMessageDetailSnapshot ReadSelectedInboxMessageOnMainThread(string messageId) =>
+        TrySelectAndReadInboxMessageOnMainThread(messageId, clickRow: false);
 
     private static InboxMessageDetailSnapshot TrySelectAndReadInboxMessageOnMainThread(string messageId, bool clickRow) =>
         TrySelectAndReadInboxMessageOnMainThread(messageId, clickRow, out _);
