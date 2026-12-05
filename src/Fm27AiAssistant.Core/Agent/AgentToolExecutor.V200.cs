@@ -230,6 +230,8 @@ internal sealed partial class AgentToolExecutor
                 {
                     ["action"] = action
                 };
+                if (args.TryGetProperty("pause_on_start", out var pause) && pause.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    parameters["pauseOnStart"] = pause.GetBoolean().ToString();
                 if (Read(args, "highlight_mode") is { Length: > 0 } hl) parameters["highlightMode"] = hl;
                 if (Read(args, "replays") is { Length: > 0 } rep) parameters["replays"] = rep;
                 if (args.TryGetProperty("match_speed", out var ms) && ms.ValueKind == JsonValueKind.Number)

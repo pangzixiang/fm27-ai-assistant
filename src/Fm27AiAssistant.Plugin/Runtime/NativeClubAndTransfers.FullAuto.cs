@@ -304,50 +304,160 @@ internal static partial class NativeClubAndTransfers
         int? playerId = int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var pid) ? pid : null;
         var playerName = step.Parameters.GetValueOrDefault("playerName");
         long? fee = long.TryParse(step.Parameters.GetValueOrDefault("fee"), out var f) ? f : null;
+        if (step.Parameters.ContainsKey("clauses") || step.Parameters.ContainsKey("wagePercent"))
+            return RejectRecruitment("Specifying loan wage contributions or custom clauses requires the native offer editor.");
 
         var target = await VerifyRecruitmentTargetAsync(playerId, playerName, ct);
         if (target.Player is null)
             return RejectRecruitment("Could not verify the supplied player ID and name in FM27.");
-
         if (target.Player.IsRetired == true)
             return RejectRecruitment($"'{target.Player.Name}' is retired in FM27.");
         if (target.IsFreeAgent == true)
             return RejectRecruitment($"'{target.Player.Name}' has no club. Use propose_contract_offer with operation=start_free_agent, player_id={playerId}, and the verified player name.");
+
+        if (await MainThreadDispatcher.RunAsync(() => NativeGameFlow.ReadActiveDialogOnMainThread()?.IsOpen == true ||
+            IsOfferScreenOpenOnMainThread(), ct))
+            return RejectRecruitment("Resolve the existing dialog or offer editor before opening a new offer.");
 
         if (!await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, target.Player.Name, ct))
             return RejectRecruitment($"Could not open the verified profile for '{target.Player.Name}'.");
 
         var (invoked, detail) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(
             ["PersonMakeOfferForPlayer"], [], ct, personId: playerId);
+        if (!invoked && detail == "FM27 returned no enabled entries in the menu.")
+            (invoked, detail) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(
+                ["PersonMakeOfferForPlayer"], [], ct, personId: playerId, verifiedShortcut: true);
         if (!invoked)
-            return RejectRecruitment($"FM27 did not offer a club bid for '{target.Player.Name}'. If the player is unattached, use start_free_agent. {detail}");
+            return RejectRecruitment($"FM27 did not expose an offer for '{target.Player.Name}'. {detail}");
 
-        for (var attempt = 0; attempt < 12; attempt++)
+        var tab = bidType == "loan" ? "loan-offer-button" : "transfer-offer-button";
+        var opened = await WaitForBidFormAsync(ct);
+        if (!opened)
+            return await BidUnavailableAsync($"FM27 did not open an offer form for '{target.Player.Name}'.", ct);
+
+        await MainThreadDispatcher.RunAsync(() => ClickButtonWithName(tab), ct);
+        if (!await WaitForBidFormAsync(ct))
+            return await BidUnavailableAsync($"FM27 did not open the requested {bidType} offer.", ct);
+
+        if (fee.HasValue)
         {
-            if (await MainThreadDispatcher.RunAsync(IsOfferScreenOpenOnMainThread, ct)) break;
-            if (attempt == 11)
-                return RejectRecruitment($"FM27 did not open the transfer offer form for '{target.Player.Name}'.");
-            await Task.Delay(250, ct);
+            var entered = await MainThreadDispatcher.RunAsync(() =>
+                FindBidFeeOnMainThread() is { } box && NativeFormAndPersonHelper.SetComboboxLongOnMainThread(box, fee.Value), ct);
+            if (!entered)
+                return await BidUnavailableAsync("FM27 did not expose an editable offer fee.", ct);
         }
 
-        var submitted = await MainThreadDispatcher.RunAsync(() =>
+        var prepared = await PollBidAsync(() =>
         {
-            if (bidType == "loan") ClickButtonWithName("loan-offer-button");
-            else ClickButtonWithName("transfer-offer-button");
-            if (fee.HasValue && !NativeFormAndPersonHelper.SetFirstVisibleComboboxLongOnMainThread(fee.Value))
-                return false;
-            return ClickButtonWithEvent("SpeakToAction");
+            var displayed = ReadBidFeeOnMainThread();
+            return (fee is null || displayed == fee) && FindBidSendOptionOnMainThread() is not null;
         }, ct);
+        if (!prepared)
+            return await BidUnavailableAsync("The offer editor did not show the requested fee and an enabled Send Offer action.", ct);
 
-        await Task.Delay(500, ct);
+        var submitted = await MainThreadDispatcher.RunAsync(() =>
+            (fee is null || ReadBidFeeOnMainThread() == fee) &&
+            FindBidSendOptionOnMainThread() is { } send &&
+            NativeInboxAndTalk.TryRespondConversationOnMainThread("reply", send, null), ct);
+        if (!submitted)
+            return await BidUnavailableAsync("FM27 did not accept the verified offer submission.", ct);
+
+        var acknowledged = await PollBidAsync(() => FindBidExitOptionOnMainThread() is not null &&
+            FindBidSendOptionOnMainThread() is null, ct);
+        if (acknowledged)
+        {
+            await MainThreadDispatcher.RunAsync(() => FindBidExitOptionOnMainThread() is { } close &&
+                NativeInboxAndTalk.TryRespondConversationOnMainThread("reply", close, null), ct);
+        }
+        var dialog = acknowledged ? null : await MainThreadDispatcher.RunAsync(NativeGameFlow.ReadActiveDialogOnMainThread, ct);
         return new GameActionApplyResult
         {
-            Submitted = submitted,
-            ObservedStatus = submitted ? VerificationStatus.Applied : VerificationStatus.Failed,
-            Message = submitted
-                ? $"Submitted {bidType} bid for {playerName ?? playerId?.ToString()}{(fee.HasValue ? $" (fee={fee.Value})" : string.Empty)}."
-                : "Could not submit offer button on Transfer Offer screen."
+            Submitted = true,
+            ObservedStatus = acknowledged ? VerificationStatus.Applied : VerificationStatus.PendingInGame,
+            ReadbackAfter = acknowledged ? $"FM27 offer acknowledgment; fee={fee}" : dialog?.Title,
+            Message = acknowledged ? $"FM27 acknowledged the {bidType} bid for '{target.Player.Name}'."
+                : $"The {bidType} bid for '{target.Player.Name}' was submitted. Check the transfer activity or the active dialog before retrying."
         };
+    }
+
+    private static Task<bool> WaitForBidFormAsync(CancellationToken ct) =>
+        PollBidAsync(() => IsOfferScreenOpenOnMainThread() &&
+            (FindBidFeeOnMainThread() is not null || FindBidSendOptionOnMainThread() is not null), ct);
+
+    private static async Task<bool> PollBidAsync(Func<bool> check, CancellationToken ct)
+    {
+        var deadline = Environment.TickCount64 + 9_000;
+        do
+        {
+            if (await MainThreadDispatcher.RunAsync(check, ct)) return true;
+            if (await MainThreadDispatcher.RunAsync(() => NativeGameFlow.ReadActiveDialogOnMainThread()?.IsOpen == true, ct))
+                return false;
+            await Task.Delay(200, ct);
+        }
+        while (Environment.TickCount64 < deadline);
+        return false;
+    }
+
+    private static async Task<GameActionApplyResult> BidUnavailableAsync(string message, CancellationToken ct)
+    {
+        var (dialog, fee, ready) = await MainThreadDispatcher.RunAsync(() =>
+            (NativeGameFlow.ReadActiveDialogOnMainThread(), ReadBidFeeOnMainThread(), FindBidSendOptionOnMainThread() is not null), ct);
+        return RejectRecruitment(dialog is { IsOpen: true }
+            ? $"{message} FM27 dialog: {dialog.Title} {dialog.Body}"
+            : $"{message} Native fee: {fee?.ToString() ?? "unavailable"}, send available: {ready}.");
+    }
+
+    private static FM.UI.Widgets.FMCombobox? FindBidFeeOnMainThread()
+    {
+        if (BindingAccess.Bindings is not { } bindings) return null;
+        return NativeUiTableHelper.AllElements().Where(element => element.name == "combobox" &&
+            NativeUiTableHelper.IsShown(element) && element.enabledInHierarchy)
+            .Select(element => element.TryCast<FM.UI.Widgets.FMCombobox>())
+            .Where(box => box?.m_numericInput is not null)
+            .FirstOrDefault(box =>
+            {
+                var validation = box!.m_validationKey;
+                return bindings.Exists(ref validation);
+            });
+    }
+
+    private static decimal? ReadBidFeeOnMainThread()
+    {
+        if (FindBidFeeOnMainThread() is not { m_numericInput: not null } box) return null;
+        var enteredNumber = box.m_numericInput.value;
+        var visible = new Queue<VisualElement>();
+        visible.Enqueue(box);
+        while (visible.Count > 0)
+        {
+            var element = visible.Dequeue();
+            if (!NativeUiTableHelper.IsShown(element)) continue;
+            if (element.TryCast<TextElement>() is { text: { } text } &&
+                ReadSearchUpperValue(BindingAccess.CleanRichText(text)) is { } amount)
+                return amount;
+            for (var i = 0; i < element.hierarchy.childCount; i++)
+                visible.Enqueue(element.hierarchy.ElementAt(i));
+        }
+
+        // With the full fee recorded by the native editor, the quote's total also confirms the focus-out commit.
+        foreach (var element in NativeUiTableHelper.AllElements())
+            if (element.name == "Text_TotalCostValue" && NativeUiTableHelper.IsShown(element) &&
+                ReadSearchUpperValue(NativeGameFlow.ReadButtonText(element)) == enteredNumber)
+                return enteredNumber;
+        return null;
+    }
+
+    private static int? FindBidSendOptionOnMainThread() =>
+        IsOfferScreenOpenOnMainThread() ? FindBidConversationOptionOnMainThread("开价", "提出报价", "Make Offer", "Make an Offer") : null;
+
+    private static int? FindBidExitOptionOnMainThread() =>
+        FindBidConversationOptionOnMainThread("退出会谈", "Exit Talks", "Leave Talks");
+
+    private static int? FindBidConversationOptionOnMainThread(params string[] labels)
+    {
+        var conversation = NativeInboxAndTalk.ReadActiveConversationOnMainThread();
+        var matches = conversation.Options.Where(option => option.IsEnabled &&
+            labels.Contains(option.Text.Trim(), StringComparer.OrdinalIgnoreCase)).Take(2).ToArray();
+        return conversation.IsActive && matches.Length == 1 ? matches[0].Index : null;
     }
 
     public static async Task<GameActionApplyResult> ExecuteRealPlayerTransferStatusAsync(ActionStep step, CancellationToken ct)

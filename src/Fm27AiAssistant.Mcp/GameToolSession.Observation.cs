@@ -154,9 +154,9 @@ internal sealed partial class GameToolSession
                             break;
                         }
                         match = await game.QueryMatchDayFlowAsync(budget.Token);
-                        if (match.Readiness is "Playing" or "ActionRequired")
+                        if (match.Readiness is "Playing" or "ReadyPaused" or "ActionRequired")
                         {
-                            reason = match.Readiness == "Playing" ? "match_ready" : "blocked";
+                            reason = match.Readiness == "ActionRequired" ? "blocked" : "match_ready";
                             break;
                         }
                     }

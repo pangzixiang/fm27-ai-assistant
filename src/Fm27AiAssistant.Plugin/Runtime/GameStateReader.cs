@@ -386,8 +386,8 @@ internal static class GameStateReader
                 newlyBound = true;
             }
             if (ParseInt(BindingAccess.TryReadOrBindString($"{pinned}.UniqueId", ref newlyBound)) != id) continue;
-            var position = BindingAccess.TryReadOrBindString($"{pinned}.PositionCombinedString", ref newlyBound);
-            if (string.IsNullOrWhiteSpace(position)) continue;
+            var position = BindingAccess.TryReadOrBindString($"{pinned}.PositionCombinedString", ref newlyBound)
+                ?? DecodePositionMask(BindingAccess.TryReadOrBindString($"{pinned}.ScoutedBestPosition", ref newlyBound) ?? "");
 
             SquadRowPaths[id] = pinned;
             return EnrichWithOmniscientProfile(new PlayerSnapshot

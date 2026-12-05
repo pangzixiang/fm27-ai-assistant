@@ -130,6 +130,8 @@ internal static class NativeMatchDayFlow
         if (!header.Match.IsDuringMatch) return "ActionRequired";
         var kickoff = header.Match.Period.Contains("KickOff", StringComparison.OrdinalIgnoreCase);
         if (kickoff && GameMatchPlayback.GetActiveUi() is null) return "Loading";
+        if (KickoffPauseGuard.IsHeld(header)) return "ReadyPaused";
+        if (KickoffPauseGuard.IsPending(header)) return "KickoffTransition";
         if (!header.Match.IsPaused) return "Playing";
         return kickoff ? "KickoffTransition" : "ActionRequired";
     }
@@ -208,7 +210,20 @@ internal static class NativeMatchDayFlow
             }
         }
 
-        var submitted = await MainThreadDispatcher.RunAsync(() => TryExecuteMatchFlowActionOnMainThread(action), ct);
+        var submitted = await MainThreadDispatcher.RunAsync(() =>
+        {
+            if (action == "resume") KickoffPauseGuard.Clear();
+            var opening = action is "submit_team" or "kick_off" or "proceed_stage" &&
+                (before.Phase is "PreMatchLineup" or "PreMatchTeamTalk" or "KickOffReady" ||
+                    before.Readiness == "KickoffTransition");
+            var wantsPause = opening && step.Parameters.GetValueOrDefault("pauseOnStart") == bool.TrueString;
+            var kickoffHeader = wantsPause ? GameStateReader.CaptureLightHeaderOnMainThread() : null;
+            if (!TryExecuteMatchFlowActionOnMainThread(action)) return false;
+            if (kickoffHeader is not null) KickoffPauseGuard.Arm(kickoffHeader);
+            else if (opening && step.Parameters.GetValueOrDefault("pauseOnStart") == bool.FalseString)
+                KickoffPauseGuard.Clear();
+            return true;
+        }, ct);
         if (!submitted && action is "pause" or "resume")
         {
             submitted = await MainThreadDispatcher.RunAsync(

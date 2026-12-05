@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.20] - 2026-12-05
+
+- Pause once at the opening of an automated match and announce readiness while paused.
+- Bind transfer bids to the native fee editor and outgoing send action. Wait for native acknowledgment and preserve pending receipts.
+- Give exact player lookup time to obtain the native record, even when an unattached player has no bound position.
+
 ## [2.1.19] - 2026-12-05
 
 - Wait for proposal receipts without blocking status reads. Queue previously previewed confirmations explicitly and recover write receipts by caller-generated request ID.

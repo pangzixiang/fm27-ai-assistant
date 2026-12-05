@@ -168,6 +168,13 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
 
         try
         {
+            if (name == "control_match_flow" && _autonomy.Policy == "full_auto" &&
+                !arguments.TryGetProperty("pause_on_start", out _))
+            {
+                var options = arguments.EnumerateObject().ToDictionary(property => property.Name, property => (object)property.Value);
+                options["pause_on_start"] = true;
+                arguments = JsonSerializer.SerializeToElement(options, Json);
+            }
             var invocation = await GameToolCatalog.ExecuteAsync(game, name, arguments, cancellationToken);
             if (invocation.Proposal is not { } proposal)
             {

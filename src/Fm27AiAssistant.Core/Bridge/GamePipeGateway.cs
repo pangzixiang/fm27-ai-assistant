@@ -167,6 +167,7 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
         var seconds = observation ? 10 : request.Operation == GamePipeOperation.WaitForMatchEvent
             ? Math.Clamp(request.Number, 5, 45) + 15
             : request.Step?.Kind is AssistantActionKind.AdvanceGame or AssistantActionKind.ManageSaveGame ? 120
+            : request.Step?.Kind == AssistantActionKind.SubmitTransferOrLoanBid ? 75
             : request.Step?.Kind == AssistantActionKind.ManageContractOffer &&
                 request.Step.Parameters.GetValueOrDefault("operation") == "start_free_agent" ? 45 : 30;
         timeout.CancelAfter(TimeSpan.FromSeconds(seconds));

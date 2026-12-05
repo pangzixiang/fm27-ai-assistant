@@ -34,7 +34,7 @@ internal sealed class Fm27GameGateway : IGameGateway
             if (!await MainThreadDispatcher.RunAsync(() => GameStateReader.StartPlayerSearchOnMainThread(branch, name), cancellationToken))
                 return null;
 
-            var stopAt = Environment.TickCount64 + 3000;
+            var stopAt = Environment.TickCount64 + 8_000;
             PlayerSnapshot? found = null;
             do
             {

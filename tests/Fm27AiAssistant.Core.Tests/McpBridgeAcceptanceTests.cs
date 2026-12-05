@@ -17,6 +17,32 @@ namespace Fm27AiAssistant.Core.Tests;
 public sealed class McpBridgeAcceptanceTests
 {
     [Fact]
+    public async Task FullAutoKickoffRequestsPauseAndPausedHandoffIsReady()
+    {
+        using var owner = Process.GetCurrentProcess();
+        var directory = Directory.CreateTempSubdirectory("fm27-mcp-kickoff-");
+        var port = UnusedPort();
+        var game = new FakeGame();
+        try
+        {
+            using var fixture = new CompanionFixture(owner, game, directory.FullName, port);
+            await fixture.WaitForStartupAsync();
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
+            var client = new JsonRpcClient(http);
+            await client.InitializeAsync();
+            await client.ToolAsync("set_autonomy_policy", new { policy = "full_auto", auto_checkpoint_before_match = false });
+            await client.ToolAsync("control_match_flow", new { action = "kick_off" });
+            Assert.Equal("True", game.LastKickoffPause);
+            var ready = await client.ToolAsync("wait_for_state_change", new { until = "match_ready", timeout_seconds = 3 });
+            Assert.Equal("match_ready", ready.GetProperty("reason").GetString());
+            Assert.True(ready.GetProperty("matchDayFlow").GetProperty("isPaused").GetBoolean());
+            await client.ToolAsync("control_match_flow", new { action = "kick_off", pause_on_start = false });
+            Assert.Equal("False", game.LastKickoffPause);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task ScreenshotReturnsTheOriginalPngOverMcpAndRejectsIncompleteFiles()
     {
         using var owner = Process.GetCurrentProcess();
@@ -649,6 +675,16 @@ public sealed class McpBridgeAcceptanceTests
         private TaskCompletionSource<bool>? _eventSignal;
         public int Submissions => Volatile.Read(ref _submissions);
 
+        public string? LastKickoffPause { get; private set; }
+
+        public Task<MatchDayFlowSnapshot> QueryMatchDayFlowAsync(CancellationToken ct = default) =>
+            Task.FromResult(new MatchDayFlowSnapshot
+            {
+                IsDuringMatch = true, IsMatchDay = true, Phase = "FirstHalf",
+                Readiness = LastKickoffPause == "True" ? "ReadyPaused" : "Playing",
+                IsPaused = LastKickoffPause == "True", Minute = 1
+            });
+
         public void ChangeDate(string date) => _snapshot = _snapshot with { CurrentDate = date };
 
         public Task<GameFlowStateSnapshot> QueryGameFlowStateAsync(CancellationToken ct = default) =>
@@ -873,6 +909,11 @@ public sealed class McpBridgeAcceptanceTests
             CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref _submissions);
+            if (step.Kind == AssistantActionKind.ControlMatchFlow)
+            {
+                LastKickoffPause = step.Parameters.GetValueOrDefault("pauseOnStart");
+                return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied };
+            }
             if (step.Kind == AssistantActionKind.ApplyPreMatchTeamInstruction)
             {
                 await ReleaseTacticWrite.Task.WaitAsync(cancellationToken);

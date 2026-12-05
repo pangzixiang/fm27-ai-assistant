@@ -710,7 +710,7 @@ internal static class NativeInboxAndTalk
         return prefix is not null && IsPrefixAwaitingResponse(prefix);
     }
 
-    private static bool TryRespondConversationOnMainThread(string action, int optionIndex, string? gesture)
+    internal static bool TryRespondConversationOnMainThread(string action, int optionIndex, string? gesture)
     {
         try
         {

@@ -128,7 +128,7 @@ internal static class LiveMatchEventWatcher
         }
 
         var resumedBeforeWait = false;
-        if (request.ResumeFirst && initialHeader.Match.IsPaused && initialReadiness == "ActionRequired")
+        if (request.ResumeFirst && initialHeader.Match.IsPaused && (initialReadiness is "ActionRequired" or "ReadyPaused"))
         {
             var openDialog = await MainThreadDispatcher.RunAsync(NativeGameFlow.ReadActiveDialogOnMainThread, ct);
             if (openDialog is not { IsOpen: true })
@@ -484,6 +484,7 @@ internal static class LiveMatchEventWatcher
         var header = GameStateReader.CaptureLightHeaderOnMainThread();
         if (!header.Save.IsLoaded || !header.Match.IsDuringMatch)
         {
+            KickoffPauseGuard.Sample(header, null, false);
             if (_wasDuringMatch)
             {
                 _wasDuringMatch = false;
@@ -498,6 +499,7 @@ internal static class LiveMatchEventWatcher
         var scoreText = $"{match.HomeTeam} {match.HomeScore}-{match.AwayScore} {match.AwayTeam}";
         var inTacticalChanges = GameMatchPlayback.IsInTacticalChanges(nativeUi);
         var dialog = NativeGameFlow.ReadActiveDialogOnMainThread();
+        KickoffPauseGuard.Sample(header, nativeUi, dialog?.IsOpen == true || inTacticalChanges);
         var dialogOpen = dialog is { IsOpen: true };
         var dugoutHint = match.DugoutHint ?? string.Empty;
 
