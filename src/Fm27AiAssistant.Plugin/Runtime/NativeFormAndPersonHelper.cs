@@ -175,7 +175,8 @@ internal static class NativeFormAndPersonHelper
         CancellationToken ct,
         bool confirmDialogAfter = false,
         Func<NativeMenuEntry, bool>? matchEntry = null,
-        int? personId = null)
+        int? personId = null,
+        bool verifiedShortcut = false)
     {
         var opened = false;
         var attempts = personId.HasValue ? 12 : 1;
@@ -190,7 +191,7 @@ internal static class NativeFormAndPersonHelper
                       NativeContextMenuHelper.FindActionsMenu("FrameActions") ??
                       NativeContextMenuHelper.FindActionsMenu("ActionsBar") ??
                       FindAnyVisibleContextMenu();
-                return menu is not null && NativeContextMenuHelper.TryOpenMenu(menu, verifiedRecord: personId.HasValue);
+                return menu is not null && NativeContextMenuHelper.TryOpenMenu(menu, verifiedRecord: personId.HasValue && !verifiedShortcut);
             }, ct);
             if (!opened) await Task.Delay(250, ct);
         }

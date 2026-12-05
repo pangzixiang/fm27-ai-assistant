@@ -168,7 +168,7 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
             ? Math.Clamp(request.Number, 5, 45) + 15
             : request.Step?.Kind is AssistantActionKind.AdvanceGame or AssistantActionKind.ManageSaveGame ? 120 : 30;
         timeout.CancelAfter(TimeSpan.FromSeconds(seconds));
-        await pipe.ConnectAsync(4_000, timeout.Token);
+        await pipe.ConnectAsync(observation ? 8_000 : 4_000, timeout.Token);
         await GamePipeProtocol.WriteAsync(pipe, request, timeout.Token);
         var response = await GamePipeProtocol.ReadAsync<GamePipeResponse>(pipe, timeout.Token);
         if (response.Error is { } error) throw new InvalidOperationException(error);

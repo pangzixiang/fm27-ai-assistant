@@ -276,6 +276,8 @@ public sealed record PlayerSearchResultEntry
     public bool? IsTransferListed { get; init; }
     public bool? IsLoanListed { get; init; }
     public bool? IsFreeAgent { get; init; }
+    public bool? IsRetired { get; init; }
+    public bool? CanBeOfferedContract { get; init; }
     public bool? IsContractExpiring { get; init; }
 }
 

@@ -161,7 +161,7 @@ internal static partial class NativeClubAndTransfers
                 (criteria.MinAge.HasValue && !applied.Contains("min_age")) ||
                 (criteria.MaxAge.HasValue && !applied.Contains("max_age")) ||
                 (!string.IsNullOrWhiteSpace(criteria.Position) && !applied.Contains("position")) ||
-                criteria.Statuses.Keys.Any(key => !applied.Contains(key));
+                criteria.Statuses.GetValueOrDefault("free_agent") || criteria.Statuses.Keys.Any(key => !applied.Contains(key));
             var max = Math.Min(list.Count, needsRowFiltering ? 180 : limit);
             for (var i = 0; i < max; i++)
             {
@@ -175,11 +175,10 @@ internal static partial class NativeClubAndTransfers
                 if (criteria.Position is not null && !applied.Contains("position") &&
                     !MatchesMarketPosition(BindingAccess.TryReadOrBindString($"{path}.PositionCombinedString", ref bound) ?? "", criteria.Position))
                     continue;
-                if (ReadMarketPlayer(path, ref bound) is { } row)
-                {
-                    GameStateReader.PinRecruitmentPerson(path, row.PlayerId);
-                    rows.Add(row);
-                }
+                if (ReadMarketPlayer(path, ref bound) is not { } row) continue;
+                if (criteria.Statuses.GetValueOrDefault("free_agent") && row.IsRetired == true) continue;
+                GameStateReader.PinRecruitmentPerson(path, row.PlayerId);
+                rows.Add(row);
                 if (rows.Count >= limit && !criteria.MaxValue.HasValue &&
                     criteria.Statuses.Keys.All(key => applied.Contains(key))) break;
             }
@@ -206,7 +205,7 @@ internal static partial class NativeClubAndTransfers
     [
         "UniqueId", "Name", "Age", "PositionCombinedString", "Club.Name", "ContractClub.Name",
         "FullContract.EndDateShortText", "TransferValueRange.TransferValueRangeString",
-        "ContextContractWeeklyWage.DisplayValue", "ShortScoutRecommendation"
+        "ContextContractWeeklyWage.DisplayValue", "ShortScoutRecommendation", "IsRetired", "CanBeOfferedContract"
     ];
 
     internal static PlayerSearchResultEntry? ReadMarketPlayer(string path, ref bool bound)
@@ -225,7 +224,8 @@ internal static partial class NativeClubAndTransfers
         var expiry = fields["FullContract.EndDateShortText"];
         var hasClub = !string.IsNullOrWhiteSpace(club);
         var noContract = expiry?.Trim().ToLowerInvariant() is "无" or "none" or "n/a" or "无合同";
-        bool? free = hasClub ? false : Status(18) == true || noContract ? true : null;
+        var retired = Status(21) == true ? true : bool.TryParse(fields["IsRetired"], out var isRetired) ? isRetired : (bool?)null;
+        bool? free = hasClub || retired == true ? false : Status(18) == true || noContract ? true : null;
         return new PlayerSearchResultEntry
         {
             PlayerId = id, Name = fields["Name"]!, Club = club ?? string.Empty, Age = age,
@@ -233,7 +233,8 @@ internal static partial class NativeClubAndTransfers
             ContractExpiry = noContract ? null : expiry,
             ValueText = fields["TransferValueRange.TransferValueRangeString"],
             WageText = fields["ContextContractWeeklyWage.DisplayValue"], ScoutGrade = fields["ShortScoutRecommendation"],
-            IsTransferListed = Status(5), IsLoanListed = Status(7), IsFreeAgent = free
+            IsTransferListed = Status(5), IsLoanListed = Status(7), IsFreeAgent = free, IsRetired = retired,
+            CanBeOfferedContract = bool.TryParse(fields["CanBeOfferedContract"], out var canOffer) ? canOffer : null
         };
     }
 
@@ -479,7 +480,8 @@ internal static partial class NativeClubAndTransfers
             }) == filter.Value;
 
         var matches = rows.DistinctBy(row => row.PlayerId)
-            .Where(row => (applied.Contains("position") || MatchesMarketPosition(row.Position, criteria.Position)) &&
+            .Where(row => (!criteria.Statuses.GetValueOrDefault("free_agent") || row.IsRetired != true) &&
+                (applied.Contains("position") || MatchesMarketPosition(row.Position, criteria.Position)) &&
                 (!criteria.MinAge.HasValue || row.Age >= criteria.MinAge.Value) &&
                 (!criteria.MaxAge.HasValue || row.Age > 0 && row.Age <= criteria.MaxAge.Value) &&
                 (!criteria.MaxValue.HasValue || (row.IsFreeAgent == true ? 0m : ReadSearchUpperValue(row.ValueText)) is { } upper
@@ -496,13 +498,16 @@ internal static partial class NativeClubAndTransfers
 
         return new PlayerSearchSnapshot
         {
-            IsPageOpen = !nameSearch, TotalMatches = unverified.Count == 0 ? nativeCount : null,
+            IsPageOpen = !nameSearch,
+            TotalMatches = unverified.Count == 0 && !criteria.Statuses.GetValueOrDefault("free_agent") ? nativeCount : null,
             NativeMatches = nativeCount, ReadableRows = rows.Count, Results = matches,
             NativeFilters = nameSearch ? ["query"] : [..applied], UnverifiedFilters = unverified,
             Note = nameSearch
                 ? "FM27 global name search. Only readable player results are shown."
                 : unverified.Count == 0
-                    ? "FM27 recruitment count and the readable result rows."
+                    ? criteria.Statuses.GetValueOrDefault("free_agent")
+                        ? "The native count includes all out-of-contract records. Readable results exclude known retired players."
+                        : "FM27 recruitment count and the readable result rows."
                     : "Some criteria were checked on a bounded sample of game results. The native count is before those criteria."
         };
     }

@@ -309,6 +309,8 @@ internal static partial class NativeClubAndTransfers
         if (target.Player is null)
             return RejectRecruitment("Could not verify the supplied player ID and name in FM27.");
 
+        if (target.Player.IsRetired == true)
+            return RejectRecruitment($"'{target.Player.Name}' is retired in FM27.");
         if (target.IsFreeAgent == true)
             return RejectRecruitment($"'{target.Player.Name}' has no club. Use propose_contract_offer with operation=start_free_agent, player_id={playerId}, and the verified player name.");
 
@@ -390,19 +392,29 @@ internal static partial class NativeClubAndTransfers
         if (op == "start_free_agent")
         {
             var target = await VerifyRecruitmentTargetAsync(playerId, playerName, ct);
-            if (target.Player is null || target.IsFreeAgent != true)
-                return RejectRecruitment("FM27 could not verify an unattached player with the supplied ID and name.");
+            if (target.Player is null)
+                return RejectRecruitment("FM27 could not verify the supplied player ID and name.");
+            if (target.Player.IsRetired == true)
+                return RejectRecruitment($"'{target.Player.Name}' is retired in FM27 and cannot start a playing contract.");
+            if (target.IsFreeAgent != true)
+                return RejectRecruitment("FM27 could not verify that this player is unattached.");
+            if (target.Player.CanBeOfferedContract == false)
+                return RejectRecruitment($"FM27 currently marks '{target.Player.Name}' as ineligible for a contract offer.");
             if (!await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, target.Player.Name, ct))
                 return RejectRecruitment($"Could not open the verified profile for '{target.Player.Name}'.");
 
+            string[] actions = ["PersonApproachToSign", "PersonOfferContract"];
+            string[] labels = ["接洽签约", "接触签约", "提供合同", "Approach to Sign", "Offer Contract"];
             var (invoked, detail) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(
-                ["PersonApproachToSign", "PersonOfferContract"],
-                ["接洽签约", "接触签约", "提供合同", "Approach to Sign", "Offer Contract"],
-                ct, personId: playerId);
+                actions, labels, ct, personId: playerId);
+            if (!invoked && detail == "FM27 returned no enabled entries in the menu.")
+                (invoked, detail) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(
+                    actions, labels, ct, personId: playerId, verifiedShortcut: true);
             if (!invoked && await NativeFormAndPersonHelper.WaitForPlayerProfileAsync(target.Player.Name, ct))
             {
                 invoked = await MainThreadDispatcher.RunAsync(() =>
                 {
+                    if (NativeContextMenuHelper.FindPersonMenuOnMainThread(target.Player.PlayerId) is null) return false;
                     var button = FindButtonWithEvent("PersonApproachToSign") ?? FindButtonWithEvent("PersonOfferContract");
                     if (button is null)
                     {
