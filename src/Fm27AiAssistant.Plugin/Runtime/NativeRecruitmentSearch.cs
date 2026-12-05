@@ -261,6 +261,22 @@ internal static partial class NativeClubAndTransfers
         (!criteria.MinAge.HasValue || age >= criteria.MinAge.Value) &&
         (!criteria.MaxAge.HasValue || age <= criteria.MaxAge.Value);
 
+    private static ulong? ReadMarketNumber(string path, ref bool bound)
+    {
+        var value = BindingAccess.TryGetOrBindValue(path, ref bound);
+        if (ulong.TryParse(BindingAccess.FormatTypedValue(value), out var number)) return number;
+        if (value is null) return null;
+        try
+        {
+            return value.Get<ulong>();
+        }
+        catch
+        {
+            var signed = BindingAccess.ReadLongValue(value);
+            return signed is >= 0 ? (ulong)signed.Value : null;
+        }
+    }
+
     private static bool MatchesMarketPosition(string display, string? requested)
     {
         if (MarketPositionMask(requested) == 8192 && requested?.Equals("前腰", StringComparison.Ordinal) == true)
@@ -310,6 +326,8 @@ internal static partial class NativeClubAndTransfers
                 const string rule = MarketSearch + ".PersonFilter.FilterRulePlayerPosition";
                 if (await ApplyMarketRuleAsync(rule, 1, position, ct))
                     applied.Add("position");
+                else if (!await DisableMarketRuleAsync(rule, ct))
+                    return [];
             }
             if (criteria.MinAge.HasValue || criteria.MaxAge.HasValue)
             {
@@ -327,10 +345,11 @@ internal static partial class NativeClubAndTransfers
                     if (criteria.MinAge.HasValue) applied.Add("min_age");
                     if (criteria.MaxAge.HasValue) applied.Add("max_age");
                 }
+                else if (!await DisableMarketRuleAsync(rule, ct))
+                    return [];
             }
-            committed = applied.Count ==
-                (position > 0 ? 1 : 0) + (criteria.MinAge.HasValue ? 1 : 0) + (criteria.MaxAge.HasValue ? 1 : 0);
-            return committed ? applied : [];
+            committed = applied.Count > 0;
+            return applied;
         }
         finally
         {
@@ -341,6 +360,14 @@ internal static partial class NativeClubAndTransfers
         }
     }
 
+    private static async Task<bool> DisableMarketRuleAsync(string rule, CancellationToken ct) =>
+        await SendMarketRuleAsync(rule, InteropEventIDs.EventFmxSelectFilterEnabled, () => TypedValue.Create(false), ct) &&
+        await MainThreadDispatcher.RunAsync(() =>
+        {
+            var bound = false;
+            return bool.TryParse(BindingAccess.TryReadOrBindString(rule + ".Enabled", ref bound), out var enabled) && !enabled;
+        }, ct);
+
     private static async Task<bool> ApplyMarketRuleAsync(string rule, ulong comparison, ulong? value, CancellationToken ct)
     {
         (bool? Enabled, ulong? Comparison, ulong? Position) ReadRule()
@@ -348,9 +375,9 @@ internal static partial class NativeClubAndTransfers
             var bound = false;
             return (
                 bool.TryParse(BindingAccess.TryReadOrBindString(rule + ".Enabled", ref bound), out var enabled) ? enabled : null,
-                ulong.TryParse(BindingAccess.TryReadOrBindString(rule + ".SelectedCompareFlag", ref bound), out var compare) ? compare : null,
-                !value.HasValue ? null : ulong.TryParse(BindingAccess.TryReadOrBindString(rule + ".FilterValuePitchPosition", ref bound),
-                    out var position) ? position : null);
+                ReadMarketNumber(rule + ".SelectedCompareFlag.ID", ref bound) ??
+                    ReadMarketNumber(rule + ".SelectedCompareFlag", ref bound),
+                value.HasValue ? ReadMarketNumber(rule + ".FilterValuePitchPosition", ref bound) : null);
         }
         await MainThreadDispatcher.RunAsync(ReadRule, ct);
         if (!await SendMarketRuleAsync(rule, InteropEventIDs.EventFmxSelectFilterEnabled, () => TypedValue.Create(true), ct) ||
@@ -362,8 +389,8 @@ internal static partial class NativeClubAndTransfers
             return false;
 
         var actual = await MainThreadDispatcher.RunAsync(ReadRule, ct);
-        var verified = actual.Enabled == true && actual.Comparison == comparison &&
-            (!value.HasValue || actual.Position == value);
+        var verified = actual.Enabled == true &&
+            (value.HasValue ? actual.Position == value && actual.Comparison is null or 1 : actual.Comparison == comparison);
         AssistantDiagnostics.Record("recruitment.rule", $"enabled={actual.Enabled} compare={actual.Comparison} position={actual.Position} verified={verified}");
         return verified;
     }
@@ -450,7 +477,7 @@ internal static partial class NativeClubAndTransfers
                 ? "FM27 global name search. Only readable player results are shown."
                 : unverified.Count == 0
                     ? "FM27 recruitment count and the readable result rows."
-                    : "Some criteria were checked on readable rows only. The native count is before those criteria."
+                    : "Some criteria were checked on a bounded sample of game results. The native count is before those criteria."
         };
     }
 
