@@ -257,21 +257,54 @@ internal static class GameStateReader
         };
     }
 
-    public static GameSnapshot CaptureLineupSnapshotOnMainThread(int playerId, out bool newlyBound)
+    public static GameSnapshot CaptureLineupSnapshotOnMainThread(int playerId, int slotIndex, out bool newlyBound)
     {
         newlyBound = false;
         var header = CaptureLightHeaderOnMainThread();
         if (!header.Save.IsLoaded || header.Match.IsDuringMatch) return header;
+        if (slotIndex is < 0 or >= 20) return CaptureOnMainThread(out newlyBound);
 
-        var (squad, _) = ReadSquadAndIndividualTraining(ref newlyBound, allowScreenFallback: false, lineupOnly: true);
-        var player = squad.FirstOrDefault(p => p.PlayerId == playerId);
+        var player = ReadBoundLineupPlayer(playerId, ref newlyBound);
         if (player is null)
-            return CaptureOnMainThread(out newlyBound);
-        var tactic = ReadGlobalTeamTactic(ref newlyBound, readScreenRoleHints: false);
-        return tactic.Starters.Count == 0 ? CaptureOnMainThread(out newlyBound) : header with
         {
-            Tactic = tactic,
+            var (squad, _) = ReadSquadAndIndividualTraining(ref newlyBound, allowScreenFallback: false, lineupOnly: true);
+            player = squad.FirstOrDefault(p => p.PlayerId == playerId);
+        }
+        if (player is null) return CaptureOnMainThread(out newlyBound);
+
+        var slotPath = BindLineupSlot(slotIndex, ref newlyBound);
+        var playerPath = slotPath + ".PlayerFromTeamSelectionIndex";
+        var currentName = BindingAccess.TryReadOrBindString(playerPath + ".Name", ref newlyBound);
+        var currentId = TryParseInt(BindingAccess.TryReadOrBindString(playerPath + ".UniqueId", ref newlyBound));
+        if (currentId is > 0 && string.IsNullOrWhiteSpace(currentName))
+            return CaptureOnMainThread(out newlyBound);
+        var selectedSlot = new TacticSlotSnapshot { SlotIndex = slotIndex, PlayerName = currentName, PlayerId = currentId };
+        return header with
+        {
+            Tactic = header.Tactic with { Starters = slotIndex < 11 ? [selectedSlot] : [], Bench = slotIndex >= 11 ? [selectedSlot] : [] },
             Squad = [player]
+        };
+    }
+
+    private static PlayerSnapshot? ReadBoundLineupPlayer(int playerId, ref bool newlyBound)
+    {
+        var path = VerifiedSquadPersonPath(playerId, ref newlyBound);
+        if (path is null) return null;
+        var name = BindingAccess.TryReadOrBindString(path + ".Name", ref newlyBound);
+        var injured = BindingAccess.TryReadOrBindString(path + ".IsInjured", ref newlyBound);
+        var suspended = BindingAccess.TryReadOrBindString(path + ".IsSuspended", ref newlyBound);
+        var ineligible = BindingAccess.TryReadOrBindString(path + ".IsIneligible", ref newlyBound);
+        var injury = BindingAccess.TryReadOrBindString(path + ".InjuryDescription", ref newlyBound);
+        if (string.IsNullOrWhiteSpace(name) || injured is null && suspended is null && ineligible is null)
+            return null;
+        return new PlayerSnapshot
+        {
+            PlayerId = playerId, Name = name,
+            IsInjured = string.Equals(injured, "True", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(injury),
+            IsSuspended = string.Equals(suspended, "True", StringComparison.OrdinalIgnoreCase),
+            IsIneligible = string.Equals(ineligible, "True", StringComparison.OrdinalIgnoreCase),
+            InjuryDescription = injury,
+            EligibilityNote = injury
         };
     }
 
@@ -1074,10 +1107,6 @@ internal static class GameStateReader
             }
 
             var pid = ParseInt(fields.GetValueOrDefault("UniqueId"));
-            if (lineupOnly && (!bool.TryParse(fields.GetValueOrDefault("IsInjured"), out _) ||
-                !bool.TryParse(fields.GetValueOrDefault("IsSuspended"), out _) ||
-                !bool.TryParse(fields.GetValueOrDefault("IsIneligible"), out _)))
-                continue;
             var age = ParseInt(fields.GetValueOrDefault("Age"));
             var pos = fields.GetValueOrDefault("PositionCombinedString")
                       ?? fields.GetValueOrDefault("PositionCombined")

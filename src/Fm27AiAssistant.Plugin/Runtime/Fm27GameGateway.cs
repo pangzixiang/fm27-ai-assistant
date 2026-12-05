@@ -62,8 +62,8 @@ internal sealed class Fm27GameGateway : IGameGateway
         }
     }
 
-    public Task<GameSnapshot> CaptureLineupSnapshotAsync(int playerId, CancellationToken cancellationToken = default) =>
-        ReadWithBindingWarmupAsync((out bool bound) => GameStateReader.CaptureLineupSnapshotOnMainThread(playerId, out bound),
+    public Task<GameSnapshot> CaptureLineupSnapshotAsync(int playerId, int slotIndex, CancellationToken cancellationToken = default) =>
+        ReadWithBindingWarmupAsync((out bool bound) => GameStateReader.CaptureLineupSnapshotOnMainThread(playerId, slotIndex, out bound),
             cancellationToken);
 
     public Task<GameSnapshot> CaptureLightHeaderAsync(CancellationToken cancellationToken = default) =>

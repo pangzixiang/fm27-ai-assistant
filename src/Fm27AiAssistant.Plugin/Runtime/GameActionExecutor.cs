@@ -789,7 +789,8 @@ internal static partial class GameActionExecutor
             var scope = path[..^".team.Tactic".Length];
             BindingAccess.TrySetNode(scope + ".InPossession", TypedValue.Create(true));
             BindingAccess.TryGetOrBindValue(path + ".TeamSelectionIndexDropdown", ref bound);
-            EnsureTacticsPageOpen();
+            if (!string.Equals(expected.ActiveScreen, "Tactics", StringComparison.OrdinalIgnoreCase))
+                EnsureTacticsPageOpen();
         }, cancellationToken);
         await Task.Delay(SettleDelayMs, cancellationToken);
         var submit = await MainThreadDispatcher.RunAsync<(bool Submitted, string? Error)>(() =>

@@ -477,6 +477,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         {
             proposal.SaveBranchKey, proposal.ExpectedMatchFingerprint, snapshot.CurrentDate,
             tacticSlot = proposal.Category == "PreMatch" ? snapshot.Tactic.ActiveSlot : 0,
+            tacticName = proposal.Category == "PreMatch" ? snapshot.Tactic.TacticName : null,
             tacticCount = snapshot.Tactic.TacticCount,
             tacticSlots = snapshot.Tactic.TacticSlots.Select(s => new { s.Slot, s.Name, s.Valid, s.Active }),
             steps = proposal.Steps.Select(step => new { step.Kind, step.TargetPlayerId, step.Parameters, step.Diff })
@@ -489,7 +490,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             return Reply(new { ok = true, entry.Proposal.ProposalId, entry.RequestId, status = "Queued", entry.QueuePosition, entry.Proposal.SaveBranchKey });
         if (entry.Execution is not null && entry.Result is null)
             return Reply(new { ok = true, entry.Proposal.ProposalId, entry.RequestId, status = "Processing",
-                summary = "Check get_proposal_status with this proposal_id. The action has not yet been verified.",
+                summary = "Use wait_for_proposal with this proposal_id. The action has not yet been verified.",
                 entry.Proposal.SaveBranchKey });
 
         if (entry.Result is not { } result)

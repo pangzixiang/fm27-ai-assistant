@@ -26,8 +26,9 @@ public sealed class ActionExecutionEngine
     {
         var validationTimer = Stopwatch.StartNew();
         var live = proposal.Steps.Count == 1 && proposal.Steps[0].Kind == AssistantActionKind.ApplyPreMatchLineupSlot &&
-                   proposal.Steps[0].TargetPlayerId is > 0 and { } lineupPlayerId
-            ? await _gateway.CaptureLineupSnapshotAsync(lineupPlayerId, cancellationToken)
+                   proposal.Steps[0].TargetPlayerId is > 0 and { } lineupPlayerId &&
+                   int.TryParse(proposal.Steps[0].Parameters.GetValueOrDefault("slotIndex"), out var lineupSlot)
+            ? await _gateway.CaptureLineupSnapshotAsync(lineupPlayerId, lineupSlot, cancellationToken)
             : await _gateway.CaptureSnapshotAsync(cancellationToken);
         observeTiming?.Invoke("validation", validationTimer.ElapsedMilliseconds);
 

@@ -24,7 +24,7 @@ public interface IGameGateway
 {
     Task<GameSnapshot> CaptureSnapshotAsync(CancellationToken cancellationToken = default);
 
-    Task<GameSnapshot> CaptureLineupSnapshotAsync(int playerId, CancellationToken cancellationToken = default) =>
+    Task<GameSnapshot> CaptureLineupSnapshotAsync(int playerId, int slotIndex, CancellationToken cancellationToken = default) =>
         CaptureSnapshotAsync(cancellationToken);
 
     Task<GameSnapshot> CaptureLightHeaderAsync(CancellationToken cancellationToken = default) =>

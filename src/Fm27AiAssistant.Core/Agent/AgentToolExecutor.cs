@@ -61,7 +61,11 @@ internal sealed partial class AgentToolExecutor
         {
             var snapshot = name == "propose_squad_or_training_action" && Read(args, "action_kind") == "ApplyPreMatchLineupSlot"
                 && args.TryGetProperty("target_player_id", out var playerId) && playerId.TryGetInt32(out var player)
-                ? await _gateway.CaptureLineupSnapshotAsync(player, cancellationToken)
+                && args.TryGetProperty("parameters", out var parameters) && parameters.ValueKind == JsonValueKind.Object
+                && parameters.EnumerateObject().FirstOrDefault(p => p.Name.Equals("slotIndex", StringComparison.OrdinalIgnoreCase))
+                    .Value is { ValueKind: JsonValueKind.Number or JsonValueKind.String } slotValue
+                && int.TryParse(slotValue.ToString(), out var lineupSlot)
+                ? await _gateway.CaptureLineupSnapshotAsync(player, lineupSlot, cancellationToken)
                 : await SnapshotAsync();
             VerifyBranch(snapshot);
             var live = await PrepareSetupPageAsync(name, args, snapshot, cancellationToken);

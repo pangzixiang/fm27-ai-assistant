@@ -32,8 +32,8 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
     public Task<GameSnapshot> CaptureSnapshotAsync(CancellationToken cancellationToken = default) =>
         RequestAsync<GameSnapshot>(new(GamePipeOperation.Snapshot), cancellationToken);
 
-    public Task<GameSnapshot> CaptureLineupSnapshotAsync(int playerId, CancellationToken cancellationToken = default) =>
-        RequestAsync<GameSnapshot>(new(GamePipeOperation.LineupSnapshot, Number: playerId), cancellationToken);
+    public Task<GameSnapshot> CaptureLineupSnapshotAsync(int playerId, int slotIndex, CancellationToken cancellationToken = default) =>
+        RequestAsync<GameSnapshot>(new(GamePipeOperation.LineupSnapshot, Query: slotIndex.ToString(System.Globalization.CultureInfo.InvariantCulture), Number: playerId), cancellationToken);
 
     public Task<GameSnapshot> CaptureLightHeaderAsync(CancellationToken cancellationToken = default) =>
         RequestAsync<GameSnapshot>(new(GamePipeOperation.Header), cancellationToken);

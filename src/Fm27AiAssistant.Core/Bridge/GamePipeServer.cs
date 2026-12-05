@@ -103,7 +103,8 @@ public sealed class GamePipeServer : IDisposable
         switch (request.Operation)
         {
             case GamePipeOperation.LineupSnapshot:
-                return await _game.CaptureLineupSnapshotAsync(request.Number, cancellationToken).ConfigureAwait(false);
+                return await _game.CaptureLineupSnapshotAsync(request.Number,
+                    int.TryParse(request.Query, out var slot) ? slot : -1, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.Header:
                 return await _game.CaptureLightHeaderAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.Snapshot:
