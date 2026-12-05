@@ -8,7 +8,7 @@ using Fm27AiAssistant.Core.Models;
 namespace Fm27AiAssistant.Mcp;
 
 /// <summary>Owns previews and receipts for the current game process, across MCP client reconnects.</summary>
-internal sealed class GameToolSession(IGameGateway game, CancellationToken gameStopping, string dataDirectory)
+internal sealed partial class GameToolSession(IGameGateway game, CancellationToken gameStopping, string dataDirectory)
 {
     private const int PreviewVersion = 1;
     private const int MaxAuditEntries = 60;
@@ -22,34 +22,46 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
     private readonly IssueReportStore _issues = new();
     private AutonomyPolicyState _autonomy = new();
 
-    public async Task<(JsonElement Data, bool Error, byte[]? Png)> InvokeAsync(string name, JsonElement arguments, CancellationToken requestToken)
+    public async Task<(JsonElement Data, bool Error, byte[]? Png)> InvokeAsync(string name, JsonElement arguments, CancellationToken requestToken,
+        Func<string, CancellationToken, Task>? reportProgress = null)
     {
         using var requestStop = CancellationTokenSource.CreateLinkedTokenSource(requestToken, gameStopping);
         var cancellationToken = requestStop.Token;
-        await _gate.WaitAsync(cancellationToken);
         var sw = Stopwatch.StartNew();
         (JsonElement Data, bool Error) outcome;
         byte[]? png = null;
+        var gateHeld = false;
+        long queueWaitMs = 0;
         try
         {
-            if (_activeProposal is { Execution: { } running } active)
+            if (IsObservationTool(name))
+                return await ObserveToolAsync(name, arguments, sw, cancellationToken, reportProgress);
+            if (name == "wait_for_proposal")
             {
-                if (running.IsCompleted)
-                {
-                    active.Result = await running;
-                    _activeProposal = null;
-                }
-                else if (name is "get_proposal_status" or "confirm_proposal" or "cancel_proposal" &&
-                         ReferenceEquals(Find(arguments), active))
-                {
-                    var (data, error) = Show(active);
-                    return (data, error, null);
-                }
-                else
-                {
-                    var (data, error) = Reply(new { ok = false, active.Proposal.ProposalId, error = "An FM27 proposal is still running. Query its status before submitting another action." }, error: true);
-                    return (data, error, null);
-                }
+                outcome = await WaitForProposalAsync(arguments, cancellationToken, reportProgress);
+                return FinishCall(name, arguments, outcome, null, sw.ElapsedMilliseconds, 0);
+            }
+            await _gate.WaitAsync(cancellationToken);
+            gateHeld = true;
+            queueWaitMs = sw.ElapsedMilliseconds;
+            var identity = ReadRequestIdentity(name, arguments);
+            if (identity is not null && FindRequest(identity) is { } previous)
+                return FinishCall(name, arguments, previous, null, sw.ElapsedMilliseconds, queueWaitMs);
+
+            if (_activeProposal is { } active)
+            {
+                if (name is "confirm_proposal" or "cancel_proposal" && ReferenceEquals(Find(arguments), active))
+                    return FinishCall(name, arguments, Show(active), null, sw.ElapsedMilliseconds, queueWaitMs);
+
+                if (name == "confirm_proposal" && ReadBool(arguments, "queue_if_busy", false))
+                    return FinishCall(name, arguments, QueueConfirmation(arguments), null, sw.ElapsedMilliseconds, queueWaitMs);
+
+                if (name == "get_proposal_status")
+                    return FinishCall(name, arguments, CachedReceipt(arguments), null, sw.ElapsedMilliseconds, queueWaitMs);
+                if (name != "cancel_proposal" && (name != "get_diagnostics_bundle" || ReadBool(arguments, "include_ui_probe", false)))
+                    return FinishCall(name, arguments, Reply(new { ok = false, status = "Busy",
+                        active.Proposal.ProposalId, retryAfterMs = 1000, nextAvailableActions = new[] { "wait_for_proposal", "get_proposal_status", "get_game_flow_state" },
+                        message = "An FM27 proposal is still running." }), null, sw.ElapsedMilliseconds, queueWaitMs);
             }
             if (name == "capture_game_screenshot")
             {
@@ -59,7 +71,6 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
             {
                 outcome = name switch
                 {
-                    "get_status" => await StatusAsync(arguments, cancellationToken),
                     "confirm_proposal" => await ConfirmAsync(arguments, cancellationToken),
                     "get_proposal_status" => await ReadbackAsync(arguments, cancellationToken),
                     "cancel_proposal" => Cancel(arguments),
@@ -70,7 +81,7 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
                     "get_diagnostics_bundle" => await GetDiagnosticsBundleAsync(arguments, cancellationToken),
                     "wait_for_match_event" => await WaitForMatchEventAsync(arguments, cancellationToken),
                     "get_match_events" => await GetMatchEventsAsync(arguments, cancellationToken),
-                    _ => await ReadOrStageAsync(name, arguments, cancellationToken)
+                    _ => await ReadOrStageAsync(name, StripRequestId(arguments), cancellationToken, identity)
                 };
             }
         }
@@ -84,12 +95,10 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
         }
         finally
         {
-            _gate.Release();
+            if (gateHeld) _gate.Release();
         }
 
-        if (name != "get_diagnostics_bundle")
-            RecordAudit(name, arguments, outcome.Data, outcome.Error, sw.ElapsedMilliseconds);
-        return (outcome.Data, outcome.Error, png);
+        return FinishCall(name, arguments, outcome, png, sw.ElapsedMilliseconds, queueWaitMs);
     }
 
     private async Task<(JsonElement, bool)> StatusAsync(JsonElement arguments, CancellationToken cancellationToken)
@@ -137,8 +146,12 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
             lastCheckpointSave = _autonomy.LastCheckpointSave });
     }
 
-    private async Task<(JsonElement, bool)> ReadOrStageAsync(string name, JsonElement arguments, CancellationToken cancellationToken)
+    private async Task<(JsonElement, bool)> ReadOrStageAsync(string name, JsonElement arguments, CancellationToken cancellationToken,
+        RequestIdentity? identity)
     {
+        var started = Stopwatch.GetTimestamp();
+        if (identity is not null && !GameToolCatalog.IsProposal(name))
+            ReserveRequest(identity, proposalId: null);
         if (name == "control_match_flow" && _autonomy.AutoCheckpointBeforeMatch &&
             arguments.TryGetProperty("action", out var actProp) && actProp.ValueKind == JsonValueKind.String &&
             actProp.GetString() is "submit_team" or "kick_off")
@@ -159,10 +172,17 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
             if (invocation.Proposal is not { } proposal)
             {
                 var data = invocation.Data!.Value;
-                return (data, data.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.False);
+                var result = (data, data.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.False);
+                if (identity is not null) _directReceipts[identity.Id] = result;
+                return result;
             }
 
-            var entry = new ProposalRecord(proposal, name, arguments.Clone(), PreviewKey(invocation));
+            var entry = new ProposalRecord(proposal, name, arguments.Clone(), PreviewKey(invocation))
+            {
+                PreviewMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                RequestId = identity?.Id
+            };
+            if (identity is not null) ReserveRequest(identity, proposal.ProposalId);
             _proposals.Add(proposal.ProposalId, entry);
 
             if (_autonomy.Policy == "full_auto")
@@ -285,13 +305,15 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
 
     private async Task<(JsonElement, bool)> ConfirmAsync(JsonElement arguments, CancellationToken requestToken)
     {
-        CheckKeys(arguments, "proposal_id", "preview_version");
+        CheckKeys(arguments, "proposal_id", "preview_version", "queue_if_busy");
         var entry = Find(arguments);
+        if (entry.IsQueued) return Show(entry);
         if (!arguments.TryGetProperty("preview_version", out var version) || version.ValueKind != JsonValueKind.Number ||
             !version.TryGetInt32(out var parsed) || parsed != PreviewVersion)
             throw new ArgumentException("Use the preview_version displayed with this proposal.");
         if (entry.Result is not null) return Show(entry);
 
+        var confirmationStarted = Stopwatch.GetTimestamp();
         var header = await game.CaptureLightHeaderAsync(requestToken);
         if (header.Save.SaveBranchKey != entry.Proposal.SaveBranchKey)
         {
@@ -314,6 +336,7 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
             return Show(entry);
         }
 
+        entry.ConfirmationMs = (long)Stopwatch.GetElapsedTime(confirmationStarted).TotalMilliseconds;
         requestToken.ThrowIfCancellationRequested();
         if (UsesProcessingReceipt(entry))
             return await StartProposalAsync(entry, requestToken);
@@ -344,21 +367,32 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
     private async Task<(JsonElement, bool)> StartProposalAsync(ProposalRecord entry, CancellationToken ct)
     {
         _activeProposal = entry;
-        var execution = ApplyProposalAsync(entry);
-        entry.Execution = execution;
-        if (await Task.WhenAny(execution, Task.Delay(TimeSpan.FromSeconds(8), ct)) == execution)
-        {
-            entry.Result = await execution;
-            _activeProposal = null;
-        }
+        entry.Execution = ApplyProposalAsync(entry);
+        _ = DrainProposalQueueAsync(entry);
+        if (await Task.WhenAny(entry.Execution, Task.Delay(TimeSpan.FromSeconds(1), ct)) == entry.Execution)
+            entry.Result = await entry.Execution;
         return Show(entry);
     }
 
     private async Task<ActionExecutionResult> ApplyProposalAsync(ProposalRecord entry)
     {
+        var timer = Stopwatch.StartNew();
+        entry.ApplyStartedUtc = DateTimeOffset.UtcNow;
         try
         {
-            return await _engine.ConfirmAndApplyAsync(entry.Proposal, gameStopping, includeReadbackSnapshot: false);
+            return await _engine.ConfirmAndApplyAsync(entry.Proposal, gameStopping, includeReadbackSnapshot: false,
+                observeTiming: (phase, ms) =>
+                {
+                    switch (phase)
+                    {
+                        case "validation": entry.ValidationMs += ms; break;
+                        case "rpc": entry.GameRpcMs += ms; break;
+                        case "submit": entry.SubmitMs += ms; break;
+                        case "readback": entry.ReadbackMs += ms; break;
+                        case "mainQueue": entry.MainThreadQueueMs += ms; break;
+                        case "mainWork": entry.MainThreadWorkMs += ms; break;
+                    }
+                });
         }
         catch (Exception)
         {
@@ -369,11 +403,16 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
                 Summary = "FM27 may have applied the action. Check this proposal with get_proposal_status before retrying."
             };
         }
+        finally
+        {
+            entry.ApplyMs = timer.ElapsedMilliseconds;
+            entry.ApplyFinishedUtc = DateTimeOffset.UtcNow;
+        }
     }
 
     private async Task<(JsonElement, bool)> ReadbackAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
-        CheckKeys(arguments, "proposal_id");
+        if (TryResolveRequestReceipt(arguments, out var receipt)) return receipt;
         var entry = Find(arguments);
         if (entry.Result?.OverallStatus is VerificationStatus.PendingInGame or VerificationStatus.Unverified)
         {
@@ -404,14 +443,20 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
             OverallStatus = VerificationStatus.Cancelled,
             Summary = "Proposal cancelled before submission."
         };
+        if (entry.IsQueued) entry.QueueCompletion.TrySetResult();
         return Show(entry);
     }
 
     private ProposalRecord Find(JsonElement arguments)
     {
-        if (!arguments.TryGetProperty("proposal_id", out var id) || id.ValueKind != JsonValueKind.String ||
-            !_proposals.TryGetValue(id.GetString()!, out var entry))
-            throw new ArgumentException("Unknown proposal in this FM27 session.");
+        var proposalId = ReadString(arguments, "proposal_id");
+        var requestId = ReadString(arguments, "request_id");
+        if ((proposalId is null) == (requestId is null))
+            throw new ArgumentException("Provide exactly one proposal_id or request_id.");
+        if (requestId is not null && TryFindIntent(requestId, out var intent))
+            proposalId = intent.ProposalId;
+        if (proposalId is null || !_proposals.TryGetValue(proposalId, out var entry))
+            throw new ArgumentException("Unknown proposal in this FM27 process.");
         return entry;
     }
 
@@ -440,25 +485,35 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
 
     private static (JsonElement, bool) Show(ProposalRecord entry)
     {
+        if (entry.IsQueued && entry.Execution is null && entry.Result is null)
+            return Reply(new { ok = true, entry.Proposal.ProposalId, entry.RequestId, status = "Queued", entry.QueuePosition, entry.Proposal.SaveBranchKey });
         if (entry.Execution is not null && entry.Result is null)
-            return Reply(new { ok = true, entry.Proposal.ProposalId, status = "Processing",
+            return Reply(new { ok = true, entry.Proposal.ProposalId, entry.RequestId, status = "Processing",
                 summary = "Check get_proposal_status with this proposal_id. The action has not yet been verified.",
                 entry.Proposal.SaveBranchKey });
 
         if (entry.Result is not { } result)
         {
-            return Reply(new { ok = true, entry.Proposal.ProposalId, previewVersion = PreviewVersion,
+            return Reply(new { ok = true, entry.Proposal.ProposalId, entry.RequestId, previewVersion = PreviewVersion,
                 status = VerificationStatus.PendingConfirmation.ToString(), entry.Proposal.Title, entry.Proposal.SaveBranchKey,
                 steps = entry.Proposal.Steps.Select(step => new { kind = step.Kind.ToString(), step.Diff }),
                 warnings = entry.Proposal.PreApplyWarnings });
         }
 
         var successful = result.OverallStatus is VerificationStatus.Applied or VerificationStatus.PendingInGame or VerificationStatus.Cancelled;
-        return Reply(new { ok = successful, result.ProposalId, status = result.OverallStatus.ToString(), result.Summary,
+        return Reply(new { ok = successful, result.ProposalId, entry.RequestId, status = result.OverallStatus.ToString(), result.Summary,
             result.StaleReason, result.RequiresRefreshAndRegenerate, entry.Proposal.SaveBranchKey,
+            timing = ProposalTiming(entry),
             steps = result.StepOutcomes.Select(step => new { step.StepId, step.Title, status = step.Status.ToString(),
                 step.Message, step.ReadbackBefore, step.ReadbackAfter, step.SubmittedToGame }) }, error: !successful);
     }
+
+    private static object ProposalTiming(ProposalRecord entry) => new
+    {
+        entry.Proposal.ProposalId, entry.Name, entry.PreviewMs, entry.ConfirmationMs, entry.ValidationMs,
+        entry.GameRpcMs, entry.SubmitMs, entry.ReadbackMs, entry.MainThreadQueueMs, entry.MainThreadWorkMs,
+        entry.ApplyMs, entry.ApplyStartedUtc, entry.ApplyFinishedUtc
+    };
 
     private static ActionExecutionResult Stale(ProposalRecord entry, string reason) => new()
     {
@@ -665,7 +720,7 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
             ? _issues.ReadLogTails(uiProbe?.BepInExLogPath, maxLines: 80)
             : new Dictionary<string, List<string>>();
 
-        var recentCalls = _auditTrail.TakeLast(25).ToList();
+        var recentCalls = ReadAudit(25);
         var record = new IssueReportRecord
         {
             IssueId = issueId,
@@ -722,7 +777,9 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
         {
             ok = true,
             autonomyPolicy = _autonomy.Policy,
-            recentToolCalls = _auditTrail.TakeLast(recentCount).ToList(),
+            recentToolCalls = ReadAudit(recentCount),
+            recentProposalTimings = _proposals.Values.Where(entry => entry.Result is not null && entry.ApplyFinishedUtc is not null)
+                .TakeLast(recentCount).Select(ProposalTiming).ToList(),
             uiProbe,
             logTails,
             recentIssues = issues
@@ -839,21 +896,25 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
         return list;
     }
 
-    private void RecordAudit(string toolName, JsonElement arguments, JsonElement result, bool isError, long durationMs)
+    private void RecordAudit(string toolName, JsonElement arguments, JsonElement result, bool isError, long durationMs, long queueWaitMs)
     {
-        if (_auditTrail.Count >= MaxAuditEntries) _auditTrail.Dequeue();
         var argsText = arguments.GetRawText();
         if (argsText.Length > 180) argsText = argsText[..180] + "...";
         var resText = result.GetRawText();
         if (resText.Length > 200) resText = resText[..200] + "...";
-        _auditTrail.Enqueue(new McpToolAuditEntry
+        lock (_auditTrail)
         {
-            ToolName = toolName,
-            ArgumentsSummary = argsText,
-            IsError = isError,
-            DurationMs = durationMs,
-            ResultSummary = resText
-        });
+            if (_auditTrail.Count >= MaxAuditEntries) _auditTrail.Dequeue();
+            _auditTrail.Enqueue(new McpToolAuditEntry
+            {
+                ToolName = toolName,
+                ArgumentsSummary = argsText,
+                IsError = isError,
+                DurationMs = durationMs,
+                QueueWaitMs = queueWaitMs,
+                ResultSummary = resText
+            });
+        }
     }
 
     private static string? ReadString(JsonElement args, string key) =>
@@ -879,5 +940,20 @@ internal sealed class GameToolSession(IGameGateway game, CancellationToken gameS
     {
         public ActionExecutionResult? Result { get; set; }
         public Task<ActionExecutionResult>? Execution { get; set; }
+        public TaskCompletionSource QueueCompletion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool IsQueued { get; set; }
+        public int QueuePosition { get; set; }
+        public string? RequestId { get; init; }
+        public long PreviewMs { get; init; }
+        public long ConfirmationMs { get; set; }
+        public long ValidationMs { get; set; }
+        public long GameRpcMs { get; set; }
+        public long SubmitMs { get; set; }
+        public long ReadbackMs { get; set; }
+        public long MainThreadQueueMs { get; set; }
+        public long MainThreadWorkMs { get; set; }
+        public long ApplyMs { get; set; }
+        public DateTimeOffset? ApplyStartedUtc { get; set; }
+        public DateTimeOffset? ApplyFinishedUtc { get; set; }
     }
 }

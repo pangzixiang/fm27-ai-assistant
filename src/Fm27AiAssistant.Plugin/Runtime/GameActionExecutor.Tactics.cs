@@ -153,6 +153,7 @@ internal static partial class GameActionExecutor
             !int.TryParse(step.Parameters.GetValueOrDefault("optionId"), out var optionId))
             return Failed("缺少 instructionId / optionId。");
 
+        var submitTimer = System.Diagnostics.Stopwatch.StartNew();
         var applied = false;
         for (var attempt = 0; attempt < 8 && !applied; attempt++)
         {
@@ -165,6 +166,8 @@ internal static partial class GameActionExecutor
         }
         if (!applied) return Failed("球队指令绑定不可写；请在战术页确认该指令存在。");
 
+        var submitMs = submitTimer.ElapsedMilliseconds;
+        var readbackTimer = System.Diagnostics.Stopwatch.StartNew();
         await Task.Delay(SettleDelayMs, ct);
         var actual = await MainThreadDispatcher.RunAsync(() =>
             NativeTacticReader.ReadTeamInstruction(instructionId), ct);
@@ -174,6 +177,8 @@ internal static partial class GameActionExecutor
         return new GameActionApplyResult
         {
             Submitted = true,
+            NativeSubmitMs = submitMs,
+            NativeReadbackMs = readbackTimer.ElapsedMilliseconds,
             ObservedStatus = matched ? VerificationStatus.Applied : VerificationStatus.Unverified,
             Message = matched
                 ? $"球队指令回读确认：{step.Parameters.GetValueOrDefault("instructionName")} = {option}。"
@@ -190,6 +195,7 @@ internal static partial class GameActionExecutor
             !int.TryParse(step.Parameters.GetValueOrDefault("optionId"), out var optionId))
             return Failed("缺少 slotIndex / instructionId / optionId。");
 
+        var submitTimer = System.Diagnostics.Stopwatch.StartNew();
         var applied = false;
         for (var attempt = 0; attempt < 8 && !applied; attempt++)
         {
@@ -202,6 +208,8 @@ internal static partial class GameActionExecutor
         }
         if (!applied) return Failed("球员指令绑定不可写；请在战术页确认该槽位与指令存在。");
 
+        var submitMs = submitTimer.ElapsedMilliseconds;
+        var readbackTimer = System.Diagnostics.Stopwatch.StartNew();
         await Task.Delay(SettleDelayMs, ct);
         var actual = await MainThreadDispatcher.RunAsync(() =>
             NativeTacticReader.ReadPlayerInstruction(slotIndex, instructionId), ct);
@@ -211,6 +219,8 @@ internal static partial class GameActionExecutor
         return new GameActionApplyResult
         {
             Submitted = true,
+            NativeSubmitMs = submitMs,
+            NativeReadbackMs = readbackTimer.ElapsedMilliseconds,
             ObservedStatus = matched ? VerificationStatus.Applied : VerificationStatus.Unverified,
             Message = matched
                 ? $"球员指令回读确认：槽位 {slotIndex} 的 {step.Parameters.GetValueOrDefault("instructionName")} = {option}。"

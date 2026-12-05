@@ -1,0 +1,182 @@
+using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Fm27AiAssistant.Core.Models;
+
+namespace Fm27AiAssistant.Mcp;
+
+internal sealed partial class GameToolSession
+{
+    private readonly object _flowRevisionGate = new();
+    private readonly string _stateEpoch = Guid.NewGuid().ToString("N");
+    private GameFlowStateSnapshot? _lastVerifiedFlow;
+    private string? _flowStateKey;
+    private long _flowRevision;
+    private long? _flowTransitionStarted;
+    private const int FlowTransitionGraceMs = 6_000;
+
+    private static bool IsObservationTool(string name) =>
+        name is "get_status" or "get_game_flow_state" or "get_match_day_flow" or "wait_for_state_change";
+
+    private async Task<(JsonElement Data, bool Error, byte[]? Png)> ObserveToolAsync(
+        string name, JsonElement arguments, Stopwatch timer, CancellationToken ct,
+        Func<string, CancellationToken, Task>? reportProgress)
+    {
+        (JsonElement, bool) result;
+        if (name == "get_status")
+            result = await StatusAsync(arguments, ct);
+        else if (name == "get_match_day_flow")
+        {
+            CheckKeys(arguments);
+            result = Reply(new { ok = true, data = await game.QueryMatchDayFlowAsync(ct) });
+        }
+        else if (name == "get_game_flow_state")
+        {
+            CheckKeys(arguments);
+            result = Reply(FlowResponse(await ObserveFlowAsync(ct)));
+        }
+        else
+            result = await WaitForStateChangeAsync(arguments, ct, reportProgress);
+        return FinishCall(name, arguments, result, null, timer.ElapsedMilliseconds, 0);
+    }
+
+    private sealed record FlowObservation(GameFlowStateSnapshot Flow, long Revision, bool Transient);
+    private object FlowResponse(FlowObservation observation) => new
+    {
+        ok = true, data = observation.Flow, stateRev = observation.Revision,
+        stateEpoch = _stateEpoch, transient = observation.Transient
+    };
+
+    private async Task<FlowObservation> ObserveFlowAsync(CancellationToken ct)
+    {
+        var flow = await game.QueryGameFlowStateAsync(ct);
+        lock (_flowRevisionGate)
+        {
+            var inconsistent = !flow.IsLoaded && (flow.IsProcessing || flow.IsDuringMatch ||
+                flow.ContinueState is "Loading" or "Booting" || _lastVerifiedFlow?.IsDuringMatch == true);
+            if (inconsistent)
+            {
+                _flowTransitionStarted ??= Environment.TickCount64;
+                if (Environment.TickCount64 - _flowTransitionStarted < FlowTransitionGraceMs)
+                    return new FlowObservation(_lastVerifiedFlow ?? flow, _flowRevision, true);
+            }
+            else _flowTransitionStarted = null;
+            _lastVerifiedFlow = flow.IsLoaded ? flow : null;
+
+            var key = JsonSerializer.Serialize(new
+            {
+                flow.SaveBranchKey, flow.CurrentDate, flow.Stage, flow.ContinueState, flow.IsProcessing, flow.IsSaving,
+                flow.IsDuringMatch, flow.MatchId, flow.MatchPeriod, flow.MatchIsPaused, flow.MustRespondGrouping, flow.MustRespondCount, flow.ActiveConversationType,
+                dialog = flow.ActiveDialog?.Title,
+                blockers = flow.Blockers.Select(b => new { b.Kind, b.TargetId, b.GroupingCode })
+            }, Json);
+            if (key != _flowStateKey)
+            {
+                _flowStateKey = key;
+                _flowRevision++;
+            }
+            return new FlowObservation(flow, _flowRevision, false);
+        }
+    }
+
+    private JsonElement AnnotateDirectFlow(JsonElement data)
+    {
+        if (!data.TryGetProperty("flowState", out var value) || value.ValueKind != JsonValueKind.Object)
+            return data;
+        if (value.Deserialize<GameFlowStateSnapshot>(Json) is not { IsLoaded: false } flow ||
+            (!flow.IsDuringMatch && !flow.IsProcessing && flow.ContinueState is not ("Loading" or "Booting")))
+            return data;
+
+        var response = JsonNode.Parse(data.GetRawText())!.AsObject();
+        lock (_flowRevisionGate)
+            response["flowState"] = JsonSerializer.SerializeToNode(_lastVerifiedFlow, Json);
+        response["flowStateNeedsRefresh"] = true;
+        return JsonSerializer.SerializeToElement(response, Json);
+    }
+
+    private async Task<(JsonElement, bool)> WaitForStateChangeAsync(JsonElement arguments, CancellationToken ct,
+        Func<string, CancellationToken, Task>? reportProgress)
+    {
+        CheckKeys(arguments, "until", "timeout_seconds", "after_rev", "state_epoch", "expected_save_branch");
+        var until = ReadString(arguments, "until") ?? "changed";
+        if (until is not ("changed" or "settled" or "match_ready"))
+            throw new ArgumentException("until must be changed, settled or match_ready.");
+        var suppliedRevision = arguments.TryGetProperty("after_rev", out var rev) && rev.TryGetInt64(out var number)
+            ? (long?)number : null;
+        var suppliedEpoch = ReadString(arguments, "state_epoch");
+        if ((suppliedRevision is null) != (suppliedEpoch is null) || suppliedRevision < 0)
+            throw new ArgumentException("Provide after_rev with its state_epoch.");
+        var expectedBranch = ReadString(arguments, "expected_save_branch");
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(ReadInt(arguments, "timeout_seconds", 25, 1, 40)));
+
+        FlowObservation? latest = null;
+        MatchDayFlowSnapshot? match = null;
+        string reason = "timeout";
+        string? previousMessage = null;
+        try
+        {
+            while (!budget.IsCancellationRequested)
+            {
+                latest = await ObserveFlowAsync(budget.Token);
+                if (!latest.Transient)
+                {
+                    if (expectedBranch is not null && latest.Flow.SaveBranchKey != expectedBranch)
+                    {
+                        reason = "save_changed";
+                        break;
+                    }
+                    if (latest.Flow.IsLoaded) expectedBranch ??= latest.Flow.SaveBranchKey;
+                    if (suppliedEpoch is not null && suppliedEpoch != _stateEpoch)
+                    {
+                        reason = "process_changed";
+                        break;
+                    }
+                    if (until == "changed")
+                    {
+                        suppliedRevision ??= latest.Revision;
+                        if (latest.Revision > suppliedRevision)
+                        {
+                            reason = "changed";
+                            break;
+                        }
+                    }
+                    else if (until == "settled" && latest.Flow.IsLoaded && !latest.Flow.IsProcessing && !latest.Flow.IsSaving)
+                    {
+                        reason = "settled";
+                        break;
+                    }
+                    else if (until == "match_ready")
+                    {
+                        if (latest.Flow.ActiveDialog?.IsOpen == true || latest.Flow.ActiveConversationType is not null)
+                        {
+                            reason = "blocked";
+                            break;
+                        }
+                        match = await game.QueryMatchDayFlowAsync(budget.Token);
+                        if (match.Readiness is "Playing" or "ActionRequired")
+                        {
+                            reason = match.Readiness == "Playing" ? "match_ready" : "blocked";
+                            break;
+                        }
+                    }
+                }
+                var message = latest.Transient ? "FM27 is transitioning between screens." :
+                    $"FM27 {latest.Flow.CurrentDate} · {match?.Readiness ?? latest.Flow.Stage} · {latest.Flow.ContinueState}";
+                if (reportProgress is not null && previousMessage != message)
+                {
+                    previousMessage = message;
+                    await reportProgress(message, budget.Token);
+                }
+                await Task.Delay(TimeSpan.FromMilliseconds(750), budget.Token);
+            }
+        }
+        catch (OperationCanceledException) when (budget.IsCancellationRequested && !ct.IsCancellationRequested) { }
+
+        return Reply(new
+        {
+            ok = true, reason, stateEpoch = _stateEpoch, stateRev = latest?.Revision,
+            transient = latest?.Transient, flowState = latest?.Flow, matchDayFlow = match
+        });
+    }
+}

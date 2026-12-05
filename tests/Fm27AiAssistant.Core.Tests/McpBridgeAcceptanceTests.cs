@@ -71,7 +71,8 @@ public sealed class McpBridgeAcceptanceTests
             var change = new
             {
                 operation = "set_team_instruction", instruction_id = 9, option_id = 1,
-                title = "Lower the line of engagement", rationale = "Regression fixture"
+                title = "Lower the line of engagement", rationale = "Regression fixture",
+                request_id = "fixture-slow-tactic-001"
             };
 
             var receipt = await client.ToolAsync("propose_tactic_change", change);
@@ -85,23 +86,99 @@ public sealed class McpBridgeAcceptanceTests
             await reconnected.InitializeAsync();
             var query = new { proposal_id = id };
             Assert.Equal("Processing", Status(await reconnected.ToolAsync("get_proposal_status", query)));
-            var blocked = await reconnected.ToolAsync("propose_tactic_change", change);
-            Assert.False(blocked.GetProperty("ok").GetBoolean());
-            Assert.Equal(id, blocked.GetProperty("proposalId").GetString());
+            var duplicate = await reconnected.ToolAsync("propose_tactic_change", change);
+            Assert.Equal(id, duplicate.GetProperty("proposalId").GetString());
+            var blocked = await reconnected.CallAsync("tools/call", new { name = "propose_tactic_change",
+                arguments = new { change.operation, change.instruction_id, change.option_id, change.title, change.rationale } });
+            Assert.False(blocked.GetProperty("isError").GetBoolean());
+            Assert.Equal("Busy", Status(blocked.GetProperty("structuredContent")));
             Assert.Equal(1, game.Submissions);
 
+            var waiter = reconnected.ToolAsync("wait_for_proposal", new { change.request_id, timeout_seconds = 10 });
+            var status = await client.ToolAsync("get_status", new { }).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("Fixture FC", status.GetProperty("clubName").GetString());
+            var flow = await client.ToolAsync("get_game_flow_state", new { }).WaitAsync(TimeSpan.FromSeconds(5));
+            var rev = flow.GetProperty("stateRev").GetInt64();
+            var epoch = flow.GetProperty("stateEpoch").GetString();
+            var stateWaiter = client.ToolAsync("wait_for_state_change", new { after_rev = rev, state_epoch = epoch, timeout_seconds = 5 });
+            game.ChangeDate("2026-12-02");
+            var changed = await stateWaiter;
+            Assert.Equal("changed", changed.GetProperty("reason").GetString());
+            Assert.True(changed.GetProperty("stateRev").GetInt64() > rev);
+
             game.ReleaseTacticWrite.TrySetResult();
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            do
-            {
-                receipt = await reconnected.ToolAsync("get_proposal_status", query).WaitAsync(deadline.Token);
-                if (Status(receipt) == "Applied")
-                    break;
-                Assert.Equal("Processing", Status(receipt));
-                await Task.Delay(50, deadline.Token);
-            } while (true);
+            receipt = await waiter;
+            Assert.Equal("Applied", Status(receipt));
             Assert.True(receipt.GetProperty("steps")[0].GetProperty("submittedToGame").GetBoolean());
             Assert.Equal(1, game.Submissions);
+        }
+        finally
+        {
+            game.ReleaseTacticWrite.TrySetResult();
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task QueuedConfirmationRevalidatesAndRequestJournalPreventsReplayAfterRestart()
+    {
+        using var owner = Process.GetCurrentProcess();
+        var directory = Directory.CreateTempSubdirectory("fm27-mcp-queue-");
+        var game = new FakeGame();
+        game.LeaveMatch();
+        var firstArgs = new
+        {
+            operation = "set_team_instruction", instruction_id = 9, option_id = 1,
+            title = "First instruction", rationale = "Regression fixture", request_id = "queue-first-001"
+        };
+        try
+        {
+            var port = UnusedPort();
+            using (var fixture = new CompanionFixture(owner, game, directory.FullName, port))
+            {
+                await fixture.WaitForStartupAsync();
+                using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
+                var client = new JsonRpcClient(http);
+                await client.InitializeAsync();
+                var first = await client.ToolAsync("propose_tactic_change", firstArgs);
+                var second = await client.ToolAsync("propose_tactic_change", new
+                {
+                    firstArgs.operation, firstArgs.instruction_id, firstArgs.option_id, title = "Queued instruction",
+                    firstArgs.rationale
+                });
+                Assert.Equal("PendingConfirmation", Status(first));
+                Assert.Equal("PendingConfirmation", Status(second));
+                var firstId = first.GetProperty("proposalId").GetString();
+                var secondId = second.GetProperty("proposalId").GetString();
+
+                Assert.Equal("Processing", Status(await client.ToolAsync("confirm_proposal",
+                    new { proposal_id = firstId, preview_version = 1 })));
+                Assert.Equal("Queued", Status(await client.ToolAsync("confirm_proposal",
+                    new { proposal_id = secondId, preview_version = 1, queue_if_busy = true })));
+                var waiting = await client.CallAsync("tools/call", new
+                {
+                    name = "wait_for_proposal", arguments = new { proposal_id = secondId, timeout_seconds = 1 },
+                    _meta = new { progressToken = "qa-queue-token" }
+                });
+                Assert.Equal("Queued", Status(waiting.GetProperty("structuredContent")));
+                Assert.Equal("qa-queue-token", client.LastProgressToken);
+                Assert.Equal(1, game.Submissions);
+
+                game.ReleaseTacticWrite.TrySetResult();
+                var end = await client.ToolAsync("wait_for_proposal", new { proposal_id = secondId, timeout_seconds = 5 });
+                Assert.Equal("Applied", Status(end));
+                Assert.Equal(2, game.Submissions);
+            }
+
+            port = UnusedPort();
+            using var restarted = new CompanionFixture(owner, game, directory.FullName, port);
+            await restarted.WaitForStartupAsync();
+            using var afterHttp = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
+            var after = new JsonRpcClient(afterHttp);
+            await after.InitializeAsync();
+            Assert.Equal("UnknownOutcome", Status(await after.ToolAsync("propose_tactic_change", firstArgs)));
+            Assert.Equal("UnknownOutcome", Status(await after.ToolAsync("get_proposal_status", new { firstArgs.request_id })));
+            Assert.Equal(2, game.Submissions);
         }
         finally
         {
@@ -157,7 +234,7 @@ public sealed class McpBridgeAcceptanceTests
             Assert.False(File.Exists(Path.Combine(directory.FullName, "mcp-token.txt")));
             var list = await client.CallAsync("tools/list", new { });
             var names = list.GetProperty("tools").EnumerateArray().Select(tool => tool.GetProperty("name").GetString()).ToArray();
-            Assert.Equal(87, names.Length);
+            Assert.Equal(89, names.Length);
             Assert.Contains("wait_for_match_event", names);
             Assert.Contains("get_match_events", names);
             Assert.Contains("get_job_centre", names);
@@ -203,6 +280,8 @@ public sealed class McpBridgeAcceptanceTests
             Assert.Contains("propose_ige_edit", names);
             Assert.Contains("propose_ige_quick_action", names);
             Assert.Contains("get_game_flow_state", names);
+            Assert.Contains("wait_for_state_change", names);
+            Assert.Contains("wait_for_proposal", names);
             Assert.Contains("advance_game", names);
             Assert.Contains("respond_dialog", names);
             Assert.Contains("control_match_flow", names);
@@ -482,6 +561,7 @@ public sealed class McpBridgeAcceptanceTests
     {
         private int _sequence;
         private string? _sessionId;
+        public string? LastProgressToken { get; private set; }
         public string SessionId => _sessionId ?? throw new InvalidOperationException("No fixture MCP session.");
 
         public async Task InitializeAsync()
@@ -499,7 +579,8 @@ public sealed class McpBridgeAcceptanceTests
 
         public async Task<JsonElement> CallAsync(string method, object args)
         {
-            using var request = Request(new { jsonrpc = "2.0", id = ++_sequence, method, @params = args });
+            var requestId = Interlocked.Increment(ref _sequence);
+            using var request = Request(new { jsonrpc = "2.0", id = requestId, method, @params = args });
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             response.EnsureSuccessStatusCode();
@@ -511,7 +592,9 @@ public sealed class McpBridgeAcceptanceTests
                 {
                     if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
                     using var message = JsonDocument.Parse(line[5..]);
-                    if (message.RootElement.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number && id.GetInt32() == _sequence)
+                    if (message.RootElement.TryGetProperty("method", out var kind) && kind.GetString() == "notifications/progress")
+                        LastProgressToken = message.RootElement.GetProperty("params").GetProperty("progressToken").GetString();
+                    if (message.RootElement.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number && id.GetInt32() == requestId)
                         return message.RootElement.GetProperty("result").Clone();
                 }
                 throw new InvalidOperationException($"MCP did not respond to {method}.");
@@ -565,6 +648,14 @@ public sealed class McpBridgeAcceptanceTests
         private readonly object _eventGate = new();
         private TaskCompletionSource<bool>? _eventSignal;
         public int Submissions => Volatile.Read(ref _submissions);
+
+        public void ChangeDate(string date) => _snapshot = _snapshot with { CurrentDate = date };
+
+        public Task<GameFlowStateSnapshot> QueryGameFlowStateAsync(CancellationToken ct = default) =>
+            Task.FromResult(new GameFlowStateSnapshot
+            {
+                IsLoaded = true, CurrentDate = _snapshot.CurrentDate, SaveBranchKey = _snapshot.Save.SaveBranchKey
+            });
 
         public void ChangeScore(int score) => _snapshot = _snapshot with { Match = _snapshot.Match with { HomeScore = score } };
 

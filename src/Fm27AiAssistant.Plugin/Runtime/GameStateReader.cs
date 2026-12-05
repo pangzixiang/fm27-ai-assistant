@@ -257,6 +257,24 @@ internal static class GameStateReader
         };
     }
 
+    public static GameSnapshot CaptureLineupSnapshotOnMainThread(int playerId, out bool newlyBound)
+    {
+        newlyBound = false;
+        var header = CaptureLightHeaderOnMainThread();
+        if (!header.Save.IsLoaded || header.Match.IsDuringMatch) return header;
+
+        var (squad, _) = ReadSquadAndIndividualTraining(ref newlyBound, allowScreenFallback: false, lineupOnly: true);
+        var player = squad.FirstOrDefault(p => p.PlayerId == playerId);
+        if (player is null)
+            return CaptureOnMainThread(out newlyBound);
+        var tactic = ReadGlobalTeamTactic(ref newlyBound, readScreenRoleHints: false);
+        return tactic.Starters.Count == 0 ? CaptureOnMainThread(out newlyBound) : header with
+        {
+            Tactic = tactic,
+            Squad = [player]
+        };
+    }
+
     public static PlayerSnapshot? QueryPlayerDetailOnMainThread(string query, out bool newlyBound)
     {
         newlyBound = false;
@@ -987,7 +1005,7 @@ internal static class GameStateReader
     }
 
     private static (List<PlayerSnapshot> Squad, List<IndividualTrainingRecord> IndividualPlans) ReadSquadAndIndividualTraining(
-        ref bool newlyBound, bool allowScreenFallback = true)
+        ref bool newlyBound, bool allowScreenFallback = true, bool lineupOnly = false)
     {
         var players = new List<PlayerSnapshot>();
         var individualPlans = new List<IndividualTrainingRecord>();
@@ -1000,7 +1018,9 @@ internal static class GameStateReader
             ["Judge"] = "Human"
         };
 
-        var props = new[]
+        var props = lineupOnly
+            ? ["UniqueId", "Name", "IsInjured", "IsSuspended", "IsIneligible", "InjuryDescription"]
+            : new[]
         {
             "UniqueId",
             "Name",
@@ -1040,7 +1060,7 @@ internal static class GameStateReader
 
         var rows = BindingAccess.TryPullList(
             "Human.Team.Players",
-            $"fm27ai.g{_pullGen}.squad",
+            lineupOnly ? $"fm27ai.g{_pullGen}.lineupSquad" : $"fm27ai.g{_pullGen}.squad",
             props,
             ref newlyBound,
             contextFromPaths: context,
@@ -1054,6 +1074,10 @@ internal static class GameStateReader
             }
 
             var pid = ParseInt(fields.GetValueOrDefault("UniqueId"));
+            if (lineupOnly && (!bool.TryParse(fields.GetValueOrDefault("IsInjured"), out _) ||
+                !bool.TryParse(fields.GetValueOrDefault("IsSuspended"), out _) ||
+                !bool.TryParse(fields.GetValueOrDefault("IsIneligible"), out _)))
+                continue;
             var age = ParseInt(fields.GetValueOrDefault("Age"));
             var pos = fields.GetValueOrDefault("PositionCombinedString")
                       ?? fields.GetValueOrDefault("PositionCombined")
@@ -1102,10 +1126,8 @@ internal static class GameStateReader
                 LoanClub = isOnLoan ? loanClub : null,
                 OmniscientSource = "SI.Bindable PersonReference (light summary)"
             };
-            player = player with
-            {
-                RiskNotes = PlayerRiskAnalyzer.DescribeHiddenRisks(player)
-            };
+            if (!lineupOnly)
+                player = player with { RiskNotes = PlayerRiskAnalyzer.DescribeHiddenRisks(player) };
 
             if (pid > 0 && fields.TryGetValue("_row", out var rowPath) && !string.IsNullOrWhiteSpace(rowPath))
             {
@@ -1120,6 +1142,8 @@ internal static class GameStateReader
                 byName[name] = player;
                 players.Add(player);
             }
+
+            if (lineupOnly) continue;
 
             var trainPos = fields.GetValueOrDefault("PlayerTraining.TrainingPosition.NewPositionAndRoleRow.DisplayValue", string.Empty);
             var trainOop = fields.GetValueOrDefault("PlayerTraining.OOPTraining.IndividualOOPTrainingRoleRow.DisplayValue", string.Empty);

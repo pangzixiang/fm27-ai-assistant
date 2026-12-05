@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.19] - 2026-12-05
+
+- Wait for proposal receipts without blocking status reads. Queue previously previewed confirmations explicitly and recover write receipts by caller-generated request ID.
+- Wait for a settled game or playable match and identify native loading and kickoff transitions.
+- Narrow lineup snapshots to the relevant squad and tactical data. Record proposal, game-thread and native readback timing.
+
 ## [2.1.18] - 2026-12-05
 
 - Return the latest verified date and flow state when a long Continue request uses its time budget. A pending response tells the caller to refresh the state before continuing.

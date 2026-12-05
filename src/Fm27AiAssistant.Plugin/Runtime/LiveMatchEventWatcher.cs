@@ -103,10 +103,12 @@ internal static class LiveMatchEventWatcher
         _fatigueMinMinute = fatigueMinMinute;
 
         // Force an immediate main-thread sample before deciding baseline / checking existing state.
-        var initialHeader = await MainThreadDispatcher.RunAsync(() =>
+        var (initialHeader, initialReadiness) = await MainThreadDispatcher.RunAsync(() =>
         {
             SampleOnMainThread(Time.unscaledTime);
-            return GameStateReader.CaptureLightHeaderOnMainThread();
+            var header = GameStateReader.CaptureLightHeaderOnMainThread();
+            var matchDay = header.Match.IsDuringMatch || header.ContinueFlowState == "Match";
+            return (header, NativeMatchDayFlow.ReadReadinessOnMainThread(header, matchDay, null));
         }, ct);
 
         if (!initialHeader.Save.IsLoaded || !initialHeader.Match.IsDuringMatch)
@@ -126,7 +128,7 @@ internal static class LiveMatchEventWatcher
         }
 
         var resumedBeforeWait = false;
-        if (request.ResumeFirst && initialHeader.Match.IsPaused)
+        if (request.ResumeFirst && initialHeader.Match.IsPaused && initialReadiness == "ActionRequired")
         {
             var openDialog = await MainThreadDispatcher.RunAsync(NativeGameFlow.ReadActiveDialogOnMainThread, ct);
             if (openDialog is not { IsOpen: true })
@@ -212,6 +214,14 @@ internal static class LiveMatchEventWatcher
         var isStageBreakPeriod = postResumeHeader.Match.Period.Contains("KickOff", StringComparison.OrdinalIgnoreCase) ||
                                  postResumeHeader.Match.Period.Contains("HalfTime", StringComparison.OrdinalIgnoreCase) ||
                                  postResumeHeader.Match.Period.Contains("FullTime", StringComparison.OrdinalIgnoreCase);
+        var readiness = await MainThreadDispatcher.RunAsync(() => NativeMatchDayFlow.ReadReadinessOnMainThread(
+            postResumeHeader, postResumeHeader.Match.IsDuringMatch, postResumeDialog), ct);
+        if (readiness is "Loading" or "KickoffTransition")
+            return await BuildFinalResultAsync(
+                triggered: false, reason: "match_loading", events: new List<LiveMatchEventRecord>(),
+                cursorSeq: currentSeqSnapshot, pausedByTrigger: false, resumedBeforeWait: resumedBeforeWait,
+                includeLiveState: false, note: "Wait for the match with wait_for_state_change (until=match_ready).", ct);
+
         if (postResumeHeader.Match.IsPaused && isStageBreakPeriod)
         {
             return await BuildFinalResultAsync(

@@ -1,0 +1,251 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Fm27AiAssistant.Core.Agent;
+using Fm27AiAssistant.Core.Models;
+
+namespace Fm27AiAssistant.Mcp;
+
+internal sealed partial class GameToolSession
+{
+    private const int MaxQueuedConfirmations = 12;
+    private readonly Queue<(ProposalRecord Entry, JsonElement Arguments)> _queuedConfirmations = new();
+    private readonly Dictionary<string, (JsonElement Data, bool Error)> _directReceipts = new(StringComparer.Ordinal);
+    private readonly string _requestJournal = Path.Combine(dataDirectory, "request-journal");
+
+    internal static bool SupportsRequestId(string name) => GameToolCatalog.IsProposal(name) ||
+        name is "advance_game" or "respond_dialog" or "respond_inbox_message" or "respond_conversation" or
+            "control_match_flow" or "handle_dugout_advice" or "reset_match_tweaks" or "manage_save_game" or
+            "manage_shortlist_and_scouting" or "move_player_squad";
+
+    private (JsonElement Data, bool Error, byte[]? Png) FinishCall(string name, JsonElement arguments,
+        (JsonElement Data, bool Error) outcome, byte[]? png, long elapsedMs, long queueWaitMs)
+    {
+        // A game-state refusal is a normal reply with an application status. Hermes reserves its
+        // transport breaker for failures to obtain a usable reply.
+        var status = ReadString(outcome.Data, "status");
+        outcome = (AnnotateDirectFlow(outcome.Data), outcome.Error);
+        var error = outcome.Error && status is not ("Busy" or "Rejected" or "Stale" or "Unverified" or "PartialStopped" or "UnknownOutcome");
+        if (name != "get_diagnostics_bundle")
+            RecordAudit(name, arguments, outcome.Data, error, elapsedMs, queueWaitMs);
+        return (outcome.Data, error, png);
+    }
+
+    private List<McpToolAuditEntry> ReadAudit(int count)
+    {
+        lock (_auditTrail) return _auditTrail.TakeLast(count).ToList();
+    }
+
+    private async Task<(JsonElement, bool)> WaitForProposalAsync(JsonElement arguments, CancellationToken ct,
+        Func<string, CancellationToken, Task>? reportProgress)
+    {
+        CheckKeys(arguments, "proposal_id", "request_id", "timeout_seconds");
+        ProposalRecord entry;
+        Task? completion;
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (TryResolveRequestReceipt(arguments, out var receipt, isWait: true)) return receipt;
+            entry = Find(arguments);
+            completion = entry.IsQueued ? entry.QueueCompletion.Task : entry.Execution;
+            if (completion is null || entry.Result is not null) return Show(entry);
+        }
+        finally { _gate.Release(); }
+
+        if (reportProgress is not null)
+            await reportProgress($"Waiting for FM27 proposal {entry.Proposal.ProposalId}.", ct);
+        var timeout = TimeSpan.FromSeconds(ReadInt(arguments, "timeout_seconds", 25, 1, 40));
+        try { await completion.WaitAsync(timeout, ct); }
+        catch (TimeoutException) { }
+
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (entry.Execution is { IsCompletedSuccessfully: true } finished)
+                entry.Result ??= finished.Result;
+            return Show(entry);
+        }
+        finally { _gate.Release(); }
+    }
+
+    private (JsonElement, bool) QueueConfirmation(JsonElement arguments)
+    {
+        CheckKeys(arguments, "proposal_id", "preview_version", "queue_if_busy");
+        var entry = Find(arguments);
+        if (ReadInt(arguments, "preview_version", 0, 0, int.MaxValue) != PreviewVersion)
+            throw new ArgumentException("Use the preview_version displayed with this proposal.");
+        if (entry.IsQueued || entry.Result is not null) return Show(entry);
+        if (_queuedConfirmations.Count >= MaxQueuedConfirmations)
+            return Reply(new { ok = false, status = "Busy", message = "The FM27 confirmation queue is full." });
+        entry.IsQueued = true;
+        entry.QueuePosition = _queuedConfirmations.Count + 1;
+        _queuedConfirmations.Enqueue((entry, arguments.Clone()));
+        return Show(entry);
+    }
+
+    private async Task DrainProposalQueueAsync(ProposalRecord executing)
+    {
+        try
+        {
+            var result = await executing.Execution!;
+            await _gate.WaitAsync(gameStopping);
+            try
+            {
+                executing.Result ??= result;
+                executing.QueueCompletion.TrySetResult();
+                if (ReferenceEquals(_activeProposal, executing))
+                    _activeProposal = null;
+                var allowNext = result.OverallStatus == VerificationStatus.Applied;
+                while (_queuedConfirmations.TryDequeue(out var queued))
+                {
+                    queued.Entry.IsQueued = false;
+                    if (!allowNext || queued.Entry.Result is not null)
+                    {
+                        queued.Entry.Result ??= Stale(queued.Entry, "The preceding proposal did not finish as Applied. Review the current game state.");
+                        queued.Entry.QueueCompletion.TrySetResult();
+                        continue;
+                    }
+
+                    try { await ConfirmAsync(queued.Arguments, gameStopping); }
+                    catch (Exception ex) when (!gameStopping.IsCancellationRequested &&
+                                               ex is ArgumentException or IOException or TimeoutException or InvalidOperationException or OperationCanceledException)
+                    {
+                        queued.Entry.Result = Stale(queued.Entry, ex.Message);
+                    }
+                    if (_activeProposal is not null) break;
+                    queued.Entry.QueueCompletion.TrySetResult();
+                    allowNext = queued.Entry.Result?.OverallStatus == VerificationStatus.Applied;
+                }
+
+                var position = 0;
+                foreach (var queued in _queuedConfirmations) queued.Entry.QueuePosition = ++position;
+            }
+            finally { _gate.Release(); }
+        }
+        catch (OperationCanceledException) when (gameStopping.IsCancellationRequested) { }
+    }
+
+    private sealed record RequestIdentity(string Id, string Fingerprint);
+    private sealed record RequestIntent(string Fingerprint, string? ProposalId);
+
+    private static RequestIdentity? ReadRequestIdentity(string name, JsonElement arguments)
+    {
+        if (!arguments.TryGetProperty("request_id", out var value) || name == "get_proposal_status") return null;
+        if (!SupportsRequestId(name) || value.ValueKind != JsonValueKind.String || value.GetString() is not { } id)
+            throw new ArgumentException("request_id must be a string on a supported game write.");
+        ValidateRequestId(id);
+        using var canonical = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(canonical))
+            WriteCanonical(writer, StripRequestId(arguments));
+        return new RequestIdentity(id, Hash(name + ":" + Convert.ToHexString(canonical.ToArray())));
+    }
+
+    private static JsonElement StripRequestId(JsonElement arguments) =>
+        !arguments.TryGetProperty("request_id", out _) ? arguments : JsonSerializer.SerializeToElement(
+            arguments.EnumerateObject().Where(p => p.Name != "request_id").ToDictionary(p => p.Name, p => p.Value), Json);
+
+    private static void WriteCanonical(Utf8JsonWriter writer, JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                writer.WriteStartObject();
+                foreach (var property in element.EnumerateObject().OrderBy(p => p.Name, StringComparer.Ordinal))
+                {
+                    writer.WritePropertyName(property.Name);
+                    WriteCanonical(writer, property.Value);
+                }
+                writer.WriteEndObject();
+                break;
+            case JsonValueKind.Array:
+                writer.WriteStartArray();
+                foreach (var item in element.EnumerateArray()) WriteCanonical(writer, item);
+                writer.WriteEndArray();
+                break;
+            default:
+                element.WriteTo(writer);
+                break;
+        }
+    }
+
+    private static void ValidateRequestId(string id)
+    {
+        if (id.Length is < 1 or > 96 || id.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.')))
+            throw new ArgumentException("request_id must contain 1–96 ASCII letters, digits, dots, dashes or underscores.");
+    }
+
+    private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+    private string IntentPath(string id) => Path.Combine(_requestJournal, Hash(id) + ".json");
+
+    private bool TryFindIntent(string id, out RequestIntent intent)
+    {
+        ValidateRequestId(id);
+        var path = IntentPath(id);
+        if (File.Exists(path))
+        {
+            intent = JsonSerializer.Deserialize<RequestIntent>(File.ReadAllBytes(path), Json)
+                ?? throw new InvalidDataException("Invalid FM27 request journal entry.");
+            return true;
+        }
+        intent = null!;
+        return false;
+    }
+
+    private void ReserveRequest(RequestIdentity identity, string? proposalId)
+    {
+        Directory.CreateDirectory(_requestJournal);
+        var destination = IntentPath(identity.Id);
+        var stage = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(stream, new RequestIntent(identity.Fingerprint, proposalId), Json);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(stage, destination);
+        }
+        finally { File.Delete(stage); }
+    }
+
+    private (JsonElement, bool)? FindRequest(RequestIdentity identity)
+    {
+        if (!TryFindIntent(identity.Id, out var intent)) return null;
+        if (intent.Fingerprint != identity.Fingerprint)
+            return Reply(new { ok = false, status = "Rejected", message = "This request_id belongs to different arguments." });
+        if (intent.ProposalId is { } proposalId && _proposals.TryGetValue(proposalId, out var proposal)) return Show(proposal);
+        return _directReceipts.TryGetValue(identity.Id, out var direct) ? direct : UnknownOutcome(identity.Id);
+    }
+
+    private (JsonElement, bool) CachedReceipt(JsonElement arguments) =>
+        TryResolveRequestReceipt(arguments, out var receipt) ? receipt : Show(Find(arguments));
+
+    private bool TryResolveRequestReceipt(JsonElement arguments, out (JsonElement, bool) receipt, bool isWait = false)
+    {
+        if (!isWait) CheckKeys(arguments, "proposal_id", "request_id");
+        var id = ReadString(arguments, "request_id");
+        if (id is not null)
+        {
+            if (arguments.TryGetProperty("proposal_id", out _))
+                throw new ArgumentException("Provide exactly one proposal_id or request_id.");
+            if (!TryFindIntent(id, out var intent))
+            {
+                receipt = Reply(new { ok = false, status = "NotFound", requestId = id, message = "This request ID has not been reserved." });
+                return true;
+            }
+            if (intent.ProposalId is null || !_proposals.ContainsKey(intent.ProposalId))
+            {
+                receipt = _directReceipts.TryGetValue(id, out var direct) ? direct : UnknownOutcome(id);
+                return true;
+            }
+        }
+        receipt = default;
+        return false;
+    }
+
+    private static (JsonElement, bool) UnknownOutcome(string requestId) => Reply(new
+    {
+        ok = false, status = "UnknownOutcome", requestId,
+        message = "This request was already reserved. Its original outcome is unavailable. Read the game state before generating any new action."
+    });
+}

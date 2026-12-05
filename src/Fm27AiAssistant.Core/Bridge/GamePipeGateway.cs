@@ -32,6 +32,9 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
     public Task<GameSnapshot> CaptureSnapshotAsync(CancellationToken cancellationToken = default) =>
         RequestAsync<GameSnapshot>(new(GamePipeOperation.Snapshot), cancellationToken);
 
+    public Task<GameSnapshot> CaptureLineupSnapshotAsync(int playerId, CancellationToken cancellationToken = default) =>
+        RequestAsync<GameSnapshot>(new(GamePipeOperation.LineupSnapshot, Number: playerId), cancellationToken);
+
     public Task<GameSnapshot> CaptureLightHeaderAsync(CancellationToken cancellationToken = default) =>
         RequestAsync<GameSnapshot>(new(GamePipeOperation.Header), cancellationToken);
 
@@ -158,9 +161,10 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
 
     private async Task<T> RequestAsync<T>(GamePipeRequest request, CancellationToken cancellationToken)
     {
-        using var pipe = CreateClient(pipeName);
+        var observation = GamePipeProtocol.IsObservation(request.Operation);
+        using var pipe = CreateClient(observation ? GamePipeProtocol.ObserverPipe(pipeName) : pipeName);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var seconds = request.Operation == GamePipeOperation.WaitForMatchEvent
+        var seconds = observation ? 10 : request.Operation == GamePipeOperation.WaitForMatchEvent
             ? Math.Clamp(request.Number, 5, 45) + 15
             : request.Step?.Kind is AssistantActionKind.AdvanceGame or AssistantActionKind.ManageSaveGame ? 120 : 30;
         timeout.CancelAfter(TimeSpan.FromSeconds(seconds));

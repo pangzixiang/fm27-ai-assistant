@@ -765,6 +765,7 @@ internal static partial class GameActionExecutor
             };
         }
 
+        var submissionTimer = System.Diagnostics.Stopwatch.StartNew();
         var existing = await MainThreadDispatcher.RunAsync(() =>
         {
             if (!SameLineupContext(expected, GameStateReader.CaptureLightHeaderOnMainThread()))
@@ -879,6 +880,7 @@ internal static partial class GameActionExecutor
             return (false, $"当前屏幕未找到包含槽位 {slotIndex} / 球员 #{playerId} 的战术选人下拉列表（请打开 FM27 战术界面后重试）。");
         }, cancellationToken);
 
+        var submitMs = submissionTimer.ElapsedMilliseconds;
         if (!submit.Submitted)
         {
             return new GameActionApplyResult
@@ -889,8 +891,10 @@ internal static partial class GameActionExecutor
             };
         }
 
+        var readbackTimer = System.Diagnostics.Stopwatch.StartNew();
         await Task.Delay(SettleDelayMs, cancellationToken);
-        return await VerifyLineupSlotAsync(expected, slotIndex, playerId, submitted: true, cancellationToken);
+        var verified = await VerifyLineupSlotAsync(expected, slotIndex, playerId, submitted: true, cancellationToken);
+        return verified with { NativeSubmitMs = submitMs, NativeReadbackMs = readbackTimer.ElapsedMilliseconds };
     }
 
     private static bool SameLineupContext(GameSnapshot expected, GameSnapshot current) =>

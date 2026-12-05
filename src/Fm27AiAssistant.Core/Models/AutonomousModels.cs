@@ -49,6 +49,9 @@ public sealed record GameFlowStateSnapshot
     public bool IsProcessing { get; init; }
     public bool IsSaving { get; init; }
     public bool IsDuringMatch { get; init; }
+    public string? MatchId { get; init; }
+    public string? MatchPeriod { get; init; }
+    public bool? MatchIsPaused { get; init; }
     public bool CanContinue { get; init; }
     public string ActiveScreen { get; init; } = string.Empty;
     public string? ActiveConversationType { get; init; }
@@ -182,6 +185,7 @@ public sealed record MatchDayFlowSnapshot
     public bool IsDuringMatch { get; init; }
     public string Phase { get; init; } = "NotMatchDay"; // NotMatchDay, PreMatchLineup, PreMatchTeamTalk, KickOffReady, FirstHalf, HalfTime, SecondHalf, ExtraTime, Penalties, FullTime, PostMatchTalk, Ended
     public bool IsPaused { get; init; }
+    public string Readiness { get; init; } = "Unknown";
     public int Minute { get; init; }
     public string Score { get; init; } = string.Empty;
     public string? InjuryStopPlayer { get; init; }
@@ -434,6 +438,7 @@ public sealed record McpToolAuditEntry
     public string ArgumentsSummary { get; init; } = string.Empty;
     public bool IsError { get; init; }
     public long DurationMs { get; init; }
+    public long QueueWaitMs { get; init; }
     public string ResultSummary { get; init; } = string.Empty;
 }
 

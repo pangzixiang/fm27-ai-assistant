@@ -11,6 +11,10 @@ public sealed record GameActionApplyResult
     public string? ReadbackAfter { get; init; }
     public GameFlowStateSnapshot? FlowState { get; init; }
     public bool FlowStateNeedsRefresh { get; init; }
+    public long? NativeSubmitMs { get; init; }
+    public long? NativeReadbackMs { get; init; }
+    public long? MainThreadQueueMs { get; init; }
+    public long? MainThreadWorkMs { get; init; }
 }
 
 /// <summary>
@@ -19,6 +23,9 @@ public sealed record GameActionApplyResult
 public interface IGameGateway
 {
     Task<GameSnapshot> CaptureSnapshotAsync(CancellationToken cancellationToken = default);
+
+    Task<GameSnapshot> CaptureLineupSnapshotAsync(int playerId, CancellationToken cancellationToken = default) =>
+        CaptureSnapshotAsync(cancellationToken);
 
     Task<GameSnapshot> CaptureLightHeaderAsync(CancellationToken cancellationToken = default) =>
         CaptureSnapshotAsync(cancellationToken);

@@ -45,7 +45,8 @@ public enum GamePipeOperation
     JobCentre,
     WaitForMatchEvent,
     MatchEvents,
-    DevelopmentSquad
+    DevelopmentSquad,
+    LineupSnapshot
 }
 
 public sealed record GamePipeRequest(GamePipeOperation Operation, string? Query = null, int Number = 0,
@@ -59,6 +60,11 @@ public sealed record GamePipeSchedule(List<TrainingSessionSlot> UpcomingFixtures
 public static class GamePipeProtocol
 {
     private const int MaxFrameBytes = 8 * 1024 * 1024;
+
+    internal static string ObserverPipe(string pipeName) => pipeName + "-observer";
+
+    internal static bool IsObservation(GamePipeOperation operation) =>
+        operation is GamePipeOperation.Header or GamePipeOperation.GameFlowState or GamePipeOperation.MatchDayFlow;
 
     public static string LifetimePipe(string pipeName) => pipeName + ".lifetime";
 

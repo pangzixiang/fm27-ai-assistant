@@ -101,11 +101,16 @@ internal static class NativeMatchDayFlow
             AddUnique(available, "set_playback");
         }
 
+        var readiness = ReadReadinessOnMainThread(header, isMatchDay, dialog);
+        if (readiness == "Loading")
+            available.Clear();
+
         return new MatchDayFlowSnapshot
         {
+            Readiness = readiness,
             IsMatchDay = isMatchDay,
             IsDuringMatch = isDuringMatch,
-            Phase = phase,
+            Phase = readiness == "Loading" ? "MatchLoading" : phase,
             IsPaused = isPaused,
             Minute = header.Match.Minute,
             Score = isDuringMatch ? $"{header.Match.HomeTeam} {header.Match.HomeScore}-{header.Match.AwayScore} {header.Match.AwayTeam}" : string.Empty,
@@ -117,6 +122,18 @@ internal static class NativeMatchDayFlow
         };
     }
 
+    internal static string ReadReadinessOnMainThread(GameSnapshot header, bool isMatchDay, ActiveDialogSnapshot? dialog)
+    {
+        if (dialog?.IsOpen == true) return "ActionRequired";
+        if (!isMatchDay) return "NotMatchDay";
+        if (NativeGameFlow.IsProcessingOnMainThread()) return "Loading";
+        if (!header.Match.IsDuringMatch) return "ActionRequired";
+        var kickoff = header.Match.Period.Contains("KickOff", StringComparison.OrdinalIgnoreCase);
+        if (kickoff && GameMatchPlayback.GetActiveUi() is null) return "Loading";
+        if (!header.Match.IsPaused) return "Playing";
+        return kickoff ? "KickoffTransition" : "ActionRequired";
+    }
+
     public static async Task<GameActionApplyResult> ExecuteControlMatchFlowAsync(ActionStep step, CancellationToken ct)
     {
         var action = step.Parameters.GetValueOrDefault("action", string.Empty).Trim().ToLowerInvariant();
@@ -124,6 +141,12 @@ internal static class NativeMatchDayFlow
             return await ExecuteSetPlaybackAsync(step, ct);
 
         var before = await MainThreadDispatcher.RunAsync(ReadMatchDayFlowOnMainThread, ct);
+        if (before.Readiness == "Loading")
+            return new GameActionApplyResult
+            {
+                ObservedStatus = VerificationStatus.Rejected,
+                Message = "FM27 is loading the match. Use wait_for_state_change with until=match_ready."
+            };
         if (before.ActiveDialog is { IsOpen: true } openDialog)
         {
             var btns = openDialog.Buttons.Count > 0 ? $" (buttons: {string.Join(", ", openDialog.Buttons)})" : string.Empty;

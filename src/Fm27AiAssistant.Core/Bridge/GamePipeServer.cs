@@ -13,6 +13,7 @@ public sealed class GamePipeServer : IDisposable
     private readonly CancellationTokenSource _shutdown = new();
     private readonly NamedPipeServerStream _requests;
     private readonly NamedPipeServerStream _lifetime;
+    private readonly NamedPipeServerStream _observer;
     private int _disposed;
 
     public GamePipeServer(string pipeName, IGameGateway game, Action<Exception>? logError = null)
@@ -22,7 +23,9 @@ public sealed class GamePipeServer : IDisposable
         _requests = Open(pipeName);
         try
         {
-            _lifetime = Open(GamePipeProtocol.LifetimePipe(pipeName));
+            _observer = Open(GamePipeProtocol.ObserverPipe(pipeName));
+            try { _lifetime = Open(GamePipeProtocol.LifetimePipe(pipeName)); }
+            catch { _observer.Dispose(); throw; }
         }
         catch
         {
@@ -30,7 +33,8 @@ public sealed class GamePipeServer : IDisposable
             _shutdown.Dispose();
             throw;
         }
-        Completion = Task.WhenAll(ServeRequestsAsync(_shutdown.Token), ServeLifetimeAsync(_shutdown.Token));
+        Completion = Task.WhenAll(ServeRequestsAsync(_requests, false, _shutdown.Token),
+            ServeRequestsAsync(_observer, true, _shutdown.Token), ServeLifetimeAsync(_shutdown.Token));
     }
 
     public Task Completion { get; }
@@ -38,31 +42,33 @@ public sealed class GamePipeServer : IDisposable
     private static NamedPipeServerStream Open(string name) => new(name, PipeDirection.InOut, 1,
         PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
 
-    private async Task ServeRequestsAsync(CancellationToken stopping)
+    private async Task ServeRequestsAsync(NamedPipeServerStream pipe, bool observationOnly, CancellationToken stopping)
     {
         try
         {
             while (!stopping.IsCancellationRequested)
             {
-                await _requests.WaitForConnectionAsync(stopping).ConfigureAwait(false);
+                await pipe.WaitForConnectionAsync(stopping).ConfigureAwait(false);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stopping);
-                timeout.CancelAfter(TimeSpan.FromSeconds(115));
+                timeout.CancelAfter(TimeSpan.FromSeconds(observationOnly ? 8 : 115));
                 try
                 {
-                    var request = await GamePipeProtocol.ReadAsync<GamePipeRequest>(_requests, timeout.Token).ConfigureAwait(false);
+                    var request = await GamePipeProtocol.ReadAsync<GamePipeRequest>(pipe, timeout.Token).ConfigureAwait(false);
+                    if (observationOnly && !GamePipeProtocol.IsObservation(request.Operation))
+                        throw new ArgumentException("The observation pipe only accepts read-only status requests.");
                     var value = await DispatchAsync(request, timeout.Token).ConfigureAwait(false);
-                    await GamePipeProtocol.WriteAsync(_requests, new GamePipeResponse(JsonSerializer.SerializeToElement(value)), timeout.Token)
+                    await GamePipeProtocol.WriteAsync(pipe, new GamePipeResponse(JsonSerializer.SerializeToElement(value)), timeout.Token)
                         .ConfigureAwait(false);
                 }
                 catch (Exception ex) when (!stopping.IsCancellationRequested)
                 {
                     if (ex is not (IOException or OperationCanceledException)) _logError?.Invoke(ex);
                     // The operation may have finished as a connection dropped. The caller must read back, never resubmit.
-                    if (!timeout.IsCancellationRequested && _requests.IsConnected && ex is not IOException)
+                    if (!timeout.IsCancellationRequested && pipe.IsConnected && ex is not IOException)
                     {
                         try
                         {
-                            await GamePipeProtocol.WriteAsync(_requests, new GamePipeResponse(Error: ex.Message), timeout.Token)
+                            await GamePipeProtocol.WriteAsync(pipe, new GamePipeResponse(Error: ex.Message), timeout.Token)
                                 .ConfigureAwait(false);
                         }
                         catch (Exception writeError) when (writeError is IOException or OperationCanceledException) { }
@@ -70,7 +76,7 @@ public sealed class GamePipeServer : IDisposable
                 }
                 finally
                 {
-                    if (!stopping.IsCancellationRequested) _requests.Disconnect();
+                    if (!stopping.IsCancellationRequested) pipe.Disconnect();
                 }
             }
         }
@@ -96,6 +102,8 @@ public sealed class GamePipeServer : IDisposable
     {
         switch (request.Operation)
         {
+            case GamePipeOperation.LineupSnapshot:
+                return await _game.CaptureLineupSnapshotAsync(request.Number, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.Header:
                 return await _game.CaptureLightHeaderAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.Snapshot:
@@ -220,6 +228,7 @@ public sealed class GamePipeServer : IDisposable
         _shutdown.Cancel();
         _lifetime.Dispose();
         _requests.Dispose();
+        _observer.Dispose();
         _ = FinishShutdownAsync();
     }
 

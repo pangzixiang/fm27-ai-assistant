@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 
@@ -20,9 +21,15 @@ public sealed class ActionExecutionEngine
     public async Task<ActionExecutionResult> ConfirmAndApplyAsync(
         ActionProposal proposal,
         CancellationToken cancellationToken = default,
-        bool includeReadbackSnapshot = true)
+        bool includeReadbackSnapshot = true,
+        Action<string, long>? observeTiming = null)
     {
-        var live = await _gateway.CaptureSnapshotAsync(cancellationToken);
+        var validationTimer = Stopwatch.StartNew();
+        var live = proposal.Steps.Count == 1 && proposal.Steps[0].Kind == AssistantActionKind.ApplyPreMatchLineupSlot &&
+                   proposal.Steps[0].TargetPlayerId is > 0 and { } lineupPlayerId
+            ? await _gateway.CaptureLineupSnapshotAsync(lineupPlayerId, cancellationToken)
+            : await _gateway.CaptureSnapshotAsync(cancellationToken);
+        observeTiming?.Invoke("validation", validationTimer.ElapsedMilliseconds);
 
         // 1. Save-branch isolation check.
         if (!live.Save.IsLoaded)
@@ -173,7 +180,13 @@ public sealed class ActionExecutionEngine
                 };
             }
 
+            var stepTimer = Stopwatch.StartNew();
             var applyResult = await _gateway.ExecuteStepAsync(step, current, cancellationToken);
+            observeTiming?.Invoke("rpc", stepTimer.ElapsedMilliseconds);
+            if (applyResult.NativeSubmitMs is { } submitMs) observeTiming?.Invoke("submit", submitMs);
+            if (applyResult.NativeReadbackMs is { } readbackMs) observeTiming?.Invoke("readback", readbackMs);
+            if (applyResult.MainThreadQueueMs is { } queueMs) observeTiming?.Invoke("mainQueue", queueMs);
+            if (applyResult.MainThreadWorkMs is { } workMs) observeTiming?.Invoke("mainWork", workMs);
             var outcome = new StepExecutionOutcome
             {
                 StepId = step.StepId,
@@ -210,6 +223,7 @@ public sealed class ActionExecutionEngine
                 {
                     VerificationStatus.Unverified => VerificationStatus.Unverified,
                     VerificationStatus.Stale => VerificationStatus.Stale,
+                    VerificationStatus.Rejected => VerificationStatus.Rejected,
                     _ => VerificationStatus.Failed
                 };
 
@@ -359,6 +373,9 @@ public sealed class ActionExecutionEngine
             {
                 var player = live.Squad.FirstOrDefault(p => p.PlayerId == pid)
                     ?? live.Match.Bench.FirstOrDefault(p => p.PlayerId == pid);
+
+                if (player is null && step.Kind == AssistantActionKind.ApplyPreMatchLineupSlot)
+                    return $"当前阵容未能核对球员 #{pid}。";
 
                 if (player is not null)
                 {
