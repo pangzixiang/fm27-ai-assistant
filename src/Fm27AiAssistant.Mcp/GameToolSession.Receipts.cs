@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Fm27AiAssistant.Core.Agent;
 using Fm27AiAssistant.Core.Models;
 
@@ -105,6 +106,7 @@ internal sealed partial class GameToolSession
             {
                 executing.Result ??= result;
                 executing.QueueCompletion.TrySetResult();
+                PersistReceipt(executing);
                 if (ReferenceEquals(_activeProposal, executing))
                     _activeProposal = null;
                 var allowNext = result.OverallStatus == VerificationStatus.Applied;
@@ -220,13 +222,91 @@ internal sealed partial class GameToolSession
         finally { File.Delete(stage); }
     }
 
+    private sealed record JournalReceipt(JsonElement Data, bool Error);
+    private string ReceiptPath(string id) => Path.Combine(_requestJournal, Hash(id) + ".receipt.json");
+
+    /// <summary>
+    /// Writes the last known outcome of a request next to its journal intent, so get_proposal_status answers with a
+    /// definite state after an MCP restart instead of UnknownOutcome. Best effort: the in-memory receipt still
+    /// answers this process when the journal cannot be written.
+    /// </summary>
+    private void SaveReceipt(string id, (JsonElement Data, bool Error) receipt)
+    {
+        try
+        {
+            Directory.CreateDirectory(_requestJournal);
+            var destination = ReceiptPath(id);
+            var stage = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var stream = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    JsonSerializer.Serialize(stream, new JournalReceipt(receipt.Data, receipt.Error), Json);
+                    stream.Flush(flushToDisk: true);
+                }
+                File.Move(stage, destination, overwrite: true);
+            }
+            finally { File.Delete(stage); }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A journal failure must not fail the tool call; this process still holds the receipt in memory.
+        }
+    }
+
+    private bool TryLoadReceipt(string id, out (JsonElement Data, bool Error) receipt)
+    {
+        receipt = default;
+        try
+        {
+            var path = ReceiptPath(id);
+            if (!File.Exists(path)) return false;
+            if (JsonSerializer.Deserialize<JournalReceipt>(File.ReadAllBytes(path), Json) is not { } stored) return false;
+            receipt = (stored.Data, stored.Error);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            receipt = default;
+            return false;
+        }
+    }
+
+    private (JsonElement, bool) ResolveReceipt(string id) =>
+        _directReceipts.TryGetValue(id, out var direct) ? direct
+        : TryLoadReceipt(id, out var stored) ? stored
+        : UnknownOutcome(id);
+
+    private void PersistReceipt(ProposalRecord entry)
+    {
+        if (entry.RequestId is { } id) SaveReceipt(id, Show(entry));
+    }
+
+    /// <summary>Re-reserves the journal entry so a crash during the write still maps request_id to this proposal.</summary>
+    private void EnsureRequestReserved(ProposalRecord entry)
+    {
+        if (entry.RequestId is not { } id || entry.RequestFingerprint is not { } fingerprint) return;
+        if (TryFindIntent(id, out var intent) && intent.Fingerprint == fingerprint &&
+            intent.ProposalId == entry.Proposal.ProposalId)
+            return;
+        ReserveRequest(new RequestIdentity(id, fingerprint), entry.Proposal.ProposalId);
+    }
+
+    private static JsonElement WithRequestId(JsonElement data, string requestId)
+    {
+        if (data.ValueKind != JsonValueKind.Object) return data;
+        var response = JsonNode.Parse(data.GetRawText())!.AsObject();
+        response["requestId"] = requestId;
+        return JsonSerializer.SerializeToElement(response, Json);
+    }
+
     private (JsonElement, bool)? FindRequest(RequestIdentity identity)
     {
         if (!TryFindIntent(identity.Id, out var intent)) return null;
         if (intent.Fingerprint != identity.Fingerprint)
             return Reply(new { ok = false, status = "Rejected", message = "This request_id belongs to different arguments." });
         if (intent.ProposalId is { } proposalId && _proposals.TryGetValue(proposalId, out var proposal)) return Show(proposal);
-        return _directReceipts.TryGetValue(identity.Id, out var direct) ? direct : UnknownOutcome(identity.Id);
+        return ResolveReceipt(identity.Id);
     }
 
     private (JsonElement, bool) CachedReceipt(JsonElement arguments) =>
@@ -247,7 +327,7 @@ internal sealed partial class GameToolSession
             }
             if (intent.ProposalId is null || !_proposals.ContainsKey(intent.ProposalId))
             {
-                receipt = _directReceipts.TryGetValue(id, out var direct) ? direct : UnknownOutcome(id);
+                receipt = ResolveReceipt(id);
                 return true;
             }
         }

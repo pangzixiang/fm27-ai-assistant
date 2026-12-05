@@ -62,6 +62,89 @@ internal sealed class Fm27GameGateway : IGameGateway
         }
     }
 
+    /// <summary>
+    /// Rows pinned by search_players: open the candidate's native profile when FM27 allows it, otherwise return the
+    /// readable recruitment row as a snapshot with source=recruitment_row and profileOpened=false.
+    /// </summary>
+    private async Task<PlayerSnapshot?> ReadPinnedCandidateAsync(int playerId, CancellationToken cancellationToken)
+    {
+        var pinned = await MainThreadDispatcher.RunAsync(() =>
+        {
+            var bound = false;
+            var row = PinnedCandidateLookup.ReadPinnedRowOnMainThread(playerId, ref bound);
+            return (Row: row, Opened: row is not null && PinnedCandidateLookup.TryOpenPinnedProfileOnMainThread(playerId));
+        }, cancellationToken);
+
+        if (pinned.Opened)
+        {
+            await Task.Delay(700, cancellationToken);
+            var id = playerId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            PlayerSnapshot? best = null;
+            for (var attempt = 0; attempt < 8; attempt++)
+            {
+                var opened = await ReadWithBindingWarmupAsync((out bool bound) =>
+                    GameStateReader.QueryPlayerDetailOnMainThread(id, out bound), cancellationToken);
+                if (opened is not null && opened.PlayerId == playerId)
+                {
+                    best = opened;
+                    // The card can report its id before its fields are populated; keep polling until it has loaded.
+                    if (!string.IsNullOrWhiteSpace(opened.Position)) break;
+                }
+                await Task.Delay(250, cancellationToken);
+            }
+
+            if (best is not null) return MergeWithRow(best, pinned.Row);
+        }
+
+        return pinned.Row is { } candidate ? ToRecruitmentRowSnapshot(candidate) : null;
+    }
+
+    private static PlayerSnapshot MergeWithRow(PlayerSnapshot profile, PlayerSearchResultEntry? row)
+    {
+        if (row is null)
+            return profile with
+            {
+                Source = string.IsNullOrWhiteSpace(profile.Source) ? "profile" : profile.Source,
+                ProfileOpened = true
+            };
+
+        return profile with
+        {
+            Position = string.IsNullOrWhiteSpace(profile.Position) ? row.Position : profile.Position,
+            Age = profile.Age > 0 ? profile.Age : row.Age,
+            ContractExpiry = string.IsNullOrWhiteSpace(profile.ContractExpiry) ? row.ContractExpiry : profile.ContractExpiry,
+            WageText = string.IsNullOrWhiteSpace(profile.WageText) ? row.WageText : profile.WageText,
+            ScoutGrade = string.IsNullOrWhiteSpace(profile.ScoutGrade) ? row.ScoutGrade : profile.ScoutGrade,
+            TransferValueRange = string.IsNullOrWhiteSpace(profile.TransferValueRange) ? row.ValueText : profile.TransferValueRange,
+            EligibilityNote = string.IsNullOrWhiteSpace(profile.EligibilityNote) ? RowNote(row) : profile.EligibilityNote,
+            Source = string.IsNullOrWhiteSpace(profile.Source) ? "profile" : profile.Source,
+            ProfileOpened = true
+        };
+    }
+
+    private static PlayerSnapshot ToRecruitmentRowSnapshot(PlayerSearchResultEntry row) => new()
+    {
+        PlayerId = row.PlayerId,
+        Name = row.Name,
+        Age = row.Age,
+        Position = row.Position,
+        ContractExpiry = row.ContractExpiry,
+        WageText = row.WageText,
+        ScoutGrade = row.ScoutGrade,
+        TransferValueRange = row.ValueText,
+        Source = "recruitment_row",
+        ProfileOpened = false,
+        // PlayerSnapshot has no club / free-agent / contract-offer fields, so the row facts travel here.
+        EligibilityNote = RowNote(row)
+    };
+
+    private static string RowNote(PlayerSearchResultEntry row) =>
+        $"recruitment row: club={row.Club}; freeAgent={Flag(row.IsFreeAgent)}; " +
+        $"canBeOfferedContract={Flag(row.CanBeOfferedContract)}; transferListed={Flag(row.IsTransferListed)}; " +
+        $"loanListed={Flag(row.IsLoanListed)}; retired={Flag(row.IsRetired)}";
+
+    private static string Flag(bool? value) => value is null ? "unknown" : value.Value ? "true" : "false";
+
     internal async Task<List<PlayerSearchResultEntry>> QueryRecruitmentNameAsync(string name, CancellationToken ct)
     {
         if (name.Length is < 1 or > 65 || name.Any(char.IsControl)) return [];
@@ -109,8 +192,19 @@ internal sealed class Fm27GameGateway : IGameGateway
     public Task<GameSnapshot> CaptureLightHeaderAsync(CancellationToken cancellationToken = default) =>
         MainThreadDispatcher.RunAsync(GameStateReader.CaptureLightHeaderOnMainThread, cancellationToken);
 
-    public Task<PlayerSnapshot?> QueryPlayerDetailAsync(string nameOrId, CancellationToken cancellationToken = default) =>
-        ReadWithBindingWarmupAsync((out bool bound) => GameStateReader.QueryPlayerDetailOnMainThread(nameOrId, out bound), cancellationToken);
+    public async Task<PlayerSnapshot?> QueryPlayerDetailAsync(string nameOrId, CancellationToken cancellationToken = default)
+    {
+        var player = await ReadWithBindingWarmupAsync((out bool bound) =>
+            GameStateReader.QueryPlayerDetailOnMainThread(nameOrId, out bound), cancellationToken);
+        if (player is not null)
+            return player with { Source = string.IsNullOrWhiteSpace(player.Source) ? "profile" : player.Source };
+
+        // Resolution order: squad list, open player card, visible recruitment rows and the binding-tree walk above,
+        // then the rows pinned by search_players (fm27ai.g*.playerSearch.verified.*, fm27ai.market.rowN).
+        return int.TryParse(nameOrId, out var id) && id > 0
+            ? await ReadPinnedCandidateAsync(id, cancellationToken)
+            : null;
+    }
 
     public Task<(List<TrainingSessionSlot> UpcomingFixtures, string? LeagueStandingSummary, PostMatchReportSnapshot? LastMatch)>
         QueryScheduleAndStandingsAsync(int futureCount, CancellationToken cancellationToken = default) =>
@@ -159,6 +253,11 @@ internal sealed class Fm27GameGateway : IGameGateway
 
     public Task<NavigationResultSnapshot> NavigateToScreenAsync(string screen, string? target = null, CancellationToken cancellationToken = default) =>
         NativeScreenNavigation.NavigateAsync(screen, target, cancellationToken);
+
+    /// <summary>Navigation receipt with route, pageReady and the visible navigation entries on failure.</summary>
+    internal Task<NavigationOutcome> NavigateWithOutcomeAsync(string screen, string? target = null,
+        CancellationToken cancellationToken = default) =>
+        NativeScreenNavigation.NavigateOutcomeAsync(screen, target, cancellationToken);
 
     public Task<GameFlowStateSnapshot> QueryGameFlowStateAsync(CancellationToken cancellationToken = default) =>
         MainThreadDispatcher.RunAsync(NativeGameFlow.ReadGameFlowStateOnMainThread, cancellationToken);

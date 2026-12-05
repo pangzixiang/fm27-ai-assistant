@@ -46,6 +46,18 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 - 写入前为本次操作生成唯一 `request_id`（建议 UUID），记录在当前任务上下文。断线或超时后按原 `request_id` 查 `get_proposal_status`；只有确认该调用未被接收时，才使用原参数和原键重发。若返回 `UnknownOutcome`，先回读对应游戏对象和阶段，再决定后续操作。使用 `wait_for_state_change` 检查重连前的存档分支和 `stateEpoch`。
 - `Applied` 表示已核对生效。`PendingInGame` 或 `Unverified` 用 `get_proposal_status` 回读。`Stale` 时重新取数、生成预览并等待新的确认。断线时先查询原提案的结果。
 
+## v2.1.22 行为变化
+
+- **弹窗**：`respond_dialog` 按标题、正文与按钮识别弹窗。同一弹窗在应答后重新弹出时返回 `Rejected`（`readbackAfter` 含 `reopened=true reopenCount=N`），表示需要游戏内操作，不要反复重试；出现下一个不同弹窗时返回 `Applied`，并在 `flowState.activeDialog` 给出新弹窗，按提示继续 `respond_dialog`。
+- **比赛内战术面板**：`get_match_day_flow` 新增 `isPanelOpen`、`panelKind`、`panelCloseAvailable`；面板打开时 `availableFlowActions` 含 `close_panel`，弹窗打开时含 `respond_dialog`。用 `control_match_flow(action="close_panel")` 只关闭面板（`confirm_changes=false` 放弃改动）；`resume`/`proceed_stage` 会先关面板再执行并复检。
+- **实时阵容**：`get_live_match_state` 新增 `lineupSource`（`binding`/`visible-bar`/`none`）、`hasBindingLineupReadback`、`visibleStarters`、`visibleBench`、`sentOff`、`injuryHints`。红牌或面板遮挡导致绑定底栏缺失时，仍可按 `visibleStarters` 判断换人。
+- **球员档案**：`get_player_detail` 支持 `player_id`，可直接读取 `search_players` 返回的候选；结果带 `source`（`profile`/`recruitment_row`）与 `profileOpened`。`search_players` 的 `unreadableRows` 列出读不到的行。
+- **合同谈判**：`get_contract_negotiation` 的 `stage` 为 `None/Started/Terms/Promises/Submitted/AwaitingResponse`，并带 `isActive`、`lastProposalId`、`submittedToGame`、`pendingInboxMessageId`、`nextAction`、`playerMismatch`。已提交报价、等待球员回复时 `isActive=true`。
+- **导航**：`navigate_to_screen` 返回 `navigated`、`pageReady`、`route`、`availableEntries`；页面已开但控件未就绪不算失败。
+- **回执**：球衣号码确认会等待原生确认弹窗，超时前返回 `Processing`/`PendingInGame`；`respond_inbox_message` 的 `readbackAfter` 区分 `applied`、`appliedButUnconfirmed`、`notApplied`。提案回执写入请求日志，重启后 `get_proposal_status` 仍能按 `request_id` 取回。
+- **定位球**：定位球页已配置时 `propose_setup_wizard(target="set_pieces")` 返回 `Applied` 并带 `alreadyConfigured=true`，不再报缺少向导。
+- **自由球员**：`manage_shortlist_and_scouting(operation="scout_player")` 可打开自由球员档案；对自由球员发转会报价会提前 `Rejected` 并提示改用 `propose_contract_offer(operation="start_free_agent")`。
+
 ## 连不上时
 
 - Hermes 显示 `transport is down` 或 FM27 工具暂时从搜索中消失时，保留当前任务和原提案 ID。Hermes 会尝试重连，连接恢复后用 `get_status`、比赛阶段和原提案回执核对现场，再继续原流程。

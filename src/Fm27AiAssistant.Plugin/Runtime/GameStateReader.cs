@@ -1690,12 +1690,20 @@ internal static class GameStateReader
                 var item = GameMatchPlayback.ReadHumanMatchPlayer(path, slot, squad, ref newlyBound);
                 if (item is not null) players.Add(item);
             }
-            if (players.Count == 11 && players.Select(player => player.PlayerId).Distinct().Count() == players.Count)
+            // FM27 shows fewer than 11 rows after a red card, so 1..11 distinct players is a usable readback.
+            if (LineupReadbackRules.IsUsableStarterSet(players.Select(player => player.PlayerId.ToString())))
             {
                 liveStarters = players;
                 break;
             }
         }
+
+        var lineupSource = liveStarters is not null ? "binding" : "none";
+        var visibleStarters = new List<VisibleLineupRow>();
+        var visibleBench = new List<VisibleLineupRow>();
+        var unparsedLineupRows = new List<string>();
+        // One UI walk serves both the squad-bar fallback and the injury hints.
+        var visibleReadback = VisibleMatchReadback.ReadOnMainThread();
         if (liveStarters is not null)
         {
             kickoffLineup = liveStarters;
@@ -1715,6 +1723,36 @@ internal static class GameStateReader
         {
             // Static squad fitness often remains at 100 throughout playback.
             kickoffLineup = kickoffLineup.Select(player => player with { Condition = null }).ToList();
+
+            // Fallback: the visible in-match squad bar, used when the binding tree exposes no usable starter set
+            // (tactics overlay, modal dialog, or a match screen without the binding bar).
+            var visible = visibleReadback.Lineup;
+            visibleStarters = visible.Starters;
+            visibleBench = visible.Substitutes;
+            unparsedLineupRows = visible.Unparsed;
+            if (visible.HasUsableLineup &&
+                LineupReadbackRules.IsUsableStarterSet(visibleStarters.Select(row => row.Key)))
+            {
+                lineupSource = "visible-bar";
+                var fallbackStarters = new List<PlayerSnapshot>();
+                for (var index = 0; index < visibleStarters.Count; index++)
+                {
+                    var row = visibleStarters[index];
+                    if (VisibleMatchReadback.FindSquadPlayer(row, squad) is not { } known) continue;
+                    fallbackStarters.Add(known with
+                    {
+                        SelectionSlotIndex = index,
+                        Condition = VisibleMatchReadback.ParseCondition(row.ConditionText),
+                        Position = string.IsNullOrWhiteSpace(row.SlotLabel) ? known.Position : row.SlotLabel
+                    });
+                }
+
+                if (fallbackStarters.Count > 0)
+                {
+                    kickoffLineup = fallbackStarters;
+                    bench.RemoveAll(substitute => fallbackStarters.Any(active => active.PlayerId == substitute.PlayerId));
+                }
+            }
         }
 
         var dugoutHint = FormatDugoutHint(
@@ -1731,6 +1769,33 @@ internal static class GameStateReader
                     Math.Abs(previous.Minute - card.Minute) <= 1 &&
                     previous.Summary.Contains(card.Summary, StringComparison.Ordinal)))
                 incidents.Add(card);
+        }
+
+        var sentOff = new List<string>();
+        foreach (var path in matchPlayers.Values.SelectMany(rows => rows.Values))
+        {
+            if (BindingAccess.TryReadOrBindString($"{path}.RedCardedInMatch", ref newlyBound) != "True") continue;
+            var name = GameMatchPlayback.ReadHumanMatchPlayerId(path, ref newlyBound) is { } sentOffId
+                ? squad.FirstOrDefault(player => player.PlayerId == sentOffId)?.Name ?? $"Player#{sentOffId}"
+                : null;
+            if (!string.IsNullOrWhiteSpace(name) && !sentOff.Contains(name, StringComparer.Ordinal)) sentOff.Add(name);
+        }
+        foreach (var card in cards.Where(entry => entry.EventType == "RedCard" && entry.PlayerId is > 0))
+        {
+            var name = squad.FirstOrDefault(player => player.PlayerId == card.PlayerId)?.Name;
+            if (!string.IsNullOrWhiteSpace(name) && !sentOff.Contains(name, StringComparer.Ordinal)) sentOff.Add(name);
+        }
+
+        // Injury hints: visible incident-list and dugout-advice buttons that describe an injury.
+        var injuryHints = visibleReadback.InjuryHints;
+        var humanTeamName = humanIsHome ? homeTeam : awayTeam;
+        foreach (var hint in injuryHints)
+        {
+            if (incidents.Any(entry => entry.EventType == "Injury" && entry.Summary == hint)) continue;
+            incidents.Add(new MatchEventEntry
+            {
+                Minute = minute, EventType = "Injury", Team = humanTeamName, Summary = hint
+            });
         }
 
         var (subsRemaining, subsUsed) = MatchSubstitutionCounts.Read(nativeRemaining, allowed, stoppages,
@@ -1758,7 +1823,14 @@ internal static class GameStateReader
             SubstitutionStoppagesRemaining = stoppages,
             NativeSubsRemaining = nativeRemaining,
             CanMakeSubstitution = nativeRemaining is null ? null : nativeRemaining > 0,
-            HasLiveLineupReadback = liveStarters is not null,
+            HasLiveLineupReadback = lineupSource != "none",
+            HasBindingLineupReadback = liveStarters is not null,
+            LineupSource = lineupSource,
+            VisibleStarters = visibleStarters,
+            VisibleBench = visibleBench,
+            UnparsedLineupRows = unparsedLineupRows,
+            SentOff = sentOff,
+            InjuryHints = injuryHints,
             KickoffLineup = kickoffLineup,
             Bench = bench,
             AvailableTeamTweaks = availableTweaks,
@@ -3936,7 +4008,7 @@ internal static class GameStateReader
 
         try
         {
-            if (NativeScreenNavigation.IsMessagesViewOpenOnMainThread())
+            if (NativeScreenNavigation.IsMessagesPanelContentVisibleOnMainThread())
             {
                 return "Inbox";
             }

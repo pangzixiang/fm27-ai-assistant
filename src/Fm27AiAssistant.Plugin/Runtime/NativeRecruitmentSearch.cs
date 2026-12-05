@@ -49,9 +49,14 @@ internal static partial class NativeClubAndTransfers
                 return FinishSearch(criteria, limit, rows, null, [], nameSearch: true);
             }
 
-            var navigation = await NativeScreenNavigation.NavigateAsync("recruitment", null, ct);
+            var navigation = await NativeScreenNavigation.NavigateOutcomeAsync("recruitment", null, ct);
             if (!navigation.Navigated)
-                return new PlayerSearchSnapshot { NavigationHint = navigation.Message };
+                return new PlayerSearchSnapshot
+                {
+                    NavigationHint = navigation.AvailableEntries.Count > 0
+                        ? $"{navigation.Message} Visible navigation entries: {string.Join(", ", navigation.AvailableEntries)}"
+                        : navigation.Message
+                };
 
             var ready = false;
             for (var attempt = 0; attempt < 12 && !ready; attempt++)
@@ -148,6 +153,7 @@ internal static partial class NativeClubAndTransfers
     private static PlayerSearchSnapshot ReadMarketOnMainThread(SearchCriteria criteria, int limit, List<string> applied)
     {
         var bound = false;
+        var unreadable = new List<string>();
         var countText = BindingAccess.TryReadOrBindString(MarketSearch + ".PersonListCount", ref bound);
         var count = int.TryParse(countText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var total) && total >= 0
             ? total : (int?)null;
@@ -166,16 +172,28 @@ internal static partial class NativeClubAndTransfers
             for (var i = 0; i < max; i++)
             {
                 var path = $"{Market}.row{i}";
-                if (list[i] is not { IsNull: false } player || !PlaceRecruitmentRow(path, player)) continue;
+                if (list[i] is not { IsNull: false } player || !PlaceRecruitmentRow(path, player))
+                {
+                    unreadable.Add($"{path}: the row could not be placed in the binding tree");
+                    continue;
+                }
                 var id = BindingAccess.TryReadOrBindString($"{path}.UniqueId", ref bound);
-                if (!int.TryParse(id, out var playerId) || playerId <= 0) continue;
+                if (!int.TryParse(id, out var playerId) || playerId <= 0)
+                {
+                    unreadable.Add($"{path}: UniqueId '{id ?? "unreadable"}' is not a positive player id");
+                    continue;
+                }
                 if ((criteria.MinAge.HasValue || criteria.MaxAge.HasValue) &&
                     !MatchesMarketAge(BindingAccess.TryReadOrBindString($"{path}.Age", ref bound), criteria))
                     continue;
                 if (criteria.Position is not null && !applied.Contains("position") &&
                     !MatchesMarketPosition(BindingAccess.TryReadOrBindString($"{path}.PositionCombinedString", ref bound) ?? "", criteria.Position))
                     continue;
-                if (ReadMarketPlayer(path, ref bound) is not { } row) continue;
+                if (ReadMarketPlayer(path, ref bound) is not { } row)
+                {
+                    unreadable.Add($"{path}: player {playerId} has no readable row fields");
+                    continue;
+                }
                 if (criteria.Statuses.GetValueOrDefault("free_agent") && row.IsRetired == true) continue;
                 GameStateReader.PinRecruitmentPerson(path, row.PlayerId);
                 rows.Add(row);
@@ -198,7 +216,7 @@ internal static partial class NativeClubAndTransfers
                 if (rows.Count >= limit) break;
             }
         }
-        return FinishSearch(criteria, limit, rows, count, applied, nameSearch: false);
+        return FinishSearch(criteria, limit, rows, count, applied, nameSearch: false, unreadable);
     }
 
     private static readonly string[] ReadRowFields =
@@ -461,7 +479,7 @@ internal static partial class NativeClubAndTransfers
     }
 
     private static PlayerSearchSnapshot FinishSearch(SearchCriteria criteria, int limit, List<PlayerSearchResultEntry> rows,
-        int? nativeCount, List<string> applied, bool nameSearch)
+        int? nativeCount, List<string> applied, bool nameSearch, List<string>? unreadableRows = null)
     {
         var unverified = criteria.Statuses.Keys.Where(key => !applied.Contains(key)).ToList();
         if (criteria.MinAge.HasValue && !applied.Contains("min_age")) unverified.Add("min_age");
@@ -496,19 +514,26 @@ internal static partial class NativeClubAndTransfers
                 IsContractExpiring = applied.Contains("expiring_contract") ? true : row.IsContractExpiring
             }).ToList();
 
+        var unreadable = unreadableRows ?? [];
+        var note = nameSearch
+            ? "FM27 global name search. Only readable player results are shown."
+            : unverified.Count == 0
+                ? criteria.Statuses.GetValueOrDefault("free_agent")
+                    ? "The native count includes all out-of-contract records. Readable results exclude known retired players."
+                    : "FM27 recruitment count and the readable result rows."
+                : "Some criteria were checked on a bounded sample of game results. The native count is before those criteria.";
+        if (unreadable.Count > 0)
+            note += $" unreadableRows={unreadable.Count}: {string.Join("; ", unreadable.Take(6))}" +
+                (unreadable.Count > 6 ? "; ..." : string.Empty);
+
         return new PlayerSearchSnapshot
         {
             IsPageOpen = !nameSearch,
             TotalMatches = unverified.Count == 0 && !criteria.Statuses.GetValueOrDefault("free_agent") ? nativeCount : null,
             NativeMatches = nativeCount, ReadableRows = rows.Count, Results = matches,
             NativeFilters = nameSearch ? ["query"] : [..applied], UnverifiedFilters = unverified,
-            Note = nameSearch
-                ? "FM27 global name search. Only readable player results are shown."
-                : unverified.Count == 0
-                    ? criteria.Statuses.GetValueOrDefault("free_agent")
-                        ? "The native count includes all out-of-contract records. Readable results exclude known retired players."
-                        : "FM27 recruitment count and the readable result rows."
-                    : "Some criteria were checked on a bounded sample of game results. The native count is before those criteria."
+            Note = note,
+            UnreadableRows = unreadable
         };
     }
 
@@ -520,8 +545,8 @@ internal static partial class NativeClubAndTransfers
         PlayerSearchResultEntry? ReadVerified()
         {
             var bound = false;
-            var path = GameStateReader.VerifiedSquadPersonPath(playerId.Value, ref bound);
-            var row = path is null ? null : ReadMarketPlayer(path, ref bound);
+            // Rows pinned by search_players and by the recruitment table reader stay verifiable here.
+            var row = PinnedCandidateLookup.ReadPinnedRowOnMainThread(playerId.Value, ref bound);
             return row is not null && string.Equals(row.Name.Trim(), playerName.Trim(), StringComparison.OrdinalIgnoreCase)
                 ? row : null;
         }

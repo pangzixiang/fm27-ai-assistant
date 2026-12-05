@@ -41,7 +41,7 @@ public static class GameToolCatalog
     private static LlmToolDefinition ForExternalClient(LlmToolDefinition tool)
     {
         if (tool.Name == "get_player_detail")
-            return tool with { Description = "Standard game player profile by name or ID, including explicit attributes, positional ability and contract data. For Official In-Game Editor (IGE) hidden attributes and exact CA/PA, call get_ige_player_hidden_profile." };
+            return tool with { Description = "Standard game player profile by name or ID, including explicit attributes, positional ability and contract data. Pass player_id for candidates returned by search_players; the result reports source and profileOpened. For Official In-Game Editor (IGE) hidden attributes and exact CA/PA, call get_ige_player_hidden_profile." };
 
         return tool;
     }

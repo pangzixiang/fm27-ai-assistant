@@ -74,6 +74,12 @@ internal static partial class NativeClubAndTransfers
             await NativeScreenNavigation.NavigateAsync("transfers", null, ct);
 
         await Task.Delay(650, ct);
+        // The bookmark click is only a trigger: verify the page before reading it.
+        if (openedBookmark && !await MainThreadDispatcher.RunAsync(IsTransferActivityPageOpenOnMainThread, ct))
+        {
+            await NativeScreenNavigation.NavigateAsync("transfers", null, ct);
+            await Task.Delay(650, ct);
+        }
         snap = await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
         if (snap.Offers.Count > 0) return snap;
 
@@ -117,6 +123,73 @@ internal static partial class NativeClubAndTransfers
                 label.Contains("Transfer Centre", StringComparison.OrdinalIgnoreCase))
                 return NativeUiTableHelper.ClickButton(element.TryCast<SIButton>());
         }
+        return false;
+    }
+
+    /// <summary>Transfer Activity page is open: its own controls are visible. The bookmark bar is also on the Portal, so a visible bookmark alone does not count.</summary>
+    internal static bool IsTransferActivityPageOpenOnMainThread() => HasVisibleTransferActivityControlsOnMainThread();
+
+    /// <summary>Transfer Activity controls are readable: visible transfer controls, or bound offer rows that carry a name.</summary>
+    internal static bool IsTransferActivityPageReadyOnMainThread() =>
+        HasVisibleTransferActivityControlsOnMainThread() || HasTransferActivityBindingsOnMainThread();
+
+    private static bool HasVisibleTransferActivityControlsOnMainThread()
+    {
+        try
+        {
+            foreach (var element in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(element)) continue;
+                var name = element.name ?? string.Empty;
+                if (name.Contains("TransferActivity", StringComparison.OrdinalIgnoreCase) ||
+                    name.Contains("TransferCentre", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (element.TryCast<SIButton>() is not { } button) continue;
+                var events = NativeGameFlow.DescribeButtonEvents(button);
+                if (events.Contains("TransferActivity", StringComparison.OrdinalIgnoreCase) ||
+                    events.Contains("TransferCentre", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (ClassifyTransferOfferButton(events, NativeGameFlow.ReadButtonText(button)) is not null)
+                    return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool HasTransferActivityBindingsOnMainThread()
+    {
+        // TransferActivity nodes exist on every screen; only a bound offer row with a name means the page is readable.
+        try
+        {
+            foreach (var path in BindingAccess.EnumeratePaths(8000))
+            {
+                if (!path.Contains("TransferActivity", StringComparison.OrdinalIgnoreCase) ||
+                    !path.EndsWith(".Name", StringComparison.Ordinal)) continue;
+                if (!string.IsNullOrWhiteSpace(BindingAccess.CleanRichText(BindingAccess.TryReadString(path) ?? string.Empty)))
+                    return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool HasTransferActivityBookmarkOnMainThread()
+    {
+        try
+        {
+            foreach (var element in NativeUiTableHelper.AllElements())
+            {
+                if (element.name != "BookmarkButton" || !NativeUiTableHelper.IsShown(element) || !element.enabledInHierarchy)
+                    continue;
+                var label = NativeGameFlow.ReadButtonText(element);
+                if (label.Contains("转会活动", StringComparison.OrdinalIgnoreCase) ||
+                    label.Contains("Transfer Activity", StringComparison.OrdinalIgnoreCase) ||
+                    label.Contains("Transfer Centre", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+        catch { }
         return false;
     }
 
@@ -315,20 +388,23 @@ internal static partial class NativeClubAndTransfers
         if (step.Parameters.ContainsKey("clauses") || step.Parameters.ContainsKey("wagePercent"))
             return RejectRecruitment("Specifying loan wage contributions or custom clauses requires the native offer editor.");
 
+        const string FreeAgentUnknown = "freeAgentUnknown: FM27 could not confirm from the recruitment database whether this player is unattached. Run search_players(free_agent=true) first, or use propose_contract_offer(operation=start_free_agent).";
         var target = await VerifyRecruitmentTargetAsync(playerId, playerName, ct);
         if (target.Player is null)
-            return RejectRecruitment("Could not verify the supplied player ID and name in FM27.");
+            return RejectRecruitment($"Could not verify the supplied player ID and name in FM27. {FreeAgentUnknown}");
         if (target.Player.IsRetired == true)
             return RejectRecruitment($"'{target.Player.Name}' is retired in FM27.");
         if (target.IsFreeAgent == true)
             return RejectRecruitment($"'{target.Player.Name}' has no club. Use propose_contract_offer with operation=start_free_agent, player_id={playerId}, and the verified player name.");
+        // Unconfirmed free-agent status is not a reason to stop, but every later failure has to say so.
+        var freeAgentNote = target.IsFreeAgent is null ? $" {FreeAgentUnknown}" : string.Empty;
 
         if (await MainThreadDispatcher.RunAsync(() => NativeGameFlow.ReadActiveDialogOnMainThread()?.IsOpen == true ||
             IsOfferScreenOpenOnMainThread(), ct))
             return RejectRecruitment("Resolve the existing dialog or offer editor before opening a new offer.");
 
         if (!await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, target.Player.Name, ct))
-            return RejectRecruitment($"Could not open the verified profile for '{target.Player.Name}'.");
+            return RejectRecruitment($"Could not open the verified profile for '{target.Player.Name}'.{freeAgentNote}");
 
         var (invoked, detail) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(
             ["PersonMakeOfferForPlayer"], [], ct, personId: playerId);
@@ -336,23 +412,23 @@ internal static partial class NativeClubAndTransfers
             (invoked, detail) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(
                 ["PersonMakeOfferForPlayer"], [], ct, personId: playerId, verifiedShortcut: true);
         if (!invoked)
-            return RejectRecruitment($"FM27 did not expose an offer for '{target.Player.Name}'. {detail}");
+            return RejectRecruitment($"FM27 did not expose an offer for '{target.Player.Name}'. {detail}{freeAgentNote}");
 
         var tab = bidType == "loan" ? "loan-offer-button" : "transfer-offer-button";
         var opened = await WaitForBidFormAsync(ct);
         if (!opened)
-            return await BidUnavailableAsync($"FM27 did not open an offer form for '{target.Player.Name}'.", ct);
+            return await BidUnavailableAsync($"FM27 did not open an offer form for '{target.Player.Name}'.", ct, freeAgentNote);
 
         await MainThreadDispatcher.RunAsync(() => ClickButtonWithName(tab), ct);
         if (!await WaitForBidFormAsync(ct))
-            return await BidUnavailableAsync($"FM27 did not open the requested {bidType} offer.", ct);
+            return await BidUnavailableAsync($"FM27 did not open the requested {bidType} offer.", ct, freeAgentNote);
 
         if (fee.HasValue)
         {
             var entered = await MainThreadDispatcher.RunAsync(() =>
                 FindBidFeeOnMainThread() is { } box && NativeFormAndPersonHelper.SetComboboxLongOnMainThread(box, fee.Value), ct);
             if (!entered)
-                return await BidUnavailableAsync("FM27 did not expose an editable offer fee.", ct);
+                return await BidUnavailableAsync("FM27 did not expose an editable offer fee.", ct, freeAgentNote);
         }
 
         var prepared = await PollBidAsync(() =>
@@ -361,14 +437,14 @@ internal static partial class NativeClubAndTransfers
             return (fee is null || displayed == fee) && FindBidSendOptionOnMainThread() is not null;
         }, ct);
         if (!prepared)
-            return await BidUnavailableAsync("The offer editor did not show the requested fee and an enabled Send Offer action.", ct);
+            return await BidUnavailableAsync("The offer editor did not show the requested fee and an enabled Send Offer action.", ct, freeAgentNote);
 
         var submitted = await MainThreadDispatcher.RunAsync(() =>
             (fee is null || ReadBidFeeOnMainThread() == fee) &&
             FindBidSendOptionOnMainThread() is { } send &&
             NativeInboxAndTalk.TryRespondConversationOnMainThread("reply", send, null), ct);
         if (!submitted)
-            return await BidUnavailableAsync("FM27 did not accept the verified offer submission.", ct);
+            return await BidUnavailableAsync("FM27 did not accept the verified offer submission.", ct, freeAgentNote);
 
         var acknowledged = await PollBidAsync(() => FindBidExitOptionOnMainThread() is not null &&
             FindBidSendOptionOnMainThread() is null, ct);
@@ -406,13 +482,13 @@ internal static partial class NativeClubAndTransfers
         return false;
     }
 
-    private static async Task<GameActionApplyResult> BidUnavailableAsync(string message, CancellationToken ct)
+    private static async Task<GameActionApplyResult> BidUnavailableAsync(string message, CancellationToken ct, string extraNote = "")
     {
         var (dialog, fee, ready) = await MainThreadDispatcher.RunAsync(() =>
             (NativeGameFlow.ReadActiveDialogOnMainThread(), ReadBidFeeOnMainThread(), FindBidSendOptionOnMainThread() is not null), ct);
-        return RejectRecruitment(dialog is { IsOpen: true }
+        return RejectRecruitment((dialog is { IsOpen: true }
             ? $"{message} FM27 dialog: {dialog.Title} {dialog.Body}"
-            : $"{message} Native fee: {fee?.ToString() ?? "unavailable"}, send available: {ready}.");
+            : $"{message} Native fee: {fee?.ToString() ?? "unavailable"}, send available: {ready}.") + extraNote);
     }
 
     private static FM.UI.Widgets.FMCombobox? FindBidFeeOnMainThread()

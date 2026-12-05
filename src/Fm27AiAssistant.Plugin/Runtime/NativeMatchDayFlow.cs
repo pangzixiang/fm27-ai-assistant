@@ -47,6 +47,8 @@ internal static class NativeMatchDayFlow
 
         var available = new List<string>();
         var dugoutCards = new List<DugoutCardSnapshot>();
+        var isPanelOpen = isDuringMatch && GameMatchPlayback.IsInTacticalChanges(GameMatchPlayback.GetActiveUi());
+        var panelCloseAvailable = false;
 
         if (dialog is not { IsOpen: true })
         {
@@ -64,6 +66,8 @@ internal static class NativeMatchDayFlow
                         AddUnique(available, isPaused ? "resume" : "pause");
                     if (ev.Contains("MatchCloseTacticalPanel", StringComparison.OrdinalIgnoreCase))
                     {
+                        panelCloseAvailable = true;
+                        AddUnique(available, "close_panel");
                         AddUnique(available, "resume");
                         AddUnique(available, "proceed_stage");
                     }
@@ -92,17 +96,28 @@ internal static class NativeMatchDayFlow
             }
             catch { }
 
-            if (isDuringMatch && GameMatchPlayback.IsInTacticalChanges(GameMatchPlayback.GetActiveUi()))
+            if (isPanelOpen || panelCloseAvailable)
             {
+                isPanelOpen = true;
+                AddUnique(available, "close_panel");
                 AddUnique(available, "resume");
                 AddUnique(available, "proceed_stage");
             }
 
             AddUnique(available, "set_playback");
         }
+        else
+        {
+            // An open modal dialog must not deadlock the flow: offer respond_dialog next to close_panel.
+            panelCloseAvailable = HasCloseTacticalPanelButtonOnMainThread();
+            isPanelOpen = isPanelOpen || panelCloseAvailable;
+            AddUnique(available, "respond_dialog");
+            if (isPanelOpen) AddUnique(available, "close_panel");
+        }
 
         var readiness = ReadReadinessOnMainThread(header, isMatchDay, dialog);
-        if (readiness == "Loading")
+        // Game processing must not hide the dialog/panel actions of a running match.
+        if (readiness == "Loading" && !(isDuringMatch && dialog is { IsOpen: true }))
             available.Clear();
 
         return new MatchDayFlowSnapshot
@@ -116,6 +131,9 @@ internal static class NativeMatchDayFlow
             Score = isDuringMatch ? $"{header.Match.HomeTeam} {header.Match.HomeScore}-{header.Match.AwayScore} {header.Match.AwayTeam}" : string.Empty,
             LineupIssues = lineupIssues,
             AvailableFlowActions = available,
+            IsPanelOpen = isPanelOpen,
+            PanelKind = isPanelOpen ? "InMatchTactics" : "None",
+            PanelCloseAvailable = panelCloseAvailable,
             DugoutCards = dugoutCards,
             Playback = ReadPlaybackSettingsOnMainThread(),
             ActiveDialog = dialog
@@ -149,17 +167,35 @@ internal static class NativeMatchDayFlow
                 ObservedStatus = VerificationStatus.Rejected,
                 Message = "FM27 is loading the match. Use wait_for_state_change with until=match_ready."
             };
+        if (action == "close_panel")
+            return await ExecuteClosePanelAsync(step, before, ct);
+
         if (before.ActiveDialog is { IsOpen: true } openDialog)
         {
             var btns = openDialog.Buttons.Count > 0 ? $" (buttons: {string.Join(", ", openDialog.Buttons)})" : string.Empty;
+            var panelHint = before.IsPanelOpen
+                ? $" control_match_flow(close_panel) is also available (panel={before.PanelKind})."
+                : string.Empty;
             return new GameActionApplyResult
             {
                 Submitted = false,
                 ObservedStatus = VerificationStatus.Rejected,
-                Message = $"Blocked by open modal dialog '{openDialog.Title}'{btns}; call respond_dialog first.",
+                Message = $"Blocked by open modal dialog '{openDialog.Title}'{btns}; call respond_dialog first.{panelHint}",
                 ReadbackBefore = $"{before.Phase} (dialog={openDialog.Title})",
                 ReadbackAfter = $"{before.Phase} (dialog={openDialog.Title})"
             };
+        }
+
+        var closedInMatchTactics = false;
+        if (action is "resume" or "proceed_stage" && before.IsDuringMatch && before.IsPanelOpen)
+        {
+            // Close the overlay first and verify that on its own, then run the requested action and verify it separately.
+            var (closeResult, afterClose) = await ClosePanelAndVerifyAsync(step, before, ct);
+            if (closeResult.ObservedStatus != VerificationStatus.Applied)
+                return closeResult;
+
+            closedInMatchTactics = true;
+            before = afterClose;
         }
 
         if (action == "resume" && before.IsDuringMatch && !before.IsPaused)
@@ -184,30 +220,6 @@ internal static class NativeMatchDayFlow
                 ReadbackBefore = $"{before.Phase} (paused=True)",
                 ReadbackAfter = $"{before.Phase} (paused=True)"
             };
-        }
-
-        var closedInMatchTactics = false;
-        if (action is "resume" or "proceed_stage" && before.IsDuringMatch)
-        {
-            closedInMatchTactics = await MainThreadDispatcher.RunAsync(
-                () => (GameMatchPlayback.IsInTacticalChanges(GameMatchPlayback.GetActiveUi()) || HasCloseTacticalPanelButtonOnMainThread())
-                    && GameMatchPlayback.TryCloseInMatchTacticsOverlay(confirmChanges: true), ct);
-            if (closedInMatchTactics)
-            {
-                await Task.Delay(650, ct);
-                var afterClose = await MainThreadDispatcher.RunAsync(ReadMatchDayFlowOnMainThread, ct);
-                if (action == "proceed_stage" || !afterClose.IsPaused || !afterClose.IsDuringMatch || afterClose.Phase != before.Phase)
-                {
-                    return new GameActionApplyResult
-                    {
-                        Submitted = true,
-                        ObservedStatus = VerificationStatus.Applied,
-                        Message = $"Confirmed and closed in-match tactics overlay ({before.Phase} -> {afterClose.Phase}, paused={afterClose.IsPaused}).",
-                        ReadbackBefore = $"{before.Phase} (paused={before.IsPaused}, inMatchTactics=True)",
-                        ReadbackAfter = $"{afterClose.Phase} (paused={afterClose.IsPaused})"
-                    };
-                }
-            }
         }
 
         var submitted = await MainThreadDispatcher.RunAsync(() =>
@@ -275,8 +287,8 @@ internal static class NativeMatchDayFlow
         {
             Submitted = true,
             ObservedStatus = VerificationStatus.Applied,
-            Message = $"Executed match flow action '{action}' ({before.Phase} -> {after.Phase}).",
-            ReadbackBefore = $"{before.Phase} (paused={before.IsPaused})",
+            Message = $"Executed match flow action '{action}' ({before.Phase} -> {after.Phase}){(closedInMatchTactics ? " after closing the in-match tactics overlay" : string.Empty)}.",
+            ReadbackBefore = $"{before.Phase} (paused={before.IsPaused}{(closedInMatchTactics ? ", panelClosed=True" : string.Empty)})",
             ReadbackAfter = $"{after.Phase} (paused={after.IsPaused})"
         };
     }
@@ -925,6 +937,85 @@ internal static class NativeMatchDayFlow
         catch { }
         return false;
     }
+
+    private static async Task<GameActionApplyResult> ExecuteClosePanelAsync(
+        ActionStep step, MatchDayFlowSnapshot before, CancellationToken ct)
+    {
+        if (!before.IsPanelOpen)
+        {
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Applied,
+                Message = $"No in-match panel is open (phase={before.Phase}); the pause state was not touched (paused={before.IsPaused}).",
+                ReadbackBefore = DescribePanelState(before),
+                ReadbackAfter = DescribePanelState(before)
+            };
+        }
+
+        var (result, _) = await ClosePanelAndVerifyAsync(step, before, ct);
+        return result;
+    }
+
+    private static async Task<(GameActionApplyResult Result, MatchDayFlowSnapshot After)> ClosePanelAndVerifyAsync(
+        ActionStep step, MatchDayFlowSnapshot before, CancellationToken ct)
+    {
+        var confirmChanges = !string.Equals(
+            step.Parameters.GetValueOrDefault("confirmChanges", bool.TrueString),
+            bool.FalseString,
+            StringComparison.OrdinalIgnoreCase);
+        var closed = await MainThreadDispatcher.RunAsync(
+            () => GameMatchPlayback.TryCloseInMatchTacticsOverlay(confirmChanges), ct);
+        if (!closed)
+        {
+            return (new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Rejected,
+                Message = $"Could not close the in-match tactics overlay (panel={before.PanelKind}, confirmChanges={confirmChanges}).",
+                ReadbackBefore = DescribePanelState(before),
+                ReadbackAfter = DescribePanelState(before)
+            }, before);
+        }
+
+        await Task.Delay(650, ct);
+        var after = await MainThreadDispatcher.RunAsync(ReadMatchDayFlowOnMainThread, ct);
+        if (after.ActiveDialog is { IsOpen: true } dialog)
+        {
+            return (new GameActionApplyResult
+            {
+                Submitted = true,
+                ObservedStatus = VerificationStatus.Rejected,
+                Message = $"Closed the in-match tactics overlay, but a modal dialog is open. Blocker: Dialog: {dialog.Title} (body={dialog.Body}) -> suggested tool: respond_dialog.",
+                ReadbackBefore = DescribePanelState(before),
+                ReadbackAfter = DescribePanelState(after)
+            }, after);
+        }
+
+        if (after.IsPanelOpen)
+        {
+            return (new GameActionApplyResult
+            {
+                Submitted = true,
+                ObservedStatus = VerificationStatus.Unverified,
+                Message = $"Submitted the panel close (confirmChanges={confirmChanges}), but the in-match tactics overlay is still open.",
+                ReadbackBefore = DescribePanelState(before),
+                ReadbackAfter = DescribePanelState(after)
+            }, after);
+        }
+
+        return (new GameActionApplyResult
+        {
+            Submitted = true,
+            ObservedStatus = VerificationStatus.Applied,
+            Message = $"Closed the in-match tactics overlay (confirmChanges={confirmChanges}); no dialog is open and the pause state was not touched (paused={after.IsPaused}).",
+            ReadbackBefore = DescribePanelState(before),
+            ReadbackAfter = DescribePanelState(after)
+        }, after);
+    }
+
+    private static string DescribePanelState(MatchDayFlowSnapshot flow) =>
+        $"{flow.Phase} (paused={flow.IsPaused}, panel={(flow.IsPanelOpen ? flow.PanelKind : "None")}, dialog={(flow.ActiveDialog is { IsOpen: true } open ? open.Title : "none")})";
 
     private static void AddUnique(List<string> list, string item)
     {

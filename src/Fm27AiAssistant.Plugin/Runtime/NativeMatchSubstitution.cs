@@ -77,6 +77,28 @@ internal static class NativeMatchSubstitution
                 ReadbackBefore = $"#{leaving}", ReadbackAfter = $"{after.Name} (#{entering})"
             };
         }
+        if (match.LineupSource == "visible-bar")
+        {
+            // The visible squad bar has no player ids: confirm by name plus shirt number.
+            var enteringPlayer = snapshot.Squad.FirstOrDefault(p => p.PlayerId == entering)
+                ?? match.Bench.FirstOrDefault(p => p.PlayerId == entering);
+            var leavingPlayer = snapshot.Squad.FirstOrDefault(p => p.PlayerId == leaving)
+                ?? match.Bench.FirstOrDefault(p => p.PlayerId == leaving);
+            var entered = enteringPlayer is not null && match.VisibleStarters.Any(row =>
+                row.ShirtNumber is not null && VisibleMatchReadback.NameMatches(enteringPlayer, row.Name));
+            var stillOnPitch = leavingPlayer is not null && match.VisibleStarters.Any(row =>
+                VisibleMatchReadback.NameMatches(leavingPlayer, row.Name));
+            if (entered && !stillOnPitch)
+            {
+                return new GameActionApplyResult
+                {
+                    Submitted = submitted, ObservedStatus = VerificationStatus.Applied,
+                    Message = $"可见阵容条回读确认 {enteringPlayer!.Name}（#{entering}）已经替换 #{leaving}。",
+                    ReadbackBefore = $"#{leaving}", ReadbackAfter = $"{enteringPlayer!.Name} (#{entering})"
+                };
+            }
+        }
+
         var bound = false;
         foreach (var (path, _) in BindingAccess.WalkTree())
         {
@@ -93,8 +115,16 @@ internal static class NativeMatchSubstitution
                 Message = "比赛底栏显示替补已进入该位置的待生效状态。", ReadbackBefore = $"#{leaving}", ReadbackAfter = $"#{entering}（待生效）"
             };
         }
-        return Unverified(submitted);
+        // The visible bar cannot confirm a pending substitution, so report it as pending instead of unverified.
+        return match.LineupSource == "visible-bar" ? PendingVisibleBar(submitted) : Unverified(submitted);
     }
+
+    private static GameActionApplyResult PendingVisibleBar(bool submitted) => new()
+    {
+        Submitted = submitted, ObservedStatus = VerificationStatus.PendingInGame,
+        Message = "可见阵容条（visible-bar）尚无法确认换人已生效；请在比赛画面核对后再回读同一提案。",
+        ReadbackBefore = "visible-bar", ReadbackAfter = "pending"
+    };
 
     private static string MenuPath => $"fm27ai.g{GameStateReader.PullGen}.matchSubstitution";
 

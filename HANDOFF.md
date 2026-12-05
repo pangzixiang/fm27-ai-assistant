@@ -1,5 +1,20 @@
 # 开发交接
 
+## 2026-12-06 v2.1.22 修复 Hermes 11 条未结工单
+
+- 范围：7 条新上报（`678cb36777` blocker、`eaafb757e5`、`a401bfadac`、`25f60eddc4`、`cbe765fc46`、`56242e69c7`、`6a39b5b42f`）与 4 条旧待修（#4 `2ec349ca94`、#6 `ede44ba89f`、#13 `aa38b2d4cb`、#16 `1570b220bc`）。
+- 弹窗与比赛内卡死：`respond_dialog` 按标题/正文/按钮识别弹窗，同一弹窗重开返回 `Rejected`（`reopened=true`、`reopenCount`）并阻止无限重试；关闭战术覆盖层后复检，新增 `control_match_flow(close_panel)` 与 `get_match_day_flow` 的 `isPanelOpen`/`panelKind`/`panelCloseAvailable`；弹窗打开时 `availableFlowActions` 给出 `respond_dialog`/`close_panel` 而不是空列表。
+- 实时阵容：`ReadMatch` 改为绑定树 + 可见阵容条两级读取，首发判定放宽到 1–11 人（红牌后 10 人不再整半场失败），输出 `lineupSource`/`visibleStarters`/`visibleBench`/`sentOff`/`injuryHints`；换人预检与回读接受 `visible-bar` 来源；事件监听新增 `dialog_reopened` 与 `injury_dialog`。
+- 回执与超时：球衣号码确认纳入 `Processing` 回执并有界等待原生确认弹窗（未出现时 `PendingInGame` + `dialogExpected=true`），新增号码/收件箱/弹窗回读分支；同步写 45 秒软上限，超时返回 `Processing` + `proposalId` + `requestId` + `nextAction=wait_for_proposal`；直接工具回执带 `requestId` 并写入请求日志，重启后 `get_proposal_status` 不再返回 `UnknownOutcome`；`respond_inbox_message` 用状态变化等待并区分 `applied`/`appliedButUnconfirmed`/`notApplied`。
+- 档案/合同/导航：`get_player_detail` 支持 `player_id` 并复用 `search_players` 钉住的行（`source`/`profileOpened`）；`search_players` 不再静默丢弃读不到的行（`unreadableRows`）；`get_contract_negotiation` 按原生面板与最近合同提案判定 `isActive`/`stage`（`Submitted`/`AwaitingResponse`）并给出 `pendingInboxMessageId`/`nextAction`；导航回执改为 `navigated`/`pageReady`/`route`/`availableEntries`，页面已开但控件未就绪不算失败。
+- 旧工单：定位球页已配置时 `propose_setup_wizard` 返回 `Applied` + `alreadyConfigured=true`；`scout_player` 可打开自由球员档案，自由球员转会报价提前 `Rejected` 并指向 `start_free_agent`；#13 代码未改（v2.1.0 已修并实机闭环），仅回写工单状态。
+- 构建与测试：Release 构建 0 错误；130 项离线测试通过（新增 `V122AcceptanceTests`，并按新回执契约更新 `McpBridgeAcceptanceTests` 的重启后回执断言）。
+- 141 实机（独立副本 `FM27-Bug35-QA.fm`；正式档 `FM27-AUTO-2026-07-15.fm` 哈希 `19D282D6…493D` 在两次部署前后一致，回载后复核 `match=True`）：
+  - 已验证：transfers 从 Portal 实际导航（`route=guid`）；`get_player_detail(player_id=…)` 读到检索候选的姓名/年龄/位置；自由球员 `scout_player` `Applied`、转会报价提前 `Rejected` 并提示 `start_free_agent`；`start_free_agent` 后 `get_contract_negotiation` 返回 `isActive=true`、`stage=Promises`；`respond_inbox_message` 判定 `Applied`（`mustRespond 1->0`）；`respond_dialog` 在 4 个真实弹窗上正确识别「同标题不同正文的下一个确认弹窗」；比赛中 `get_live_match_state` 为 `lineupSource=binding` 且条件可读；`close_panel` 在无面板时返回 `Applied` 且不动暂停态；换人 `PendingInGame` 后恢复推进（20′→24′，`subsUsed=1`）；球衣号码 `auto_assign`/`confirm` 返回 `Processing` 并收敛为 `Applied`（原生确认弹窗已确认）。
+  - 未复现/未验证：38′ 伤病弹框循环与红牌 10 人场景未在本场复现（可见阵容条降级读取与 `dialog_reopened`/`injury_dialog` 事件只有离线覆盖）；比赛内战术面板本场未自动弹出，`close_panel` 的「面板已开」分支未实机验证；定位球「已配置」分支因定位球页在赛前与比赛日赛前均无法打开而未实机验证；`respond_dialog` 的「关闭」分支未单独取样（现有样本均为「下一个弹窗」）。
+- 已知缺口：`get_shirt_numbers` 仍不返回球员行（`ReadShirtNumbersOnMainThread` 未填充 `players`/`usedNumbers`），因此号码 `assign` 的回读只能停在 `Unverified`，`confirm` 靠 `continue.State` 收敛。
+- 141 已部署 2.1.22（MCP 回报 `2.1.22.0`）；`fm27-mcp-use` 技能文本的本次更新随下一次安装生效。验证后已回载正式档（分支 `fm27-auto-2026-07-15-fm-fb1e0aaa94d8`、柏林赫塔、2028-07-29、`full_auto`、关闭赛前自动存档），141 上的 `FM27-*` 计划任务、`Downloads\fm27-v2122` 与 QA 副本已清理。
+
 ## 2026-12-05 v2.1.20 开球接管、转会报价与自由球员详情
 
 - Hermes 会话记录显示，赛前推进后执行了 `sleep 45`，重新读取已是 22′，柏林赫塔 0–1 落后。已更新 `SOUL.md`、实战笔记及 MCP 技能，开球时使用 `wait_for_state_change(until="match_ready")` 和 `wait_for_match_event(resume_first=true)`。全自动开球在首次可播放时由游戏插件暂停一次，回读为 `ReadyPaused`。

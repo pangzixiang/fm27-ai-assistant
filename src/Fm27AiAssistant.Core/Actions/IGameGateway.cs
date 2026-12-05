@@ -15,6 +15,10 @@ public sealed record GameActionApplyResult
     public long? NativeReadbackMs { get; init; }
     public long? MainThreadQueueMs { get; init; }
     public long? MainThreadWorkMs { get; init; }
+    /// <summary>applied, appliedButUnconfirmed or notApplied for direct write tools.</summary>
+    public string? Verification { get; init; }
+    /// <summary>True when a setup wizard was not needed because the page is already configured.</summary>
+    public bool? AlreadyConfigured { get; init; }
 }
 
 /// <summary>

@@ -210,4 +210,7 @@ public sealed record NavigationResultSnapshot
     public string Screen { get; init; } = string.Empty;
     public string? Target { get; init; }
     public string Message { get; init; } = string.Empty;
+    public bool PageReady { get; init; } = true;
+    public string Route { get; init; } = "none";
+    public List<string> AvailableEntries { get; init; } = new();
 }

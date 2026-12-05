@@ -200,6 +200,9 @@ public sealed record MatchDayFlowSnapshot
     public string? InjuryStopPlayer { get; init; }
     public List<string> LineupIssues { get; init; } = new();
     public List<string> AvailableFlowActions { get; init; } = new();
+    public bool IsPanelOpen { get; init; }
+    public string PanelKind { get; init; } = "None"; // None, InMatchTactics
+    public bool PanelCloseAvailable { get; init; }
     public List<DugoutCardSnapshot> DugoutCards { get; init; } = new();
     public MatchPlaybackSettingsSnapshot Playback { get; init; } = new();
     public ActiveDialogSnapshot? ActiveDialog { get; init; }
@@ -299,6 +302,7 @@ public sealed record PlayerSearchSnapshot
     public List<string> NativeFilters { get; init; } = new();
     public List<string> UnverifiedFilters { get; init; } = new();
     public List<PlayerSearchResultEntry> Results { get; init; } = new();
+    public List<string> UnreadableRows { get; init; } = new();
     public string? NavigationHint { get; init; }
     public string? Note { get; init; }
 }
@@ -360,6 +364,12 @@ public sealed record ContractNegotiationSnapshot
     public List<string> Clauses { get; init; } = new();
     public List<string> AvailableActions { get; init; } = new();
     public string? Note { get; init; }
+    public string? LastProposalId { get; init; }
+    public string? LastProposalOperation { get; init; }
+    public bool SubmittedToGame { get; init; }
+    public string? PendingInboxMessageId { get; init; }
+    public string? NextAction { get; init; }
+    public bool PlayerMismatch { get; init; }
 }
 
 public sealed record StaffResponsibilityEntry

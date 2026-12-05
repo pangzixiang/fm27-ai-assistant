@@ -130,6 +130,10 @@ public sealed record PlayerSnapshot
     public string? ScoutKnowledgePercent { get; init; }
     public string? ScoutGrade { get; init; }
     public bool IsYouthProspect { get; init; }
+    /// <summary>profile, recruitment_row or squad.</summary>
+    public string? Source { get; init; }
+    /// <summary>False when only the recruitment row could be read and the native profile was not opened.</summary>
+    public bool ProfileOpened { get; init; } = true;
     public bool IsOnLoan { get; init; }
     public string? LoanClub { get; init; }
     public string? LoanReportSummary { get; init; }
@@ -314,6 +318,15 @@ public sealed record MatchSnapshot
     public int? NativeSubsRemaining { get; init; }
     public bool? CanMakeSubstitution { get; init; }
     public bool HasLiveLineupReadback { get; init; }
+    /// <summary>True only when the PlayersList*/playerinfo binding tree produced the lineup.</summary>
+    public bool HasBindingLineupReadback { get; init; }
+    /// <summary>binding, visible-bar or none.</summary>
+    public string LineupSource { get; init; } = "none";
+    public List<VisibleLineupRow> VisibleStarters { get; init; } = new();
+    public List<VisibleLineupRow> VisibleBench { get; init; } = new();
+    public List<string> UnparsedLineupRows { get; init; } = new();
+    public List<string> SentOff { get; init; } = new();
+    public List<string> InjuryHints { get; init; } = new();
     public List<PlayerSnapshot> KickoffLineup { get; init; } = new();
     public List<PlayerSnapshot> Bench { get; init; } = new();
     public List<MatchTweakOption> AvailableTeamTweaks { get; init; } = new();

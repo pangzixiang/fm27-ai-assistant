@@ -179,15 +179,21 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             if (invocation.Proposal is not { } proposal)
             {
                 var data = invocation.Data!.Value;
+                if (identity is not null) data = WithRequestId(data, identity.Id);
                 var result = (data, data.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.False);
-                if (identity is not null) _directReceipts[identity.Id] = result;
+                if (identity is not null)
+                {
+                    _directReceipts[identity.Id] = result;
+                    SaveReceipt(identity.Id, result);
+                }
                 return result;
             }
 
             var entry = new ProposalRecord(proposal, name, arguments.Clone(), PreviewKey(invocation))
             {
                 PreviewMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
-                RequestId = identity?.Id
+                RequestId = identity?.Id,
+                RequestFingerprint = identity?.Fingerprint
             };
             if (identity is not null) ReserveRequest(identity, proposal.ProposalId);
             _proposals.Add(proposal.ProposalId, entry);
@@ -292,22 +298,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         cancellationToken.ThrowIfCancellationRequested();
         if (UsesProcessingReceipt(entry))
             return await StartProposalAsync(entry, cancellationToken);
-        entry.Result = new ActionExecutionResult
-        {
-            ProposalId = entry.Proposal.ProposalId,
-            OverallStatus = VerificationStatus.Unverified,
-            Summary = "Auto-confirm submission in progress."
-        };
-        try
-        {
-            var result = await _engine.ConfirmAndApplyAsync(entry.Proposal, gameStopping);
-            entry.Result = result with { ReadbackSnapshot = null };
-        }
-        catch (Exception ex) when (ex is IOException or TimeoutException or InvalidOperationException or OperationCanceledException)
-        {
-            // Leave receipt for readback.
-        }
-        return Show(entry);
+        return await ApplyWithSoftCapAsync(entry, cancellationToken);
     }
 
     private async Task<(JsonElement, bool)> ConfirmAsync(JsonElement arguments, CancellationToken requestToken)
@@ -315,6 +306,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         CheckKeys(arguments, "proposal_id", "preview_version", "queue_if_busy");
         var entry = Find(arguments);
         if (entry.IsQueued) return Show(entry);
+        if (entry.Execution is not null) return Show(entry);
         if (!arguments.TryGetProperty("preview_version", out var version) || version.ValueKind != JsonValueKind.Number ||
             !version.TryGetInt32(out var parsed) || parsed != PreviewVersion)
             throw new ArgumentException("Use the preview_version displayed with this proposal.");
@@ -345,31 +337,17 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
 
         entry.ConfirmationMs = (long)Stopwatch.GetElapsedTime(confirmationStarted).TotalMilliseconds;
         requestToken.ThrowIfCancellationRequested();
+        // The journal entry must exist before the first event reaches FM27, so a timeout at any moment stays
+        // recoverable by request_id or proposal_id.
+        EnsureRequestReserved(entry);
         if (UsesProcessingReceipt(entry))
             return await StartProposalAsync(entry, requestToken);
-        // Record the uncertain receipt before submitting. A client disconnect after this point must not
-        // cancel the receipt or turn a retry into a second submission.
-        entry.Result = new ActionExecutionResult
-        {
-            ProposalId = entry.Proposal.ProposalId,
-            OverallStatus = VerificationStatus.Unverified,
-            Summary = "Submission outcome is uncertain. Use get_proposal_status to read back the action."
-        };
-        try
-        {
-            var result = await _engine.ConfirmAndApplyAsync(entry.Proposal, gameStopping);
-            entry.Result = result with { ReadbackSnapshot = null };
-        }
-        catch (Exception ex) when (ex is IOException or TimeoutException or InvalidOperationException or OperationCanceledException)
-        {
-            // An event could already have reached FM27. Leave the receipt available for readback.
-        }
-        return Show(entry);
+        return await ApplyWithSoftCapAsync(entry, requestToken);
     }
 
     private static bool UsesProcessingReceipt(ProposalRecord entry) =>
         entry.Name is "propose_tactic_change" or "propose_ige_edit" or "propose_ige_quick_action"
-            or "propose_transfer_or_loan_bid" or "propose_contract_offer" ||
+            or "propose_transfer_or_loan_bid" or "propose_contract_offer" or "propose_shirt_numbers" ||
         (entry.Proposal.Steps.Count == 1 && entry.Proposal.Steps[0].Kind == AssistantActionKind.ApplyPreMatchLineupSlot);
 
     private async Task<(JsonElement, bool)> StartProposalAsync(ProposalRecord entry, CancellationToken ct)
@@ -415,6 +393,63 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         {
             entry.ApplyMs = timer.ElapsedMilliseconds;
             entry.ApplyFinishedUtc = DateTimeOffset.UtcNow;
+        }
+    }
+
+    private static readonly TimeSpan SynchronousWriteSoftCap = TimeSpan.FromSeconds(45);
+
+    /// <summary>
+    /// Runs a confirmed write and returns its receipt. A write that is still running after the soft cap hands back
+    /// a recoverable Processing receipt with nextAction=wait_for_proposal instead of letting the client's own
+    /// timeout fire first; the write keeps running and its receipt is filled in when it finishes.
+    /// </summary>
+    private async Task<(JsonElement, bool)> ApplyWithSoftCapAsync(ProposalRecord entry, CancellationToken requestToken)
+    {
+        var execution = ApplyConfirmedAsync(entry);
+        if (await Task.WhenAny(execution, Task.Delay(SynchronousWriteSoftCap, requestToken)) == execution)
+        {
+            entry.Result = await execution;
+            PersistReceipt(entry);
+            return Show(entry);
+        }
+
+        entry.Execution = execution;
+        _activeProposal = entry;
+        _ = DrainProposalQueueAsync(entry);
+        return Reply(new
+        {
+            ok = true, entry.Proposal.ProposalId, entry.RequestId, status = "Processing",
+            nextAction = "wait_for_proposal", entry.Proposal.SaveBranchKey,
+            summary = "The FM27 write is still running. Call wait_for_proposal or get_proposal_status with this proposal_id."
+        });
+    }
+
+    private async Task<ActionExecutionResult> ApplyConfirmedAsync(ProposalRecord entry)
+    {
+        try
+        {
+            var result = await _engine.ConfirmAndApplyAsync(entry.Proposal, gameStopping);
+            return result with { ReadbackSnapshot = null };
+        }
+        catch (Exception ex) when (ex is IOException or TimeoutException or InvalidOperationException or OperationCanceledException)
+        {
+            // An event could already have reached FM27. Leave the receipt available for readback.
+            return new ActionExecutionResult
+            {
+                ProposalId = entry.Proposal.ProposalId,
+                OverallStatus = VerificationStatus.Unverified,
+                Summary = "Submission outcome is uncertain. Use get_proposal_status to read back the action."
+            };
+        }
+        catch (Exception ex)
+        {
+            // Keep the proposal recoverable, including when the write finishes in the background.
+            return new ActionExecutionResult
+            {
+                ProposalId = entry.Proposal.ProposalId,
+                OverallStatus = VerificationStatus.Unverified,
+                Summary = $"FM27 may have applied the action ({ex.Message}). Check this proposal with get_proposal_status before retrying."
+            };
         }
     }
 
@@ -498,6 +533,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             return Reply(new { ok = true, entry.Proposal.ProposalId, entry.RequestId, status = "Queued", entry.QueuePosition, entry.Proposal.SaveBranchKey });
         if (entry.Execution is not null && entry.Result is null)
             return Reply(new { ok = true, entry.Proposal.ProposalId, entry.RequestId, status = "Processing",
+                nextAction = "wait_for_proposal",
                 summary = "Use wait_for_proposal with this proposal_id. The action has not yet been verified.",
                 entry.Proposal.SaveBranchKey });
 
@@ -954,6 +990,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         public bool IsQueued { get; set; }
         public int QueuePosition { get; set; }
         public string? RequestId { get; init; }
+        public string? RequestFingerprint { get; init; }
         public long PreviewMs { get; init; }
         public long ConfirmationMs { get; set; }
         public long ValidationMs { get; set; }

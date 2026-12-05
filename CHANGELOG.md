@@ -3,6 +3,18 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.22] - 2026-12-06
+
+- Identify native dialogs by title, body and buttons. A dialog that reopens after being answered is reported as Rejected with a reopen count instead of being retried forever, and a different dialog opening next is reported with its details.
+- Confirm and close the in-match tactics overlay only when the panel is gone and no new dialog appeared. Add control_match_flow(close_panel) and report isPanelOpen, panelKind and panelCloseAvailable.
+- Read the live lineup from the visible squad bar when FM27 does not expose the binding tree, accept fewer than 11 starters after a red card, and keep substitutions, sent-off players and injury hints available.
+- Let get_player_detail read candidates returned by search_players by player_id and report where the data came from.
+- Report a contract negotiation as active while a submitted offer is waiting for the player's reply, with the last proposal and the pending offer message.
+- Treat a transfer or inbox page that is open but not ready as navigated, and report the route used.
+- Return recoverable receipts for shirt-number confirmation, and classify inbox and dialog responses as applied, applied but unconfirmed, or not applied.
+- Accept set-piece pages that are already configured instead of reporting a missing wizard.
+- Open free-agent profiles for scouting and explain why a transfer bid is not available for a free agent.
+
 ## [2.1.21] - 2026-12-06
 
 - Stop and report the unread messages when FM27 holds Continue in Messages mode, so they are read and handled before advancing.

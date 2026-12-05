@@ -125,7 +125,15 @@ public sealed class ActionExecutionEngine
         }
 
         // 3. Domain pre-apply checks (player eligibility, training double-gameweek conflicts, tweak availability).
-        var preCheckError = ValidateStepsAgainstLiveState(proposal.Steps, live);
+        MatchDayFlowSnapshot? matchFlow = null;
+        if (proposal.Steps.Any(s => s.Kind == AssistantActionKind.MakeMatchSubstitution) &&
+            live.Match.IsDuringMatch && !live.Match.HasLiveLineupReadback)
+        {
+            // Only read the match-day flow when the substitution would otherwise be rejected without a reason.
+            matchFlow = await _gateway.QueryMatchDayFlowAsync(cancellationToken);
+        }
+
+        var preCheckError = ValidateStepsAgainstLiveState(proposal.Steps, live, matchFlow);
         if (preCheckError is not null)
         {
             return new ActionExecutionResult
@@ -336,7 +344,8 @@ public sealed class ActionExecutionEngine
         };
     }
 
-    internal static string? ValidateStepsAgainstLiveState(IReadOnlyList<ActionStep> steps, GameSnapshot live)
+    internal static string? ValidateStepsAgainstLiveState(
+        IReadOnlyList<ActionStep> steps, GameSnapshot live, MatchDayFlowSnapshot? matchFlow = null)
     {
         var trainingSteps = steps.Where(s => s.Kind == AssistantActionKind.ApplyTeamTrainingSession).ToList();
         if (trainingSteps.Count > 0)
@@ -355,7 +364,7 @@ public sealed class ActionExecutionEngine
                 if (!step.RequiresDuringMatch || !live.Match.IsDuringMatch || string.IsNullOrWhiteSpace(live.Match.MatchId))
                     return "FM27 未核对剩余换人次数、下场槽位或可登场的替补（当前不在进行中的比赛）。";
                 if (!live.Match.HasLiveLineupReadback)
-                    return $"当前比赛画面（{live.Match.Period}）未显示实时阵容底栏（hasLiveLineupReadback=false，常见于中场休息/喊话界面），暂无法提交临场换人；请先推进到比赛画面（proceed_stage）并暂停后再调用 propose_match_substitution。";
+                    return DescribeMissingLineupReadback(live.Match, matchFlow);
                 if (!(live.Match.CanMakeSubstitution ?? (live.Match.SubsRemaining is > 0)) ||
                     step.TargetPlayerId is not > 0 ||
                     !int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var substitutionSlot) || substitutionSlot is < 0 or > 10 ||
@@ -468,6 +477,20 @@ public sealed class ActionExecutionEngine
         }
 
         return null;
+    }
+
+    private static string DescribeMissingLineupReadback(MatchSnapshot match, MatchDayFlowSnapshot? flow)
+    {
+        var dialog = flow?.ActiveDialog is { IsOpen: true } open
+            ? $"dialog='{open.Title}' (body={open.Body})"
+            : "dialog=none";
+        var panel = flow is null
+            ? "panel=unknown"
+            : $"panel={(flow.IsPanelOpen ? flow.PanelKind : "None")} (panelCloseAvailable={flow.PanelCloseAvailable})";
+        return $"当前比赛画面（{match.Period}，screen={match.ActiveMatchScreen}）既没有绑定阵容底栏也没有可见阵容条" +
+               $"（lineupSource={match.LineupSource}，hasLiveLineupReadback=false）；当前 {dialog}，{panel}。" +
+               "请先调用 respond_dialog 处理弹窗、或 control_match_flow(close_panel) 关闭战术面板，" +
+               "再重新读取 get_live_match_state 后重试 propose_match_substitution。";
     }
 
     private static string DescribeMatchDrift(ActionProposal proposal, MatchSnapshot liveMatch)

@@ -13,6 +13,8 @@ public static class MatchEventWatchKinds
     public const string PhaseChange = "phase_change";
     public const string TacticsPanelOpened = "tactics_panel_opened";
     public const string DialogOpened = "dialog_opened";
+    public const string DialogReopened = "dialog_reopened";
+    public const string InjuryDialog = "injury_dialog";
     public const string MatchPaused = "match_paused";
     public const string MinuteCheckpoint = "minute_checkpoint";
 
@@ -29,6 +31,8 @@ public static class MatchEventWatchKinds
         PhaseChange,
         TacticsPanelOpened,
         DialogOpened,
+        DialogReopened,
+        InjuryDialog,
         MatchPaused,
         MinuteCheckpoint
     ];
@@ -48,6 +52,8 @@ public static class MatchEventWatchKinds
         PhaseChange,
         TacticsPanelOpened,
         DialogOpened,
+        DialogReopened,
+        InjuryDialog,
         MatchPaused
     ];
 

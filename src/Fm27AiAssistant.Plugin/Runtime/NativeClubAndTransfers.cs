@@ -793,21 +793,53 @@ internal static partial class NativeClubAndTransfers
         }, ct);
 
         await Task.Delay(450, ct);
+        var dialogConfirmed = false;
         if (ok && op == "confirm")
         {
-            await MainThreadDispatcher.RunAsync(() =>
+            // FM27 opens its native confirmation dialog a moment after the click. Poll for it instead of
+            // probing once and reporting Applied without ever confirming.
+            for (var i = 0; i < 40; i++)
             {
-                if (NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true })
-                    FMDialogHandler.Instance?.PressPrimaryButton(null);
-            }, ct);
-            await Task.Delay(450, ct);
+                var dialog = await MainThreadDispatcher.RunAsync(NativeGameFlow.ReadActiveDialogOnMainThread, ct);
+                if (dialog is { IsOpen: true })
+                {
+                    await MainThreadDispatcher.RunAsync(() =>
+                    {
+                        FMDialogHandler.Instance?.PressPrimaryButton(null);
+                        return true;
+                    }, ct);
+                    dialogConfirmed = true;
+                    break;
+                }
+
+                await Task.Delay(150, ct);
+            }
         }
+
+        if (!ok)
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Failed,
+                Message = $"Could not execute shirt numbers '{op}'."
+            };
+
+        if (op == "confirm" && !dialogConfirmed)
+            return new GameActionApplyResult
+            {
+                Submitted = true,
+                ObservedStatus = VerificationStatus.PendingInGame,
+                Message = "Shirt numbers 'confirm' was clicked, but FM27's confirmation dialog did not appear within about 6 seconds. Re-read the flow state and the shirt numbers page before retrying.",
+                ReadbackAfter = "dialogExpected=true"
+            };
 
         return new GameActionApplyResult
         {
-            Submitted = ok,
-            ObservedStatus = ok ? VerificationStatus.Applied : VerificationStatus.Failed,
-            Message = ok ? $"Shirt numbers '{op}' executed." : $"Could not execute shirt numbers '{op}'."
+            Submitted = true,
+            ObservedStatus = VerificationStatus.Applied,
+            Message = dialogConfirmed
+                ? $"Shirt numbers '{op}' executed and the native confirmation dialog was confirmed."
+                : $"Shirt numbers '{op}' executed."
         };
     }
 
@@ -859,7 +891,7 @@ internal static partial class NativeClubAndTransfers
             var canSave = await MainThreadDispatcher.RunAsync(
                 () => string.Equals(BindingAccess.TryReadString("game.CanSave"), "True", StringComparison.OrdinalIgnoreCase), ct);
             if (!canSave)
-                return Fail("FM27 reports game.CanSave=false right now.");
+                return Fail("FM27 reports game.CanSave=false right now. FM27 does not allow saving during a match; clear the open dialog or panel and let the match continue first.");
 
             var sent = await MainThreadDispatcher.RunAsync(() =>
             {
@@ -1388,17 +1420,83 @@ internal static partial class NativeClubAndTransfers
         };
     }
 
+    private sealed record LastContractProposal
+    {
+        public string Operation { get; init; } = string.Empty;
+        public int? PlayerId { get; init; }
+        public string? PlayerName { get; init; }
+        public string? ProposalId { get; init; }
+        public bool SubmittedToGame { get; init; }
+        public bool Finalized { get; init; }
+        public DateTimeOffset AtUtc { get; init; } = DateTimeOffset.UtcNow;
+    }
+
+    // Last contract action executed in this process. An offer that was submitted and is waiting for the
+    // player's reply has no open panel, so element names alone cannot tell whether a negotiation is active.
+    private static LastContractProposal? _lastContractProposal;
+
+    private static void RecordContractProposal(ActionStep step, string op, bool submitted)
+    {
+        var playerName = step.Parameters.GetValueOrDefault("playerName");
+        _lastContractProposal = new LastContractProposal
+        {
+            Operation = op,
+            PlayerId = step.TargetPlayerId,
+            PlayerName = string.IsNullOrWhiteSpace(playerName) ? null : playerName,
+            ProposalId = step.Parameters.GetValueOrDefault("proposalId"),
+            SubmittedToGame = submitted,
+            Finalized = op is "finalize" or "walk_away",
+            AtUtc = DateTimeOffset.UtcNow
+        };
+    }
+
+    private static bool ContractPlayerMatches(string? query, LastContractProposal? last)
+    {
+        if (last is null || string.IsNullOrWhiteSpace(query)) return true;
+        var trimmed = query.Trim();
+        if (int.TryParse(trimmed, out var id) && last.PlayerId is { } lastId) return lastId == id;
+        if (string.IsNullOrWhiteSpace(last.PlayerName)) return true;
+        return last.PlayerName.Contains(trimmed, StringComparison.OrdinalIgnoreCase) ||
+               trimmed.Contains(last.PlayerName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? FindPendingOfferMessageIdOnMainThread(string? player)
+    {
+        try
+        {
+            var inbox = NativeInboxAndTalk.ReadInboxListOnMainThread("must_respond", 50);
+            var mustRespond = inbox.Messages.Where(m => m.MustRespond).ToList();
+            if (!string.IsNullOrWhiteSpace(player))
+            {
+                var name = player.Trim();
+                var byPlayer = mustRespond.FirstOrDefault(m => m.Subject.Contains(name, StringComparison.OrdinalIgnoreCase));
+                if (byPlayer is not null) return byPlayer.MessageId;
+            }
+
+            var byTopic = mustRespond.FirstOrDefault(m =>
+                m.Subject.Contains("报价", StringComparison.OrdinalIgnoreCase) ||
+                m.Subject.Contains("合同", StringComparison.OrdinalIgnoreCase) ||
+                m.Subject.Contains("offer", StringComparison.OrdinalIgnoreCase) ||
+                m.Subject.Contains("contract", StringComparison.OrdinalIgnoreCase));
+            return byTopic?.MessageId;
+        }
+        catch { }
+
+        return null;
+    }
+
     public static ContractNegotiationSnapshot ReadContractNegotiationOnMainThread(string? playerQuery)
     {
-        var stage = "None";
+        var termsVisible = false;
+        var promisesVisible = false;
         var actions = new List<string>();
         try
         {
             foreach (var el in NativeUiTableHelper.AllElements())
             {
                 if (!NativeUiTableHelper.IsShown(el)) continue;
-                if (el.name?.EndsWith("-promise", StringComparison.OrdinalIgnoreCase) ?? false) stage = "Promises";
-                else if (el.name?.EndsWith("-term", StringComparison.OrdinalIgnoreCase) ?? false) stage = "Terms";
+                if (el.name?.EndsWith("-promise", StringComparison.OrdinalIgnoreCase) ?? false) promisesVisible = true;
+                else if (el.name?.EndsWith("-term", StringComparison.OrdinalIgnoreCase) ?? false) termsVisible = true;
                 if (el.name == "StandardButton" && el.enabledInHierarchy && el.TryCast<SIButton>() is { } btn &&
                     NativeGameFlow.DescribeButtonEvents(btn).Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase))
                 {
@@ -1409,12 +1507,37 @@ internal static partial class NativeClubAndTransfers
         }
         catch { }
 
+        var last = _lastContractProposal;
+        var playerMatches = ContractPlayerMatches(playerQuery, last);
+        var pendingMessageId = FindPendingOfferMessageIdOnMainThread(last?.PlayerName ?? playerQuery);
+
+        var decision = NegotiationStageMapper.Evaluate(new ContractNegotiationInputs
+        {
+            PanelVisible = termsVisible || promisesVisible,
+            TermsVisible = termsVisible,
+            PromisesVisible = promisesVisible,
+            PlayerMatches = playerMatches,
+            HasRecentProposal = last is not null,
+            ProposalSubmittedToGame = last?.SubmittedToGame ?? false,
+            ProposalFinalized = last?.Finalized ?? false,
+            LastProposalId = last?.ProposalId,
+            PendingInboxMessageId = pendingMessageId
+        });
+
         return new ContractNegotiationSnapshot
         {
-            IsActive = stage != "None",
-            Stage = stage,
-            PlayerName = playerQuery ?? string.Empty,
-            AvailableActions = actions
+            IsActive = decision.IsActive,
+            Stage = decision.Stage.ToString(),
+            PlayerId = last?.PlayerId,
+            PlayerName = last?.PlayerName ?? playerQuery ?? string.Empty,
+            AvailableActions = actions,
+            LastProposalId = decision.LastProposalId,
+            LastProposalOperation = last?.Operation,
+            SubmittedToGame = decision.SubmittedToGame,
+            PendingInboxMessageId = decision.PendingInboxMessageId,
+            NextAction = decision.NextAction,
+            PlayerMismatch = decision.PlayerMismatch,
+            Note = decision.IsActive ? null : "No open negotiation panel and no submitted contract offer for this player."
         };
     }
 
@@ -1430,6 +1553,7 @@ internal static partial class NativeClubAndTransfers
             return false;
         }, ct);
         await Task.Delay(450, ct);
+        RecordContractProposal(step, op, ok);
         return new GameActionApplyResult
         {
             Submitted = ok,

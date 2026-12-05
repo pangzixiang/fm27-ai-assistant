@@ -27,6 +27,10 @@ internal static class NativeGameFlow
         "确认", "Confirm", "转会", "Transfer", "接受", "Accept", "拒绝", "Reject", "继续", "Continue"
     };
 
+    // Counts how often the same dialog identity comes back after being answered, so a reopen loop
+    // is reported instead of being retried forever.
+    private static readonly DialogReopenTracker DialogReopens = new();
+
     private static readonly HashSet<string> MatchDayContinueStates = new(StringComparer.OrdinalIgnoreCase)
     {
         "Tactics", "SubmitTeam", "TeamNews", "TeamTalk", "TunnelInterview", "Match"
@@ -864,25 +868,109 @@ internal static class NativeGameFlow
             };
         }
 
+        var beforeIdentity = DialogIdentity.From(before);
         var submitted = await MainThreadDispatcher.RunAsync(() => TryAnswerDialogOnMainThread(action, buttonLabel), ct);
         if (!submitted)
             return Fail($"Could not invoke dialog action '{action}' on '{before.Title}'.");
 
-        await Task.Delay(450, ct);
-        var after = await MainThreadDispatcher.RunAsync(ReadActiveDialogOnMainThread, ct);
-        var closedOrChanged = after is not { IsOpen: true } || !string.Equals(after.Title, before.Title, StringComparison.Ordinal);
-
-        return new GameActionApplyResult
+        // Poll instead of taking one snapshot: after the press FM27 may close the dialog, swap it for
+        // another one, or reopen the same dialog. A single read cannot tell "still open" from "reopened".
+        var observations = new List<DialogIdentity?>();
+        ActiveDialogSnapshot? after = null;
+        ActiveDialogSnapshot? nextDialog = null;
+        var stableAfterChange = 0;
+        for (var i = 0; i < 20; i++)
         {
-            Submitted = true,
-            ObservedStatus = closedOrChanged ? VerificationStatus.Applied : VerificationStatus.Unverified,
-            Message = closedOrChanged
-                ? (after is { IsOpen: true } ? $"Answered '{before.Title}'; next dialog '{after.Title}' opened." : $"Dialog '{before.Title}' answered and closed.")
-                : $"Submitted '{action}', but dialog '{before.Title}' is still visible.",
-            ReadbackBefore = before.Title,
-            ReadbackAfter = after is { IsOpen: true } ? after.Title : "Closed"
-        };
+            await Task.Delay(150, ct);
+            after = await MainThreadDispatcher.RunAsync(ReadActiveDialogOnMainThread, ct);
+            // null means "no dialog is open"; an empty identity would be read as a different dialog.
+            var identity = after is { IsOpen: true } ? DialogIdentity.From(after) : null;
+            observations.Add(identity);
+            if (nextDialog is null && identity is not null && !identity.Matches(beforeIdentity)) nextDialog = after;
+            if (identity is not null && identity.Matches(beforeIdentity))
+            {
+                stableAfterChange = 0;
+                continue;
+            }
+
+            stableAfterChange++;
+            if (stableAfterChange >= 3) break;
+        }
+
+        var transition = DialogTransitionClassifier.Classify(beforeIdentity, observations);
+        var reopenCount = DialogReopens.Record(beforeIdentity, transition);
+        var needsInGameAction = DialogReopens.RequiresInGameAction(reopenCount);
+        var beforeSummary = DescribeDialog(before);
+        var afterSummary = DescribeDialog(after);
+
+        switch (transition)
+        {
+            case DialogTransition.Closed:
+                return new GameActionApplyResult
+                {
+                    Submitted = true,
+                    ObservedStatus = VerificationStatus.Applied,
+                    Message = $"Dialog '{before.Title}' answered and closed.",
+                    ReadbackBefore = beforeSummary,
+                    ReadbackAfter = "Closed"
+                };
+
+            case DialogTransition.ReplacedByOther:
+            {
+                var flow = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
+                return new GameActionApplyResult
+                {
+                    Submitted = true,
+                    ObservedStatus = VerificationStatus.Applied,
+                    Message = $"Answered '{before.Title}'; FM27 opened the next dialog '{nextDialog?.Title}' (body={nextDialog?.Body}). Follow up with respond_dialog.",
+                    ReadbackBefore = beforeSummary,
+                    ReadbackAfter = DescribeDialog(nextDialog) + DescribeFlow(flow),
+                    FlowState = flow
+                };
+            }
+
+            case DialogTransition.ReopenedSame:
+            {
+                var flow = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
+                var message = needsInGameAction
+                    ? $"Dialog '{before.Title}' (body={before.Body}) reopened {reopenCount} times after '{action}'. FM27 needs an in-game action that MCP cannot perform; stop retrying and ask the player to handle it in the game."
+                    : $"Answered '{before.Title}', but FM27 reopened the same dialog (reopen #{reopenCount}). It needs an in-game action; do not retry blindly.";
+                return new GameActionApplyResult
+                {
+                    Submitted = true,
+                    ObservedStatus = VerificationStatus.Rejected,
+                    Message = message,
+                    ReadbackBefore = beforeSummary,
+                    ReadbackAfter = $"{afterSummary} | reopened=true reopenCount={reopenCount}" + DescribeFlow(flow),
+                    FlowState = flow
+                };
+            }
+
+            default:
+            {
+                var flow = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
+                return new GameActionApplyResult
+                {
+                    Submitted = true,
+                    ObservedStatus = VerificationStatus.Unverified,
+                    Message = $"Submitted '{action}', but dialog '{before.Title}' (body={before.Body}) is still visible after about 3 seconds.",
+                    ReadbackBefore = beforeSummary,
+                    ReadbackAfter = afterSummary + DescribeFlow(flow),
+                    FlowState = flow
+                };
+            }
+        }
     }
+
+    private static string DescribeDialog(ActiveDialogSnapshot? dialog) =>
+        dialog is not { IsOpen: true }
+            ? "Closed"
+            : $"{dialog.Title} (body={dialog.Body}, buttons={string.Join("/", dialog.Buttons)})";
+
+    private static string DescribeFlow(GameFlowStateSnapshot? flow) =>
+        flow is null
+            ? string.Empty
+            : $" | stage={flow.Stage} blockers=[{string.Join("; ", flow.Blockers.Select(b => $"{b.Kind}: {b.Summary}"))}]";
 
     internal static bool IsProcessingOnMainThread()
     {

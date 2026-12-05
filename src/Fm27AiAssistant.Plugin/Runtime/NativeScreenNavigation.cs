@@ -51,91 +51,107 @@ internal static class NativeScreenNavigation
     public static async Task<NavigationResultSnapshot> NavigateAsync(string screen, string? target, CancellationToken ct)
     {
         var normalized = (screen ?? string.Empty).Trim().ToLowerInvariant();
+        var outcome = await NavigateOutcomeAsync(normalized, target, ct);
+        return new NavigationResultSnapshot
+        {
+            Navigated = outcome.Navigated,
+            Screen = normalized,
+            Target = target,
+            Message = DescribeOutcome(outcome),
+            PageReady = outcome.PageReady,
+            Route = outcome.Route,
+            AvailableEntries = outcome.AvailableEntries.ToList()
+        };
+    }
+
+    /// <summary>
+    /// Navigation receipt: navigated (did FM27 reach the page), pageReady (are the page's controls readable) and
+    /// route (primary-tab | bookmark | guid | subtab). An open page that is not ready yet is not a failure.
+    /// </summary>
+    internal static async Task<NavigationOutcome> NavigateOutcomeAsync(string screen, string? target, CancellationToken ct)
+    {
+        var normalized = (screen ?? string.Empty).Trim().ToLowerInvariant();
         var header = await MainThreadDispatcher.RunAsync(GameStateReader.CaptureLightHeaderOnMainThread, ct);
         if (!header.Save.IsLoaded)
-            return Fail(normalized, target, "Load a save in FM27 before navigating.");
+            return NavigationOutcome.Failed("Load a save in FM27 before navigating.");
         if (header.Match.IsDuringMatch)
-            return Fail(normalized, target, "Cannot switch main screens during an active match.");
+            return NavigationOutcome.Failed("Cannot switch main screens during an active match.");
 
         await MainThreadDispatcher.RunAsync(DismissTutorialIntroIfPresent, ct);
 
         switch (normalized)
         {
             case "squad":
-                return await OpenSimplePageAsync(normalized, target, NativeClubAndTransfers.SquadPageGuid, ct);
+                return await OpenSimplePageOutcomeAsync(normalized, NativeClubAndTransfers.SquadPageGuid, ct);
             case "tactics":
-                return await OpenSimplePageAsync(normalized, target, TacticsGuid, ct);
+                return await OpenSimplePageOutcomeAsync(normalized, TacticsGuid, ct);
             case "recruitment":
-                return await OpenRecruitmentDatabaseAsync(target, ct);
+                return await OpenRecruitmentDatabaseOutcomeAsync(ct);
             case "staff":
-                return await OpenSimplePageAsync(normalized, target, StaffGuid, ct);
+                return await OpenSimplePageOutcomeAsync(normalized, StaffGuid, ct);
             case "portal":
             case "inbox":
-                return await OpenPortalOrInboxAsync(normalized, target, openInbox: normalized == "inbox", ct);
+                return await OpenPortalOrInboxOutcomeAsync(normalized, openInbox: normalized == "inbox", ct);
             case "registration":
-                return await OpenSubpageAsync(normalized, target, NativeClubAndTransfers.SquadPageGuid, NativeClubAndTransfers.RegistrationPageGuid, ct,
+                return await OpenSubpageOutcomeAsync(normalized, NativeClubAndTransfers.SquadPageGuid, NativeClubAndTransfers.RegistrationPageGuid, ct,
                     NativeClubAndTransfers.IsRegistrationPageOpenOnMainThread);
             case "shirt_numbers":
-                return await OpenSubpageAsync(normalized, target, NativeClubAndTransfers.SquadPageGuid, NativeClubAndTransfers.ShirtNumbersPageGuid, ct,
+                return await OpenSubpageOutcomeAsync(normalized, NativeClubAndTransfers.SquadPageGuid, NativeClubAndTransfers.ShirtNumbersPageGuid, ct,
                     () => NativeClubAndTransfers.ReadShirtNumbersOnMainThread().IsPageOpen);
             case "transfers":
-            {
-                var page = await OpenSimplePageAsync(normalized, target, NativeClubAndTransfers.TransferActivityPageGuid, ct);
-                if (page.Navigated) return page;
-                var opened = await MainThreadDispatcher.RunAsync(NativeClubAndTransfers.TryClickTransferActivityBookmarkOnMainThread, ct);
-                if (!opened) return page;
-                await Task.Delay(650, ct);
-                return Ok(normalized, target, "Opened Transfer Activity from the bookmark bar.");
-            }
+                return await OpenTransfersOutcomeAsync(ct);
             case "responsibilities":
-                return await OpenSimplePageAsync(normalized, target, NativeClubAndTransfers.ResponsibilitiesPageGuid, ct,
+                return await OpenSimplePageOutcomeAsync(normalized, NativeClubAndTransfers.ResponsibilitiesPageGuid, ct,
                     () => NativeClubAndTransfers.ReadStaffResponsibilitiesOnMainThread().IsPageOpen);
             case "board":
-                return await OpenSubpageAsync(normalized, target, NativeClubAndTransfers.ClubHomePageGuid, NativeClubAndTransfers.BoardPageGuid, ct,
+                return await OpenSubpageOutcomeAsync(normalized, NativeClubAndTransfers.ClubHomePageGuid, NativeClubAndTransfers.BoardPageGuid, ct,
                     () => NativeClubAndTransfers.ReadBoardAndVisionOnMainThread().IsPageOpen);
             case "shortlists":
-                return await OpenSimplePageAsync(normalized, target, NativeClubAndTransfers.ShortlistsPageGuid, ct);
+                return await OpenSimplePageOutcomeAsync(normalized, NativeClubAndTransfers.ShortlistsPageGuid, ct);
             case "job_centre":
             case "job_security":
             {
                 var view = normalized == "job_security" ? "security" : "vacancies";
                 var ok = await NativeJobCentreController.NavigateToJobCentreAsync(view, ct);
                 return ok
-                    ? Ok(normalized, target, $"Opened {normalized}.")
-                    : Fail(normalized, target, await MainThreadDispatcher.RunAsync(NativeJobCentreController.DescribeJobCentreNavigationFailureOnMainThread, ct));
+                    ? NavigationOutcome.Reached("subtab", true, $"Opened {normalized}.")
+                    : NavigationOutcome.Failed(
+                        await MainThreadDispatcher.RunAsync(NativeJobCentreController.DescribeJobCentreNavigationFailureOnMainThread, ct),
+                        await MainThreadDispatcher.RunAsync(DescribeVisibleNavigationEntriesOnMainThread, ct));
             }
             case "training":
-                return await OpenSimplePageAsync(normalized, target, NativeV101Readers.TrainingPageGuid, ct,
+                return await OpenSimplePageOutcomeAsync(normalized, NativeV101Readers.TrainingPageGuid, ct,
                     () => NativeV101Readers.ReadTrainingWeekStyles(out _).IsPageOpen);
             case "penalties":
-                return await OpenSimplePageAsync(normalized, target, NativeV101Readers.PenaltiesPageGuid, ct,
+                return await OpenSimplePageOutcomeAsync(normalized, NativeV101Readers.PenaltiesPageGuid, ct,
                     () => NativeV101Readers.ReadPenalties(out _).IsOpen);
             case "opposition_instructions":
-                return await OpenSimplePageAsync(normalized, target, NativeV101Readers.OppositionInstructionsPageGuid, ct,
+                return await OpenSimplePageOutcomeAsync(normalized, NativeV101Readers.OppositionInstructionsPageGuid, ct,
                     () => NativeV101Readers.ReadOppositionInstructions(out _).IsPageOpen);
             case "captains":
-                return await OpenSubpageAsync(normalized, target, NativeV101Readers.DynamicsPageGuid, NativeV101Readers.CaptainsPageGuid, ct,
+                return await OpenSubpageOutcomeAsync(normalized, NativeV101Readers.DynamicsPageGuid, NativeV101Readers.CaptainsPageGuid, ct,
                     () => NativeV101Readers.ReadCaptains(out _).IsPageOpen);
             case "coach_assignments":
-                return await OpenSubpageAsync(normalized, target, NativeV101Readers.TrainingPageGuid, NativeV101Readers.CoachAssignmentsPageGuid, ct,
+                return await OpenSubpageOutcomeAsync(normalized, NativeV101Readers.TrainingPageGuid, NativeV101Readers.CoachAssignmentsPageGuid, ct,
                     () => NativeV101Readers.ReadCoachAssignments(out _).IsPageOpen);
             case "mentoring":
-                return await OpenSubpageAsync(normalized, target, NativeV101Readers.TrainingPageGuid, NativeV101Readers.MentoringPageGuid, ct,
+                return await OpenSubpageOutcomeAsync(normalized, NativeV101Readers.TrainingPageGuid, NativeV101Readers.MentoringPageGuid, ct,
                     () => NativeV101Readers.ReadMentoringGroups(out _).IsPageOpen);
             case "set_pieces":
-                return await OpenSetPiecesAsync(normalized, target, openTakers: false, ct);
+                return await ToOutcomeAsync(await OpenSetPiecesAsync(normalized, target, openTakers: false, ct), "guid", ct);
             case "set_piece_takers":
-                return await OpenSetPiecesAsync(normalized, target, openTakers: true, ct);
+                return await ToOutcomeAsync(await OpenSetPiecesAsync(normalized, target, openTakers: true, ct), "guid", ct);
             case "player_training":
-                return await OpenPlayerTrainingAsync(target, ct);
+                return await ToOutcomeAsync(await OpenPlayerTrainingAsync(target, ct), "subtab", ct);
             default:
-                return Fail(normalized, target, $"Unsupported screen: {screen}");
+                return NavigationOutcome.Failed($"Unsupported screen: {screen}");
         }
     }
 
-    private static async Task<NavigationResultSnapshot> OpenPortalOrInboxAsync(
-        string screen, string? target, bool openInbox, CancellationToken ct)
+    private static async Task<NavigationOutcome> OpenPortalOrInboxOutcomeAsync(
+        string screen, bool openInbox, CancellationToken ct)
     {
+        var route = "primary-tab";
         await MainThreadDispatcher.RunAsync(() =>
         {
             var closed = ClosePanelsForPortalOnMainThread();
@@ -154,41 +170,45 @@ internal static class NativeScreenNavigation
                 await MainThreadDispatcher.RunAsync(() =>
                 {
                     ClosePanelsForPortalOnMainThread();
-                    TryClickPrimaryTabOnMainThread(PortalGuid);
-                    TryOpenPageGuidOnMainThread(PortalGuid);
+                    if (TryClickPrimaryTabOnMainThread(PortalGuid)) route = "primary-tab";
+                    if (TryOpenPageGuidOnMainThread(PortalGuid)) route = "guid";
                 }, ct);
             }
         }
 
         if (!portalReady)
-            return Fail(screen, target, "FM27 did not display Portal controls (a blocking panel may still be active).");
+            return NavigationOutcome.Failed("FM27 did not display Portal controls (a blocking panel may still be active).",
+                await MainThreadDispatcher.RunAsync(DescribeVisibleNavigationEntriesOnMainThread, ct));
 
         if (!openInbox)
-            return Ok(screen, target, $"Navigated to {screen}.");
+            return NavigationOutcome.Reached(route, true, $"Navigated to {screen}.");
 
-        var alreadyInbox = await MainThreadDispatcher.RunAsync(IsMessagesViewOpenOnMainThread, ct);
-        if (!alreadyInbox)
+        var view = await MainThreadDispatcher.RunAsync(ReadMessagesViewOnMainThread, ct);
+        var inboxRoute = "none";
+        if (!view.IsOpen)
         {
-            var clickedInbox = await MainThreadDispatcher.RunAsync(TryClickInboxTabOnMainThread, ct);
-            if (!clickedInbox)
-                clickedInbox = await MainThreadDispatcher.RunAsync(() => TryOpenPortalBookmarkOnMainThread("消息", "Messages", "Inbox"), ct);
+            inboxRoute = route;
+            if (await MainThreadDispatcher.RunAsync(TryClickInboxTabOnMainThread, ct))
+                inboxRoute = "subtab";
+            else if (await MainThreadDispatcher.RunAsync(() => TryOpenPortalBookmarkOnMainThread("消息", "Messages", "Inbox"), ct))
+                inboxRoute = "bookmark";
 
             for (var i = 0; i < 14; i++)
             {
                 await Task.Delay(150, ct);
-                if (await MainThreadDispatcher.RunAsync(IsMessagesViewOpenOnMainThread, ct))
-                {
-                    alreadyInbox = true;
-                    break;
-                }
-                if (i == 4 && clickedInbox)
-                    await MainThreadDispatcher.RunAsync(() => TryOpenPortalBookmarkOnMainThread("消息", "Messages", "Inbox"), ct);
+                view = await MainThreadDispatcher.RunAsync(ReadMessagesViewOnMainThread, ct);
+                if (view.IsOpen) break;
+                if (i == 4 && inboxRoute == "subtab" &&
+                    await MainThreadDispatcher.RunAsync(() => TryOpenPortalBookmarkOnMainThread("消息", "Messages", "Inbox"), ct))
+                    inboxRoute = "bookmark";
             }
         }
 
-        return alreadyInbox
-            ? Ok(screen, target, $"Navigated to {screen}.")
-            : Fail(screen, target, "Clicked Inbox ('消息'), but the full Messages panel did not become ready.");
+        return view.IsOpen
+            ? NavigationOutcome.Reached(inboxRoute, view.IsReady,
+                $"Navigated to {screen} (view={view.View}, tab={view.Tab ?? "none"}).")
+            : NavigationOutcome.Failed("Clicked Inbox ('消息'), but the Messages page did not open.",
+                await MainThreadDispatcher.RunAsync(DescribeVisibleNavigationEntriesOnMainThread, ct));
     }
 
     private static bool ClosePanelsForPortalOnMainThread()
@@ -231,7 +251,11 @@ internal static class NativeScreenNavigation
         return false;
     }
 
-    internal static bool IsMessagesViewOpenOnMainThread()
+    /// <summary>Any tab of the messages page is visible (Messages / Tasks / unread filter) or the panel is ready.</summary>
+    internal static bool IsMessagesViewOpenOnMainThread() => ReadMessagesViewOnMainThread().IsOpen;
+
+    /// <summary>Strict variant: the Messages panel itself is ready, not just one of its tabs.</summary>
+    internal static bool IsMessagesPanelContentVisibleOnMainThread()
     {
         try
         {
@@ -250,6 +274,42 @@ internal static class NativeScreenNavigation
                 return true;
         }
         return false;
+    }
+
+    internal static (bool IsOpen, bool IsReady, string View, string? Tab) ReadMessagesViewOnMainThread()
+    {
+        var tab = ReadVisibleMessagesTabOnMainThread();
+        if (IsMessagesPanelContentVisibleOnMainThread())
+            return (true, true, "messages", tab);
+        return tab is not null ? (true, false, "messages", tab) : (false, false, "none", null);
+    }
+
+    private static string? ReadVisibleMessagesTabOnMainThread()
+    {
+        try
+        {
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (el.TryCast<SIButton>() is not { } btn) continue;
+                if (!NativeGameFlow.DescribeButtonEvents(btn).Contains("OpenSubtab", StringComparison.OrdinalIgnoreCase)) continue;
+                var label = NativeGameFlow.ReadButtonText(btn).Trim();
+                if (label.Length == 0) continue;
+                if (label.Equals("消息", StringComparison.OrdinalIgnoreCase) ||
+                    label.Equals("Messages", StringComparison.OrdinalIgnoreCase) ||
+                    label.Equals("Inbox", StringComparison.OrdinalIgnoreCase))
+                    return "messages";
+                if (label.StartsWith("任务", StringComparison.OrdinalIgnoreCase) ||
+                    label.StartsWith("Tasks", StringComparison.OrdinalIgnoreCase) ||
+                    label.StartsWith("Must Respond", StringComparison.OrdinalIgnoreCase))
+                    return "tasks";
+                if (label.StartsWith("未读", StringComparison.OrdinalIgnoreCase) ||
+                    label.StartsWith("Unread", StringComparison.OrdinalIgnoreCase))
+                    return "unread";
+            }
+        }
+        catch { }
+        return null;
     }
 
     private static bool TryClickInboxTabOnMainThread()
@@ -312,6 +372,8 @@ internal static class NativeScreenNavigation
             _ when string.Equals(pageGuid, RecruitmentGuid, StringComparison.OrdinalIgnoreCase) => new[] { "招募", "Recruitment" },
             _ when string.Equals(pageGuid, StaffGuid, StringComparison.OrdinalIgnoreCase) => new[] { "职员", "Staff" },
             _ when string.Equals(pageGuid, NativeV101Readers.TrainingPageGuid, StringComparison.OrdinalIgnoreCase) => new[] { "训练", "Training" },
+            _ when string.Equals(pageGuid, NativeClubAndTransfers.TransferActivityPageGuid, StringComparison.OrdinalIgnoreCase) =>
+                new[] { "转会", "转会活动", "Transfers", "Transfer Activity", "Transfer Centre" },
             _ => Array.Empty<string>()
         };
 
@@ -332,30 +394,35 @@ internal static class NativeScreenNavigation
         return false;
     }
 
-    private static async Task<NavigationResultSnapshot> OpenRecruitmentDatabaseAsync(string? target, CancellationToken ct)
+    private static async Task<NavigationOutcome> OpenRecruitmentDatabaseOutcomeAsync(CancellationToken ct)
     {
         const string screen = "recruitment";
         if (await MainThreadDispatcher.RunAsync(NativeClubAndTransfers.IsRecruitmentDatabaseOpenOnMainThread, ct))
-            return Ok(screen, target, "Already on the Player Database.");
+            return NavigationOutcome.Reached("none", true, "Already on the Player Database.");
 
         await MainThreadDispatcher.RunAsync(NativeIgeController.TryCloseIgePanelOnMainThread, ct);
         await Task.Delay(300, ct);
+        var route = "subtab";
         if (!await MainThreadDispatcher.RunAsync(TryClickPlayerDatabaseOnMainThread, ct))
         {
-            var overview = await OpenSimplePageAsync(screen, target, RecruitmentGuid, ct,
+            var overview = await OpenSimplePageOutcomeAsync(screen, RecruitmentGuid, ct,
                 () => NativeUiTableHelper.AllElements().Any(IsPlayerDatabaseTab));
             if (!overview.Navigated) return overview;
+            route = overview.Route;
             if (!await MainThreadDispatcher.RunAsync(TryClickPlayerDatabaseOnMainThread, ct))
-                return Fail(screen, target, "The Recruitment screen did not expose a Player Database tab.");
+                return NavigationOutcome.Failed("The Recruitment screen did not expose a Player Database tab.",
+                    await MainThreadDispatcher.RunAsync(DescribeVisibleNavigationEntriesOnMainThread, ct));
+            route = "subtab";
         }
 
         for (var attempt = 0; attempt < 24; attempt++)
         {
             await Task.Delay(250, ct);
             if (await MainThreadDispatcher.RunAsync(NativeClubAndTransfers.IsRecruitmentDatabaseOpenOnMainThread, ct))
-                return Ok(screen, target, "Opened the Player Database.");
+                return NavigationOutcome.Reached(route, true, "Opened the Player Database.");
         }
-        return Fail(screen, target, "FM27 did not display the Player Database.");
+        return NavigationOutcome.Failed("FM27 did not display the Player Database.",
+            await MainThreadDispatcher.RunAsync(DescribeVisibleNavigationEntriesOnMainThread, ct));
     }
 
     private static bool IsPlayerDatabaseTab(VisualElement element) =>
@@ -368,21 +435,23 @@ internal static class NativeScreenNavigation
         NativeUiTableHelper.AllElements().Where(IsPlayerDatabaseTab).Any(element =>
             NativeUiTableHelper.ClickButton(element.TryCast<SIButton>()));
 
-    private static async Task<NavigationResultSnapshot> OpenSimplePageAsync(
-        string screen, string? target, string guid, CancellationToken ct, Func<bool>? readyCheck = null)
+    private static async Task<NavigationOutcome> OpenSimplePageOutcomeAsync(
+        string screen, string guid, CancellationToken ct, Func<bool>? readyCheck = null, Func<bool>? openCheck = null)
     {
         if (readyCheck is not null && await MainThreadDispatcher.RunAsync(readyCheck, ct))
-            return Ok(screen, target, $"Already on {screen}.");
+            return NavigationOutcome.Reached("none", true, $"Already on {screen}.");
 
         var wasOnPortal = await MainThreadDispatcher.RunAsync(IsPortalControlsVisibleOnMainThread, ct);
-        var sent = await MainThreadDispatcher.RunAsync(() =>
+        var (sent, route) = await MainThreadDispatcher.RunAsync(() =>
         {
             ClosePanelsForPortalOnMainThread();
-            return TryClickPrimaryTabOnMainThread(guid) ||
-                   TryOpenSubtabOnMainThread(guid, barOnly: true) ||
-                   TryOpenPageGuidOnMainThread(guid);
+            if (TryClickPrimaryTabOnMainThread(guid)) return (true, "primary-tab");
+            if (TryOpenSubtabOnMainThread(guid, barOnly: true)) return (true, "subtab");
+            return (TryOpenPageGuidOnMainThread(guid), "guid");
         }, ct);
-        if (!sent) return Fail(screen, target, $"Could not find navigation entry for {screen} ({guid}).");
+        if (!sent)
+            return NavigationOutcome.Failed($"Could not find navigation entry for {screen} ({guid}).",
+                await MainThreadDispatcher.RunAsync(DescribeVisibleNavigationEntriesOnMainThread, ct));
 
         if (readyCheck is null)
         {
@@ -392,9 +461,10 @@ internal static class NativeScreenNavigation
                 {
                     await Task.Delay(150, ct);
                     if (await MainThreadDispatcher.RunAsync(IsPortalControlsVisibleOnMainThread, ct))
-                        return Ok(screen, target, $"Navigated to {screen}.");
+                        return NavigationOutcome.Reached(route, true, $"Navigated to {screen}.");
                 }
-                return Fail(screen, target, $"Triggered navigation to {screen}, but Portal controls did not appear.");
+                return NavigationOutcome.Failed($"Triggered navigation to {screen}, but Portal controls did not appear.",
+                    await MainThreadDispatcher.RunAsync(DescribeVisibleNavigationEntriesOnMainThread, ct));
             }
 
             if (wasOnPortal)
@@ -405,14 +475,15 @@ internal static class NativeScreenNavigation
                     if (await MainThreadDispatcher.RunAsync(() => !IsPortalControlsVisibleOnMainThread(), ct))
                     {
                         await Task.Delay(300, ct);
-                        return Ok(screen, target, $"Navigated to {screen}.");
+                        return NavigationOutcome.Reached(route, true, $"Navigated to {screen}.");
                     }
                 }
-                return Fail(screen, target, $"Triggered navigation to {screen}, but FM27 remained on Portal.");
+                return NavigationOutcome.Failed($"Triggered navigation to {screen}, but FM27 remained on Portal.",
+                    await MainThreadDispatcher.RunAsync(DescribeVisibleNavigationEntriesOnMainThread, ct));
             }
 
             await Task.Delay(600, ct);
-            return Ok(screen, target, $"Navigated to {screen}.");
+            return NavigationOutcome.Reached(route, true, $"Navigated to {screen}.");
         }
 
         for (var i = 0; i < 20; i++)
@@ -420,16 +491,22 @@ internal static class NativeScreenNavigation
             await Task.Delay(300, ct);
             if (i == 3) await MainThreadDispatcher.RunAsync(DismissTutorialIntroIfPresent, ct);
             if (await MainThreadDispatcher.RunAsync(readyCheck, ct))
-                return Ok(screen, target, $"Navigated to {screen}.");
+                return NavigationOutcome.Reached(route, true, $"Navigated to {screen}.");
         }
-        return Fail(screen, target, $"Requested navigation to {screen}, but target page did not become ready.");
+
+        // A page that is open but whose controls are not readable yet was reached: it is not a failure.
+        if (openCheck is not null && await MainThreadDispatcher.RunAsync(openCheck, ct))
+            return NavigationOutcome.Reached(route, false, $"Reached {screen}, but its controls are not readable yet.");
+
+        return NavigationOutcome.Failed($"Requested navigation to {screen}, but target page did not become ready.",
+            await MainThreadDispatcher.RunAsync(DescribeVisibleNavigationEntriesOnMainThread, ct));
     }
 
-    internal static async Task<NavigationResultSnapshot> OpenSubpageAsync(
-        string screen, string? target, string parentGuid, string childGuid, CancellationToken ct, Func<bool> readyCheck)
+    internal static async Task<NavigationOutcome> OpenSubpageOutcomeAsync(
+        string screen, string parentGuid, string childGuid, CancellationToken ct, Func<bool> readyCheck)
     {
         if (await MainThreadDispatcher.RunAsync(readyCheck, ct))
-            return Ok(screen, target, $"Already on {screen}.");
+            return NavigationOutcome.Reached("none", true, $"Already on {screen}.");
 
         // Try direct subtab bar first (in case parent is already open), then parent -> subtab.
         var direct = await MainThreadDispatcher.RunAsync(() => TryOpenSubtabOnMainThread(childGuid, barOnly: false), ct);
@@ -439,7 +516,7 @@ internal static class NativeScreenNavigation
             {
                 await Task.Delay(300, ct);
                 if (await MainThreadDispatcher.RunAsync(readyCheck, ct))
-                    return Ok(screen, target, $"Navigated to {screen}.");
+                    return NavigationOutcome.Reached("subtab", true, $"Navigated to {screen}.");
             }
         }
 
@@ -453,15 +530,18 @@ internal static class NativeScreenNavigation
             opened = await MainThreadDispatcher.RunAsync(() => TryOpenSubtabOnMainThread(childGuid, barOnly: false), ct);
             if (!opened) await Task.Delay(350, ct);
         }
-        if (!opened) return Fail(screen, target, $"Opened parent page, but subtab for {screen} ({childGuid}) was not found.");
+        if (!opened)
+            return NavigationOutcome.Failed($"Opened parent page, but subtab for {screen} ({childGuid}) was not found.",
+                await MainThreadDispatcher.RunAsync(DescribeVisibleNavigationEntriesOnMainThread, ct));
 
         for (var i = 0; i < 20; i++)
         {
             await Task.Delay(300, ct);
             if (await MainThreadDispatcher.RunAsync(readyCheck, ct))
-                return Ok(screen, target, $"Navigated to {screen}.");
+                return NavigationOutcome.Reached("subtab", true, $"Navigated to {screen}.");
         }
-        return Fail(screen, target, $"Clicked subtab for {screen}, but its controls did not finish loading.");
+        return NavigationOutcome.Failed($"Clicked subtab for {screen}, but its controls did not finish loading.",
+            await MainThreadDispatcher.RunAsync(DescribeVisibleNavigationEntriesOnMainThread, ct));
     }
 
     internal static async Task<NavigationResultSnapshot> OpenSetPiecesAsync(
@@ -881,6 +961,86 @@ internal static class NativeScreenNavigation
         var data = BindingAccess.TryGetDynamicProperty(record, "RowData")?.Get()?.TryCast<DynamicReference>() ?? record;
         var val = BindingAccess.TryGetDynamicProperty(data, "PropertyValue");
         return int.TryParse(BindingAccess.FormatTypedValue(val), out var number) ? number : null;
+    }
+
+    private static async Task<NavigationOutcome> OpenTransfersOutcomeAsync(CancellationToken ct)
+    {
+        var page = await OpenSimplePageOutcomeAsync("transfers", NativeClubAndTransfers.TransferActivityPageGuid, ct,
+            NativeClubAndTransfers.IsTransferActivityPageReadyOnMainThread,
+            NativeClubAndTransfers.IsTransferActivityPageOpenOnMainThread);
+        if (page.Navigated && page.PageReady) return page;
+
+        var clicked = await MainThreadDispatcher.RunAsync(NativeClubAndTransfers.TryClickTransferActivityBookmarkOnMainThread, ct);
+        if (!clicked)
+        {
+            // FM27 can show the Transfer Activity page without any of the controls we probe for; leaving the Portal still counts as reached.
+            if (!await MainThreadDispatcher.RunAsync(IsPortalControlsVisibleOnMainThread, ct))
+                return NavigationOutcome.Reached(page.Navigated ? page.Route : "guid", false,
+                    "Left the Portal for transfers, but its controls are not readable yet.");
+            return page;
+        }
+
+        // The bookmark click is only a trigger: the page itself has to be verified afterwards.
+        for (var i = 0; i < 12; i++)
+        {
+            await Task.Delay(250, ct);
+            var state = await MainThreadDispatcher.RunAsync(() => (
+                Open: NativeClubAndTransfers.IsTransferActivityPageOpenOnMainThread(),
+                Ready: NativeClubAndTransfers.IsTransferActivityPageReadyOnMainThread()), ct);
+            if (state.Ready)
+                return NavigationOutcome.Reached("bookmark", true, "Opened Transfer Activity from the bookmark bar.");
+            if (state.Open)
+                return NavigationOutcome.Reached("bookmark", false,
+                    "Transfer Activity page is open; its controls are not readable yet.");
+        }
+        if (!await MainThreadDispatcher.RunAsync(IsPortalControlsVisibleOnMainThread, ct))
+            return NavigationOutcome.Reached("bookmark", false, "Left the Portal for transfers, but its controls are not readable yet.");
+        return NavigationOutcome.Failed("Clicked the Transfer Activity bookmark, but the page did not open.",
+            await MainThreadDispatcher.RunAsync(DescribeVisibleNavigationEntriesOnMainThread, ct));
+    }
+
+    private static async Task<NavigationOutcome> ToOutcomeAsync(NavigationResultSnapshot result, string route, CancellationToken ct)
+    {
+        if (result.Navigated) return NavigationOutcome.Reached(route, true, result.Message);
+        var entries = await MainThreadDispatcher.RunAsync(DescribeVisibleNavigationEntriesOnMainThread, ct);
+        return NavigationOutcome.Failed(result.Message, entries);
+    }
+
+    /// <summary>Navigation entries (primary tabs, subtabs and bookmarks) currently visible in the UI probe.</summary>
+    private static List<string> DescribeVisibleNavigationEntriesOnMainThread()
+    {
+        var entries = new List<string>();
+        try
+        {
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (el.name == "BookmarkButton")
+                {
+                    var bookmark = NativeGameFlow.ReadButtonText(el).Trim();
+                    if (bookmark.Length > 0) entries.Add(bookmark);
+                    continue;
+                }
+                if (el.TryCast<SIButton>() is not { } btn) continue;
+                var events = NativeGameFlow.DescribeButtonEvents(btn);
+                if (!events.Contains("OpenPrimaryTab", StringComparison.OrdinalIgnoreCase) &&
+                    !events.Contains("OpenSubtab", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var label = NativeGameFlow.ReadButtonText(btn).Trim();
+                if (label.Length > 0) entries.Add(label);
+            }
+        }
+        catch { }
+        return entries.Distinct(StringComparer.OrdinalIgnoreCase).Take(20).ToList();
+    }
+
+    private static string DescribeOutcome(NavigationOutcome outcome)
+    {
+        if (outcome.Navigated)
+            return $"{outcome.Message} (route={outcome.Route}, pageReady={(outcome.PageReady ? "true" : "false")})";
+        return outcome.AvailableEntries.Count > 0
+            ? $"{outcome.Message} Visible navigation entries: {string.Join(", ", outcome.AvailableEntries)}"
+            : outcome.Message;
     }
 
     private static NavigationResultSnapshot Ok(string screen, string? target, string message) =>

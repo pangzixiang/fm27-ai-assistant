@@ -126,8 +126,24 @@ internal static class NativeFormAndPersonHelper
                     BindingAccess.Events.SendEvent(new EmbeddedDataClickedEvent { Record = EmbeddedDataClickedEvent.PackValueInRecordForEvent(personValue) });
                     return true;
                 }
+                // Rows pinned by search_players (verified search rows and recruitment table rows) open the same way,
+                // so free agents and other external players can be opened without a squad row.
+                if (PinnedCandidateLookup.TryOpenPinnedProfileOnMainThread(id)) return true;
             }
             var idStr = personId?.ToString();
+            if (idStr is not null && TrySendProfileFromTreeOnMainThread(idStr, null)) return true;
+            // Name fallback: an ID that is not bound anywhere still opens when the name is on screen.
+            return !string.IsNullOrWhiteSpace(personName) && TrySendProfileFromTreeOnMainThread(null, personName);
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool TrySendProfileFromTreeOnMainThread(string? idStr, string? personName)
+    {
+        try
+        {
+            if (BindingAccess.Events is null) return false;
             foreach (var (path, node) in BindingAccess.WalkTree(60000))
             {
                 if (!path.EndsWith(".UniqueId", StringComparison.Ordinal) &&

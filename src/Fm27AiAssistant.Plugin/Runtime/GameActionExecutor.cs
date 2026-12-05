@@ -283,11 +283,100 @@ internal static partial class GameActionExecutor
         if (step.Kind == AssistantActionKind.ManageOppositionInstructions)
             return await ReadbackOppositionInstructionsAsync(step, beforeText: null, submitted: false, cancellationToken);
 
+        if (step.Kind == AssistantActionKind.ManageShirtNumbers)
+            return await MainThreadDispatcher.RunAsync(() => ReadbackShirtNumbers(step), cancellationToken);
+        if (step.Kind == AssistantActionKind.RespondInboxMessage)
+            return await NativeInboxAndTalk.ReadbackRespondInboxMessageAsync(step, cancellationToken);
+        if (step.Kind == AssistantActionKind.RespondDialog)
+            return await ReadbackRespondDialogAsync(step, cancellationToken);
+
         return new GameActionApplyResult
         {
             Submitted = false,
             ObservedStatus = VerificationStatus.Unverified,
             Message = "已请求回读，但该动作需在对应 FM27 页面刷新确认。"
+        };
+    }
+
+    /// <summary>
+    /// Re-reads the Squad Numbers page. A confirm converges to Applied once FM27 stops asking for the confirmation
+    /// (continue.State leaves SquadNumbers); an assign/auto_assign can only be confirmed when the page exposes the
+    /// player's current number.
+    /// </summary>
+    private static GameActionApplyResult ReadbackShirtNumbers(ActionStep step)
+    {
+        var operation = (step.Parameters.GetValueOrDefault("operation") ?? string.Empty).Trim().ToLowerInvariant();
+        var snapshot = NativeClubAndTransfers.ReadShirtNumbersOnMainThread();
+        var continueState = BindingAccess.TryReadString("continue.State") ?? string.Empty;
+        var pendingConfirmation = string.Equals(continueState, "SquadNumbers", StringComparison.OrdinalIgnoreCase);
+        var state = $"pageOpen={snapshot.IsPageOpen} canConfirm={snapshot.CanConfirm} continueState={continueState} players={snapshot.Players.Count}";
+
+        if (operation == "confirm")
+        {
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = pendingConfirmation ? VerificationStatus.PendingInGame : VerificationStatus.Applied,
+                Message = pendingConfirmation
+                    ? "FM27 仍在等待确认球衣号码（continue.State=SquadNumbers），确认尚未生效。"
+                    : "FM27 已不再要求确认球衣号码（continue.State 已离开 SquadNumbers），确认已生效。",
+                ReadbackAfter = state
+            };
+        }
+
+        var playerId = step.TargetPlayerId ??
+                       (int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var parsed) ? parsed : -1);
+        var wanted = int.TryParse(step.Parameters.GetValueOrDefault("number"), out var number) ? (int?)number : null;
+        var entry = snapshot.Players.FirstOrDefault(player => player.PlayerId == playerId);
+        if (entry is not null && wanted is { } target)
+        {
+            var matched = entry.CurrentNumber == target;
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = matched ? VerificationStatus.Applied : VerificationStatus.Unverified,
+                Message = matched
+                    ? $"回读确认 {entry.Name} 的球衣号码为 {target}。"
+                    : $"回读 {entry.Name} 当前号码为 {entry.CurrentNumber?.ToString() ?? "未读到"}，尚未确认目标号码 {target}。",
+                ReadbackAfter = state
+            };
+        }
+
+        return new GameActionApplyResult
+        {
+            Submitted = false,
+            ObservedStatus = VerificationStatus.Unverified,
+            Message = "球衣号码页面未暴露可读的球员号码行，无法回读该号码分配；请在 FM27 的 Squad Numbers 页面核对，或先执行 confirm。",
+            ReadbackAfter = state
+        };
+    }
+
+    private static async Task<GameActionApplyResult> ReadbackRespondDialogAsync(ActionStep step, CancellationToken ct)
+    {
+        var expectedTitle = step.Parameters.GetValueOrDefault("expectedTitle");
+        var dialog = await MainThreadDispatcher.RunAsync(NativeGameFlow.ReadActiveDialogOnMainThread, ct);
+        if (dialog is not { IsOpen: true })
+        {
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Applied,
+                Message = "回读时已没有打开的原生对话框，原对话框已被处理。",
+                ReadbackAfter = "Closed"
+            };
+        }
+
+        var identity = DialogIdentity.From(dialog);
+        var stillExpected = string.IsNullOrWhiteSpace(expectedTitle) ||
+                            dialog.Title.Contains(expectedTitle, StringComparison.OrdinalIgnoreCase);
+        return new GameActionApplyResult
+        {
+            Submitted = false,
+            ObservedStatus = stillExpected ? VerificationStatus.Unverified : VerificationStatus.Applied,
+            Message = stillExpected
+                ? $"对话框 '{dialog.Title}' 仍然打开，无法确认上一次应答已生效。"
+                : $"原对话框已关闭，FM27 打开了另一个对话框 '{dialog.Title}'（body={dialog.Body}）。",
+            ReadbackAfter = $"{identity.Title} (body={identity.Body}, buttons={string.Join("/", identity.Buttons)})"
         };
     }
 
@@ -950,13 +1039,14 @@ internal static partial class GameActionExecutor
         const string nextEvent = "EventFmxSetPieceCreatorNextStep";
 
         var started = false;
+        var navigated = false;
         var hasStart = await MainThreadDispatcher.RunAsync(() => HasVisibleButtonByPluginEvent(startEvent), cancellationToken);
         var hasNext = await MainThreadDispatcher.RunAsync(() => HasVisibleButtonByPluginEvent(nextEvent), cancellationToken);
 
         // If neither button is on screen yet, try opening the Set Pieces page via NavTabDropdown (GUID f222c8c1e9d78bd4e88e70cc14affc4d).
         if (!hasStart && !hasNext)
         {
-            var navigated = await MainThreadDispatcher.RunAsync(() => TryOpenNavPageByGuid("f222c8c1e9d78bd4e88e70cc14affc4d"), cancellationToken);
+            navigated = await MainThreadDispatcher.RunAsync(() => TryOpenNavPageByGuid("f222c8c1e9d78bd4e88e70cc14affc4d"), cancellationToken);
             if (navigated)
             {
                 for (var wait = 0; wait < 20; wait++)
@@ -985,6 +1075,37 @@ internal static partial class GameActionExecutor
 
         if (!hasNext)
         {
+            // An already initialized club shows no creator buttons at all, only the routine selector on the page.
+            var wizardVisible = await MainThreadDispatcher.RunAsync(IsSetPieceCreatorVisible, cancellationToken);
+            if (!wizardVisible)
+            {
+                var overview = await MainThreadDispatcher.RunAsync(() => NativeSetPieceReader.Read(out _), cancellationToken);
+                if (overview.Routines.Count > 0)
+                {
+                    var summary = string.Join("; ", overview.Routines.Select(routine =>
+                        $"{routine.Kind}: delivery={routine.Delivery ?? "未读到"}, aim={routine.Aim ?? "未读到"}, taker={routine.Taker ?? "未读到"}, duties={routine.Duties.Count}"));
+                    return new GameActionApplyResult
+                    {
+                        Submitted = started,
+                        ObservedStatus = VerificationStatus.Applied,
+                        AlreadyConfigured = true,
+                        Message = $"定位球战术已配置（alreadyConfigured=true）：未检测到初始化向导，已在定位球页读回 {overview.Routines.Count} 个套路（{summary}）。",
+                        ReadbackBefore = "待初始化定位球战术",
+                        ReadbackAfter = summary
+                    };
+                }
+
+                if (navigated)
+                {
+                    return new GameActionApplyResult
+                    {
+                        Submitted = started,
+                        ObservedStatus = VerificationStatus.Failed,
+                        Message = "定位球页面已打开，但未检测到初始化向导（EventFmxSetPieceCreatorStart / NextStep），也读不到任何套路选择器；请确认定位球页面已完全加载后重试。"
+                    };
+                }
+            }
+
             return new GameActionApplyResult
             {
                 Submitted = started,

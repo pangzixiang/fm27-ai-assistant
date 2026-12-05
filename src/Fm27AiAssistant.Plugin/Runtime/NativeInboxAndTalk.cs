@@ -226,11 +226,12 @@ internal static class NativeInboxAndTalk
             };
         }
 
-        var (selection, triggered) = await MainThreadDispatcher.RunAsync(() =>
+        var (selection, triggered, before) = await MainThreadDispatcher.RunAsync(() =>
         {
             var selected = ReadSelectedInboxMessageOnMainThread(messageId);
+            var state = ReadInboxResponseStateOnMainThread(messageId);
             return (selected, selected.Found && selected.Actions.Any(action => action.IsEnabled) &&
-                              TryInvokeInboxActionOnMainThread(actionId));
+                              TryInvokeInboxActionOnMainThread(actionId), state);
         }, ct);
         if (selection.Found && !selection.Actions.Any(action => action.IsEnabled))
         {
@@ -247,44 +248,174 @@ internal static class NativeInboxAndTalk
             var available = detail.Actions.Count > 0
                 ? $" Available actions: {string.Join(", ", detail.Actions.Select(a => a.ActionId))}."
                 : string.Empty;
+            var notApplied = DirectActionVerification.Describe(
+                DirectActionVerification.Classify(new DirectActionObservation { Submitted = false }));
             return new GameActionApplyResult
             {
                 Submitted = false,
                 ObservedStatus = VerificationStatus.Failed,
-                Message = $"Could not invoke inbox action '{actionId}' on '{detail.Subject}'.{available}"
+                Verification = notApplied,
+                Message = $"Could not invoke inbox action '{actionId}' on '{detail.Subject}'.{available} (verification={notApplied})"
             };
         }
 
-        for (var poll = 0; poll < 12; poll++)
+        // Verify by a change in the observable flow state instead of a fixed poll: a response that opens a dialog,
+        // starts a conversation, clears must-respond, swaps the action list or moves to another screen is confirmed.
+        var last = before;
+        string? change = null;
+        for (var poll = 0; poll < InboxResponsePolls && change is null; poll++)
         {
-            await Task.Delay(250, ct);
-            var observed = await MainThreadDispatcher.RunAsync(() =>
-            {
-                if (GameActionExecutor.IsSetPieceCreatorVisible()) return "Set-piece setup wizard";
-                var flow = NativeGameFlow.ReadGameFlowStateOnMainThread();
-                if (flow.ActiveDialog is { IsOpen: true } || flow.ActiveConversationType is not null)
-                    return flow.ActiveConversationType ?? "Dialog";
-                var current = TrySelectAndReadInboxMessageOnMainThread(messageId, false);
-                if (current.Found)
-                {
-                    if ((detail.MustRespond && !current.MustRespond) ||
-                        !current.Actions.Select(a => a.ActionId).SequenceEqual(detail.Actions.Select(a => a.ActionId)))
-                        return "Inbox response changed";
-                }
-                else if (detail.MustRespond && !IsMessageAwaitingResponseOnMainThread(messageId))
-                {
-                    return "Inbox response completed";
-                }
-                return null;
-            }, ct);
-            if (observed is not null)
-                return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied,
-                    Message = $"Submitted '{actionId}' on '{detail.Subject}': {observed}.", ReadbackAfter = observed };
+            await Task.Delay(InboxResponsePollMs, ct);
+            last = await MainThreadDispatcher.RunAsync(() => ReadInboxResponseStateOnMainThread(messageId), ct);
+            change = DescribeInboxResponseChange(before, last, detail);
         }
+        if (change is not null)
+            return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied,
+                Message = $"Submitted '{actionId}' on '{detail.Subject}': {change}.", ReadbackAfter = change };
+
+        var flow = await MainThreadDispatcher.RunAsync(NativeGameFlow.ReadGameFlowStateOnMainThread, ct);
+        var verdict = DirectActionVerification.Classify(new DirectActionObservation
+        {
+            Submitted = true,
+            DialogChanged = !last.Dialog.Matches(before.Dialog),
+            FlowStateChanged = last.MustRespondCount != before.MustRespondCount ||
+                               !string.Equals(last.ActiveScreen, before.ActiveScreen, StringComparison.Ordinal) ||
+                               !string.Equals(last.ConversationType, before.ConversationType, StringComparison.Ordinal) ||
+                               !string.Equals(last.BlockerKey, before.BlockerKey, StringComparison.Ordinal),
+            ExpectedSignalObserved = false
+        });
         var hint = detail.Subject.Contains("定位球") || detail.Subject.Contains("set piece", StringComparison.OrdinalIgnoreCase)
             ? " Open the native setup with propose_setup_wizard (target=set_pieces)." : string.Empty;
-        return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Unverified,
-            Message = $"Submitted '{actionId}' but FM27 has not shown a change for '{detail.Subject}'.{hint}" };
+        return new GameActionApplyResult
+        {
+            Submitted = true,
+            ObservedStatus = verdict == DirectActionVerdict.Applied ? VerificationStatus.Applied : VerificationStatus.Unverified,
+            Verification = DirectActionVerification.Describe(verdict),
+            Message = $"Submitted '{actionId}' but FM27 has not shown a change for '{detail.Subject}' within {InboxResponsePolls * InboxResponsePollMs / 1000}s (verification={DirectActionVerification.Describe(verdict)}).{hint}",
+            ReadbackAfter = DescribeFlowForReadback(flow),
+            FlowState = flow
+        };
+    }
+
+    private const int InboxResponsePolls = 20;
+    private const int InboxResponsePollMs = 250;
+
+    private sealed record InboxResponseState(
+        bool SetPieceWizardVisible,
+        DialogIdentity Dialog,
+        string? ConversationType,
+        string ActiveScreen,
+        int MustRespondCount,
+        string BlockerKey,
+        bool MessageFound,
+        bool MessageMustRespond,
+        bool MessageAwaitingResponse,
+        string ActionKey);
+
+    private static InboxResponseState ReadInboxResponseStateOnMainThread(string messageId)
+    {
+        var flow = NativeGameFlow.ReadGameFlowStateOnMainThread();
+        var current = TrySelectAndReadInboxMessageOnMainThread(messageId, clickRow: false, out _);
+        return new InboxResponseState(
+            GameActionExecutor.IsSetPieceCreatorVisible(),
+            DialogIdentity.From(flow.ActiveDialog),
+            flow.ActiveConversationType,
+            flow.ActiveScreen,
+            flow.MustRespondCount,
+            string.Join("~", flow.Blockers.Select(blocker => $"{blocker.Kind}:{blocker.TargetId}:{blocker.GroupingCode}")),
+            current.Found,
+            current.MustRespond,
+            IsMessageAwaitingResponseOnMainThread(messageId),
+            string.Join("~", current.Actions.Select(action => action.ActionId)));
+    }
+
+    private static string? DescribeInboxResponseChange(
+        InboxResponseState before, InboxResponseState current, InboxMessageDetailSnapshot detail)
+    {
+        if (current.SetPieceWizardVisible && !before.SetPieceWizardVisible)
+            return "Set-piece setup wizard";
+        if (!current.Dialog.Matches(before.Dialog))
+            return current.Dialog.Key.Length == 0 ? "Dialog closed" : $"Dialog: {current.Dialog.Title}";
+        if (!string.Equals(current.ConversationType, before.ConversationType, StringComparison.Ordinal))
+            return current.ConversationType ?? "Conversation ended";
+        if (current.MustRespondCount != before.MustRespondCount)
+            return $"mustRespond {before.MustRespondCount}->{current.MustRespondCount}";
+        if (!string.Equals(current.ActiveScreen, before.ActiveScreen, StringComparison.Ordinal))
+            return $"screen {before.ActiveScreen}->{current.ActiveScreen}";
+        if (!string.Equals(current.BlockerKey, before.BlockerKey, StringComparison.Ordinal))
+            return "blockers changed";
+        if (current.MessageFound && detail.MustRespond && !current.MessageMustRespond)
+            return "Inbox response completed";
+        if (current.MessageFound && !string.Equals(current.ActionKey, before.ActionKey, StringComparison.Ordinal))
+            return "Inbox response changed";
+        if (!current.MessageFound && detail.MustRespond && !current.MessageAwaitingResponse)
+            return "Inbox response completed";
+        return null;
+    }
+
+    private static string DescribeFlowForReadback(GameFlowStateSnapshot flow) =>
+        $"activeDialog={(flow.ActiveDialog is { IsOpen: true } dialog ? $"{dialog.Title} (buttons={string.Join("/", dialog.Buttons)})" : "none")}; " +
+        $"blockers=[{string.Join("; ", flow.Blockers.Select(blocker => $"{blocker.Kind}: {blocker.Summary}"))}]; " +
+        $"mustRespondCount={flow.MustRespondCount}";
+
+    /// <summary>Re-checks an inbox response by message id: FM27 no longer awaiting a response means it was applied.</summary>
+    public static async Task<GameActionApplyResult> ReadbackRespondInboxMessageAsync(ActionStep step, CancellationToken ct)
+    {
+        if (bool.TryParse(step.Parameters.GetValueOrDefault("markAllRead"), out var markAll) && markAll)
+        {
+            var unread = await MainThreadDispatcher.RunAsync(ReadHumanPortalUnreadCountOnMainThread, ct);
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = unread == 0 ? VerificationStatus.Applied : VerificationStatus.Unverified,
+                Message = unread == 0
+                    ? "FM27 reports zero unread portal messages."
+                    : $"FM27 still reports {unread?.ToString() ?? "unknown"} unread portal messages.",
+                ReadbackAfter = $"portalUnread={unread?.ToString() ?? "unknown"}"
+            };
+        }
+
+        var messageId = step.Parameters.GetValueOrDefault("messageId", string.Empty);
+        if (string.IsNullOrWhiteSpace(messageId))
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Unverified,
+                Message = "The step carries no messageId, so the inbox response cannot be read back."
+            };
+
+        var (known, awaiting, state) = await MainThreadDispatcher.RunAsync(() =>
+        {
+            var prefix = TryFindInboxBindingPrefixOnMainThread(messageId);
+            var current = TrySelectAndReadInboxMessageOnMainThread(messageId, clickRow: false, out _);
+            return (prefix is not null,
+                    prefix is not null && IsPrefixAwaitingResponse(prefix),
+                    $"mustRespond={current.MustRespond} actions=[{string.Join("~", current.Actions.Select(action => action.ActionId))}]");
+        }, ct);
+
+        if (!known)
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Unverified,
+                Message = $"Inbox message '{messageId}' is not in FM27's bindings any more; the response cannot be read back.",
+                ReadbackAfter = state
+            };
+        if (awaiting)
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Unverified,
+                Message = $"FM27 still lists '{messageId}' as awaiting a response, so the earlier click did not register.",
+                ReadbackAfter = state
+            };
+        return new GameActionApplyResult
+        {
+            Submitted = false,
+            ObservedStatus = VerificationStatus.Applied,
+            Message = $"FM27 no longer requires a response for '{messageId}'.",
+            ReadbackAfter = state
+        };
     }
 
     public static ConversationSnapshot ReadActiveConversationOnMainThread()

@@ -194,7 +194,15 @@ internal sealed partial class AgentToolExecutor
                 VerifyBranch(currentHeader);
                 return ReadMemory(currentHeader);
             case "get_player_detail":
-                return await PlayerAsync(Required(args, "query"), Read(args, "player_name"), ct);
+            {
+                var query = Read(args, "query");
+                var playerIdArg = args.TryGetProperty("player_id", out var pid) && pid.ValueKind == JsonValueKind.Number
+                    ? pid.GetInt32()
+                    : 0;
+                if (string.IsNullOrWhiteSpace(query) && playerIdArg <= 0)
+                    throw new ArgumentException("Provide query (name or ID) or player_id.");
+                return await PlayerAsync(query ?? string.Empty, Read(args, "player_name"), playerIdArg > 0 ? playerIdArg : null, ct);
+            }
             case "get_inbox_and_alerts":
                 var alertsSnapshot = await SnapshotAsync();
                 return Alerts(alertsSnapshot, Flag(args, "include_messages", true));
@@ -491,9 +499,9 @@ internal sealed partial class AgentToolExecutor
                 var nav = await _gateway.NavigateToScreenAsync(screen, target, ct);
                 VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
                 if (!nav.Navigated)
-                    return new ToolValue(new { ok = false, nav.Navigated, nav.Screen, nav.Target, error = nav.Message },
+                    return new ToolValue(new { ok = false, nav.Navigated, nav.Screen, nav.Target, nav.PageReady, nav.Route, nav.AvailableEntries, error = nav.Message },
                         nav.Message, Success: false);
-                return Data(new { nav.Navigated, nav.Screen, nav.Target, nav.Message }, nav.Message);
+                return Data(new { nav.Navigated, nav.Screen, nav.Target, nav.PageReady, nav.Route, nav.AvailableEntries, nav.Message }, nav.Message);
             }
         }
 
@@ -510,6 +518,10 @@ internal sealed partial class AgentToolExecutor
                 s.Match.HomeTeam, s.Match.AwayTeam, s.Match.HomeScore, s.Match.AwayScore, s.Match.IsPaused,
                 s.Match.SubsRemaining, s.Match.SubsUsed, s.Match.SubsAllowed, s.Match.SubstitutionStoppagesRemaining,
                 s.Match.NativeSubsRemaining, s.Match.CanMakeSubstitution, s.Match.HasLiveLineupReadback,
+                s.Match.HasBindingLineupReadback, s.Match.LineupSource,
+                visibleStarters = s.Match.VisibleStarters.Select(r => new { r.SlotLabel, r.ShirtNumber, r.Name, r.Rating, r.ConditionText }).ToList(),
+                visibleBench = s.Match.VisibleBench.Select(r => new { r.SlotLabel, r.ShirtNumber, r.Name, r.Rating, r.ConditionText }).ToList(),
+                s.Match.UnparsedLineupRows, s.Match.SentOff, s.Match.InjuryHints,
                 playerFields = "id,name,position,condition,yellow,red,rating,slot",
                 lineup = s.Match.KickoffLineup.Select(MatchPlayer).ToList(), bench = s.Match.Bench.Select(MatchPlayer).ToList(),
                 tweakFields = "id,name,conflicting ids",
@@ -573,19 +585,22 @@ internal sealed partial class AgentToolExecutor
         }, memory.SaveBranchKey);
     }
 
-    private async Task<ToolValue> PlayerAsync(string query, string? playerName, CancellationToken ct)
+    private async Task<ToolValue> PlayerAsync(string query, string? playerName, int? playerId, CancellationToken ct)
     {
-        var numericId = int.TryParse(query, out var parsedId) && parsedId > 0;
+        var effectiveQuery = string.IsNullOrWhiteSpace(query)
+            ? playerId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty
+            : query;
+        var numericId = int.TryParse(effectiveQuery, out var parsedId) && parsedId > 0;
         var verifyName = numericId && !string.IsNullOrWhiteSpace(playerName);
         var player = verifyName
             ? await _gateway.QueryPlayerDetailByIdAsync(parsedId, playerName!.Trim(), ct)
-            : await _gateway.QueryPlayerDetailAsync(query, ct);
+            : await _gateway.QueryPlayerDetailAsync(effectiveQuery, ct);
         VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
         if (player is null && !verifyName)
         {
             var snapshot = await SnapshotAsync();
             player = snapshot.Squad.Concat(snapshot.Scouting.Candidates).FirstOrDefault(p =>
-                int.TryParse(query, out var id) ? p.PlayerId == id : p.Name.Equals(query, StringComparison.OrdinalIgnoreCase));
+                int.TryParse(effectiveQuery, out var id) ? p.PlayerId == id : p.Name.Equals(effectiveQuery, StringComparison.OrdinalIgnoreCase));
             if (player is not null)
             {
                 player = player with { IndividualTraining = snapshot.Training.IndividualPlans.FirstOrDefault(t => t.PlayerId == player.PlayerId) };
@@ -608,6 +623,7 @@ internal sealed partial class AgentToolExecutor
         return Data(new
             {
                 id = player.PlayerId, player.Name, player.Age, player.Position, player.Condition,
+                source = player.Source ?? "profile", profileOpened = player.ProfileOpened, player.ScoutGrade,
                 player.Sharpness, player.ContractExpiry, player.WageText, player.AgreedPlayingTime, player.InjuryDescription,
                 player.IsInjured, player.IsSuspended, player.IsIneligible, player.EligibilityNote, player.IndividualTraining,
                 player.BestRole, player.BestOopRole, player.Personality, player.Fatigue, player.OverallInjuryRisk,

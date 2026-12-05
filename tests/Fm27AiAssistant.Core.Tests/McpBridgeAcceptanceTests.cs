@@ -202,8 +202,10 @@ public sealed class McpBridgeAcceptanceTests
             using var afterHttp = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
             var after = new JsonRpcClient(afterHttp);
             await after.InitializeAsync();
-            Assert.Equal("UnknownOutcome", Status(await after.ToolAsync("propose_tactic_change", firstArgs)));
-            Assert.Equal("UnknownOutcome", Status(await after.ToolAsync("get_proposal_status", new { firstArgs.request_id })));
+            // The request journal survives the restart: the same request_id resolves to its last receipt
+            // instead of an unknown outcome, and replaying it does not submit to the game again.
+            Assert.Equal("Applied", Status(await after.ToolAsync("propose_tactic_change", firstArgs)));
+            Assert.Equal("Applied", Status(await after.ToolAsync("get_proposal_status", new { firstArgs.request_id })));
             Assert.Equal(2, game.Submissions);
         }
         finally

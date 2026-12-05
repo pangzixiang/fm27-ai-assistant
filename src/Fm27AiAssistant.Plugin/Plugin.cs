@@ -13,7 +13,7 @@ public sealed class Plugin : BasePlugin
 {
     public const string PluginGuid = "com.fm27ai.assistant";
     public const string Name = "FM27 AI Assistant";
-    public const string Version = "2.1.21";
+    public const string Version = "2.1.22";
 
     internal static new ManualLogSource? Log { get; private set; }
 

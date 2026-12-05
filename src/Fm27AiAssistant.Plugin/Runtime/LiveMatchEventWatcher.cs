@@ -52,6 +52,11 @@ internal static class LiveMatchEventWatcher
     private static readonly HashSet<int> SeenRedPlayers = new();
     private static readonly Dictionary<int, int> LastFatigueAlertMinuteByPlayer = new();
     private static readonly HashSet<string> SeenCardKeys = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> SeenVisibleInjuryKeys = new(StringComparer.Ordinal);
+    private static readonly HashSet<string> SeenVisibleRedKeys = new(StringComparer.Ordinal);
+    private static readonly HashSet<string> SeenInjuryDialogKeys = new(StringComparer.Ordinal);
+    private static readonly DialogReopenTracker DialogReopens = new();
+    private static DialogIdentity? _lastOpenDialog;
 
     /// <summary>Called from MainThreadDispatcher.Update() every frame; throttled internally.</summary>
     public static void TickOnMainThread()
@@ -548,13 +553,40 @@ internal static class LiveMatchEventWatcher
             changed = true;
         }
 
-        // 3. Modal dialog opened
-        if (dialogOpen && !_lastDialogOpen)
+        // 3. Modal dialog opened / reopened, plus injury dialogs decided from the dialog body
+        if (dialogOpen)
         {
-            AppendEvent(matchId, match.Minute, match.Period, MatchEventWatchKinds.DialogOpened, "critical",
-                string.Empty, null, null, scoreText,
-                $"Modal dialog opened: {dialog!.Title} — {dialog.Body}".Trim());
-            changed = true;
+            var identity = DialogIdentity.From(dialog);
+            if (!_lastDialogOpen)
+            {
+                var reopened = _lastOpenDialog is not null && identity.Matches(_lastOpenDialog);
+                var transition = reopened ? DialogTransition.ReopenedSame
+                    : _lastOpenDialog is null ? DialogTransition.Closed : DialogTransition.ReplacedByOther;
+                var reopenCount = DialogReopens.Record(identity, transition);
+                AppendEvent(matchId, match.Minute, match.Period, MatchEventWatchKinds.DialogOpened, "critical",
+                    string.Empty, null, null, scoreText,
+                    $"Modal dialog opened: {dialog!.Title} — {dialog.Body}".Trim());
+                if (reopened)
+                {
+                    AppendEvent(matchId, match.Minute, match.Period, MatchEventWatchKinds.DialogReopened,
+                        DialogReopens.RequiresInGameAction(reopenCount) ? "critical" : "warning",
+                        string.Empty, null, null, scoreText,
+                        $"Modal dialog '{dialog!.Title}' reopened after being answered (count={reopenCount}); it needs an in-game action.");
+                }
+
+                changed = true;
+            }
+
+            if (SeenInjuryDialogKeys.Add(identity.Key) &&
+                (VisibleMatchReadback.IsInjuryText(dialog!.Body) || VisibleMatchReadback.IsInjuryText(dialog.Title)))
+            {
+                AppendEvent(matchId, match.Minute, match.Period, MatchEventWatchKinds.InjuryDialog, "critical",
+                    string.Empty, null, null, scoreText,
+                    $"Injury dialog open: {dialog.Title} — {dialog.Body}".Trim());
+                changed = true;
+            }
+
+            _lastOpenDialog = identity;
         }
         _lastDialogOpen = dialogOpen;
 
@@ -640,6 +672,11 @@ internal static class LiveMatchEventWatcher
         SeenRedPlayers.Clear();
         LastFatigueAlertMinuteByPlayer.Clear();
         SeenCardKeys.Clear();
+        SeenVisibleInjuryKeys.Clear();
+        SeenVisibleRedKeys.Clear();
+        SeenInjuryDialogKeys.Clear();
+        DialogReopens.Reset();
+        _lastOpenDialog = null;
 
         var frame = nativeUi?.m_currentMatchFrame;
         _lastCommentaryIndex = frame?.CommentaryEvents is { } c
@@ -721,60 +758,113 @@ internal static class LiveMatchEventWatcher
             DiscoverLineupPaths();
         }
 
-        if (_cachedLineupPaths.Count == 0)
-            return false;
-
         var humanTeam = match.HumanIsHome ? match.HomeTeam : match.AwayTeam;
-        var emitted = false;
         var dummyBound = false;
 
+        // Tier 1: the PlayersList*/playerinfo binding tree.
+        var bindingPlayers = new List<PlayerSnapshot>();
         foreach (var (slot, path) in _cachedLineupPaths)
         {
             var player = GameMatchPlayback.ReadHumanMatchPlayer(path, slot, _cachedSquad, ref dummyBound);
-            if (player is null) continue;
+            if (player is not null) bindingPlayers.Add(player);
+        }
 
-            // Injury on pitch
-            if (player.IsInjured && SeenInjuredPlayers.Add(player.PlayerId))
+        if (LineupReadbackRules.IsUsableStarterSet(bindingPlayers.Select(player => player.PlayerId.ToString())))
+        {
+            var emitted = false;
+            foreach (var player in bindingPlayers)
+            {
+                if (EmitPlayerSignals(player, matchId, match, scoreText, humanTeam))
+                    emitted = true;
+            }
+
+            return emitted;
+        }
+
+        // Tier 2: the visible in-match squad bar, so injuries and red cards are still detected when the
+        // binding tree exposes no usable starter set.
+        return SampleVisibleSquadBar(matchId, match, scoreText, humanTeam);
+    }
+
+    private static bool EmitPlayerSignals(PlayerSnapshot player, string matchId, MatchSnapshot match, string scoreText, string humanTeam)
+    {
+        var emitted = false;
+
+        // Injury on pitch
+        if (player.IsInjured && SeenInjuredPlayers.Add(player.PlayerId))
+        {
+            AppendEvent(matchId, match.Minute, match.Period, MatchEventWatchKinds.Injury, "critical",
+                humanTeam, player.PlayerId, player.Name, scoreText,
+                $"INJURY at {match.Minute}': {player.Name} ({player.Position}, cond={player.Condition?.ToString() ?? "?"}%) injured on pitch.");
+            emitted = true;
+        }
+
+        // Red card backup from player row
+        if (player.HasRedCard && SeenRedPlayers.Add(player.PlayerId))
+        {
+            AppendEvent(matchId, match.Minute, match.Period, MatchEventWatchKinds.RedCard, "critical",
+                humanTeam, player.PlayerId, player.Name, scoreText,
+                $"RED CARD at {match.Minute}': {player.Name} ({humanTeam})");
+            emitted = true;
+        }
+
+        // Yellow card backup from player row
+        if (player.HasYellowCard && SeenYellowPlayers.Add(player.PlayerId))
+        {
+            AppendEvent(matchId, match.Minute, match.Period, MatchEventWatchKinds.YellowCard, "warning",
+                humanTeam, player.PlayerId, player.Name, scoreText,
+                $"Yellow card at {match.Minute}': {player.Name} ({humanTeam})");
+            emitted = true;
+        }
+
+        // Fatigue threshold check (5-minute cooldown per player)
+        if (match.Minute >= _fatigueMinMinute &&
+            player.Condition is >= 0 &&
+            player.Condition.Value < _fatigueThreshold &&
+            !player.HasRedCard)
+        {
+            if (!LastFatigueAlertMinuteByPlayer.TryGetValue(player.PlayerId, out var prevMin) ||
+                match.Minute - prevMin >= 5)
+            {
+                LastFatigueAlertMinuteByPlayer[player.PlayerId] = match.Minute;
+                AppendEvent(matchId, match.Minute, match.Period, MatchEventWatchKinds.Fatigue, "warning",
+                    humanTeam, player.PlayerId, player.Name, scoreText,
+                    $"Low fitness at {match.Minute}': {player.Name} ({player.Position}) condition dropped to {player.Condition.Value}% (< {_fatigueThreshold}%).");
+                emitted = true;
+            }
+        }
+
+        return emitted;
+    }
+
+    private static bool SampleVisibleSquadBar(string matchId, MatchSnapshot match, string scoreText, string humanTeam)
+    {
+        var rows = VisibleMatchReadback.ReadOnMainThread().Lineup;
+        if (!rows.HasUsableLineup)
+            return false;
+
+        var emitted = false;
+        foreach (var row in rows.Starters.Concat(rows.Substitutes))
+        {
+            var player = VisibleMatchReadback.FindSquadPlayer(row, _cachedSquad);
+            var injured = VisibleMatchReadback.IsInjuryText(row.ConditionText) || VisibleMatchReadback.IsInjuryText(row.Raw);
+            if (injured && SeenVisibleInjuryKeys.Add(row.Key) &&
+                (player is null || SeenInjuredPlayers.Add(player.PlayerId)))
             {
                 AppendEvent(matchId, match.Minute, match.Period, MatchEventWatchKinds.Injury, "critical",
-                    humanTeam, player.PlayerId, player.Name, scoreText,
-                    $"INJURY at {match.Minute}': {player.Name} ({player.Position}, cond={player.Condition?.ToString() ?? "?"}%) injured on pitch.");
+                    humanTeam, player?.PlayerId, player?.Name ?? row.Name, scoreText,
+                    $"INJURY at {match.Minute}': {row.Name} ({row.SlotLabel}) reported by the visible squad bar: {row.Raw}.");
                 emitted = true;
             }
 
-            // Red card backup from player row
-            if (player.HasRedCard && SeenRedPlayers.Add(player.PlayerId))
+            if ((VisibleMatchReadback.IsRedCardText(row.ConditionText) || VisibleMatchReadback.IsRedCardText(row.Raw)) &&
+                SeenVisibleRedKeys.Add(row.Key) &&
+                (player is null || SeenRedPlayers.Add(player.PlayerId)))
             {
                 AppendEvent(matchId, match.Minute, match.Period, MatchEventWatchKinds.RedCard, "critical",
-                    humanTeam, player.PlayerId, player.Name, scoreText,
-                    $"RED CARD at {match.Minute}': {player.Name} ({humanTeam})");
+                    humanTeam, player?.PlayerId, player?.Name ?? row.Name, scoreText,
+                    $"RED CARD at {match.Minute}': {row.Name} ({humanTeam}) reported by the visible squad bar.");
                 emitted = true;
-            }
-
-            // Yellow card backup from player row
-            if (player.HasYellowCard && SeenYellowPlayers.Add(player.PlayerId))
-            {
-                AppendEvent(matchId, match.Minute, match.Period, MatchEventWatchKinds.YellowCard, "warning",
-                    humanTeam, player.PlayerId, player.Name, scoreText,
-                    $"Yellow card at {match.Minute}': {player.Name} ({humanTeam})");
-                emitted = true;
-            }
-
-            // Fatigue threshold check (5-minute cooldown per player)
-            if (match.Minute >= _fatigueMinMinute &&
-                player.Condition is >= 0 &&
-                player.Condition.Value < _fatigueThreshold &&
-                !player.HasRedCard)
-            {
-                if (!LastFatigueAlertMinuteByPlayer.TryGetValue(player.PlayerId, out var prevMin) ||
-                    match.Minute - prevMin >= 5)
-                {
-                    LastFatigueAlertMinuteByPlayer[player.PlayerId] = match.Minute;
-                    AppendEvent(matchId, match.Minute, match.Period, MatchEventWatchKinds.Fatigue, "warning",
-                        humanTeam, player.PlayerId, player.Name, scoreText,
-                        $"Low fitness at {match.Minute}': {player.Name} ({player.Position}) condition dropped to {player.Condition.Value}% (< {_fatigueThreshold}%).");
-                    emitted = true;
-                }
             }
         }
 
@@ -798,7 +888,8 @@ internal static class LiveMatchEventWatcher
         }
 
         var best = groups.Values.OrderByDescending(g => g.Count).FirstOrDefault();
-        if (best is not null && best.Count >= 11)
+        // Fewer than 11 rows are expected after a red card; SampleCachedLineup validates the player ids.
+        if (best is not null && best.Count >= 1)
             _cachedLineupPaths = best;
     }
 
