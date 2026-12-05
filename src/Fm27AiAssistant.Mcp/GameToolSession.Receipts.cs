@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -40,25 +41,36 @@ internal sealed partial class GameToolSession
         Func<string, CancellationToken, Task>? reportProgress)
     {
         CheckKeys(arguments, "proposal_id", "request_id", "timeout_seconds");
+        var timeout = TimeSpan.FromSeconds(ReadInt(arguments, "timeout_seconds", 25, 1, 40));
+        var timer = Stopwatch.StartNew();
+        if (!await _gate.WaitAsync(timeout, ct))
+            return Reply(new
+            {
+                ok = false, status = "Busy", proposalId = ReadString(arguments, "proposal_id"),
+                requestId = ReadString(arguments, "request_id"), retryAfterMs = 1000,
+                message = "The MCP proposal session is still busy."
+            });
         ProposalRecord entry;
         Task? completion;
-        await _gate.WaitAsync(ct);
+        (JsonElement, bool) lastReceipt;
         try
         {
             if (TryResolveRequestReceipt(arguments, out var receipt, isWait: true)) return receipt;
             entry = Find(arguments);
             completion = entry.IsQueued ? entry.QueueCompletion.Task : entry.Execution;
-            if (completion is null || entry.Result is not null) return Show(entry);
+            lastReceipt = Show(entry);
+            if (completion is null || entry.Result is not null) return lastReceipt;
         }
         finally { _gate.Release(); }
 
         if (reportProgress is not null)
             await reportProgress($"Waiting for FM27 proposal {entry.Proposal.ProposalId}.", ct);
-        var timeout = TimeSpan.FromSeconds(ReadInt(arguments, "timeout_seconds", 25, 1, 40));
-        try { await completion.WaitAsync(timeout, ct); }
-        catch (TimeoutException) { }
+        var remaining = timeout - timer.Elapsed;
+        if (remaining <= TimeSpan.Zero) return lastReceipt;
+        try { await completion.WaitAsync(remaining, ct); }
+        catch (TimeoutException) { return lastReceipt; }
 
-        await _gate.WaitAsync(ct);
+        if (!await _gate.WaitAsync(TimeSpan.FromSeconds(1), ct)) return lastReceipt;
         try
         {
             if (entry.Execution is { IsCompletedSuccessfully: true } finished)
