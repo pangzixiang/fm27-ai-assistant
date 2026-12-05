@@ -26,7 +26,7 @@ internal sealed partial class GameToolSession
         // transport breaker for failures to obtain a usable reply.
         var status = ReadString(outcome.Data, "status");
         outcome = (AnnotateDirectFlow(outcome.Data), outcome.Error);
-        var error = outcome.Error && status is not ("Busy" or "Rejected" or "Stale" or "Unverified" or "PartialStopped" or "UnknownOutcome");
+        var error = outcome.Error && status is not ("Busy" or "Rejected" or "Stale" or "Unverified" or "PartialStopped" or "UnknownOutcome" or "NotReady");
         if (name != "get_diagnostics_bundle")
             RecordAudit(name, arguments, outcome.Data, error, elapsedMs, queueWaitMs);
         return (outcome.Data, error, png);

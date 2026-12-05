@@ -26,7 +26,13 @@ public static class GameToolCatalog
         ValidateArguments(definition.ParametersJsonSchema, arguments);
         var header = await gateway.CaptureLightHeaderAsync(cancellationToken);
         if (!header.Save.IsLoaded && !AgentToolRegistry.AllowsUnloadedSave(name))
-            throw new InvalidOperationException("Load a save in FM27 first.");
+            return new GameToolResult(JsonSerializer.SerializeToElement(new
+            {
+                ok = false,
+                status = "NotReady",
+                retryAfterMs = 1000,
+                message = "FM27 has no stable loaded save. Read get_game_flow_state before continuing."
+            }), null, null);
         var english = AssistantLanguage.IsEnglish("auto", header.Save.Language);
         var executor = new AgentToolExecutor(gateway, header, english, cancellationToken);
         return await executor.ExecuteGameToolAsync(name, arguments, cancellationToken);

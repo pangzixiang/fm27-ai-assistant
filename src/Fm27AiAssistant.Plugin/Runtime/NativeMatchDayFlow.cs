@@ -220,7 +220,7 @@ internal static class NativeMatchDayFlow
             return new GameActionApplyResult
             {
                 Submitted = false,
-                ObservedStatus = VerificationStatus.Failed,
+                ObservedStatus = VerificationStatus.Rejected,
                 Message = $"Match flow action '{action}' is not currently available (phase={before.Phase}).",
                 ReadbackBefore = before.Phase
             };
