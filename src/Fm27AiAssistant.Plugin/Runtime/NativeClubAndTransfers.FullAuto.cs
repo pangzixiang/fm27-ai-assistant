@@ -391,6 +391,10 @@ internal static partial class NativeClubAndTransfers
 
         if (op == "start_free_agent")
         {
+            if (await MainThreadDispatcher.RunAsync(() => NativeGameFlow.ReadActiveDialogOnMainThread()?.IsOpen == true ||
+                ReadContractNegotiationOnMainThread(null).IsActive, ct))
+                return RejectRecruitment("Resolve the active FM27 dialog or contract negotiation before opening another.");
+
             var target = await VerifyRecruitmentTargetAsync(playerId, playerName, ct);
             if (target.Player is null)
                 return RejectRecruitment("FM27 could not verify the supplied player ID and name.");
@@ -432,20 +436,47 @@ internal static partial class NativeClubAndTransfers
             if (!invoked)
                 return RejectRecruitment($"FM27 did not expose an enabled contract approach for '{target.Player.Name}'. {detail}");
 
-            for (var attempt = 0; attempt < 16; attempt++)
+            var approachConfirmed = false;
+            string? pendingDialog = null;
+            var deadline = Environment.TickCount64 + 12_000;
+            do
             {
-                if (await MainThreadDispatcher.RunAsync(IsContractApproachOpenOnMainThread, ct))
+                var state = await MainThreadDispatcher.RunAsync(() =>
+                {
+                    var dialog = NativeGameFlow.ReadActiveDialogOnMainThread();
+                    const string approachConfirmation = "Confirm1749837424";
+                    if (dialog is { IsOpen: true } &&
+                        string.Equals(dialog.Body?.Trim(), approachConfirmation, StringComparison.Ordinal) &&
+                        !approachConfirmed && FMDialogHandler.Instance is { } dialogs)
+                    {
+                        dialogs.PressPrimaryButton(null);
+                        approachConfirmed = true;
+                        return (Negotiation: (ContractNegotiationSnapshot?)null, Dialog: (string?)null);
+                    }
+
+                    return (Negotiation: ReadContractNegotiationOnMainThread(null),
+                        Dialog: dialog is { IsOpen: true } ? dialog.Title : null);
+                }, ct);
+                if (state.Negotiation is { IsActive: true } negotiation)
                     return new GameActionApplyResult
                     {
                         Submitted = true, ObservedStatus = VerificationStatus.Applied,
-                        Message = $"Opened contract negotiations for '{target.Player.Name}'. Contract terms require a separate action."
+                        ReadbackAfter = negotiation.Stage,
+                        Message = $"Opened contract negotiations for '{target.Player.Name}' ({negotiation.Stage}). Contract terms require a separate action."
                     };
+                pendingDialog = state.Dialog;
                 await Task.Delay(250, ct);
             }
+            while (Environment.TickCount64 < deadline);
+
             return new GameActionApplyResult
             {
-                Submitted = true, ObservedStatus = VerificationStatus.Unverified,
-                Message = $"Opened '{detail}' for '{target.Player.Name}', but FM27 has yet to show a contract form."
+                Submitted = true,
+                ObservedStatus = pendingDialog is null ? VerificationStatus.Unverified : VerificationStatus.PendingInGame,
+                ReadbackAfter = pendingDialog,
+                Message = pendingDialog is null
+                    ? $"Started '{detail}' for '{target.Player.Name}'. Check get_contract_negotiation for the resulting stage."
+                    : $"Started the approach for '{target.Player.Name}'. FM27 is waiting on its dialog '{pendingDialog}'."
             };
         }
 
@@ -708,11 +739,6 @@ internal static partial class NativeClubAndTransfers
         ObservedStatus = VerificationStatus.Rejected,
         Message = message
     };
-
-    private static bool IsContractApproachOpenOnMainThread() =>
-        FindButtonWithEvent("EventFmxProceedToContractNegotiations") is not null ||
-        FindButtonWithEvent("EventFmxSuggestTerms") is not null ||
-        FindButtonWithEvent("EventFmxExitNegotiations") is not null;
 
     private static bool IsOfferScreenOpenOnMainThread()
     {

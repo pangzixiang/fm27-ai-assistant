@@ -166,7 +166,9 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var seconds = observation ? 10 : request.Operation == GamePipeOperation.WaitForMatchEvent
             ? Math.Clamp(request.Number, 5, 45) + 15
-            : request.Step?.Kind is AssistantActionKind.AdvanceGame or AssistantActionKind.ManageSaveGame ? 120 : 30;
+            : request.Step?.Kind is AssistantActionKind.AdvanceGame or AssistantActionKind.ManageSaveGame ? 120
+            : request.Step?.Kind == AssistantActionKind.ManageContractOffer &&
+                request.Step.Parameters.GetValueOrDefault("operation") == "start_free_agent" ? 45 : 30;
         timeout.CancelAfter(TimeSpan.FromSeconds(seconds));
         await pipe.ConnectAsync(observation ? 8_000 : 4_000, timeout.Token);
         await GamePipeProtocol.WriteAsync(pipe, request, timeout.Token);
