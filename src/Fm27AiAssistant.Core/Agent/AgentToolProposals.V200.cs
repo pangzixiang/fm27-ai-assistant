@@ -231,6 +231,8 @@ internal sealed partial class AgentToolExecutor
             parameters["playerId"] = playerId.Value.ToString();
         }
         if (Read(args, "player_name") is { Length: > 0 } pname) parameters["playerName"] = pname;
+        if (op == "start_free_agent" && (playerId is null or <= 0 || !parameters.ContainsKey("playerName")))
+            throw new ArgumentException("start_free_agent requires a positive player_id and player_name.");
         if (args.TryGetProperty("wage", out var wage) && wage.ValueKind == JsonValueKind.Number)
             parameters["wage"] = wage.GetInt32().ToString();
         if (args.TryGetProperty("length_years", out var len) && len.ValueKind == JsonValueKind.Number)

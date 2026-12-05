@@ -8,6 +8,8 @@ Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATC
 - Wait for proposal receipts without blocking status reads. Queue previously previewed confirmations explicitly and recover write receipts by caller-generated request ID.
 - Wait for a settled game or playable match and identify native loading and kickoff transitions.
 - Narrow lineup snapshots to the relevant squad and tactical data. Record proposal, game-thread and native readback timing.
+- Read recruitment counts and results from FM27, including stable player IDs, actual clubs and contract data. Report which filters ran in the game.
+- Open verified free-agent contract negotiations separately from club bids, with recoverable proposal receipts.
 
 ## [2.1.18] - 2026-12-05
 

@@ -133,14 +133,6 @@ internal static partial class NativeClubAndTransfers
         return false;
     }
 
-    public static async Task<PlayerSearchSnapshot> QuerySearchPlayersAutoNavAsync(string? filterJson, int limit, CancellationToken ct)
-    {
-        var navigation = await NativeScreenNavigation.NavigateAsync("recruitment", null, ct);
-        if (!navigation.Navigated)
-            return new PlayerSearchSnapshot { NavigationHint = navigation.Message };
-        return await MainThreadDispatcher.RunAsync(() => ReadSearchPlayersOnMainThread(filterJson, limit), ct);
-    }
-
     public static async Task<StaffSearchSnapshot> QuerySearchStaffAutoNavAsync(string? filterJson, int limit, CancellationToken ct)
     {
         await NativeScreenNavigation.NavigateAsync("staff", null, ct);
@@ -313,30 +305,35 @@ internal static partial class NativeClubAndTransfers
         var playerName = step.Parameters.GetValueOrDefault("playerName");
         long? fee = long.TryParse(step.Parameters.GetValueOrDefault("fee"), out var f) ? f : null;
 
-        // 1. Open target player profile & invoke PersonMakeOfferForPlayer if not already on Offer screen
-        var onOfferScreen = await MainThreadDispatcher.RunAsync(IsOfferScreenOpenOnMainThread, ct);
-        if (!onOfferScreen)
-        {
-            var opened = await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, playerName, ct);
-            if (!opened)
-                return Fail($"Could not open player profile for '{playerName ?? playerId?.ToString()}'. Run search_players first to bring the player into scope.");
+        var target = await VerifyRecruitmentTargetAsync(playerId, playerName, ct);
+        if (target.Player is null)
+            return RejectRecruitment("Could not verify the supplied player ID and name in FM27.");
 
-            var (invoked, detail) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(
-                new[] { "PersonMakeOfferForPlayer" },
-                new[] { "报价", "Make Offer", "Offer" },
-                ct);
-            if (!invoked)
-                return Fail($"Opened player profile, but could not open Transfer Offer screen ({detail}).");
-            await Task.Delay(600, ct);
+        if (target.IsFreeAgent == true)
+            return RejectRecruitment($"'{target.Player.Name}' has no club. Use propose_contract_offer with operation=start_free_agent, player_id={playerId}, and the verified player name.");
+
+        if (!await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, target.Player.Name, ct))
+            return RejectRecruitment($"Could not open the verified profile for '{target.Player.Name}'.");
+
+        var (invoked, detail) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(
+            ["PersonMakeOfferForPlayer"], [], ct, personId: playerId);
+        if (!invoked)
+            return RejectRecruitment($"FM27 did not offer a club bid for '{target.Player.Name}'. If the player is unattached, use start_free_agent. {detail}");
+
+        for (var attempt = 0; attempt < 12; attempt++)
+        {
+            if (await MainThreadDispatcher.RunAsync(IsOfferScreenOpenOnMainThread, ct)) break;
+            if (attempt == 11)
+                return RejectRecruitment($"FM27 did not open the transfer offer form for '{target.Player.Name}'.");
+            await Task.Delay(250, ct);
         }
 
-        // 2. Select Transfer vs Loan tab, fill numeric fee via FMCombobox, and submit via SpeakToAction
         var submitted = await MainThreadDispatcher.RunAsync(() =>
         {
             if (bidType == "loan") ClickButtonWithName("loan-offer-button");
             else ClickButtonWithName("transfer-offer-button");
-            if (fee.HasValue)
-                NativeFormAndPersonHelper.SetFirstVisibleComboboxLongOnMainThread(fee.Value);
+            if (fee.HasValue && !NativeFormAndPersonHelper.SetFirstVisibleComboboxLongOnMainThread(fee.Value))
+                return false;
             return ClickButtonWithEvent("SpeakToAction");
         }, ct);
 
@@ -389,6 +386,38 @@ internal static partial class NativeClubAndTransfers
         int? playerId = int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var pid) ? pid : null;
         var playerName = step.Parameters.GetValueOrDefault("playerName");
         long? wage = long.TryParse(step.Parameters.GetValueOrDefault("wage"), out var w) ? w : null;
+
+        if (op == "start_free_agent")
+        {
+            var target = await VerifyRecruitmentTargetAsync(playerId, playerName, ct);
+            if (target.Player is null || target.IsFreeAgent != true)
+                return RejectRecruitment("FM27 could not verify an unattached player with the supplied ID and name.");
+            if (!await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, target.Player.Name, ct))
+                return RejectRecruitment($"Could not open the verified profile for '{target.Player.Name}'.");
+
+            var (invoked, detail) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(
+                ["PersonApproachToSign", "PersonOfferContract"],
+                ["接洽签约", "接触签约", "提供合同", "Approach to Sign", "Offer Contract"],
+                ct, personId: playerId);
+            if (!invoked)
+                return RejectRecruitment($"FM27 did not expose an enabled contract approach for '{target.Player.Name}'. {detail}");
+
+            for (var attempt = 0; attempt < 16; attempt++)
+            {
+                if (await MainThreadDispatcher.RunAsync(IsContractApproachOpenOnMainThread, ct))
+                    return new GameActionApplyResult
+                    {
+                        Submitted = true, ObservedStatus = VerificationStatus.Applied,
+                        Message = $"Opened contract negotiations for '{target.Player.Name}'. Contract terms require a separate action."
+                    };
+                await Task.Delay(250, ct);
+            }
+            return new GameActionApplyResult
+            {
+                Submitted = true, ObservedStatus = VerificationStatus.Unverified,
+                Message = $"Opened '{detail}' for '{target.Player.Name}', but FM27 has yet to show a contract form."
+            };
+        }
 
         if (op is "start_renewal" or "ask_agent")
         {
@@ -540,13 +569,17 @@ internal static partial class NativeClubAndTransfers
         {
             await NativeScreenNavigation.NavigateAsync("shortlists", null, ct);
             await Task.Delay(500, ct);
-            var players = await MainThreadDispatcher.RunAsync(() => ReadSearchPlayersOnMainThread(null, 50), ct);
+            var players = await MainThreadDispatcher.RunAsync(() =>
+            {
+                var bound = false;
+                return GameStateReader.ReadVisibleRecruitmentPlayers([], ref bound);
+            }, ct);
             return new GameActionApplyResult
             {
                 Submitted = true,
                 ObservedStatus = VerificationStatus.Applied,
-                Message = $"Opened Shortlists ({players.Results.Count} visible players).",
-                ReadbackAfter = string.Join(", ", players.Results.Take(10).Select(p => $"{p.Name}({p.PlayerId})"))
+                Message = $"Opened Shortlists ({players.Count} visible players).",
+                ReadbackAfter = string.Join(", ", players.Take(10).Select(p => $"{p.Name}({p.PlayerId})"))
             };
         }
 
@@ -640,10 +673,21 @@ internal static partial class NativeClubAndTransfers
         };
     }
 
+    private static GameActionApplyResult RejectRecruitment(string message) => new()
+    {
+        ObservedStatus = VerificationStatus.Rejected,
+        Message = message
+    };
+
+    private static bool IsContractApproachOpenOnMainThread() =>
+        FindButtonWithEvent("EventFmxProceedToContractNegotiations") is not null ||
+        FindButtonWithEvent("EventFmxSuggestTerms") is not null ||
+        FindButtonWithEvent("EventFmxExitNegotiations") is not null;
+
     private static bool IsOfferScreenOpenOnMainThread()
     {
         foreach (var el in NativeUiTableHelper.AllElements())
-            if (NativeUiTableHelper.IsShown(el) && el.name is "Text_TotalCostValue" or "frames-contract-terms")
+            if (NativeUiTableHelper.IsShown(el) && el.name is "Text_TotalCostValue" or "transfer-offer-button" or "loan-offer-button")
                 return true;
         return false;
     }

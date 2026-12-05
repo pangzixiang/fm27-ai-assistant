@@ -361,7 +361,8 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
     }
 
     private static bool UsesProcessingReceipt(ProposalRecord entry) =>
-        entry.Name is "propose_tactic_change" or "propose_ige_edit" or "propose_ige_quick_action" ||
+        entry.Name is "propose_tactic_change" or "propose_ige_edit" or "propose_ige_quick_action"
+            or "propose_transfer_or_loan_bid" or "propose_contract_offer" ||
         (entry.Proposal.Steps.Count == 1 && entry.Proposal.Steps[0].Kind == AssistantActionKind.ApplyPreMatchLineupSlot);
 
     private async Task<(JsonElement, bool)> StartProposalAsync(ProposalRecord entry, CancellationToken ct)
@@ -506,7 +507,8 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             result.StaleReason, result.RequiresRefreshAndRegenerate, entry.Proposal.SaveBranchKey,
             timing = ProposalTiming(entry),
             steps = result.StepOutcomes.Select(step => new { step.StepId, step.Title, status = step.Status.ToString(),
-                step.Message, step.ReadbackBefore, step.ReadbackAfter, step.SubmittedToGame }) }, error: !successful);
+                step.Message, step.ReadbackBefore, step.ReadbackAfter, step.SubmittedToGame }) },
+            error: result.OverallStatus is VerificationStatus.Failed or VerificationStatus.PartialStopped);
     }
 
     private static object ProposalTiming(ProposalRecord entry) => new

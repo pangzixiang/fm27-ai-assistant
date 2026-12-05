@@ -1133,66 +1133,12 @@ internal static partial class NativeClubAndTransfers
     // ==================== Search, Transfers, Contracts, Responsibilities & Board ====================
 
     internal static bool IsRecruitmentDatabaseOpenOnMainThread() =>
+        FindButtonWithEvent("EventFmxFilterStoreFilter") is not null &&
         NativeUiTableHelper.AllElements().Any(element =>
             NativeUiTableHelper.IsShown(element) &&
             element.name == "playertable" &&
             !NativeUiTableHelper.HasAncestorNamed(element, "SquadScreen") &&
             element.TryCast<StreamedListView>() is not null);
-
-    public static PlayerSearchSnapshot ReadSearchPlayersOnMainThread(string? filterJson, int limit)
-    {
-        var isDatabaseOpen = IsRecruitmentDatabaseOpenOnMainThread();
-        var bound = false;
-        var players = GameStateReader.ReadVisibleRecruitmentPlayers([], ref bound);
-        string? query = null;
-        string? position = null;
-        int? minAge = null;
-        int? maxAge = null;
-        int? maxValue = null;
-        try
-        {
-            if (!string.IsNullOrWhiteSpace(filterJson))
-            {
-                using var doc = JsonDocument.Parse(filterJson);
-                var root = doc.RootElement;
-                if (root.TryGetProperty("query", out var q) && q.ValueKind == JsonValueKind.String) query = q.GetString();
-                if (root.TryGetProperty("position", out var p) && p.ValueKind == JsonValueKind.String) position = p.GetString();
-                if (root.TryGetProperty("min_age", out var ma) && ma.ValueKind == JsonValueKind.Number) minAge = ma.GetInt32();
-                if (root.TryGetProperty("max_age", out var xa) && xa.ValueKind == JsonValueKind.Number) maxAge = xa.GetInt32();
-                if (root.TryGetProperty("max_value", out var mv) && mv.TryGetInt32(out var value)) maxValue = value;
-            }
-        }
-        catch { }
-
-        var candidates = players
-            .Select(t => new PlayerSearchResultEntry
-            {
-                PlayerId = t.PlayerId,
-                Name = t.Name,
-                Age = t.Age,
-                Position = t.Position,
-                Club = t.LoanClub ?? string.Empty,
-                ValueText = t.EstimatedCostText ?? t.TransferValueRange,
-                WageText = t.WageText,
-                ContractExpiry = t.ContractExpiry,
-                ScoutGrade = t.ScoutGrade
-            })
-            .Where(r => (string.IsNullOrWhiteSpace(query) || r.Name.Contains(query, StringComparison.OrdinalIgnoreCase)) &&
-                        MatchesPlayerSearchPosition(r.Position, position) &&
-                        (!minAge.HasValue || r.Age >= minAge.Value) &&
-                        (!maxAge.HasValue || r.Age <= maxAge.Value) &&
-                        (!maxValue.HasValue || (ReadSearchUpperValue(r.ValueText) is { } upper && upper <= maxValue.Value)))
-            .ToList();
-
-        return new PlayerSearchSnapshot
-        {
-            IsPageOpen = isDatabaseOpen,
-            TotalMatches = candidates.Count,
-            Results = candidates.Take(Math.Clamp(limit, 1, 50)).ToList(),
-            NavigationHint = isDatabaseOpen ? null : "FM27 did not show the Player Database.",
-            Note = isDatabaseOpen ? "Matches are counted among the currently readable rows in FM27's Player Database." : null
-        };
-    }
 
     private static bool MatchesPlayerSearchPosition(string position, string? requested)
     {

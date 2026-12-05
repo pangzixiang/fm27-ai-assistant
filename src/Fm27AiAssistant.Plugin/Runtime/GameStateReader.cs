@@ -401,6 +401,30 @@ internal static class GameStateReader
         return null;
     }
 
+    internal static List<PlayerSearchResultEntry>? ReadRecruitmentNameOnMainThread(string branch, string name, out bool bound)
+    {
+        bound = false;
+        var header = CaptureLightHeaderOnMainThread();
+        if (header.Save.SaveBranchKey != branch || !header.CanApplyWrites ||
+            !SamePlayerName(BindingAccess.TryReadOrBindString($"{SearchReferencePath}.Name", ref bound), name) ||
+            !string.Equals(BindingAccess.TryReadOrBindString($"{SearchReferencePath}.SearchIsFinished", ref bound),
+                "True", StringComparison.OrdinalIgnoreCase)) return null;
+
+        var rows = BindingAccess.TryPullList($"{SearchReferencePath}.Results", $"{SearchScope}.rows",
+            ["RowData.IsPlayer"], ref bound, maxItems: 80);
+        var matches = new List<PlayerSearchResultEntry>();
+        foreach (var row in rows.Where(row => string.Equals(row.GetValueOrDefault("RowData.IsPlayer"), "True", StringComparison.OrdinalIgnoreCase)))
+        {
+            var path = $"{row["_row"]}.RowData";
+            if (NativeClubAndTransfers.ReadMarketPlayer(path, ref bound) is { } player)
+            {
+                PinRecruitmentPerson(path, player.PlayerId);
+                matches.Add(player);
+            }
+        }
+        return matches;
+    }
+
     private static bool SamePlayerName(string? actual, string expected) =>
         string.Equals(actual?.Trim(), expected, StringComparison.OrdinalIgnoreCase);
 
@@ -731,6 +755,21 @@ internal static class GameStateReader
         }
 
         return enriched;
+    }
+
+    internal static void PinRecruitmentPerson(string path, int playerId)
+    {
+        if (BindingAccess.TryGetValue(path)?.Get()?.TryCast<FM.UI.PersonReference>() is not { } reference)
+            return;
+        var pinned = $"{SearchScope}.verified.{playerId}";
+        if (BindingAccess.TryGetValue(pinned)?.Get()?.TryCast<FM.UI.PersonReference>() is not { } previous ||
+            previous.CombinedIndexAndType != reference.CombinedIndexAndType)
+        {
+            if (!BindingAccess.TrySetNode(pinned, SI.Core.TypedValue.Create(reference))) return;
+        }
+        var warming = false;
+        if (ParseInt(BindingAccess.TryReadOrBindString($"{pinned}.UniqueId", ref warming)) == playerId)
+            SquadRowPaths[playerId] = pinned;
     }
 
     internal static string? VerifiedSquadPersonPath(int playerId, ref bool bound)

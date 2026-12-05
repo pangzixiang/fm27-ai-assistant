@@ -62,6 +62,45 @@ internal sealed class Fm27GameGateway : IGameGateway
         }
     }
 
+    internal async Task<List<PlayerSearchResultEntry>> QueryRecruitmentNameAsync(string name, CancellationToken ct)
+    {
+        if (name.Length is < 1 or > 65 || name.Any(char.IsControl)) return [];
+        var before = await CaptureLightHeaderAsync(ct);
+        if (!before.Save.IsLoaded) return [];
+        var branch = before.Save.SaveBranchKey;
+        await PlayerSearchGate.WaitAsync(ct);
+        try
+        {
+            for (var attempt = 0; attempt < 12; attempt++)
+            {
+                if (await MainThreadDispatcher.RunAsync(() => GameStateReader.PreparePlayerSearchOnMainThread(branch) &&
+                    GameStateReader.StartPlayerSearchOnMainThread(branch, name), ct)) break;
+                if (attempt == 11) return [];
+                await Task.Delay(180, ct);
+            }
+
+            List<PlayerSearchResultEntry>? found = null;
+            for (var attempt = 0; attempt < 16; attempt++)
+            {
+                await Task.Delay(180, ct);
+                var (rows, warming) = await MainThreadDispatcher.RunAsync(() =>
+                {
+                    var current = GameStateReader.ReadRecruitmentNameOnMainThread(branch, name, out var bound);
+                    return (current, bound);
+                }, ct);
+                if (rows is null) continue;
+                if (!warming && found is not null && found.Select(row => row.PlayerId).SequenceEqual(rows.Select(row => row.PlayerId)))
+                    return rows;
+                found = rows;
+            }
+            return found ?? [];
+        }
+        finally
+        {
+            PlayerSearchGate.Release();
+        }
+    }
+
     public Task<GameSnapshot> CaptureLineupSnapshotAsync(int playerId, int slotIndex, CancellationToken cancellationToken = default) =>
         ReadWithBindingWarmupAsync((out bool bound) => GameStateReader.CaptureLineupSnapshotOnMainThread(playerId, slotIndex, out bound),
             cancellationToken);

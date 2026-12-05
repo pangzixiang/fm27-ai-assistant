@@ -273,14 +273,20 @@ public sealed record PlayerSearchResultEntry
     public string? WageText { get; init; }
     public string? ContractExpiry { get; init; }
     public string? ScoutGrade { get; init; }
-    public bool IsTransferListed { get; init; }
-    public bool IsLoanListed { get; init; }
+    public bool? IsTransferListed { get; init; }
+    public bool? IsLoanListed { get; init; }
+    public bool? IsFreeAgent { get; init; }
+    public bool? IsContractExpiring { get; init; }
 }
 
 public sealed record PlayerSearchSnapshot
 {
     public bool IsPageOpen { get; init; }
-    public int TotalMatches { get; init; }
+    public int? TotalMatches { get; init; }
+    public int ReadableRows { get; init; }
+    public int? NativeMatches { get; init; }
+    public List<string> NativeFilters { get; init; } = new();
+    public List<string> UnverifiedFilters { get; init; } = new();
     public List<PlayerSearchResultEntry> Results { get; init; } = new();
     public string? NavigationHint { get; init; }
     public string? Note { get; init; }
