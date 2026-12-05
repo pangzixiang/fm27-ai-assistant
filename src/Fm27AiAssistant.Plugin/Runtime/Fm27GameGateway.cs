@@ -89,9 +89,10 @@ internal sealed class Fm27GameGateway : IGameGateway
                     return (current, bound);
                 }, ct);
                 if (rows is null) continue;
-                if (!warming && found is not null && found.Select(row => row.PlayerId).SequenceEqual(rows.Select(row => row.PlayerId)))
+                if (rows.Count > 0 && !warming && found is not null &&
+                    found.Select(row => row.PlayerId).SequenceEqual(rows.Select(row => row.PlayerId)))
                     return rows;
-                found = rows;
+                if (rows.Count > 0 || found is null) found = rows;
             }
             return found ?? [];
         }
