@@ -7,6 +7,8 @@ namespace Fm27AiAssistant.Core.Bridge;
 
 public sealed class GamePipeGateway(string pipeName) : IGameGateway
 {
+    private static readonly JsonSerializerOptions QueryJson = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+
     public async Task WatchLifetimeAsync(TaskCompletionSource<bool> ready, CancellationToken cancellationToken)
     {
         using var pipe = CreateClient(GamePipeProtocol.LifetimePipe(pipeName));
@@ -83,6 +85,10 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
 
     public Task<NavigationResultSnapshot> NavigateToScreenAsync(string screen, string? target = null, CancellationToken cancellationToken = default) =>
         RequestAsync<NavigationResultSnapshot>(new(GamePipeOperation.Navigate, Query: screen, MatchId: target), cancellationToken);
+
+    public Task<OpponentIntelSnapshot?> QueryOpponentIntelAsync(OpponentIntelQueryOptions? options = null, CancellationToken cancellationToken = default) =>
+        RequestAsync<OpponentIntelSnapshot?>(new(GamePipeOperation.OpponentIntel,
+            Query: JsonSerializer.Serialize(options ?? new OpponentIntelQueryOptions(), QueryJson)), cancellationToken);
 
     public Task<GameFlowStateSnapshot> QueryGameFlowStateAsync(CancellationToken cancellationToken = default) =>
         RequestAsync<GameFlowStateSnapshot>(new(GamePipeOperation.GameFlowState), cancellationToken);

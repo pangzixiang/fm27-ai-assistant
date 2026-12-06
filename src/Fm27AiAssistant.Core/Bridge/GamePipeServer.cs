@@ -16,6 +16,8 @@ public sealed class GamePipeServer : IDisposable
     private readonly NamedPipeServerStream _observer;
     private int _disposed;
 
+    private static readonly JsonSerializerOptions QueryJson = new() { PropertyNameCaseInsensitive = true };
+
     public GamePipeServer(string pipeName, IGameGateway game, Action<Exception>? logError = null)
     {
         _game = game;
@@ -139,6 +141,13 @@ public sealed class GamePipeServer : IDisposable
                 return await _game.QueryOppositionInstructionsAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.Navigate when !string.IsNullOrWhiteSpace(request.Query):
                 return await _game.NavigateToScreenAsync(request.Query, request.MatchId, cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.OpponentIntel:
+            {
+                var options = string.IsNullOrWhiteSpace(request.Query)
+                    ? new OpponentIntelQueryOptions()
+                    : JsonSerializer.Deserialize<OpponentIntelQueryOptions>(request.Query, QueryJson) ?? new OpponentIntelQueryOptions();
+                return await _game.QueryOpponentIntelAsync(options, cancellationToken).ConfigureAwait(false);
+            }
             case GamePipeOperation.GameFlowState:
                 return await _game.QueryGameFlowStateAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.InboxList:

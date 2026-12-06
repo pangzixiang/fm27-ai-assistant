@@ -251,6 +251,10 @@ internal sealed class Fm27GameGateway : IGameGateway
         ReadWithBindingWarmupAsync<OppositionInstructionsSnapshot?>((out bool newlyBound) =>
             NativeV101Readers.ReadOppositionInstructions(out newlyBound), cancellationToken);
 
+    /// <summary>The next opponent's full intelligence package: team data, fixtures, squad, report page and inbox.</summary>
+    public Task<OpponentIntelSnapshot?> QueryOpponentIntelAsync(OpponentIntelQueryOptions? options = null, CancellationToken cancellationToken = default) =>
+        NativeOpponentIntelReader.QueryOpponentIntelAsync(options ?? new OpponentIntelQueryOptions(), cancellationToken);
+
     public Task<NavigationResultSnapshot> NavigateToScreenAsync(string screen, string? target = null, CancellationToken cancellationToken = default) =>
         NativeScreenNavigation.NavigateAsync(screen, target, cancellationToken);
 

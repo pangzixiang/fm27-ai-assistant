@@ -20,6 +20,9 @@ internal static class NativeScreenNavigation
     private const string StaffGuid = "a6331fde9dbe9fa47a9da59a7fc09715";
     private const string PortalGuid = "b557c0aee6f6fcb4eb20a1212a26b388";
 
+    /// <summary>Match Day &gt; Opposition Report: the analysts' tiles, team news and previous meetings.</summary>
+    internal const string OppositionReportPageGuid = "b96211c5068254e4287314ac009797f1";
+
     public static bool TryOpen(string screen, string? expectedBranch)
     {
         var header = GameStateReader.CaptureLightHeaderOnMainThread();
@@ -42,6 +45,7 @@ internal static class NativeScreenNavigation
             ToolNavigationHints.CoachAssignmentsScreen => NativeV101Readers.CoachAssignmentsPageGuid,
             ToolNavigationHints.MentoringScreen => NativeV101Readers.MentoringPageGuid,
             ToolNavigationHints.OppositionInstructionsScreen => NativeV101Readers.OppositionInstructionsPageGuid,
+            ToolNavigationHints.OpponentReportScreen => OppositionReportPageGuid,
             _ => null
         };
         if (pageGuid is null) return false;
@@ -128,6 +132,8 @@ internal static class NativeScreenNavigation
             case "opposition_instructions":
                 return await OpenSimplePageOutcomeAsync(normalized, NativeV101Readers.OppositionInstructionsPageGuid, ct,
                     () => NativeV101Readers.ReadOppositionInstructions(out _).IsPageOpen);
+            case "opponent_report":
+                return await OpenSimplePageOutcomeAsync(normalized, OppositionReportPageGuid, ct);
             case "captains":
                 return await OpenSubpageOutcomeAsync(normalized, NativeV101Readers.DynamicsPageGuid, NativeV101Readers.CaptainsPageGuid, ct,
                     () => NativeV101Readers.ReadCaptains(out _).IsPageOpen);

@@ -1,5 +1,18 @@
 # 开发交接
 
+## 2026-12-06 优化 `get_opponent_intel` 一站式对手情报读取（P0 + P1 + P2，待 141 实机验收与发版）
+
+- 背景：v2.1.29 的 `get_opponent_intel` 走全量 `SnapshotAsync()`（141 实测耗时 19.22s），只读回 `TeamOpponent` 的少量字段，且 `RecentFormValues` 泄漏为 `System.Collections.Generic.List`1[SI.Core.TypedValue]`，`outOfPossessionFormation`/`pressingTendency`/`exploitableAreas` 恒空，收件箱对手/球探报告、原生「对手报告」页与对手指令均需多次调其他工具或切页。
+- 实现（`mcode` `minimax/MiniMax-M4` `--effort max` 编写 + 主 Agent 审阅修复）：
+  - `GameContextModels.cs`：扩展 `OpponentIntelSnapshot`（新增 `OpponentRecentMatchSnapshot`、`OpponentPlayerBriefSnapshot`、`OpponentAnalystStatSnapshot`、`OpponentAnalystTileSnapshot`、`OpponentInboxReportSnapshot`、`OpponentIntelQueryOptions` 及 24 项结构化字段），保持现有字段兼容并放宽 `IsComplete` 判定。
+  - `OpponentIntelRules.cs`：新增纯领域规则（`DecodeRecentFormCode`/`DecodeRecentFormCodes`/`DecodeRecentFormString`、`IsOpponentInboxMessage`、`ClassifyInboxReportType`、`BuildMissingDataNotes`），解码 FM27 近况代码 `3/1/2/0` → `W/D/L`，匹配对手/球探/赛前报告邮件并排除我方「队伍选择建议」。
+  - 管道与工具层：新增 `GamePipeOperation.OpponentIntel`、`IGameGateway.QueryOpponentIntelAsync`（带默认回退实现）、`GamePipeGateway`/`GamePipeServer` 编解码；`AgentToolRegistry` 为 `get_opponent_intel` 增加 5 个默认 `true` 的按需开关（`include_squad`、`include_recent_matches`、`include_report_page`、`include_inbox_reports`、`include_opposition_instructions`）并为 `navigate_to_screen` 增加 `opponent_report`；`AgentToolExecutor` 在 `SnapshotAsync()` 之前走独立快读通道。
+  - 插件运行时：`BindingAccess.TryReadOrBindStringList` 展开 `List<TypedValue>`；`GameStateReader.ReadNextOpponentBaseOnMainThread` 修复近况解码并补充对手 ID、开球时间、友谊赛标志、联赛/媒体预期排名与助攻王；`NativeScreenNavigation` 新增 `OppositionReportPageGuid`（`b96211c5068254e4287314ac009797f1`）；新增 `NativeOpponentIntelReader` 聚合基础信息、最近 5 场赛果、对手主力与伤停名单、原生对手报告页（队讯/历史交锋/分析师多边形卡片）、收件箱对手报告与对手指令。
+  - 审阅修复：在 `NativeOpponentIntelReader` 中补齐统一多轮绑定预热循环（复用稳定临时根节点，避免首调冷绑定返回空列表）、为对手 `FixtureList` 补齐 `fixturepadding=0`/`yearindex=0`、将 `ReadAnalystTilesAsync` 的临时根提升到重试循环外、并在报告页轮询中纳入 `polygonobservation` 绑定存在性判定。
+  - 文档与技能：`skills/fm27-mcp-use/SKILL.md` 补充 `get_opponent_intel` 一站式读取与免切页开关说明。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 219/219 通过（新增 `V130OpponentIntelTests` 54 项用例）。
+- 接下来：待玩家确认后打包发布 `v2.1.30`，并在 141 独立副本实机验收 `get_opponent_intel`（全量与免切页模式）及 `navigate_to_screen("opponent_report")`。
+
 ## 2026-12-06 v2.1.29 修复 Hermes 工单 `536053d012`（`PressConference` 未进面板时双向死锁）
 
 - 范围：2028-08-03 柏林赫塔，`continueState=PressConference`、`continueButtonText=出席新闻发布会`、`mustRespondGrouping=2`、`mustRespondCount=0`，屏幕上并无打开的新闻发布会问答面板。旧逻辑只要看到 `continueState=PressConference` 就把 `ReadActiveConversationOnMainThread` 标为 `isActive=true`，导致 `advance_game` 因 `ActiveConversationType=PressConference` 拒绝按「出席新闻发布会」，而 `respond_conversation` 因无选项/按钮全部失败，双向锁死。

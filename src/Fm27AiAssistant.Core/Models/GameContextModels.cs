@@ -342,6 +342,64 @@ public sealed record MatchSnapshot
         $"{MatchId}|{Period}|{HomeScore}-{AwayScore}|Lineup:{string.Join(",", KickoffLineup.Select(p => p.PlayerId))}|Screen:{ActiveMatchScreen}";
 }
 
+public sealed record OpponentRecentMatchSnapshot
+{
+    public string Date { get; init; } = string.Empty;
+    public string Competition { get; init; } = string.Empty;
+    public string HomeTeam { get; init; } = string.Empty;
+    public string AwayTeam { get; init; } = string.Empty;
+    public string Score { get; init; } = string.Empty;
+    public string Result { get; init; } = string.Empty;
+    public bool IsHome { get; init; }
+}
+
+public sealed record OpponentPlayerBriefSnapshot
+{
+    public int PlayerId { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public string Position { get; init; } = string.Empty;
+    public int Age { get; init; }
+    public double? AverageRating { get; init; }
+    public bool IsInjured { get; init; }
+    public string? InjuryDescription { get; init; }
+    public bool IsSuspended { get; init; }
+    public string? BestRole { get; init; }
+    public string? BestOopRole { get; init; }
+}
+
+public sealed record OpponentAnalystStatSnapshot
+{
+    public string Label { get; init; } = string.Empty;
+    public string ShortLabel { get; init; } = string.Empty;
+    public string Value { get; init; } = string.Empty;
+}
+
+public sealed record OpponentAnalystTileSnapshot
+{
+    public string Name { get; init; } = string.Empty;
+    public string? Verdict { get; init; }
+    public List<OpponentAnalystStatSnapshot> Stats { get; init; } = new();
+}
+
+public sealed record OpponentInboxReportSnapshot
+{
+    public string MessageId { get; init; } = string.Empty;
+    public string Date { get; init; } = string.Empty;
+    public string Subject { get; init; } = string.Empty;
+    public string Sender { get; init; } = string.Empty;
+    public string ReportType { get; init; } = string.Empty;
+    public string Body { get; init; } = string.Empty;
+}
+
+public sealed record OpponentIntelQueryOptions
+{
+    public bool IncludeSquad { get; init; } = true;
+    public bool IncludeRecentMatches { get; init; } = true;
+    public bool IncludeReportPage { get; init; } = true;
+    public bool IncludeInboxReports { get; init; } = true;
+    public bool IncludeOppositionInstructions { get; init; } = true;
+}
+
 public sealed record OpponentIntelSnapshot
 {
     public string OpponentName { get; init; } = string.Empty;
@@ -355,7 +413,36 @@ public sealed record OpponentIntelSnapshot
     public List<string> RecentFormEvidence { get; init; } = new();
     public List<string> ExploitableAreas { get; init; } = new();
     public List<string> MissingDataNotes { get; init; } = new();
-    public bool IsComplete => MissingDataNotes.Count == 0 && !string.IsNullOrWhiteSpace(InPossessionFormation) && !string.IsNullOrWhiteSpace(OutOfPossessionFormation);
+
+    public string? OpponentId { get; init; }
+    public string? KickoffTime { get; init; }
+    public int? DaysUntilMatch { get; init; }
+    public bool IsFriendly { get; init; }
+    public string? LeaguePosition { get; init; }
+    public string? MediaExpectedPosition { get; init; }
+    public string? ManagerName { get; init; }
+    public string? ThreatAssessment { get; init; }
+    public string? RecentForm { get; init; }
+    public string? RecentFormAllComps { get; init; }
+    public string? TopScorer { get; init; }
+    public string? TopAssists { get; init; }
+    public string? HighestAverageRating { get; init; }
+    public List<OpponentRecentMatchSnapshot> RecentMatches { get; init; } = new();
+    public List<OpponentPlayerBriefSnapshot> KeyPlayers { get; init; } = new();
+    public List<OpponentPlayerBriefSnapshot> InjuredOrSuspendedPlayers { get; init; } = new();
+    public List<string> SquadNews { get; init; } = new();
+    public List<string> PreviousMeetings { get; init; } = new();
+    public List<OpponentAnalystTileSnapshot> AnalystTiles { get; init; } = new();
+    public List<OpponentInboxReportSnapshot> InboxReports { get; init; } = new();
+    public OppositionInstructionsSnapshot? OppositionInstructions { get; init; }
+    public bool ReportPageRead { get; init; }
+    public bool InboxReportsRead { get; init; }
+    public bool OppositionInstructionsRead { get; init; }
+    public List<string> SourcesUsed { get; init; } = new();
+
+    public bool IsComplete => MissingDataNotes.Count == 0
+        && !string.IsNullOrWhiteSpace(InPossessionFormation)
+        && (!string.IsNullOrWhiteSpace(OutOfPossessionFormation) || ReportPageRead || AnalystTiles.Count > 0 || InboxReports.Count > 0);
 }
 
 public sealed record TrainingSessionSlot

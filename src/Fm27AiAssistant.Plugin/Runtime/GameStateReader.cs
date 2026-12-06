@@ -1291,88 +1291,11 @@ internal static class GameStateReader
     private static (OpponentIntelSnapshot? NextOpponent, int MatchesThisWeek, List<TrainingSessionSlot> UpcomingMatchSlots)
         ReadNextOpponentAndFixtures(SaveIdentity save, string currentDate, ref bool newlyBound)
     {
-        OpponentIntelSnapshot? nextOpponent = null;
         var upcomingSlots = new List<TrainingSessionSlot>();
         var matchesThisWeek = 0;
 
-        var opponentName = BindingAccess.TryReadOrBindString("Human.Team.NextFixture.TeamOpponent.Name", ref newlyBound);
-        var homeName = BindingAccess.TryReadOrBindString("Human.Team.NextFixture.HomeTeam.Name", ref newlyBound);
-        var awayName = BindingAccess.TryReadOrBindString("Human.Team.NextFixture.AwayTeam.Name", ref newlyBound);
-        var homeId = BindingAccess.TryReadOrBindString("Human.Team.NextFixture.HomeTeam.UniqueId", ref newlyBound);
-        var competition = BindingAccess.TryReadOrBindString("Human.Team.NextFixture.Competition.Name", ref newlyBound) ?? string.Empty;
+        var nextOpponent = ReadNextOpponentBaseOnMainThread(save, currentDate, ref newlyBound);
         var daysUntil = BindingAccess.TryReadOrBindString("Human.Team.NextFixture.FixtureDateDistanceInDays", ref newlyBound);
-
-        if (string.IsNullOrWhiteSpace(opponentName) && !string.IsNullOrWhiteSpace(homeName) && !string.IsNullOrWhiteSpace(awayName))
-        {
-            var isHomeByName = string.Equals(homeName, save.ClubName, StringComparison.OrdinalIgnoreCase);
-            opponentName = isHomeByName ? awayName : homeName;
-        }
-
-        if (!string.IsNullOrWhiteSpace(opponentName))
-        {
-            var isHome = (!string.IsNullOrWhiteSpace(homeId) && string.Equals(homeId, save.ClubId, StringComparison.OrdinalIgnoreCase))
-                         || string.Equals(homeName, save.ClubName, StringComparison.OrdinalIgnoreCase);
-
-            var matchDate = currentDate;
-            if (int.TryParse(daysUntil, out var delta) && System.DateTime.TryParse(currentDate, out var todayDt))
-            {
-                matchDate = todayDt.AddDays(delta).ToString("yyyy-MM-dd");
-            }
-
-            const string them = "Human.Team.NextFixture.TeamOpponent";
-            var mostUsedFormation = BindingAccess.TryReadOrBindString($"{them}.MostUsedFormation", ref newlyBound);
-            var oppDesc = BindingAccess.TryReadOrBindString($"{them}.Description", ref newlyBound);
-            var threatAssessment = BindingAccess.TryReadOrBindString($"{them}.NextOppositionThreatLevelAssessment", ref newlyBound);
-            var oppManager = BindingAccess.TryReadOrBindString($"{them}.Manager.Name", ref newlyBound);
-            var recentForm = BindingAccess.TryReadOrBindString($"{them}.RecentFormValues", ref newlyBound);
-            var expectedStyle = BindingAccess.TryReadOrBindString($"{them}.ExpectedTacticalStyle.TacticalStyleName", ref newlyBound)
-                                ?? BindingAccess.TryReadOrBindString($"{them}.ExpectedTacticalStyle.TacticalStyleString", ref newlyBound);
-            var topScorerName = BindingAccess.TryReadOrBindString($"{them}.TopGoalscorerPlayer.Player.Name", ref newlyBound);
-            var topScorerVal = BindingAccess.TryReadOrBindString($"{them}.TopGoalscorerPlayer.StatValue", ref newlyBound);
-            var topRatedName = BindingAccess.TryReadOrBindString($"{them}.HighestAverageRatingPlayer.Player.Name", ref newlyBound);
-            var topRatedVal = BindingAccess.TryReadOrBindString($"{them}.HighestAverageRatingPlayer.StatValue", ref newlyBound);
-
-            var evidence = new List<string>();
-            if (!string.IsNullOrWhiteSpace(oppDesc)) evidence.Add($"球队概况：{oppDesc}");
-            if (!string.IsNullOrWhiteSpace(oppManager)) evidence.Add($"主教练：{oppManager}");
-            if (!string.IsNullOrWhiteSpace(threatAssessment)) evidence.Add($"威胁评估：{threatAssessment}");
-            if (!string.IsNullOrWhiteSpace(recentForm)) evidence.Add($"近期状态：{recentForm}");
-            if (!string.IsNullOrWhiteSpace(topScorerName))
-            {
-                evidence.Add(string.IsNullOrWhiteSpace(topScorerVal) ? $"头号射手：{topScorerName}" : $"头号射手：{topScorerName} ({topScorerVal}球)");
-            }
-
-            if (!string.IsNullOrWhiteSpace(topRatedName))
-            {
-                var ratedStr = double.TryParse(topRatedVal, out var r) ? r.ToString("0.00") : topRatedVal;
-                evidence.Add(string.IsNullOrWhiteSpace(ratedStr) ? $"队内最高评分：{topRatedName}" : $"队内最高评分：{topRatedName} ({ratedStr})");
-            }
-
-            var isFriendly = competition.Contains("友谊", StringComparison.OrdinalIgnoreCase)
-                             || competition.Contains("Friendly", StringComparison.OrdinalIgnoreCase);
-            var missingNotes = new List<string>();
-            if (isFriendly)
-            {
-                missingNotes.Add("本场为友谊赛，FM27 无正式赛前球探对手报告（无球阵型与具体逼抢指令未提供）。");
-            }
-            else
-            {
-                if (string.IsNullOrWhiteSpace(mostUsedFormation)) missingNotes.Add("对手常用阵型暂未读回，可打开对手报告页面补充。");
-                missingNotes.Add("对手细分无球阵型与具体逼抢倾向需打开对手报告/赛前简报补充。");
-            }
-
-            nextOpponent = new OpponentIntelSnapshot
-            {
-                OpponentName = opponentName,
-                IsHomeMatch = isHome,
-                Competition = competition,
-                MatchDate = matchDate,
-                InPossessionFormation = string.IsNullOrWhiteSpace(mostUsedFormation) ? null : mostUsedFormation,
-                TacticalStyle = string.IsNullOrWhiteSpace(expectedStyle) ? null : expectedStyle,
-                RecentFormEvidence = evidence,
-                MissingDataNotes = missingNotes
-            };
-        }
 
         if (DateTime.TryParse(currentDate, out var today))
         {
@@ -1386,6 +1309,153 @@ internal static class GameStateReader
         }
         return (nextOpponent, matchesThisWeek, upcomingSlots);
     }
+
+    /// <summary>
+    /// Reads the next opponent from the binding layer: who they are, their form, usual formation, standout
+    /// players and manager. Shared by the proactive snapshot and the dedicated opponent-intelligence query.
+    /// </summary>
+    internal static OpponentIntelSnapshot? ReadNextOpponentBaseOnMainThread(SaveIdentity save, string currentDate, ref bool newlyBound)
+    {
+        var opponentName = BindingAccess.TryReadOrBindString("Human.Team.NextFixture.TeamOpponent.Name", ref newlyBound);
+        var homeName = BindingAccess.TryReadOrBindString("Human.Team.NextFixture.HomeTeam.Name", ref newlyBound);
+        var awayName = BindingAccess.TryReadOrBindString("Human.Team.NextFixture.AwayTeam.Name", ref newlyBound);
+        var homeId = BindingAccess.TryReadOrBindString("Human.Team.NextFixture.HomeTeam.UniqueId", ref newlyBound);
+        var competition = BindingAccess.TryReadOrBindString("Human.Team.NextFixture.Competition.Name", ref newlyBound) ?? string.Empty;
+        var daysUntil = BindingAccess.TryReadOrBindString("Human.Team.NextFixture.FixtureDateDistanceInDays", ref newlyBound);
+
+        if (string.IsNullOrWhiteSpace(opponentName) && !string.IsNullOrWhiteSpace(homeName) && !string.IsNullOrWhiteSpace(awayName))
+        {
+            var isHomeByName = string.Equals(homeName, save.ClubName, StringComparison.OrdinalIgnoreCase);
+            opponentName = isHomeByName ? awayName : homeName;
+        }
+
+        if (string.IsNullOrWhiteSpace(opponentName))
+        {
+            return null;
+        }
+
+        var isHome = (!string.IsNullOrWhiteSpace(homeId) && string.Equals(homeId, save.ClubId, StringComparison.OrdinalIgnoreCase))
+                     || string.Equals(homeName, save.ClubName, StringComparison.OrdinalIgnoreCase);
+
+        var matchDate = currentDate;
+        if (int.TryParse(daysUntil, out var delta) && System.DateTime.TryParse(currentDate, out var todayDt))
+        {
+            matchDate = todayDt.AddDays(delta).ToString("yyyy-MM-dd");
+        }
+
+        const string them = "Human.Team.NextFixture.TeamOpponent";
+        var mostUsedFormation = BindingAccess.TryReadOrBindString($"{them}.MostUsedFormation", ref newlyBound);
+        var oppDesc = BindingAccess.TryReadOrBindString($"{them}.Description", ref newlyBound);
+        var threatAssessment = BindingAccess.TryReadOrBindString($"{them}.NextOppositionThreatLevelAssessment", ref newlyBound);
+        var oppManager = BindingAccess.TryReadOrBindString($"{them}.Manager.Name", ref newlyBound);
+        var expectedStyle = BindingAccess.TryReadOrBindString($"{them}.ExpectedTacticalStyle.TacticalStyleName", ref newlyBound)
+                            ?? BindingAccess.TryReadOrBindString($"{them}.ExpectedTacticalStyle.TacticalStyleString", ref newlyBound);
+        var topScorerName = BindingAccess.TryReadOrBindString($"{them}.TopGoalscorerPlayer.Player.Name", ref newlyBound);
+        var topScorerVal = BindingAccess.TryReadOrBindString($"{them}.TopGoalscorerPlayer.StatValue", ref newlyBound);
+        var topRatedName = BindingAccess.TryReadOrBindString($"{them}.HighestAverageRatingPlayer.Player.Name", ref newlyBound);
+        var topRatedVal = BindingAccess.TryReadOrBindString($"{them}.HighestAverageRatingPlayer.StatValue", ref newlyBound);
+        var assistsName = BindingAccess.TryReadOrBindString($"{them}.MostAssistsPlayer.Player.Name", ref newlyBound);
+        var assistsVal = BindingAccess.TryReadOrBindString($"{them}.MostAssistsPlayer.StatValue", ref newlyBound);
+
+        // Recent form arrives as a list of codes; a raw string is only the fallback for saves that keep it as text.
+        var recentForm = ReadRecentForm($"{them}.RecentFormValues", ref newlyBound);
+        var recentFormAllComps = ReadRecentForm($"{them}.RecentFormValuesAllComps", ref newlyBound);
+
+        var opponentId = ReadPlayableText(BindingAccess.TryReadOrBindString($"{them}.UniqueId", ref newlyBound));
+        var kickoffTime = ReadPlayableText(BindingAccess.TryReadOrBindString("Human.Team.NextFixture.KickoffTime", ref newlyBound));
+        var leaguePosition = ReadPlayableText(BindingAccess.TryReadOrBindString($"{them}.LeaguePositionString", ref newlyBound))
+                             ?? ReadPlayableText(BindingAccess.TryReadOrBindString($"{them}.LeaguePosition", ref newlyBound));
+        var mediaExpectedPosition = ReadPlayableText(BindingAccess.TryReadOrBindString($"{them}.MediaExpectedPosition", ref newlyBound));
+        var friendlyFlag = BindingAccess.TryReadOrBindString("Human.Team.NextFixture.Competition.IsFriendly", ref newlyBound)
+                           ?? BindingAccess.TryReadOrBindString("Human.Team.NextFixture.IsFriendly", ref newlyBound);
+
+        var evidence = new List<string>();
+        if (!string.IsNullOrWhiteSpace(oppDesc)) evidence.Add($"球队概况：{oppDesc}");
+        if (!string.IsNullOrWhiteSpace(oppManager)) evidence.Add($"主教练：{oppManager}");
+        if (!string.IsNullOrWhiteSpace(threatAssessment)) evidence.Add($"威胁评估：{threatAssessment}");
+        if (!string.IsNullOrWhiteSpace(recentForm)) evidence.Add($"近期状态：{recentForm}");
+        if (!string.IsNullOrWhiteSpace(topScorerName))
+        {
+            evidence.Add(string.IsNullOrWhiteSpace(topScorerVal) ? $"头号射手：{topScorerName}" : $"头号射手：{topScorerName} ({topScorerVal}球)");
+        }
+
+        if (!string.IsNullOrWhiteSpace(topRatedName))
+        {
+            var ratedStr = double.TryParse(topRatedVal, out var r) ? r.ToString("0.00") : topRatedVal;
+            evidence.Add(string.IsNullOrWhiteSpace(ratedStr) ? $"队内最高评分：{topRatedName}" : $"队内最高评分：{topRatedName} ({ratedStr})");
+        }
+
+        var isFriendly = competition.Contains("友谊", StringComparison.OrdinalIgnoreCase)
+                         || competition.Contains("Friendly", StringComparison.OrdinalIgnoreCase)
+                         || string.Equals(friendlyFlag, "True", StringComparison.OrdinalIgnoreCase);
+        var missingNotes = new List<string>();
+        if (isFriendly)
+        {
+            missingNotes.Add("本场为友谊赛，FM27 无正式赛前球探对手报告（无球阵型与具体逼抢指令未提供）。");
+        }
+        else
+        {
+            if (string.IsNullOrWhiteSpace(mostUsedFormation)) missingNotes.Add("对手常用阵型暂未读回，可打开对手报告页面补充。");
+            missingNotes.Add("对手细分无球阵型与具体逼抢倾向需打开对手报告/赛前简报补充。");
+        }
+
+        return new OpponentIntelSnapshot
+        {
+            OpponentName = opponentName,
+            IsHomeMatch = isHome,
+            Competition = competition,
+            MatchDate = matchDate,
+            InPossessionFormation = string.IsNullOrWhiteSpace(mostUsedFormation) ? null : mostUsedFormation,
+            TacticalStyle = string.IsNullOrWhiteSpace(expectedStyle) ? null : expectedStyle,
+            RecentFormEvidence = evidence,
+            MissingDataNotes = missingNotes,
+            OpponentId = opponentId,
+            KickoffTime = kickoffTime,
+            DaysUntilMatch = int.TryParse(daysUntil, out var daysUntilMatch) ? daysUntilMatch : null,
+            IsFriendly = isFriendly,
+            LeaguePosition = leaguePosition,
+            MediaExpectedPosition = mediaExpectedPosition,
+            ManagerName = ReadPlayableText(oppManager),
+            ThreatAssessment = ReadPlayableText(threatAssessment),
+            RecentForm = recentForm,
+            RecentFormAllComps = recentFormAllComps,
+            TopScorer = JoinPlayerStat(ReadPlayableText(topScorerName), topScorerVal),
+            TopAssists = JoinPlayerStat(ReadPlayableText(assistsName), assistsVal),
+            HighestAverageRating = JoinPlayerStat(ReadPlayableText(topRatedName), FormatRating(topRatedVal))
+        };
+    }
+
+    /// <summary>Reads a recent-form sequence as W/D/L letters, never as the list's type name.</summary>
+    private static string? ReadRecentForm(string path, ref bool newlyBound)
+    {
+        var decoded = OpponentIntelRules.DecodeRecentFormCodes(BindingAccess.TryReadOrBindStringList(path, ref newlyBound));
+        if (!string.IsNullOrWhiteSpace(decoded))
+        {
+            return decoded;
+        }
+
+        return OpponentIntelRules.DecodeRecentFormString(BindingAccess.TryReadOrBindString(path, ref newlyBound));
+    }
+
+    /// <summary>Returns null for the text a type prints instead of a value (a list, a null or a dynamic reference).</summary>
+    private static string? ReadPlayableText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        if (text.Contains("System.Collections", StringComparison.OrdinalIgnoreCase)) return null;
+        if (text.Contains("DynamicReference", StringComparison.OrdinalIgnoreCase)) return null;
+        if (text.Contains("NullReference", StringComparison.OrdinalIgnoreCase)) return null;
+        return text.Trim();
+    }
+
+    private static string? JoinPlayerStat(string? name, string? value) =>
+        string.IsNullOrWhiteSpace(name) ? null
+        : string.IsNullOrWhiteSpace(value) ? name
+        : $"{name} ({value})";
+
+    private static string? FormatRating(string? value) =>
+        double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var rating)
+            ? rating.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)
+            : value;
 
     private static List<TrainingSessionSlot> ReadUpcomingFixtures(int futureCount, ref bool newlyBound)
     {

@@ -81,6 +81,10 @@ public interface IGameGateway
     Task<NavigationResultSnapshot> NavigateToScreenAsync(string screen, string? target = null, CancellationToken cancellationToken = default) =>
         Task.FromResult(new NavigationResultSnapshot { Navigated = false, Screen = screen, Target = target, Message = "Navigation is not supported by this gateway." });
 
+    /// <summary>Next opponent intelligence. Defaults to the opponent block of the current snapshot.</summary>
+    async Task<OpponentIntelSnapshot?> QueryOpponentIntelAsync(OpponentIntelQueryOptions? options = null, CancellationToken cancellationToken = default) =>
+        (await CaptureSnapshotAsync(cancellationToken)).NextOpponent;
+
     // v2.0.0 autonomous gameplay queries
     Task<GameFlowStateSnapshot> QueryGameFlowStateAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(new GameFlowStateSnapshot());

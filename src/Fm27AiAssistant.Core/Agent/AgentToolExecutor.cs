@@ -446,6 +446,29 @@ internal sealed partial class AgentToolExecutor
                     traits.IsPageOpen
                 }, $"{traits.PlayerName ?? "player"} · {traits.RemovableTraits.Count} removable / {traits.TeachableTraits.Count} teachable");
             }
+            case "get_opponent_intel":
+            {
+                // Fast path: read the opponent intelligence directly instead of capturing the full snapshot.
+                var options = new OpponentIntelQueryOptions
+                {
+                    IncludeSquad = Flag(args, "include_squad", true),
+                    IncludeRecentMatches = Flag(args, "include_recent_matches", true),
+                    IncludeReportPage = Flag(args, "include_report_page", true),
+                    IncludeInboxReports = Flag(args, "include_inbox_reports", true),
+                    IncludeOppositionInstructions = Flag(args, "include_opposition_instructions", true)
+                };
+                var intel = await _gateway.QueryOpponentIntelAsync(options, ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                if (intel is null)
+                    return new ToolValue(new
+                    {
+                        ok = false,
+                        error = _english ? "FM27 did not return opponent intel." : "FM27 未返回对手情报。"
+                    }, "Opponent intel unavailable", Success: false);
+                return Data(intel, _english
+                    ? $"{intel.OpponentName} · {intel.RecentForm ?? "no form"} · {intel.MissingDataNotes.Count} gaps"
+                    : $"{intel.OpponentName} · {intel.RecentForm ?? "无近期战绩"} · {intel.MissingDataNotes.Count} 项缺口");
+            }
             case "get_opposition_instructions":
             {
                 var opp = await _gateway.QueryOppositionInstructionsAsync(ct);
@@ -513,7 +536,6 @@ internal sealed partial class AgentToolExecutor
         {
             "get_tactics" => Tactics(s, Flag(args, "include_bench", true)),
             "get_squad" => Squad(s, args),
-            "get_opponent_intel" => Data(s.NextOpponent, s.NextOpponent?.OpponentName ?? "Opponent unavailable"),
             "get_live_match_state" => Data(new { s.Match.IsDuringMatch, s.Match.MatchId, s.Match.Period, s.Match.Minute,
                 s.Match.HomeTeam, s.Match.AwayTeam, s.Match.HomeScore, s.Match.AwayScore, s.Match.IsPaused,
                 s.Match.SubsRemaining, s.Match.SubsUsed, s.Match.SubsAllowed, s.Match.SubstitutionStoppagesRemaining,

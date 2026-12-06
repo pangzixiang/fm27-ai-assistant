@@ -19,6 +19,7 @@ public static class ToolNavigationHints
     public const string MentoringScreen = "Mentoring";
     public const string PlayerTrainingScreen = "PlayerTraining";
     public const string OppositionInstructionsScreen = "OppositionInstructions";
+    public const string OpponentReportScreen = "opponent_report";
 
     public static object ForMissingScreen(string screen, string message) => new
     {

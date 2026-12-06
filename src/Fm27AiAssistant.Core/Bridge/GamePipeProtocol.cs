@@ -46,7 +46,8 @@ public enum GamePipeOperation
     WaitForMatchEvent,
     MatchEvents,
     DevelopmentSquad,
-    LineupSnapshot
+    LineupSnapshot,
+    OpponentIntel
 }
 
 public sealed record GamePipeRequest(GamePipeOperation Operation, string? Query = null, int Number = 0,

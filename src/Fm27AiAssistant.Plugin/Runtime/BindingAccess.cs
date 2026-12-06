@@ -177,6 +177,58 @@ internal static class BindingAccess
         return immediate is null ? null : FormatTypedValue(immediate);
     }
 
+    /// <summary>
+    /// Reads a binding list of scalar values (recent-form codes and similar sequences) as plain strings.
+    /// FM27 stores them as Il2Cpp generic lists, so the list is unpacked entry by entry: formatting the list
+    /// itself would only leak a type name, and an entry that is not a readable value is dropped instead.
+    /// </summary>
+    public static List<string> TryReadOrBindStringList(string path, ref bool boundAny)
+    {
+        var results = new List<string>();
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return results;
+        }
+
+        var value = TryGetOrBindValue(path, ref boundAny);
+        if (value is null)
+        {
+            return results;
+        }
+
+        var entries = TryGetValueList(value);
+        if (entries is null)
+        {
+            return results;
+        }
+
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+            if (entry is null || entry.IsNull)
+            {
+                continue;
+            }
+
+            var text = FormatTypedValue(entry);
+            if (string.IsNullOrWhiteSpace(text) || IsTypeName(text))
+            {
+                continue;
+            }
+
+            results.Add(text);
+        }
+
+        return results;
+    }
+
+    /// <summary>True for the text a type prints instead of a value (a list, a null or a dynamic reference).</summary>
+    private static bool IsTypeName(string text) =>
+        text.Contains("System.Collections", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("Il2CppSystem", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("DynamicReference", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("NullReference", StringComparison.OrdinalIgnoreCase);
+
     public static bool TrySetNode(string path, TypedValue value)
     {
         var b = Bindings;
