@@ -14,6 +14,7 @@ CONTINUATION = "【FM27 自动续接】"
 INBOX = "fm27-rotation"
 MAX_CHECKPOINT_SIZE = 64 * 1024
 MAX_STATE_SIZE = 4 * 1024 * 1024
+MAX_OBJECTIVE_LENGTH = 4000
 MATCH_CONTINUATION_TOKEN_LIMIT = 500_000
 MAX_MATCHES_PER_TRANSCRIPT = 3
 
@@ -64,10 +65,13 @@ def read_checkpoint(home, token):
     if not valid:
         raise ValueError("invalid checkpoint boundary")
     objective = data.get("objective")
-    if objective is not None and (
-        not isinstance(objective, str) or not objective.strip() or len(objective) > 1200
-    ):
-        raise ValueError("missing or oversized continuation objective")
+    if objective is not None:
+        if not isinstance(objective, str) or not objective.strip():
+            raise ValueError("missing or empty continuation objective")
+        if len(objective) > MAX_OBJECTIVE_LENGTH:
+            raise ValueError(
+                f"oversized continuation objective ({len(objective)} > {MAX_OBJECTIVE_LENGTH})"
+            )
     if objective is not None and boundary.startswith("target:"):
         raise ValueError("a completed target must not continue")
     return path, project, branch, game_date, boundary, objective

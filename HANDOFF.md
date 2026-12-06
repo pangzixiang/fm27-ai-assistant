@@ -1,5 +1,16 @@
 # 开发交接
 
+## 2026-12-06 修复 Hermes 自动续接因 `objective` 超长中断
+
+- 根因：`2028-11-04` 柏林赫塔主场 2-0 胜 VfL 波鸿赛后，交接文件 `324adc45-d09c-40da-95db-65499f581a0d.json` 的 `objective` 因多轮把战术代码、轮换名单、实验结论与事故备忘堆入而达到 `1218` 字符，超出 `handler.py` 原 `1200` 字符上限（仅超 18 字符），网关日志记录 `FM27 rotation skipped: missing or oversized continuation objective` 后跳过续接。
+- 改动：
+  - `integrations/hermes/fm27-career-rotation/handler.py`：新增 `MAX_OBJECTIVE_LENGTH = 4000`，将空值报错与超长报错分开并在超长时输出实际长度与上限（`oversized continuation objective (<len> > 4000)`）。
+  - `integrations/hermes/fm27-career-rotation/SOUL-addendum.md` 与 `README.md`：明确 `objective` 仅保留精简的原目标、停止条件和玩家授权（建议 600 字符以内、硬上限 4000 字符），不要重复堆叠已写入 `STATE.json` / `BRAIN.md` 的细节。
+- 验证：隔离 Python 单元测试覆盖 `1218`、`4000`、`4001`、空/空白、非字符串、`null`、`target:` 拒绝与带空格比赛键全部通过。
+- Orange Pi 部署与恢复：
+  - 备份 `fm27` profile 的 `handler.py` 与 `SOUL.md` 至 `profiles/fm27/backups/fm27-objective-limit-20261206/`，部署新版 `handler.py`（SHA-256 `4598832543338d6508e6c0299329818d0b431613c495fd864850406358c32f37`）与 `SOUL.md`；重启 `server-hermes` 并执行 `hermes -p fm27 sessions refresh-prompts`（91 个会话已标记刷新）。
+  - 实机复核 FM27 处于柏林赫塔 `2028-11-04`（`fm27-auto-2026-07-15-fm-fb1e0aaa94d8`、`Daily`、`full_auto`、无阻塞），与 `STATE.json` 一致；经本地网关 `session.resume` + `prompt.submit` 向原聊天 `local-b3c130dc65263958fc49509f2045e407094eaf348f8f17f43d0b46bf4b2a132b` 提交精简后的 `【FM27 自动续接】`（`admission_id=4e1a3e8531574fbeafcbed229f993b7d`，`sequence=175`）并清理原交接文件 `324adc45-d09c-40da-95db-65499f581a0d.json`。
+
 ## 2026-12-06 v2.1.31 补齐比赛实时技术统计、对手场上状态与比赛内心态/战术槽切换
 
 - 背景：v2.1.30 的 `get_live_match_state` 尚未填充实时技术统计（`MatchSnapshot.Stats` 恒空，无法读控球/射门/射正/xG/角球等）与对手实时阵型/阵容，且 `propose_tactic_change` 的 `set_mentality` 与 `switch_slot` 受 `RequiresOutsideMatch` 限制无法在比赛中使用。
