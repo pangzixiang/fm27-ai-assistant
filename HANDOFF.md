@@ -1,5 +1,17 @@
 # 开发交接
 
+## 2026-12-06 v2.1.24 UI 探针与工单包不再静默截断
+
+- 范围：`get_diagnostics_bundle` 的 uiProbe 把可见按钮截断在 60、下拉截断在 25 且无截断标记；`report_issue` 的 `issue.md` 又只写前 25/15 条，球衣号码页控件因此在探针与工单里都看不到。
+- 探针：`NativeScreenshotAndDiagnostics` 主循环上限提高到 400 按钮 / 200 下拉，并统计全部可见控件的真实总数；`UiDiagnosticsProbeSnapshot` 新增 `visibleButtonsTotal`、`visibleDropdownsTotal`、`visibleButtonsTruncated`、`visibleDropdownsTruncated`。
+- 工单：`IssueReportStore` 写明总数与是否截断，并列出探针已捕获的全部控件，不再二次截断到 25/15。
+- 构建与测试：Release 构建 0 错误，142 项离线测试通过。
+- 发布：提交 `089acd5`、标签 `v2.1.24`、GitHub Release（3 个资产）；完整包 SHA-256 `f8b8d9613710bdc02c13ccd92544bcc14ea190b28d5888e17caff4228a5567a9`，hermes 包 `be6695341345da09b0577c7dd87b8e662279bb73b1f4d4c0c115d4d648922000`。
+- 141 实机（独立副本 `FM27-Bug35-ProbeQA.fm`，球衣号码页）：`get_diagnostics_bundle(include_ui_probe=true)` 返回按钮总数 63、下拉总数 20、两个截断标记 false，列表长度与总数一致；`report_issue` 生成的 `issue.md` 下拉行写为 `Visible Dropdowns (20): …` 并列出全部 20 项（按钮行同一格式，未单独取样）。正式档哈希 `19D282D6…493D` 在部署前后与回载后一致；验证后已回载（柏林赫塔、2028-07-29、分支 `fm27-auto-2026-07-15-fm-fb1e0aaa94d8`、`full_auto`、关闭赛前自动存档）。
+- 已知缺口：探针主循环仍要求 `enabledInHierarchy`，球衣号码页的 20 个号码下拉（显示但未启用）不进探针与工单；已另存建议卡。
+- 部署一致性：141 已装 `2.1.24.0`，其 `fm27-mcp-use` 技能文本与仓库最新版哈希一致（`f695b752…da4d`）；Hermes `BUGS.md` 已补 v2.1.24 复验（备份 `BUGS.md.bak-v2124`），`fm27` 与 `fm27-local` 两个 profile 的技能均已同步到同一版本（备份 `profiles/<profile>/backups/fm27-v2124.v2124/`），容器已重启并从容器内读回 `2.1.24.0` 与正式档。
+- 收尾：141 上的 `FM27-*` 计划任务、`Downloads\fm27-v2124`、QA 副本与验证用工单包已清理；`dist` 中 v2.1.22 的两个包已恢复为已发布资产的哈希。
+
 ## 2026-12-06 v2.1.23 球衣号码读取与 assign 实现
 
 - 范围：`get_shirt_numbers` 不返回球员行（`players` 恒空、`availableNumbers` 固定 1–30），`propose_shirt_numbers(operation="assign")` 未实现（执行器只处理 `auto_assign`/`confirm`）。
