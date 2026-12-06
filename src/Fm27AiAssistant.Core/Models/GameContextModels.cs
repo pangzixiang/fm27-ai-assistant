@@ -397,7 +397,7 @@ public sealed record OpponentIntelQueryOptions
     public bool IncludeRecentMatches { get; init; } = true;
     public bool IncludeReportPage { get; init; } = true;
     public bool IncludeInboxReports { get; init; } = true;
-    public bool IncludeOppositionInstructions { get; init; } = true;
+    public bool IncludeOppositionInstructions { get; init; } = false;
 }
 
 public sealed record OpponentIntelSnapshot

@@ -158,11 +158,11 @@ internal static class NativeOpponentIntelReader
             }
         }
 
-        if (options.IncludeOppositionInstructions && !duringMatch && !isFriendly)
+        if (!duringMatch && !isFriendly)
         {
             try
             {
-                var (instructions, read) = await ReadOppositionInstructionsAsync(ct);
+                var (instructions, read) = await ReadOppositionInstructionsAsync(options.IncludeOppositionInstructions, ct);
                 oppositionInstructions = instructions;
                 oppositionInstructionsRead = read;
                 if (read)
@@ -573,15 +573,17 @@ internal static class NativeOpponentIntelReader
     // ------------------------------------------------------------------ Opposition instructions
 
     private static async Task<(OppositionInstructionsSnapshot? Instructions, bool Read)> ReadOppositionInstructionsAsync(
+        bool navigateIfClosed,
         CancellationToken ct)
     {
         var instructions = await MainThreadDispatcher.RunAsync(() => NativeV101Readers.ReadOppositionInstructions(out _), ct);
-        if (!instructions.IsPageOpen)
+        if (!instructions.IsPageOpen && navigateIfClosed)
         {
-            await NativeScreenNavigation.NavigateOutcomeAsync("opposition_instructions", null, ct);
-            for (var attempt = 0; attempt < 4; attempt++)
+            await MainThreadDispatcher.RunAsync(
+                () => NativeScreenNavigation.TryOpenPageGuidOnMainThread(NativeV101Readers.OppositionInstructionsPageGuid), ct);
+            for (var attempt = 0; attempt < 6; attempt++)
             {
-                await Task.Delay(400, ct);
+                await Task.Delay(350, ct);
                 instructions = await MainThreadDispatcher.RunAsync(() => NativeV101Readers.ReadOppositionInstructions(out _), ct);
                 if (instructions.IsPageOpen)
                 {

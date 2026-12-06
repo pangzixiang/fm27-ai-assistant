@@ -3,6 +3,13 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.30] - 2026-12-06
+
+- Optimize `get_opponent_intel` with a dedicated fast pipe operation (`GamePipeOperation.OpponentIntel`) instead of capturing a full `GameSnapshot`, and add five optional flags (`include_squad`, `include_recent_matches`, `include_report_page`, `include_inbox_reports`, `include_opposition_instructions`, all defaulting to `true`) so callers can fetch complete opponent intelligence in one call or request a zero-navigation fast read.
+- Fix `TeamOpponent.RecentFormValues` decoding via `BindingAccess.TryReadOrBindStringList` and `OpponentIntelRules.DecodeRecentFormCodes` (`3->W`, `1/2->D`, `0->L`), eliminating the raw `System.Collections.Generic.List`1[SI.Core.TypedValue]` leak.
+- Aggregate opponent recent matches (`FixtureList`), key and injured/suspended players (`Players`), native Opposition Report page (`opponent_report`, GUID `b96211c5068254e4287314ac009797f1`: squad news, previous meetings, and analyst polygon tiles/verdicts), matching inbox opposition/scout/match-preview reports, and pre-match opposition instructions.
+- Add `opponent_report` to `navigate_to_screen`.
+
 ## [2.1.29] - 2026-12-06
 
 - Fix `PressConference` deadlock when FM27 sets `continue.State=PressConference` ("出席新闻发布会") on Portal/Inbox before the press conference panel is open (Hermes issue `536053d012`).

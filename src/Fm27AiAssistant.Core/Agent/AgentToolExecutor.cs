@@ -455,7 +455,7 @@ internal sealed partial class AgentToolExecutor
                     IncludeRecentMatches = Flag(args, "include_recent_matches", true),
                     IncludeReportPage = Flag(args, "include_report_page", true),
                     IncludeInboxReports = Flag(args, "include_inbox_reports", true),
-                    IncludeOppositionInstructions = Flag(args, "include_opposition_instructions", true)
+                    IncludeOppositionInstructions = Flag(args, "include_opposition_instructions", false)
                 };
                 var intel = await _gateway.QueryOpponentIntelAsync(options, ct);
                 VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));

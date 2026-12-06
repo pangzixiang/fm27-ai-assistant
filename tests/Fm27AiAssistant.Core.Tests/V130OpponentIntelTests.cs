@@ -199,7 +199,7 @@ public sealed class V130OpponentIntelTests
         Assert.True(gateway.LastOptions.IncludeRecentMatches);
         Assert.True(gateway.LastOptions.IncludeReportPage);
         Assert.True(gateway.LastOptions.IncludeInboxReports);
-        Assert.True(gateway.LastOptions.IncludeOppositionInstructions);
+        Assert.False(gateway.LastOptions.IncludeOppositionInstructions);
     }
 
     [Fact]
@@ -267,15 +267,18 @@ public sealed class V130OpponentIntelTests
         var tool = AgentToolRegistry.Tools.First(candidate => candidate.Name == "get_opponent_intel");
         using var schema = JsonDocument.Parse(tool.ParametersJsonSchema);
         var properties = schema.RootElement.GetProperty("properties");
-        foreach (var flag in new[]
+        foreach (var (flag, expectedDefault) in new[]
                  {
-                     "include_squad", "include_recent_matches", "include_report_page",
-                     "include_inbox_reports", "include_opposition_instructions"
+                     ("include_squad", true),
+                     ("include_recent_matches", true),
+                     ("include_report_page", true),
+                     ("include_inbox_reports", true),
+                     ("include_opposition_instructions", false)
                  })
         {
             var property = properties.GetProperty(flag);
             Assert.Equal("boolean", property.GetProperty("type").GetString());
-            Assert.True(property.GetProperty("default").GetBoolean());
+            Assert.Equal(expectedDefault, property.GetProperty("default").GetBoolean());
         }
     }
 
