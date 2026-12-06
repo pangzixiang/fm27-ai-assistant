@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.29] - 2026-12-06
+
+- Fix `PressConference` deadlock when FM27 sets `continue.State=PressConference` ("出席新闻发布会") on Portal/Inbox before the press conference panel is open (Hermes issue `536053d012`).
+- `ReadActiveConversationOnMainThread` now reports `isActive=true` only when native conversation controls or transcript are actually open, preventing `get_game_flow_state` from misclassifying an unentered press conference as an active `Conversation` with 0 options.
+- Add `PressConferencePending` blocker and `advance_game(mode="step")` handling: pressing native Continue once opens the press conference or selects the pending press-conference invitation email and returns its `message_id` and enabled actions (`get_inbox_message` / `respond_inbox_message`).
+
 ## [2.1.28] - 2026-12-06
 
 - Fix `get_transfer_offers` and `propose_transfer_offer_response` when FM27 is blocked on `TransferOffer` (`continue.ContinueButtonMustRespondGrouping=3`, "评估转会报价") with `mustRespondCount=0`. Historical non-required transfer/loan inbox notices (`mustRespond=false`, `availableActions=[]`) no longer short-circuit native Continue jumping or Transfer Activity scanning.

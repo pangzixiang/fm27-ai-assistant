@@ -1,5 +1,20 @@
 # 开发交接
 
+## 2026-12-06 v2.1.29 修复 Hermes 工单 `536053d012`（`PressConference` 未进面板时双向死锁）
+
+- 范围：2028-08-03 柏林赫塔，`continueState=PressConference`、`continueButtonText=出席新闻发布会`、`mustRespondGrouping=2`、`mustRespondCount=0`，屏幕上并无打开的新闻发布会问答面板。旧逻辑只要看到 `continueState=PressConference` 就把 `ReadActiveConversationOnMainThread` 标为 `isActive=true`，导致 `advance_game` 因 `ActiveConversationType=PressConference` 拒绝按「出席新闻发布会」，而 `respond_conversation` 因无选项/按钮全部失败，双向锁死。
+- 改动：
+  - `AutonomousModels.cs`（`GameFlowRules`）：新增 `IsConversationUiActive(optionCount, canEndTalk, transcriptCount)` 与 `IsPendingPressConferenceBlocker(continueState, hasActiveConversation)`。
+  - `NativeInboxAndTalk.cs`：`ReadActiveConversationOnMainThread` 仅在对话控件或对话气泡实际打开时返回 `isActive=true`。
+  - `NativeGameFlow.cs`：新增 `PressConferencePending` blocker 及 `advance_game(mode="step")` 对应的 `OpenPressConferenceAsync`——按一次原生 `continue-button` 后，若进入对话面板则返回对话提示，若 FM27 在收件箱选中了发布会邀请邮件（`ReadSelectedResponseOnMainThread`）则返回 `Applied`、稳定 `message_id` 与启用动作（如「谢绝」「出席新闻发布会」）。
+  - `skills/fm27-mcp-use/SKILL.md` 补充 `PressConferencePending` 处理指引。
+- 构建与测试：Release 构建 0 警告、0 错误；165/165 离线测试通过（新增 `V129PressConferenceTests` 10 项用例）。
+- 141 实机（独立副本 `FM27-Bug5360-QA.fm`，柏林赫塔 2028-08-03）：
+  - `advance_game(mode="step")` 停在 `PressConferencePending`；再次 `advance_game(mode="step")` 返回 `Applied`，回读 `Inbox message 475850: 庞 帅将要宣布古格沙什维利的加盟` 及可用动作 `谢绝, 出席新闻发布会`；`respond_inbox_message("475850", "谢绝")` 返回 `Applied`（`blockers changed`），随后 `advance_game(mode="step")` 顺利推进到 `2028-08-04`。
+- 正式档核对与收尾：`FM27-AUTO-2026-07-15.fm` 哈希 `B0A4C5AD1EA4E3B7EEF81B8EC9ABFA5B05EC67F056ED211A599BC7BEB295D6C5` 在部署前后与回载后一致；已回载并恢复 `full_auto`、关闭赛前自动存档；`FM27-Bug5360-QA.fm`、`Downloads\fm27-v2129` 与临时计划任务已清理。
+- 发行资产：`FM27AiAssistant-v2.1.29-win-x64-full.zip`（SHA-256 `944d1f5265d43987b84dc1dd490a3f105ed10621fb712026cb0edc4f102d7ef9`）、`FM27AiAssistant-v2.1.29-hermes.zip`（`8f164ad9dbf8b8e4458de2d74f0518a1f6b3d115c19752b659a6aa5ea22c14b3`）、`SHA256SUMS.txt`（`0d6fd23ffa258df62716d17d6e65ccd1eb976c0926fed7860e7981b6c00917c0`）。
+- Hermes（Orange Pi）：`fm27` 与 `fm27-local` 的 `fm27-mcp-use/SKILL.md` 已同步到 v2.1.29（SHA-256 `7e12793de548d33b18fe0d4192ea439a7ae1521e1facc8920a8fbcd2b03e2233`，备份在 `backups/fm27-v2129.v2129/`）；`BUGS.md` 已补 v2.1.29 复验（备份 `BUGS.md.bak-v2129`）；`server-hermes` 已重启并从容器内复验 `version=2.1.29.0` 与正式档状态。
+
 ## 2026-12-06 v2.1.28 修复 Hermes 工单 `26d5ee3b5b`（continue 卡在「评估转会报价」）
 
 - 范围：2028-08-03 `Daily/NeedAction`、`continueButtonText=评估转会报价`、`mustRespondGrouping=3`、`mustRespondCount=0`、`blockers=[TransferOffer(grouping 3)]`。`get_transfer_offers` 只返回 2 条已完成的非必答收件箱历史消息（`474702`、`475324`，`mustRespond=false`、`availableActions=[]`），短路了原生 `continue-button` 跳转与「转会活动」页扫描；`propose_transfer_offer_response` 也未按球员/行定位目标。

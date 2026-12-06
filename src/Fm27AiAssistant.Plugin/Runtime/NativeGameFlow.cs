@@ -85,6 +85,19 @@ internal static class NativeGameFlow
                 SuggestedTool = "respond_conversation"
             });
         }
+        else if (GameFlowRules.IsPendingPressConferenceBlocker(continueState, conv.IsActive))
+        {
+            var pcLabel = BindingAccess.CleanRichText(continueText);
+            blockers.Add(new PendingBlockerSnapshot
+            {
+                Kind = "PressConferencePending",
+                Summary = string.IsNullOrWhiteSpace(pcLabel)
+                    ? "A press conference is waiting to be attended. Call advance_game in step mode to enter it, then use get_active_conversation and respond_conversation."
+                    : $"A press conference is waiting to be attended ({pcLabel}). Call advance_game in step mode to enter it, then use get_active_conversation and respond_conversation.",
+                GroupingCode = mustRespondGroup,
+                SuggestedTool = "advance_game"
+            });
+        }
         if (isDuringMatch || MatchDayContinueStates.Contains(continueState))
         {
             blockers.Add(new PendingBlockerSnapshot
@@ -472,6 +485,14 @@ internal static class NativeGameFlow
                 if (mode == "step")
                     return await OpenTransferConfirmationAsync(current, progress, ct);
                 stopReason = transferConfirmation.Summary;
+                break;
+            }
+            var pendingPress = current.Blockers.FirstOrDefault(b => b.Kind == "PressConferencePending");
+            if (pendingPress is not null)
+            {
+                if (mode == "step")
+                    return await OpenPressConferenceAsync(current, progress, ct);
+                stopReason = pendingPress.Summary;
                 break;
             }
             var blocker = current.Blockers.FirstOrDefault(b =>
@@ -1120,6 +1141,79 @@ internal static class NativeGameFlow
                     : $"Opened the native transfer confirmation ({string.Join("; ", detail)}). Inspect the returned flow state before continuing.",
             ReadbackBefore = DescribeAdvanceState(before),
             ReadbackAfter = DescribeAdvanceState(after),
+            FlowState = after
+        };
+    }
+
+    private static async Task<GameActionApplyResult> OpenPressConferenceAsync(
+        GameFlowStateSnapshot before, AdvanceProgress progress, CancellationToken ct)
+    {
+        var submitted = await MainThreadDispatcher.RunAsync(() =>
+        {
+            var current = ReadGameFlowStateOnMainThread();
+            if (!current.IsLoaded || current.Stage != "Daily" ||
+                current.SaveBranchKey != before.SaveBranchKey || current.CurrentDate != before.CurrentDate ||
+                current.ClubName != before.ClubName ||
+                !current.Blockers.Any(b => b.Kind == "PressConferencePending") ||
+                ct.IsCancellationRequested || !TryClickContinueButtonOnMainThread())
+                return false;
+            progress.Presses++;
+            return true;
+        }, ct);
+
+        if (submitted)
+            await WaitForContinueSettleAsync(ct);
+
+        GameFlowStateSnapshot after = progress.Latest = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
+        ConversationSnapshot conv = await MainThreadDispatcher.RunAsync(NativeInboxAndTalk.ReadActiveConversationOnMainThread, ct);
+        InboxMessageDetailSnapshot? response = null;
+        if (submitted && !conv.IsActive && after.ActiveDialog is not { IsOpen: true } &&
+            after.Blockers.Any(b => b.Kind == "PressConferencePending"))
+        {
+            for (var attempt = 0; attempt < 6; attempt++)
+            {
+                response = await MainThreadDispatcher.RunAsync(NativeInboxAndTalk.ReadSelectedResponseOnMainThread, ct);
+                if (response is not null)
+                    break;
+                await Task.Delay(250, ct);
+                after = progress.Latest = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct);
+                conv = await MainThreadDispatcher.RunAsync(NativeInboxAndTalk.ReadActiveConversationOnMainThread, ct);
+                if (conv.IsActive || after.ActiveDialog is { IsOpen: true } ||
+                    !after.Blockers.Any(b => b.Kind == "PressConferencePending"))
+                    break;
+            }
+        }
+
+        var stillPending = after.Blockers.Any(b => b.Kind == "PressConferencePending");
+        var dialog = after.ActiveDialog is { IsOpen: true } ? after.ActiveDialog : null;
+        var changed = conv.IsActive || dialog is not null || response is not null || !stillPending ||
+                      after.CurrentDate != before.CurrentDate ||
+                      !string.Equals(after.ContinueState, before.ContinueState, StringComparison.Ordinal);
+        var enabledResponseActions = response?.Actions.Where(a => a.IsEnabled).Select(a => a.ActionId).ToList() ?? new List<string>();
+
+        return new GameActionApplyResult
+        {
+            Submitted = submitted,
+            ObservedStatus = !submitted ? VerificationStatus.Rejected
+                : after.IsProcessing ? VerificationStatus.PendingInGame
+                : changed ? VerificationStatus.Applied : VerificationStatus.Unverified,
+            Message = !submitted
+                ? "The pending press conference state changed or its native Continue button was not available."
+                : conv.IsActive
+                    ? $"Entered press conference ({conv.Options.Count} options, canEndTalk={conv.CanEndTalk}, canDelegate={conv.CanDelegateToAssistant}). Call get_active_conversation and respond_conversation."
+                : response is not null
+                    ? $"FM27 opened press-conference invitation '{response.Subject}' (message_id='{response.MessageId}'). Call get_inbox_message and respond_inbox_message with one of: {string.Join(", ", enabledResponseActions)}."
+                : dialog is not null
+                    ? $"Pressed native Continue to enter the press conference and opened dialog '{dialog.Title}'. Call respond_dialog."
+                : !stillPending
+                    ? $"Pressed native Continue for the pending press conference; FM27 transitioned to {after.CurrentDate} ({after.Stage} / {after.ContinueState})."
+                    : "Pressed native Continue once for the pending press conference, but no press-conference UI or inbox invitation appeared. Inspect the screen before retrying.",
+            ReadbackBefore = DescribeAdvanceState(before),
+            ReadbackAfter = conv.IsActive
+                ? $"Conversation ({conv.ConversationType}, {conv.Options.Count} options)"
+                : response is not null
+                    ? $"Inbox message {response.MessageId}: {response.Subject}"
+                    : DescribeAdvanceState(after),
             FlowState = after
         };
     }

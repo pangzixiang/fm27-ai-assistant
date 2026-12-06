@@ -493,8 +493,7 @@ internal static class NativeInboxAndTalk
         catch { }
 
         var continueState = BindingAccess.TryReadString("continue.State") ?? string.Empty;
-        var isActive = options.Count > 0 ||
-                       continueState is "PressConference" or "TeamTalk" or "TunnelInterview";
+        var isActive = GameFlowRules.IsConversationUiActive(options.Count, canEnd, transcript.Count);
 
         var convType = !isActive ? "None"
             : continueState == "PressConference" || continueState == "TunnelInterview" ? "PressConference"

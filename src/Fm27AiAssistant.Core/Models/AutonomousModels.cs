@@ -96,6 +96,21 @@ public static class GameFlowRules
     public static bool IsTransferConfirmationBlocker(string? continueState, string? mustRespondGroup, int mustRespondCount) =>
         mustRespondGroup == "8" && mustRespondCount == 0 &&
         string.Equals(continueState, "NeedAction", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// A conversation is only active when its native UI controls or transcript are actually open,
+    /// not merely when continue.State announces an upcoming PressConference / TeamTalk / TunnelInterview.
+    /// </summary>
+    public static bool IsConversationUiActive(int optionCount, bool canEndTalk, int transcriptCount) =>
+        optionCount > 0 || canEndTalk || transcriptCount > 0;
+
+    /// <summary>
+    /// FM27 sets continue.State=PressConference ("出席新闻发布会") while still on Portal/Inbox before the
+    /// press-conference panel is opened. Pressing native Continue once in step mode enters the conference.
+    /// </summary>
+    public static bool IsPendingPressConferenceBlocker(string? continueState, bool hasActiveConversation) =>
+        !hasActiveConversation &&
+        string.Equals(continueState, "PressConference", StringComparison.OrdinalIgnoreCase);
 }
 
 public sealed record InboxMessageListItem
