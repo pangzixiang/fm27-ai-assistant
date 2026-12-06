@@ -1,5 +1,19 @@
 # 开发交接
 
+## 2026-12-06 v2.1.26 截图交给调用方，游戏机不再留副本
+
+- 范围：`capture_game_screenshot` 虽内联返回 PNG，但仍在游戏机 `chronicle\<存档>\media\` 归档；`record_story_moment`（`take_screenshot` 默认 true）与 `report_issue`（`include_screenshot` 默认 true）只在游戏机写文件，只返回游戏机路径。
+- 改动：三个工具都在同一响应里以 MCP 图片块返回 PNG，游戏机不保留持久副本。`GameToolSession` 新增 `CaptureForCallerAsync`（`%TEMP%\fm27-shot-<guid>.png` 临时文件 → 读回字节 → `finally` 删除；`DeleteStaleScreenshotTemps` 清 10 分钟前残留）。响应去掉 `filePath`/`screenshotPath`，新增 `suggestedFileName` 与 `screenshot.delivered`；`label`/`category` 保留，改用于建议文件名。`StoryChronicleStore.BuildScreenshotPath` 改为静态 `BuildScreenshotFileName`（不再建目录）；工单包与分镜不再含截图文件，工单包写明图片已交给调用方；`IssueReportRecord` 新增 `ScreenshotDeliveredToCaller`。
+- 已知限制：Unity `ScreenCapture` 必须给文件路径，游戏机仍有一次瞬时写入（读回后立即删除）；旧存档已有的 `chronicle\...\media\*.png`（77 张）与旧工单包截图（35 张）未清理。
+- 构建与测试：Release 构建 0 错误；离线测试全过（发布口径 143 项、全量 147 项）；新增 `StoryMomentAndIssueReportHandTheScreenshotToTheCallerAndKeepNoGameHostCopy`，`V200AutonomousAcceptanceTests` 改用 `BuildScreenshotFileName` 并保留旧记录路径覆盖。
+- 发布：分支 `fix/screenshot-to-caller`（`fd70e85`、`ef2f93f`、`bd3ec1b`）squash 合并为 `efe4b4d`，标签 `v2.1.26`，GitHub Release 3 个资产已回下载核对——完整包 SHA-256 `4cc8658481dbc16a4aa21090953521bb037f8c77fe68593247532a4b1dfae617`，hermes 包 `e43e5c87048231c1f4b471bea464d80396bc4f3ec333ffb9faa03d56acdb2282`，`SHA256SUMS.txt` `58325294c2918e0e126ff5a6118d8f27ea6a72a7011adea2907a33d352f856d3`；合并后分支已从本地与 origin 删除。
+- 141 实机（独立副本 `FM27-ShotQA-v2126.fm`，分支 `fm27-shotqa-v2126-fm-4e91930cbca8`；WSL 作为远程调用方）：三个工具均返回图片块（1,203,862 字节、1920×1200、PNG 头尾完整、sha256 `b4375b38a876ea4821c703d1ac643f7ccbe66cf189ae90c5cbc587f40f43ef7d`），元数据无 `filePath`/`screenshotPath`；`take_screenshot=false` 不带图片；图片为真实游戏画面（柏林赫塔 2028-07-29 Portal）。
+- 141 残留核对：chronicle PNG 77（未增）、工单包 PNG 35（未增）、`%TEMP%\fm27-shot-*.png` 0；测试 chronicle 仅 `moments.jsonl`，工单包仅 `issue.json`/`issue.md`。
+- 正式档哈希 `19D282D6…493D` 在部署前后与回载后一致；已回载（柏林赫塔、2028-07-29、分支 `fm27-auto-2026-07-15-fm-fb1e0aaa94d8`、`full_auto`、关闭赛前自动存档）；MCP 回报 `2.1.26.0`、89 工具；18 个安装文件与包内哈希一致。
+- 收尾：141 上的 `FM27-*` 计划任务、`Downloads\fm27-v2126`、QA 副本与测试 chronicle/issue 目录已清理。
+- 未完成：Hermes（Orange Pi）侧 `fm27` 与 `fm27-local` 两个 profile 的 `fm27-mcp-use` 技能文本仍是 v2.1.25（仍写 `filePath` 指向游戏机归档），`BUGS.md` 未补 v2.1.26 复验，容器未重启验证；待授权后处理。
+- 观察：`manage_save_game` load 回执里的 `flowState.saveBranchKey` 在切换瞬间仍是旧存档分支，数秒后 `get_status`/`get_game_flow_state` 才读回新分支。
+
 ## 2026-12-06 v2.1.25 探针收录已显示但未启用的控件
 
 - 范围：探针主循环额外要求 `el.enabledInHierarchy`，球衣号码页 20 个号码下拉（显示但未启用）不进探针与工单。
