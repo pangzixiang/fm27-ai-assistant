@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.31] - 2026-12-06
+
+- Populate live in-match technical statistics (`stats` summary dictionary and structured `liveStats` for both sides: possession, shots, shots on target, xG, corners, fouls, offsides, cards, passes, tackles, chances, saves), current mentality (`mentality`, `availableMentalities`, `mentalityDropdownEnabled`), active tactic slot (`activeTacticSlot`, `tacticSlots`), opponent live formation (`opponentShapeNote`), and opponent lineup (`opponentLineup`, with decoded position codes) in `get_live_match_state` and `wait_for_match_event` via FM27's `"Match"` root binding (`Match.Stats` + `isHomeTeam`).
+- Protect live-match summary/stats/mentality/tactic-slot/opponent fields from the 2,500-character MCP result trimmer in `AgentToolExecutor`.
+- Enable in-match `propose_tactic_change(operation="set_mentality")` via FM27's live match-bar mentality dropdown (with English/Chinese alias support including FM27 Simplified Chinese labels `小心谨慎`/`攻守平衡` and cooldown detection) and in-match `propose_tactic_change(operation="switch_slot")` via the in-match tactics overlay (`MatchOpenTactics` → `EventFmxSetTacticSlot` → `MatchCloseTacticalPanel`), never opening the Portal tactics page during a match and restoring the overlay cleanly on failure.
+
 ## [2.1.30] - 2026-12-06
 
 - Optimize `get_opponent_intel` with a dedicated fast pipe operation (`GamePipeOperation.OpponentIntel`) instead of capturing a full `GameSnapshot`, and add five optional flags (`include_squad`, `include_recent_matches`, `include_report_page`, `include_inbox_reports`, `include_opposition_instructions`, all defaulting to `true`) so callers can fetch complete opponent intelligence in one call or request a zero-navigation fast read.

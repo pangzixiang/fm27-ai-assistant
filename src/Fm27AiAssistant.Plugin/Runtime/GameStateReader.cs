@@ -846,6 +846,15 @@ internal static class GameStateReader
         BindingAccess.ResetBoundTracking();
     }
 
+    /// <summary>True while FM27 reports a running match; used by the in-match action executors.</summary>
+    internal static bool IsDuringMatchOnMainThread()
+    {
+        if (string.Equals(BindingAccess.TryReadString("game.IsDuringMatch"), "True", StringComparison.OrdinalIgnoreCase))
+            return true;
+        try { return GameMatchPlayback.GetActiveUi() is not null; }
+        catch { return false; }
+    }
+
     public static GameSnapshot CaptureOnMainThread() => CaptureOnMainThread(out _);
 
     public static GameSnapshot CaptureOnMainThread(out bool newlyBound)
@@ -1870,6 +1879,8 @@ internal static class GameStateReader
 
         var (subsRemaining, subsUsed) = MatchSubstitutionCounts.Read(nativeRemaining, allowed, stoppages,
             liveStarters is null ? null : appliedSubstitutes.Count);
+        var extras = NativeLiveMatchStatsReader.ReadOnMainThread(minute, humanIsHome, tactic, humanTactic,
+            matchTacticCandidates, ref newlyBound);
         return new MatchSnapshot
         {
             IsDuringMatch = true,
@@ -1909,7 +1920,16 @@ internal static class GameStateReader
             PendingTeamTweaks = pendingTweaks,
             ActivePlayerTweaks = activePlayerTweaks,
             PendingPlayerTweaks = pendingPlayerTweaks,
-            RecentEvents = incidents.OrderBy(entry => entry.Minute).TakeLast(12).ToList()
+            RecentEvents = incidents.OrderBy(entry => entry.Minute).TakeLast(12).ToList(),
+            Stats = extras.Stats,
+            LiveStats = extras.LiveStats,
+            OpponentLineup = extras.OpponentLineup,
+            OpponentShapeNote = extras.OpponentShapeNote,
+            Mentality = extras.Mentality,
+            AvailableMentalities = extras.AvailableMentalities,
+            MentalityDropdownEnabled = extras.MentalityDropdownEnabled,
+            ActiveTacticSlot = extras.ActiveTacticSlot,
+            TacticSlots = extras.TacticSlots
         };
     }
 

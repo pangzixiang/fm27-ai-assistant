@@ -293,6 +293,72 @@ public sealed record MatchEventEntry
     public int? PlayerId { get; init; }
 }
 
+/// <summary>One side's live in-match technical statistics as read from FM27's Match stats binding.</summary>
+public sealed record LiveMatchTeamStatsSnapshot
+{
+    /// <summary>Ball possession percentage (0-100).</summary>
+    public int? Possession { get; init; }
+    public int? Shots { get; init; }
+    public int? ShotsOnTarget { get; init; }
+    public double? ExpectedGoals { get; init; }
+    public int? Corners { get; init; }
+    public int? Fouls { get; init; }
+    public int? Offsides { get; init; }
+    public int? YellowCards { get; init; }
+    public int? RedCards { get; init; }
+    public int? PassesCompleted { get; init; }
+    public int? PassesAttempted { get; init; }
+    /// <summary>Pass completion percentage (0-100).</summary>
+    public int? PassCompletionPercent { get; init; }
+    public int? TacklesWon { get; init; }
+    public int? ClearCutChances { get; init; }
+    public int? HalfChances { get; init; }
+    public int? Saves { get; init; }
+    /// <summary>Non-empty raw statistics FM27 exposed that have no typed field yet, kept for extension.</summary>
+    public Dictionary<string, string> Raw { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+/// <summary>Both sides' live in-match technical statistics plus where they came from.</summary>
+public sealed record LiveMatchStatsSnapshot
+{
+    public LiveMatchTeamStatsSnapshot Home { get; init; } = new();
+    public LiveMatchTeamStatsSnapshot Away { get; init; } = new();
+    /// <summary>match.stats when the live binding produced data, otherwise none.</summary>
+    public string Source { get; init; } = "none";
+    public int CapturedMinute { get; init; }
+
+    public bool HasAnyData =>
+        Home.Possession is not null || Home.Shots is not null || Home.ShotsOnTarget is not null ||
+        Home.ExpectedGoals is not null || Home.Corners is not null || Home.Fouls is not null ||
+        Home.Offsides is not null || Home.YellowCards is not null || Home.RedCards is not null ||
+        Home.PassesCompleted is not null || Home.PassesAttempted is not null ||
+        Home.PassCompletionPercent is not null || Home.TacklesWon is not null ||
+        Home.ClearCutChances is not null || Home.HalfChances is not null || Home.Saves is not null ||
+        Home.Raw.Count > 0 ||
+        Away.Possession is not null || Away.Shots is not null || Away.ShotsOnTarget is not null ||
+        Away.ExpectedGoals is not null || Away.Corners is not null || Away.Fouls is not null ||
+        Away.Offsides is not null || Away.YellowCards is not null || Away.RedCards is not null ||
+        Away.PassesCompleted is not null || Away.PassesAttempted is not null ||
+        Away.PassCompletionPercent is not null || Away.TacklesWon is not null ||
+        Away.ClearCutChances is not null || Away.HalfChances is not null || Away.Saves is not null ||
+        Away.Raw.Count > 0;
+}
+
+/// <summary>Best-effort live readback of one opposing player during a match.</summary>
+public sealed record LiveMatchOpponentPlayerSnapshot
+{
+    public int? PlayerId { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public string Position { get; init; } = string.Empty;
+    public int? Condition { get; init; }
+    public double? Rating { get; init; }
+    public bool HasYellowCard { get; init; }
+    public bool HasRedCard { get; init; }
+    public bool IsInjured { get; init; }
+    public bool IsSubbedOff { get; init; }
+    public bool IsSubbedOn { get; init; }
+}
+
 public sealed record MatchSnapshot
 {
     public bool IsDuringMatch { get; init; }
@@ -337,6 +403,20 @@ public sealed record MatchSnapshot
     public List<PendingTweakOperation> PendingPlayerTweaks { get; init; } = new();
     public List<MatchEventEntry> RecentEvents { get; init; } = new();
     public Dictionary<string, string> Stats { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Live technical statistics for both sides; null when FM27 exposed no readable match stats.</summary>
+    public LiveMatchStatsSnapshot? LiveStats { get; init; }
+    /// <summary>Best-effort opposing players; empty when FM27 exposed none. Never blocks the main read.</summary>
+    public List<LiveMatchOpponentPlayerSnapshot> OpponentLineup { get; init; } = new();
+    /// <summary>Current in-match mentality as shown by FM27.</summary>
+    public string? Mentality { get; init; }
+    /// <summary>Mentality options FM27 currently offers on the visible in-match dropdown.</summary>
+    public List<string> AvailableMentalities { get; init; } = new();
+    /// <summary>False while FM27 locks the mentality dropdown (shouts / just-changed cooldown).</summary>
+    public bool? MentalityDropdownEnabled { get; init; }
+    /// <summary>1-based active tactic slot during the match.</summary>
+    public int? ActiveTacticSlot { get; init; }
+    public List<TacticSlotInfo> TacticSlots { get; init; } = new();
 
     public string StateFingerprint =>
         $"{MatchId}|{Period}|{HomeScore}-{AwayScore}|Lineup:{string.Join(",", KickoffLineup.Select(p => p.PlayerId))}|Screen:{ActiveMatchScreen}";

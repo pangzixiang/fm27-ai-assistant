@@ -125,6 +125,138 @@ internal static class GameMatchPlayback
         return false;
     }
 
+    /// <summary>True while FM27's in-match tactics overlay is on screen.</summary>
+    internal static bool IsInMatchTacticsOverlayOpen()
+    {
+        try
+        {
+            var ui = GetActiveUi();
+            if (ui is not null && IsInTacticalChanges(ui)) return true;
+
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (el.TryCast<SI.Bindable.SIButton>() is not { } btn) continue;
+                var events = btn.Events;
+                if (events is null) continue;
+                for (var i = 0; i < events.Count; i++)
+                    if (events[i]?.TryCast<MatchCloseTacticalPanelEventContext>() is not null)
+                        return true;
+            }
+        }
+        catch
+        {
+        }
+
+        return false;
+    }
+
+    /// <summary>True when the overlay offers an enabled "confirm changes" close button.</summary>
+    internal static bool HasEnabledConfirmOverlayButton()
+    {
+        try
+        {
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (el.TryCast<SI.Bindable.SIButton>() is not { } btn) continue;
+                var events = btn.Events;
+                if (events is null) continue;
+                for (var i = 0; i < events.Count; i++)
+                    if (events[i]?.TryCast<MatchCloseTacticalPanelEventContext>() is { ConfirmTacticalChanges: true })
+                        return true;
+            }
+        }
+        catch
+        {
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Opens the in-match tactics overlay without leaving the match: presses the main tactics button when FM27
+    /// shows one (sub-tabs such as Set Pieces are skipped), otherwise sends the native open event.
+    /// </summary>
+    internal static bool TryOpenInMatchTacticsOverlay()
+    {
+        try
+        {
+            var ui = GetActiveUi();
+            SI.Bindable.SIButton? mainButton = null;
+            SI.Bindable.SIButton? genericButton = null;
+
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (el.TryCast<SI.Bindable.SIButton>() is not { } btn) continue;
+                var events = btn.Events;
+                if (events is null) continue;
+
+                for (var i = 0; i < events.Count; i++)
+                {
+                    if (events[i]?.TryCast<MatchOpenTacticsEventContext>() is not { } ctx) continue;
+                    if (ctx.PanelToOpen is { } panel && !string.IsNullOrEmpty(SafeAssetGuid(panel)))
+                    {
+                        if (ui is not null && SafeIsTacticsPanel(ui, panel)) mainButton ??= btn;
+                        // Any other panel is a sub-tab (Set Pieces and friends) and must not be pressed here.
+                        continue;
+                    }
+
+                    genericButton ??= btn;
+                }
+            }
+
+            var chosen = mainButton ?? genericButton;
+            if (chosen is not null)
+            {
+                try
+                {
+                    chosen.SimulateButtonClick(false);
+                    return true;
+                }
+                catch
+                {
+                }
+            }
+
+            if (ui is null) return false;
+
+            var evt = new MatchOpenTacticsEvent
+            {
+                EnableSubs = true,
+                InPossession = false,
+                HasPendingTacticalChanges = false,
+                TabIndex = 0
+            };
+            if (BindingAccess.Events is not null)
+            {
+                BindingAccess.Events.SendEvent(evt.TryCast<SI.Core.EventBase>());
+                return true;
+            }
+
+            ui.OnOpenTacticalChanges(evt);
+            return true;
+        }
+        catch
+        {
+        }
+
+        return false;
+    }
+
+    private static bool SafeIsTacticsPanel(FMMatchUIComponent ui, UnityEngine.AddressableAssets.AssetReferenceT<SI.Bindable.PanelID> panel)
+    {
+        try { return ui.IsTacticsPanel(panel); }
+        catch { return false; }
+    }
+
+    private static string SafeAssetGuid(UnityEngine.AddressableAssets.AssetReferenceT<SI.Bindable.PanelID> panel)
+    {
+        try { return panel.AssetGUID ?? string.Empty; }
+        catch { return string.Empty; }
+    }
+
     internal static bool TryFindHumanMatchRow(string path, out string group, out int slot)
     {
         group = string.Empty;

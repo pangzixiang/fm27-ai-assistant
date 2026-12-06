@@ -211,6 +211,12 @@ public sealed class GamePipeServer : IDisposable
         var live = step.Kind is AssistantActionKind.ApplyPreMatchLineupSlot or AssistantActionKind.AdvanceGame
             ? await _game.CaptureLightHeaderAsync(cancellationToken).ConfigureAwait(false)
             : await _game.CaptureSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        // FM27 applies mentality and tactic-slot switches from the match bar while a match runs, so a step that
+        // arrives with pre-match flags must not be rejected as "outside match only".
+        if (live.Match.IsDuringMatch &&
+            step.Kind is AssistantActionKind.SetTacticMentality or AssistantActionKind.SwitchTacticSlot)
+            step = step with { RequiresDuringMatch = true, RequiresOutsideMatch = false };
+
         var allowWithoutSave = step.Kind is AssistantActionKind.ManageSaveGame or AssistantActionKind.RespondDialog;
         if ((!allowWithoutSave && !live.Save.IsLoaded) ||
             (live.Save.IsLoaded && !string.IsNullOrEmpty(request.SaveBranchKey) &&

@@ -232,8 +232,13 @@ internal sealed partial class AgentToolExecutor
 
     }
 
+    /// <summary>
+    /// Actions FM27 accepts while a match is running: team/player instructions plus the in-match mentality
+    /// dropdown and tactic-slot switch. Everything else stays pre-match only.
+    /// </summary>
     private static bool IsTacticalInstruction(AssistantActionKind kind) =>
-        kind is AssistantActionKind.ApplyPreMatchTeamInstruction or AssistantActionKind.ApplyPlayerInstruction;
+        kind is AssistantActionKind.ApplyPreMatchTeamInstruction or AssistantActionKind.ApplyPlayerInstruction
+            or AssistantActionKind.SetTacticMentality or AssistantActionKind.SwitchTacticSlot;
 
     private async Task<ActionProposal> BuildTacticProposalAsync(JsonElement args, GameSnapshot live,
         CancellationToken cancellationToken)
@@ -264,12 +269,17 @@ internal sealed partial class AgentToolExecutor
             }
             case "set_mentality":
             {
-                if (string.IsNullOrWhiteSpace(live.Tactic.InPossessionFormation))
+                var duringMatch = live.Match.IsDuringMatch;
+                if (string.IsNullOrWhiteSpace(live.Tactic.InPossessionFormation) &&
+                    !(duringMatch && (!string.IsNullOrWhiteSpace(live.Match.Mentality) || live.Match.TacticSlots.Count > 0)))
                     throw new InvalidOperationException("This save has no tactic to change.");
                 var mentality = Required(args, "mentality");
                 kind = AssistantActionKind.SetTacticMentality;
                 parameters["mentality"] = mentality;
-                before = live.Tactic.Mentality;
+                // During a match the match-bar dropdown is authoritative, so prefer what FM27 shows there.
+                before = duringMatch && !string.IsNullOrWhiteSpace(live.Match.Mentality)
+                    ? live.Match.Mentality!
+                    : live.Tactic.Mentality;
                 after = mentality;
                 break;
             }
@@ -326,10 +336,12 @@ internal sealed partial class AgentToolExecutor
             case "switch_slot":
             {
                 var number = RequiredInt(args, "slot");
+                if (number is < 1 or > 3)
+                    throw new ArgumentException("slot must be 1-3.");
                 var target = Slot(number);
                 if (!target.Valid)
                     throw new InvalidOperationException($"Tactic slot {number} is empty.");
-                if (target.Active)
+                if (target.Active || (live.Match.IsDuringMatch && live.Match.ActiveTacticSlot == number))
                     throw new InvalidOperationException($"Tactic slot {number} is already active.");
                 var active = live.Tactic.TacticSlots.FirstOrDefault(s => s.Active);
                 kind = AssistantActionKind.SwitchTacticSlot;
@@ -566,8 +578,11 @@ internal sealed partial class AgentToolExecutor
                         throw new InvalidOperationException("A tactic and a target style are required.");
                     break;
                 case AssistantActionKind.SetTacticMentality:
-                    if (string.IsNullOrWhiteSpace(live.Tactic.InPossessionFormation) ||
-                        string.IsNullOrWhiteSpace(parameters.GetValueOrDefault("mentality")))
+                    if (string.IsNullOrWhiteSpace(parameters.GetValueOrDefault("mentality")))
+                        throw new InvalidOperationException("A target mentality is required.");
+                    if (string.IsNullOrWhiteSpace(live.Tactic.InPossessionFormation) &&
+                        !(live.Match.IsDuringMatch &&
+                          (!string.IsNullOrWhiteSpace(live.Match.Mentality) || live.Match.TacticSlots.Count > 0)))
                         throw new InvalidOperationException("A tactic and a target mentality are required.");
                     break;
                 case AssistantActionKind.ApplyPreMatchTeamInstruction:

@@ -15,6 +15,21 @@ namespace Fm27AiAssistant.Core.Agent;
 internal sealed partial class AgentToolExecutor
 {
     internal const int ResultLimit = 2500;
+
+    /// <summary>
+    /// Keys the size trimmer must not drop. They carry the live in-match facts <c>get_live_match_state</c> exists to
+    /// report (statistics, mentality, tactic slots and the opposing lineup), so trimming removes the bulky
+    /// positional rows and low-value trailing keys first instead of silently hiding the new fields.
+    /// </summary>
+    private static readonly HashSet<string> TrimProtectedKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "stats", "liveStats", "mentality", "availableMentalities", "mentalityDropdownEnabled",
+        "activeTacticSlot", "tacticSlots", "opponentLineup",
+        // liveStats internals, so a trim never drops one side or one statistic of the live readback.
+        "home", "away", "source", "capturedMinute", "possession", "shots", "shotsOnTarget", "expectedGoals",
+        "corners", "fouls", "offsides", "yellowCards", "redCards", "passesCompleted", "passesAttempted",
+        "passCompletionPercent", "tacklesWon", "clearCutChances", "halfChances", "saves", "raw"
+    };
     private static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -551,7 +566,14 @@ internal sealed partial class AgentToolExecutor
                 availablePlayerTweaks = s.Match.AvailablePlayerTweaks.Select(t => new object[] { t.TweakId, t.DisplayName }).ToList(),
                 active = s.Match.ActiveTeamTweaks, pending = s.Match.PendingTeamTweaks,
                 activePlayerTweaks = s.Match.ActivePlayerTweaks, pendingPlayerTweaks = s.Match.PendingPlayerTweaks,
-                s.Match.DugoutHint, s.Match.OpponentShapeNote, events = s.Match.RecentEvents.TakeLast(8).ToList() },
+                s.Match.DugoutHint, s.Match.OpponentShapeNote,
+                stats = s.Match.Stats,
+                liveStats = s.Match.LiveStats,
+                s.Match.Mentality, s.Match.AvailableMentalities, s.Match.MentalityDropdownEnabled,
+                s.Match.ActiveTacticSlot, s.Match.TacticSlots,
+                opponentLineup = s.Match.OpponentLineup.Select(p => new { p.PlayerId, p.Name, p.Position, p.Condition, p.Rating,
+                    p.HasYellowCard, p.HasRedCard, p.IsInjured, p.IsSubbedOff, p.IsSubbedOn }).ToList(),
+                events = s.Match.RecentEvents.TakeLast(8).ToList() },
                 s.Match.IsDuringMatch ? $"{s.Match.HomeScore}-{s.Match.AwayScore} · {s.Match.Minute}'" : "No live match"),
             "get_training_overview" => Data(new { s.Training.WeekLabel, s.Training.MatchesThisWeek, s.Training.IsDelegatedToStaff,
                 weeklySchedule = s.Training.WeeklySchedule.Select(t => new { t.Date, t.DayOfWeek, slot = t.SlotIndex, name = t.SessionName,
@@ -801,8 +823,11 @@ internal sealed partial class AgentToolExecutor
         }
         if (obj.Count > 12 && !obj.ContainsKey("ok"))
         {
-            var lastKey = obj.Last().Key;
-            candidates.Add((obj.ToJsonString(Json).Length, () => obj.Remove(lastKey)));
+            // Drop the last key that is not a protected live-match fact; skip the candidate when every
+            // remaining key is protected so the trimmer falls back to rows and long strings.
+            var droppable = obj.LastOrDefault(pair => !TrimProtectedKeys.Contains(pair.Key));
+            if (droppable.Key is not null)
+                candidates.Add((obj.ToJsonString(Json).Length, () => obj.Remove(droppable.Key)));
         }
     }
 

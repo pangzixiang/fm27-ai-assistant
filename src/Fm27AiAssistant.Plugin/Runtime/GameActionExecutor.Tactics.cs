@@ -1,4 +1,5 @@
 using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 using SI.Bindable;
 using SI.Core;
@@ -94,6 +95,14 @@ internal static partial class GameActionExecutor
         var isStyle = step.Kind == AssistantActionKind.SetTacticStyle;
         var wanted = step.Parameters.GetValueOrDefault(isStyle ? "style" : "mentality", string.Empty).Trim();
         if (wanted.Length == 0) return Failed("缺少目标风格/心态。");
+
+        var duringMatch = step.RequiresDuringMatch ||
+                          await MainThreadDispatcher.RunAsync(GameStateReader.IsDuringMatchOnMainThread, ct);
+        if (duringMatch)
+            return isStyle
+                ? Failed("比赛进行中无法修改战术风格；请在赛前或赛后的战术页调整。")
+                : await ExecuteInMatchMentalityAsync(step, wanted, ct);
+
         var binding = isStyle ? "TacticalStyleDropdown" : "MentalityDropdown";
         await MainThreadDispatcher.RunAsync(EnsureTacticsPageOpen, ct);
         await Task.Delay(500, ct);
@@ -144,6 +153,176 @@ internal static partial class GameActionExecutor
                 : $"已选择「{picked}」，但战术回读为 {after}，请核对战术页。",
             ReadbackBefore = step.Parameters.GetValueOrDefault("before"),
             ReadbackAfter = after
+        };
+    }
+
+    /// <summary>
+    /// Applies a mentality change from the match bar or the open in-match tactics overlay. The Portal tactics page
+    /// is never opened during a match.
+    /// </summary>
+    private static async Task<GameActionApplyResult> ExecuteInMatchMentalityAsync(ActionStep step, string wanted, CancellationToken ct)
+    {
+        var outcome = await MainThreadDispatcher.RunAsync(() =>
+        {
+            var dropdown = NativeLiveMatchStatsReader.FindMatchMentalityDropdown();
+            if (dropdown is not null)
+            {
+                if (!NativeLiveMatchStatsReader.SafeEnabled(dropdown))
+                    return (Submitted: false, Picked: string.Empty,
+                        Reason: "当前比赛心态下拉处于冷却期（刚喊话或刚调整过），FM27 暂不允许修改心态；请稍后重试。");
+
+                var choices = NativeLiveMatchStatsReader.ReadDropdownChoices(dropdown);
+                var index = LiveMatchStatsRules.MatchMentalityOption(wanted, choices, choices);
+                if (index < 0)
+                    return (Submitted: false, Picked: string.Empty,
+                        Reason: $"比赛底栏心态下拉未找到「{wanted}」；当前可选项：{string.Join(" · ", choices)}。");
+
+                dropdown.OnSelectionChangedInternal(index);
+                return (Submitted: true, Picked: choices[index], Reason: string.Empty);
+            }
+
+            // Fallback: the match tactic reference's own dropdown binding (half-time, or an overlay without the bar).
+            var bound = false;
+            var matchTacticPath = GameStateReader.FindHumanMatchTacticPath();
+            if (string.IsNullOrWhiteSpace(matchTacticPath))
+                return (Submitted: false, Picked: string.Empty,
+                    Reason: "比赛画面未找到心态下拉，也未找到比赛战术绑定节点；请回到比赛画面后重试。");
+
+            var dropdownPath = $"{matchTacticPath}.MentalityDropdown";
+            var options = BindingAccess.TryGetValueList(BindingAccess.TryGetOrBindValue(dropdownPath + "Options", ref bound));
+            if (options is null || options.Count == 0 || BindingAccess.TryGetOrBindValue(dropdownPath, ref bound) is null)
+                return (Submitted: false, Picked: string.Empty,
+                    Reason: "比赛画面未找到可用的心态下拉（比赛底栏或比赛内战术面板）；请确认面板已打开后重试。");
+
+            var labels = new List<string>();
+            for (var i = 0; i < options.Count; i++) labels.Add(ExtractChoiceText(options[i]).Trim());
+            var optionIndex = LiveMatchStatsRules.MatchMentalityOption(wanted, labels, labels);
+            if (optionIndex < 0)
+                return (Submitted: false, Picked: string.Empty,
+                    Reason: $"比赛战术绑定中未找到「{wanted}」；当前可选项：{string.Join(" · ", labels)}。");
+
+            return BindingAccess.TrySetValue(dropdownPath, options[optionIndex])
+                ? (Submitted: true, Picked: labels[optionIndex], Reason: string.Empty)
+                : (Submitted: false, Picked: string.Empty,
+                    Reason: "比赛战术绑定的心态下拉不可写；请在比赛内战术面板中手动调整。");
+        }, ct);
+
+        if (!outcome.Submitted) return Failed(outcome.Reason);
+
+        await Task.Delay(SettleDelayMs, ct);
+        var after = await MainThreadDispatcher.RunAsync(() =>
+        {
+            var bound = false;
+            var current = NativeLiveMatchStatsReader.ReadCurrentMentality(GameStateReader.FindHumanMatchTacticPath(), ref bound);
+            return string.IsNullOrWhiteSpace(current) ? GameStateReader.CaptureOnMainThread().Tactic.Mentality : current!;
+        }, ct);
+
+        var matched = LiveMatchStatsRules.IsSameMentality(after, wanted);
+        return new GameActionApplyResult
+        {
+            Submitted = true,
+            ObservedStatus = matched ? VerificationStatus.Applied : VerificationStatus.Unverified,
+            Message = matched
+                ? $"比赛回读确认：心态 = {after}。"
+                : $"已在比赛中选择「{outcome.Picked}」，但回读心态为 {after}，请在比赛底栏核对。",
+            ReadbackBefore = step.Parameters.GetValueOrDefault("before"),
+            ReadbackAfter = after
+        };
+    }
+
+    private static bool PressTacticSlotButton(int slot)
+    {
+        var buttons = VisibleElements<SIButton>()
+            .Where(b => HasButtonEvent(b, SetTacticSlotEvent))
+            .OrderBy(b => b.worldBound.y).ThenBy(b => b.worldBound.x).ToList();
+        if (buttons.Count == 0) return false;
+        var withNumbers = buttons.Select(b => (Button: b, Slot: ReadButtonSentNumber(b))).Where(x => x.Slot is not null).ToList();
+        var chosen = withNumbers.Count > 0
+            ? withNumbers.FirstOrDefault(x => x.Slot == slot - 1).Button
+            : buttons.Count == 3 ? buttons[slot - 1] : null;
+        return chosen is not null && PressNative(chosen);
+    }
+
+    private static async Task CloseInMatchOverlayAsync(bool confirmChanges, CancellationToken ct)
+    {
+        var closed = await MainThreadDispatcher.RunAsync(() => GameMatchPlayback.TryCloseInMatchTacticsOverlay(confirmChanges), ct);
+        if (!closed) return;
+
+        var deadline = Environment.TickCount64 + 5_000;
+        while (Environment.TickCount64 < deadline)
+        {
+            await Task.Delay(200, ct);
+            if (!await MainThreadDispatcher.RunAsync(GameMatchPlayback.IsInMatchTacticsOverlayOpen, ct)) return;
+        }
+    }
+
+    /// <summary>
+    /// Switches the tactic slot from inside the match: opens the in-match tactics overlay when needed, presses the
+    /// slot button, confirms and always leaves the overlay closed.
+    /// </summary>
+    private static async Task<GameActionApplyResult> ExecuteInMatchSwitchTacticSlotAsync(ActionStep step, int slot, CancellationToken ct)
+    {
+        // Never open the Portal tactics page during a match.
+        var openedByUs = !await MainThreadDispatcher.RunAsync(GameMatchPlayback.IsInMatchTacticsOverlayOpen, ct);
+        if (openedByUs && !await MainThreadDispatcher.RunAsync(GameMatchPlayback.TryOpenInMatchTacticsOverlay, ct))
+            return Failed("未能打开比赛内战术面板；请手动打开比赛战术面板后重试。");
+
+        var pressed = false;
+        var deadline = Environment.TickCount64 + 5_000;
+        while (!pressed && Environment.TickCount64 < deadline)
+        {
+            await Task.Delay(200, ct);
+            pressed = await MainThreadDispatcher.RunAsync(() => PressTacticSlotButton(slot), ct);
+        }
+
+        if (!pressed)
+        {
+            if (openedByUs) await CloseInMatchOverlayAsync(confirmChanges: false, ct);
+            return Failed($"比赛内战术面板未找到槽位 {slot} 的切换按钮{(openedByUs ? "；已关闭面板恢复现场" : string.Empty)}。");
+        }
+
+        await Task.Delay(500, ct);
+        var confirmAvailable = await MainThreadDispatcher.RunAsync(GameMatchPlayback.HasEnabledConfirmOverlayButton, ct);
+        if (openedByUs || confirmAvailable) await CloseInMatchOverlayAsync(confirmChanges: true, ct);
+
+        await Task.Delay(SettleDelayMs, ct);
+        var readback = await MainThreadDispatcher.RunAsync(() =>
+        {
+            var bound = false;
+            var snapshot = GameStateReader.CaptureOnMainThread();
+            var active = NativeLiveMatchStatsReader.ReadActiveTacticSlot(snapshot.Tactic,
+                GameStateReader.FindHumanMatchTacticPath(), ref bound);
+            return (Active: active, Pending: NativeLiveMatchStatsReader.HasPendingTacticChanges(), Name: snapshot.Tactic.TacticName);
+        }, ct);
+
+        var before = step.Parameters.GetValueOrDefault("before");
+        if (readback.Active == slot)
+            return new GameActionApplyResult
+            {
+                Submitted = true,
+                ObservedStatus = VerificationStatus.Applied,
+                Message = $"比赛内战术槽已切换为 {slot}（{readback.Name}）。",
+                ReadbackBefore = before,
+                ReadbackAfter = readback.Name
+            };
+
+        if (readback.Pending)
+            return new GameActionApplyResult
+            {
+                Submitted = true,
+                ObservedStatus = VerificationStatus.PendingInGame,
+                Message = $"已提交战术槽 {slot} 的切换，FM27 将在下一次死球时生效。",
+                ReadbackBefore = before,
+                ReadbackAfter = readback.Name
+            };
+
+        return new GameActionApplyResult
+        {
+            Submitted = true,
+            ObservedStatus = VerificationStatus.Unverified,
+            Message = $"已点击槽位 {slot}，但回读当前槽为 {readback.Active?.ToString() ?? "未知"}。",
+            ReadbackBefore = before,
+            ReadbackAfter = readback.Name
         };
     }
 
@@ -234,21 +413,15 @@ internal static partial class GameActionExecutor
     {
         if (!int.TryParse(step.Parameters.GetValueOrDefault("slot"), out var slot) || slot is < 1 or > 3)
             return Failed("slot 须为 1-3。");
+
+        var duringMatch = step.RequiresDuringMatch ||
+                          await MainThreadDispatcher.RunAsync(GameStateReader.IsDuringMatchOnMainThread, ct);
+        if (duringMatch) return await ExecuteInMatchSwitchTacticSlotAsync(step, slot, ct);
+
         await MainThreadDispatcher.RunAsync(EnsureTacticsPageOpen, ct);
         await Task.Delay(500, ct);
 
-        var pressed = await MainThreadDispatcher.RunAsync(() =>
-        {
-            var buttons = VisibleElements<SIButton>()
-                .Where(b => HasButtonEvent(b, SetTacticSlotEvent))
-                .OrderBy(b => b.worldBound.y).ThenBy(b => b.worldBound.x).ToList();
-            if (buttons.Count == 0) return false;
-            var withNumbers = buttons.Select(b => (Button: b, Slot: ReadButtonSentNumber(b))).Where(x => x.Slot is not null).ToList();
-            var chosen = withNumbers.Count > 0
-                ? withNumbers.FirstOrDefault(x => x.Slot == slot - 1).Button
-                : buttons.Count == 3 ? buttons[slot - 1] : null;
-            return chosen is not null && PressNative(chosen);
-        }, ct);
+        var pressed = await MainThreadDispatcher.RunAsync(() => PressTacticSlotButton(slot), ct);
         if (!pressed) return Failed($"战术页未找到槽位 {slot} 的切换按钮；请先打开战术页确认该槽位有战术。");
 
         await Task.Delay(SettleDelayMs, ct);
@@ -435,6 +608,10 @@ internal static partial class GameActionExecutor
 
     private static async Task<GameActionApplyResult> ReadbackTacticAsync(ActionStep step, CancellationToken ct)
     {
+        var duringMatch = step.RequiresDuringMatch ||
+                          await MainThreadDispatcher.RunAsync(GameStateReader.IsDuringMatchOnMainThread, ct);
+        if (duringMatch) return await ReadbackInMatchTacticAsync(step, ct);
+
         var tactic = await MainThreadDispatcher.RunAsync(GameStateReader.CaptureOnMainThread, ct);
         return step.Kind switch
         {
@@ -477,6 +654,51 @@ internal static partial class GameActionExecutor
             },
             _ => new GameActionApplyResult { ObservedStatus = VerificationStatus.Unverified, Message = "无法回读该战术动作。" }
         };
+    }
+
+    /// <summary>In-match readback: the match-bar dropdown and the match tactic reference win over the Portal tactic.</summary>
+    private static async Task<GameActionApplyResult> ReadbackInMatchTacticAsync(ActionStep step, CancellationToken ct)
+    {
+        var read = await MainThreadDispatcher.RunAsync(() =>
+        {
+            var bound = false;
+            var path = GameStateReader.FindHumanMatchTacticPath();
+            var snapshot = GameStateReader.CaptureOnMainThread();
+            return (Mentality: NativeLiveMatchStatsReader.ReadCurrentMentality(path, ref bound) ?? snapshot.Tactic.Mentality,
+                Active: NativeLiveMatchStatsReader.ReadActiveTacticSlot(snapshot.Tactic, path, ref bound),
+                Pending: NativeLiveMatchStatsReader.HasPendingTacticChanges(),
+                Name: snapshot.Tactic.TacticName);
+        }, ct);
+
+        if (step.Kind == AssistantActionKind.SetTacticMentality)
+        {
+            var wanted = step.Parameters.GetValueOrDefault("mentality", string.Empty);
+            var matched = LiveMatchStatsRules.IsSameMentality(read.Mentality, wanted);
+            return new GameActionApplyResult
+            {
+                ObservedStatus = matched ? VerificationStatus.Applied : VerificationStatus.Unverified,
+                Message = $"当前比赛心态：{read.Mentality}",
+                ReadbackAfter = read.Mentality
+            };
+        }
+
+        if (step.Kind == AssistantActionKind.SwitchTacticSlot)
+        {
+            var slot = int.TryParse(step.Parameters.GetValueOrDefault("slot"), out var parsed) ? parsed : -1;
+            var status = read.Active == slot
+                ? VerificationStatus.Applied
+                : read.Pending ? VerificationStatus.PendingInGame : VerificationStatus.Unverified;
+            return new GameActionApplyResult
+            {
+                ObservedStatus = status,
+                Message = read.Active == slot
+                    ? $"当前比赛战术槽：{slot}（{read.Name}）。"
+                    : $"比赛战术槽回读为 {read.Active?.ToString() ?? "未知"}，待生效：{read.Pending}。",
+                ReadbackAfter = read.Name
+            };
+        }
+
+        return new GameActionApplyResult { ObservedStatus = VerificationStatus.Unverified, Message = "无法回读该战术动作。" };
     }
 
     private static async Task<GameActionApplyResult> ReadbackInstructionAsync(ActionStep step, CancellationToken ct)

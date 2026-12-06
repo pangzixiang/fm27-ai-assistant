@@ -210,8 +210,23 @@ internal sealed class Fm27GameGateway : IGameGateway
         QueryScheduleAndStandingsAsync(int futureCount, CancellationToken cancellationToken = default) =>
         ReadWithBindingWarmupAsync((out bool bound) => GameStateReader.QueryScheduleAndStandingsOnMainThread(futureCount, out bound), cancellationToken);
 
-    public Task<GameSnapshot> CaptureSnapshotAsync(CancellationToken cancellationToken = default) =>
-        ReadWithBindingWarmupAsync<GameSnapshot>(GameStateReader.CaptureOnMainThread, cancellationToken);
+    public async Task<GameSnapshot> CaptureSnapshotAsync(CancellationToken cancellationToken = default)
+    {
+        var snapshot = await ReadWithBindingWarmupAsync<GameSnapshot>(GameStateReader.CaptureOnMainThread, cancellationToken);
+
+        // The live-statistics temp scopes populate a few frames after the first bind, so one light re-read
+        // off the main thread lets a single get_live_match_state return them instead of an empty stats block.
+        var statsPending = snapshot.Match.IsDuringMatch && snapshot.Match.LiveStats is null &&
+                           NativeLiveMatchStatsReader.LastReadBoundStatsPaths;
+        for (var attempt = 0; attempt < 2 && statsPending; attempt++)
+        {
+            await Task.Delay(250, cancellationToken);
+            snapshot = await MainThreadDispatcher.RunAsync(GameStateReader.CaptureOnMainThread, cancellationToken);
+            if (snapshot.Match.LiveStats is not null) break;
+        }
+
+        return snapshot;
+    }
 
     public Task<TacticDetailSnapshot?> QueryTacticDetailAsync(CancellationToken cancellationToken = default) =>
         ReadWithBindingWarmupAsync<TacticDetailSnapshot?>(GameStateReader.ReadTacticDetailOnMainThread, cancellationToken);

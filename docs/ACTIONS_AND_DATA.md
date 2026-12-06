@@ -72,6 +72,30 @@ MCP 先生成带前后对比的提案，玩家在自己的 Agent 会话里确认
 
 `get_tactics` 同时新增 `tacticCount` 与 `slots: [{slot, name, valid, active}]`，供切换、复制和删除前核对。
 
+## 比赛中实时统计、心态与战术槽（`get_live_match_state` / `propose_tactic_change`）
+
+### 读取
+
+| 返回字段 | 数据来源 | 说明 |
+| --- | --- | --- |
+| `stats` | `LiveMatchStatsRules.BuildSummaryStatsDictionary` | `"{主} - {客}"` 汇总行（`Possession` 带 `%`、`xG` 两位小数），仅在双方都有该数据时出现，风格与赛后 `PostMatchReportSnapshot.DataHubSummary` 一致 |
+| `liveStats` | 根绑定 `"Match"` → 稳定临时路径 `fm27ai.livestats.home` / `fm27ai.livestats.away`（`TryCopyNode($"{at}.Match", "Match")` + `TrySetIntNode($"{at}.isHomeTeam", 1/0)`）→ `{at}.Match.Stats.<Prop>` | 两侧类型化字段（控球、射门、射正、xG、角球、犯规、越位、黄/红牌、传球完成/尝试、传球成功率、抢断成功、绝佳机会、半机会、扑救）+ `raw`（其他非空原始键值）；`source` 为 `match.stats` 或 `none`，`capturedMinute` 为读取分钟 |
+| `mentality` / `availableMentalities` / `mentalityDropdownEnabled` | 可见下拉（绑定路径以 `match.tactic.mentalitydropdown` 或 `MentalityDropdown` 结尾）→ `MatchTacticReference.MentalityString` → `tactic.Mentality` | 当前心态、下拉可选项（`m_choices`）、下拉是否可编辑（`enabledInHierarchy`；`false` 为喊话/刚调整后的冷却期） |
+| `activeTacticSlot` / `tacticSlots` | `tactic.ActiveSlot + 1`、`MatchTacticReference.CurrentTacticSlot + 1`、`tactic.TacticSlots` | 1-based 当前槽与三个槽的 `slot`/`name`/`valid`/`active` |
+| `opponentShapeNote` / `opponentLineup` | 非我方 `MatchTacticReference`（`FormationName` / `OOPFormationName`）、`Match.PlayerMatchStats`（`isHomeTeam=0`） | 尽力而为：读不到时 `opponentLineup` 为空列表、阵型为空，捕获所有异常，绝不影响主流程 |
+
+首次铺设统计路径后数据可能下一帧才就绪，因此 `Fm27GameGateway.CaptureSnapshotAsync` 在 `IsDuringMatch` 且首次绑定后统计为空时，会在非主线程等待约 250ms 并重读（最多 2 次），保证单次 `get_live_match_state` 即可稳定读回；绝不阻塞主线程。
+
+### 比赛中可执行的动作
+
+| 动作 | 适用状态 | 执行方式 | 回读 |
+| --- | --- | --- | --- |
+| `propose_tactic_change(set_mentality)` | 比赛中（`RequiresDuringMatch=true`），赛前/赛后仍走 Portal 战术页 | 比赛底栏可见心态下拉 `OnSelectionChangedInternal(index)`；底栏不可用时回退 `{matchTacticPath}.MentalityDropdown` 绑定；**绝不调用 `EnsureTacticsPageOpen()`**；下拉被禁用时直接失败并说明冷却期 | 优先比赛底栏当前标签 → `MatchTacticReference.MentalityString` → `tactic.Mentality`，按中英文别名比对，返回 `Applied` / `Unverified` |
+| `propose_tactic_change(switch_slot)` | 比赛中（`RequiresDuringMatch=true`） | 必要时打开比赛内战术覆盖层（`MatchOpenTacticsEventContext` 主战术按钮，排除 Set Pieces 等子页签；否则发送 `MatchOpenTacticsEvent`），按 `EventFmxSetTacticSlot` + `ReadButtonSentNumber(b) == slot - 1` 点击，确认并关闭覆盖层；失败且覆盖层由助手打开时以 `confirm_changes=false` 恢复现场 | `tactic.ActiveSlot == slot - 1` 或 `MatchTacticReference.CurrentTacticSlot == slot - 1` → `Applied`；未立即变更但 `m_hasPendingTacticChanges` → `PendingInGame`；否则 `Unverified` |
+| `set_style` / `copy_slot` / `clear_slot` / `delete_file` | 仅赛前/赛后 | 保持现有 Portal 战术页逻辑 | 不变 |
+
+`GamePipeServer` 在比赛中会把这两个动作的步骤标志归一为 `RequiresDuringMatch=true, RequiresOutsideMatch=false`，因此不会被「仅限赛外」拦截；`ReadbackAsync` 对这两个动作走比赛内回读。
+
 ## 会话与诊断
 
 - MCP 默认监听所有 IPv4 接口（`0.0.0.0:5728`）。其他电脑可直接通过 HTTP 使用同一套 MCP 工具；Windows 防火墙规则由安装脚本或维护 Skill 管理。插件通过当前用户的命名管道提供游戏接口。模型、会话和执教资料由客户端管理。

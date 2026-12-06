@@ -1,5 +1,22 @@
 # 开发交接
 
+## 2026-12-06 v2.1.31 补齐比赛实时技术统计、对手场上状态与比赛内心态/战术槽切换
+
+- 背景：v2.1.30 的 `get_live_match_state` 尚未填充实时技术统计（`MatchSnapshot.Stats` 恒空，无法读控球/射门/射正/xG/角球等）与对手实时阵型/阵容，且 `propose_tactic_change` 的 `set_mentality` 与 `switch_slot` 受 `RequiresOutsideMatch` 限制无法在比赛中使用。
+- 实现（`mcode` `minimax/MiniMax-M4` `--effort max` 编写 + 主 Agent 审阅修复与实机调优）：
+  - 模型与纯规则：`GameContextModels.cs` 新增 `LiveMatchTeamStatsSnapshot`、`LiveMatchStatsSnapshot`、`LiveMatchOpponentPlayerSnapshot`，`MatchSnapshot` 新增 `LiveStats`、`OpponentLineup`、`Mentality`、`AvailableMentalities`、`MentalityDropdownEnabled`、`ActiveTacticSlot`、`TacticSlots`；新增 `Domain/LiveMatchStatsRules.cs`（数值/百分比/逗号小数解析、`"{home} - {away}"` 汇总字典、中英文心态别名映射含 FM27 简中 `小心谨慎`/`攻守平衡`）。
+  - 插件读取器：新增 `NativeLiveMatchStatsReader.cs`，经 `"Match"` 根绑定（`fm27ai.livestats.home/away` + `isHomeTeam=1/0`）读取 `Match.Stats`、比赛底栏心态下拉、1-based 战术槽、对手实时阵型（`OpponentShapeNote`）与对手阵容（`OpponentLineup`，按 `!humanIsHome` 选边并经 `DecodePositionMask` 解码位置掩码）；`Fm27GameGateway.CaptureSnapshotAsync` 首次绑定后非主线程最多 2 次 250ms 轻等重读。
+  - 工具与裁剪保护：`AgentToolExecutor` 在 `get_live_match_state` 输出全部新增字段并新增 `TrimProtectedKeys`，避免 2500 字符裁剪误删尾部实时统计/心态/战术槽字段；`AgentToolRegistry`、`docs/ACTIONS_AND_DATA.md`、`skills/fm27-mcp-use/SKILL.md` 同步更新。
+  - 比赛中 `set_mentality` / `switch_slot`：`AgentToolProposals`、`AssistantSession`、`GamePipeServer` 放开比赛中执行（`RequiresDuringMatch=true`），`set_style`/`copy_slot`/`clear_slot` 仍仅限非比赛态；`GameActionExecutor.Tactics.cs` 与 `GameMatchPlayback.cs` 比赛中绝不调用 `EnsureTacticsPageOpen()`——心态直写比赛底栏下拉（识别冷却期），战术槽经比赛内战术覆盖层（`MatchOpenTactics` → `EventFmxSetTacticSlot` → `MatchCloseTacticalPanel` 确认，失败时 `confirm_changes=false` 恢复现场），回读区分 `Applied` / `PendingInGame` / `Unverified`。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 281/281 通过（新增 `V131LiveMatchStatsAndTacticsTests` 62 项用例）。
+- 141 实机（独立副本 `FM27-LiveMatch-QA.fm`，柏林赫塔 2028-10-22 对阵纽伦堡一队）：
+  - 15′ `get_live_match_state` 读回实时统计：`Possession="42% - 58%"`、`Shots="0 - 2"`、`ShotsOnTarget="0 - 0"`、`xG="0.00 - 0.27"`、`Corners="0 - 1"`、`Offsides="3 - 1"`、`YellowCards="0 - 0"`、`RedCards="0 - 0"`；读回 `mentality="积极进取"`、7 项心态选项（`全力防守`/`防守`/`小心谨慎`/`攻守平衡`/`积极进取`/`进攻`/`全力进攻`）、`mentalityDropdownEnabled=true`、`activeTacticSlot=1`、`opponentShapeNote="4-2-3-1 后腰 拉边"` 与 11 名对手球员。
+  - 比赛内 `propose_tactic_change(operation="set_mentality")`：`Attacking`（英文别名）→ `Applied`（回读 `进攻`，4.56s）；`攻守平衡` → `Applied`（回读 `攻守平衡`，4.57s）；按实机发现补齐简中 `小心谨慎`/`攻守平衡` 别名映射与对手位置掩码解码后重打包部署。
+  - 注：当前测试档仅配置了 1 个战术槽（`tacticCount=1`），比赛内 `switch_slot` 已通过 62 项离线/提案/覆盖层路径测试并完成代码审计，待多槽位存档实机复验。
+- 正式档核对与收尾：`FM27-AUTO-2026-07-15.fm` 哈希 `ED0C790BBA7395BBDDAAAD70D9A09829837F9B998F4492FDA3D6CE8F23B6DF2B` 在部署前后与回载后完全一致；已回载并恢复 `full_auto`、关闭赛前自动存档；`FM27-LiveMatch-QA.fm`、`Downloads\fm27-v2131` 与临时计划任务已清理。
+- 发行资产：`FM27AiAssistant-v2.1.31-win-x64-full.zip`（SHA-256 `cb2cca4cd08e27ee93772f7c752e162242523f1de3e4f37f2c01efa9f2731b5e`）、`FM27AiAssistant-v2.1.31-hermes.zip`（`f79e5b1ea9b7e27e73fcafb3bf7a24796206dad9106e4d2af9f07e0ed38a98e0`）。
+- Hermes（Orange Pi）：`fm27` 与 `fm27-local` 的 `fm27-mcp-use/SKILL.md` 已同步到 v2.1.31（SHA-256 `fab9c0233fb6534080dfd6c8eac5b33248204304fa635bdd8b2b1eb00690f67b`，备份在 `backups/fm27-v2131.v2131/`）；`server-hermes` 已重启并从容器内复验 `version=2.1.31.0`、89 工具与正式档状态（柏林赫塔 `2028-10-21` `Portal` `full_auto`）。
+
 ## 2026-12-06 v2.1.30 优化 `get_opponent_intel` 一站式对手情报读取（P0 + P1 + P2）
 
 - 背景：v2.1.29 的 `get_opponent_intel` 走全量 `SnapshotAsync()`（141 实测耗时 19.22s），只读回 `TeamOpponent` 的少量字段，且 `RecentFormValues` 泄漏为 `System.Collections.Generic.List`1[SI.Core.TypedValue]`，`outOfPossessionFormation`/`pressingTendency`/`exploitableAreas` 恒空，收件箱对手/球探报告、原生「对手报告」页与对手指令均需多次调其他工具或切页。

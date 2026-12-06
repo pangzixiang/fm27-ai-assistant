@@ -355,10 +355,13 @@ public sealed class AssistantSession
                         ExpectedMatchFingerprint = live.Match.IsDuringMatch ? live.Match.StateFingerprint : null,
                         ProposedAtMatchMinute = live.Match.IsDuringMatch ? live.Match.Minute : null,
                         ProposedAtScore = live.Match.IsDuringMatch ? $"{live.Match.HomeScore}-{live.Match.AwayScore}" : null,
-                        Steps = proposal.Steps.Select(s => s with
+                        Steps = proposal.Steps.Select(s =>
                         {
-                            RequiresDuringMatch = s.Kind == AssistantActionKind.ToggleTeamTacticalTweak,
-                            RequiresOutsideMatch = s.Kind != AssistantActionKind.ToggleTeamTacticalTweak
+                            // In-match mentality and tactic-slot switches are applied from the match bar, not the Portal tactics page.
+                            var duringMatch = s.Kind == AssistantActionKind.ToggleTeamTacticalTweak ||
+                                              (live.Match.IsDuringMatch &&
+                                               s.Kind is AssistantActionKind.SetTacticMentality or AssistantActionKind.SwitchTacticSlot);
+                            return s with { RequiresDuringMatch = duringMatch, RequiresOutsideMatch = !duringMatch };
                         }).ToList()
                     };
                     AgentToolExecutor.ValidateProposal(bound, live);

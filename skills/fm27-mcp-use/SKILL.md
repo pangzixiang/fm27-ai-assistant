@@ -81,6 +81,14 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 - **截图只交给调用方**：`capture_game_screenshot`、`record_story_moment(take_screenshot=true)`、`report_issue(include_screenshot=true)` 都在同一次响应里返回 PNG 图片块，游戏机不再保存任何截图副本。响应不再含 `filePath`，`record_story_moment` 的 `moment.screenshotPath` 与 `report_issue` 的 `screenshotPath` 均为空，改用 `suggestedFileName` 作为调用端保存时的建议文件名；`record_story_moment` 与 `report_issue` 的 `screenshot.delivered` 表示图片是否成功送达，`capture_game_screenshot` 的响应没有该字段（看 `ok`/`error` 或有没有图片块）。
 - **工单包与分镜**：工单包只保留诊断文本，不再含 `issue-screenshot.png`；分镜脚本不再列游戏机截图路径（旧记录里已有的路径保持原样）。
 
+## 比赛中实时统计、心态与战术槽切换
+
+- **实时技术统计**：`get_live_match_state` 现在返回 `stats`（`"{主} - {客}"` 汇总行，如 `Possession: "54% - 46%"`、`Shots: "8 - 5"`、`ShotsOnTarget`、`xG`、`Corners`、`Fouls`、`Offsides`、`PassCompletion`、`ClearCutChances` 等，与赛后 Data Hub 风格一致；仅在双方都有该数据时出现）和 `liveStats`（`home`/`away` 两侧的类型化字段 + `raw` 扩展键、`source` 为 `match.stats` 或 `none`、`capturedMinute`）。首次绑定统计路径后插件会在非主线程轻等并重读，因此单次调用即可读到；`source="none"` 表示 FM27 当前未暴露可读统计。
+- **心态与战术槽状态**：同一响应带 `mentality`（当前心态）、`availableMentalities`（比赛底栏下拉可选项）、`mentalityDropdownEnabled`（`false` 表示处于喊话/刚调整后的冷却期，暂时不能改心态）、`activeTacticSlot`（1-3）与 `tacticSlots`（三个槽的 `slot`/`name`/`valid`/`active`）。`opponentLineup` 与 `opponentShapeNote` 为尽力而为的对手球员与阵型（读不到时为空，不影响主流程）。
+- **比赛中改心态**：`propose_tactic_change(operation="set_mentality", mentality=...)` 在比赛中可用，助教从比赛底栏心态下拉直接写值，**绝不切到 Portal 战术页**；`mentality` 支持中英文（`Very Defensive`/`全力防守`、`Defensive`/`防守`、`Cautious`/`谨慎`、`Balanced`/`平衡`、`Positive`/`积极进取`、`Attacking`/`进攻`、`Very Attacking`/`全力进攻`）与唯一前缀。冷却期会直接失败并说明原因；回执为 `Applied`（已回读确认）或 `Unverified`（已选但回读不一致）。
+- **比赛中切战术槽**：`propose_tactic_change(operation="switch_slot", slot=1..3)` 在比赛中可用，助手按需打开比赛内战术覆盖层、点击目标槽位、确认并保证覆盖层关闭（失败时以 `confirm_changes=false` 恢复现场）。回执为 `Applied`、`PendingInGame`（等待下一次死球生效）或 `Unverified`。
+- **仍然只在赛前/赛后可用**：`set_style`、`copy_slot`、`clear_slot`、`delete_file`。比赛中提交会被拒绝，先用 `get_live_match_state` 读回当前值再提上述两项。
+
 ## 连不上时
 
 - Hermes 显示 `transport is down` 或 FM27 工具暂时从搜索中消失时，保留当前任务和原提案 ID。Hermes 会尝试重连，连接恢复后用 `get_status`、比赛阶段和原提案回执核对现场，再继续原流程。
