@@ -1,5 +1,16 @@
 # 开发交接
 
+## 2026-12-06 v2.1.25 探针收录已显示但未启用的控件
+
+- 范围：探针主循环额外要求 `el.enabledInHierarchy`，球衣号码页 20 个号码下拉（显示但未启用）不进探针与工单。
+- 改动：只改 `NativeScreenshotAndDiagnostics.cs` 的 `ReadUiDiagnosticsProbeOnMainThread` 主循环——过滤条件只保留 `NativeUiTableHelper.IsShown`，未启用的按钮与下拉同样生成条目并加 `[DISABLED]` 前缀；总数与截断标记沿用 `seenBtn`/`seenDd` 统计，弹窗按钮优先收集与 400/200 上限不变。
+- 构建与测试：Release 构建 0 错误，142 项离线测试通过。
+- 发布：提交 `5347c47`、标签 `v2.1.25`、GitHub Release（3 个资产）；完整包 SHA-256 `038367cb62385926308a1ec5af7b8f6e12fbb25594a3bb99a3916997691e8cdc`，hermes 包 `61a7ce0ce99a0cd8e88d605a5bcc68c12b67449af41ab32480b9235e55375525`。
+- 141 实机（独立副本 `FM27-Bug35-ProbeQA.fm`，球衣号码页）：按钮总数 63→68、下拉总数 20→40，截断标记均为 false；20 个号码下拉全部出现（`[DISABLED]SIDropdown[NN](50 choices,)`），「取消改变/清除全部/确认球衣号码」为 `[DISABLED]`，「委托助教安排」为启用；`issue.md` 写为 `Visible Buttons (68)`（5 个 `[DISABLED]`）与 `Visible Dropdowns (40)`（20 个 `[DISABLED]`、20 个号码下拉）。
+- 正式档哈希 `19D282D6…493D` 在部署前后与回载后一致；已回载（柏林赫塔、2028-07-29、分支 `fm27-auto-2026-07-15-fm-fb1e0aaa94d8`、`full_auto`、关闭赛前自动存档）。
+- 部署一致性：141 已装 `2.1.25.0`，其技能文本与仓库最新版哈希一致（`81a9fe9e…91ce`）；Hermes `BUGS.md` 已补 v2.1.25 复验（备份 `BUGS.md.bak-v2125`），`fm27` 与 `fm27-local` 两个 profile 的技能均已同步（备份 `profiles/<profile>/backups/fm27-v2125.v2125/`），容器已重启并从容器内读回 `2.1.25.0` 与正式档。
+- 收尾：141 上的 `FM27-*` 计划任务、`Downloads\fm27-v2125`、QA 副本与验证用工单包已清理。
+
 ## 2026-12-06 v2.1.24 UI 探针与工单包不再静默截断
 
 - 范围：`get_diagnostics_bundle` 的 uiProbe 把可见按钮截断在 60、下拉截断在 25 且无截断标记；`report_issue` 的 `issue.md` 又只写前 25/15 条，球衣号码页控件因此在探针与工单里都看不到。
