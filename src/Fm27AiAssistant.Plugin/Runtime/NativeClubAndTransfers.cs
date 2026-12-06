@@ -745,8 +745,6 @@ internal static partial class NativeClubAndTransfers
     {
         var isPageOpen = false;
         var canConfirm = false;
-        var players = new List<ShirtNumberEntry>();
-        var usedNumbers = new HashSet<int>();
 
         try
         {
@@ -765,15 +763,480 @@ internal static partial class NativeClubAndTransfers
         }
         catch { }
 
-        var available = Enumerable.Range(1, 99).Where(n => !usedNumbers.Contains(n)).Take(30).ToList();
+        if (!isPageOpen)
+            return new ShirtNumbersSnapshot
+            {
+                IsPageOpen = false,
+                NavigationHint = "Navigate to 'shirt_numbers' via navigate_to_screen first."
+            };
+
+        var players = new List<ShirtNumberEntry>();
+        var available = new List<int>();
+        string? note = null;
+        try
+        {
+            var availability = ReadShirtNumberAvailabilityOnMainThread();
+            var roster = ReadShirtNumberRosterOnMainThread(out var unresolved);
+            foreach (var (playerId, name, position) in roster)
+            {
+                var number = availability.NumberFor(name);
+                players.Add(new ShirtNumberEntry
+                {
+                    PlayerId = playerId,
+                    Name = name,
+                    Position = position,
+                    CurrentNumber = number,
+                    NeedsNumber = number is null
+                });
+            }
+
+            available = availability.FreeNumbers;
+            note = $"Numbers come from the page's own number dropdown ({availability.TakenBy.Count} taken, {availability.FreeNumbers.Count} free). " +
+                   $"Roster: {players.Count} players from the squad-number session" +
+                   (unresolved > 0 ? $"; {unresolved} player reference(s) could not be resolved to a player id." : ".");
+        }
+        catch (Exception ex)
+        {
+            note = "The squad-number page could not be read: " + ex.Message;
+        }
+
         return new ShirtNumbersSnapshot
         {
-            IsPageOpen = isPageOpen,
+            IsPageOpen = true,
             CanConfirm = canConfirm,
             Players = players,
             AvailableNumbers = available,
-            NavigationHint = isPageOpen ? null : "Navigate to 'shirt_numbers' via navigate_to_screen first."
+            Note = note
         };
+    }
+
+    private static string? FindSquadNumbersSessionBaseOnMainThread()
+    {
+        foreach (var path in BindingAccess.EnumeratePaths(60000))
+        {
+            if (!path.EndsWith(".SquadNumbers.Players", StringComparison.Ordinal)) continue;
+            if (BindingAccess.TryGetValueList(BindingAccess.TryGetValue(path)) is null) continue;
+            return path[..^".SquadNumbers.Players".Length];
+        }
+
+        return null;
+    }
+
+    private static List<SIDropdown> FindShirtNumberDropdownsOnMainThread()
+    {
+        var dropdowns = new List<SIDropdown>();
+        foreach (var element in NativeUiTableHelper.AllElements())
+        {
+            if (!NativeUiTableHelper.IsShown(element)) continue;
+            if (element.TryCast<SIDropdown>() is not { } dropdown) continue;
+            var rect = element.worldBound;
+            if (rect.x < 440 || rect.x > 470 || rect.width < 100) continue;
+            dropdowns.Add(dropdown);
+        }
+
+        return dropdowns.OrderBy(d => d.worldBound.y).ToList();
+    }
+
+    private static ShirtNumberAvailability ReadShirtNumberAvailabilityOnMainThread()
+    {
+        var dropdown = FindShirtNumberDropdownsOnMainThread().FirstOrDefault();
+        var choices = new List<ShirtNumberChoice>();
+        if (dropdown?.m_choices is { } list)
+        {
+            foreach (var choice in list)
+            {
+                var disabled = false;
+                try
+                {
+                    if (choice.Get()?.TryCast<DynamicReference>() is { } record &&
+                        BindingAccess.ReadDynamicRecordFields(record).TryGetValue("Disabled", out var flag))
+                        disabled = string.Equals(flag, "True", StringComparison.OrdinalIgnoreCase);
+                }
+                catch { }
+
+                choices.Add(ShirtNumberChoiceParser.Parse(GameActionExecutor.ExtractChoiceText(choice), disabled));
+            }
+        }
+
+        return ShirtNumberAvailabilityBuilder.Build(choices);
+    }
+
+    private static List<(int PlayerId, string Name, string Position)> ReadShirtNumberRosterOnMainThread(out int unresolved)
+    {
+        unresolved = 0;
+        var roster = new List<(int PlayerId, string Name, string Position)>();
+        var basePath = FindSquadNumbersSessionBaseOnMainThread();
+        if (basePath is null) return roster;
+
+        var list = BindingAccess.TryGetValueList(BindingAccess.TryGetValue(basePath + ".SquadNumbers.Players"));
+        if (list is null) return roster;
+
+        // The page keeps its own roster: the first team plus every other player that may hold a number.
+        // Read the player id from each person reference itself; the first-team index map only covers the squad.
+        var squad = GameStateReader.ReadSquadListOnMainThread();
+        var byId = squad.GroupBy(p => p.PlayerId).ToDictionary(g => g.Key, g => g.First());
+        var seen = new HashSet<int>();
+        var bound = false;
+        for (var i = 0; i < list.Count; i++)
+        {
+            var item = list[i];
+            if (item is null || item.IsNull)
+            {
+                unresolved++;
+                continue;
+            }
+
+            var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var read = false;
+            try
+            {
+                read = NativeUiTableHelper.TryBindAndReadTempProps(
+                    item, $"fm27ai.shirtRoster.{i}", ["UniqueId", "Name", "PositionCombinedString"], out fields, ref bound);
+            }
+            catch { }
+
+            if (!read || !int.TryParse(fields.GetValueOrDefault("UniqueId"), out var playerId) || playerId <= 0 || !seen.Add(playerId))
+            {
+                unresolved++;
+                continue;
+            }
+
+            var name = BindingAccess.CleanRichText(fields.GetValueOrDefault("Name") ?? string.Empty);
+            var position = fields.GetValueOrDefault("PositionCombinedString") ?? string.Empty;
+            if (byId.TryGetValue(playerId, out var snapshot))
+            {
+                if (string.IsNullOrWhiteSpace(name)) name = snapshot.Name;
+                if (string.IsNullOrWhiteSpace(position)) position = snapshot.Position;
+            }
+
+            roster.Add((playerId, name, position));
+        }
+
+        return roster;
+    }
+
+    private sealed record ShirtNumberRow(string Key, int Index, int PlayerId, string Name);
+
+    private static List<ShirtNumberRow> ReadVisibleShirtNumberRowsOnMainThread(string basePath)
+    {
+        var rows = new List<ShirtNumberRow>();
+        for (var slot = 0; slot < 64; slot++)
+        {
+            var key = slot.ToString("X");
+            var rowPrefix = basePath + ".Items." + key + ".";
+            if (BindingAccess.TryGetValue(rowPrefix + "binding") is null) continue;
+            var bound = false;
+            var idText = BindingAccess.TryReadOrBindString(rowPrefix + "binding.UniqueId", ref bound);
+            if (!int.TryParse(idText, out var playerId) || playerId <= 0) continue;
+            var name = BindingAccess.CleanRichText(BindingAccess.TryReadString(rowPrefix + "binding.Name") ?? string.Empty);
+            var index = int.TryParse(BindingAccess.TryReadString(rowPrefix + "Index"), out var parsed) ? parsed : int.MaxValue;
+            rows.Add(new ShirtNumberRow(key, index, playerId, name));
+        }
+
+        return rows.OrderBy(row => row.Index).ToList();
+    }
+
+    private sealed record ShirtNumberDropdownRow(SIDropdown Dropdown, int Slot);
+
+    private sealed record ShirtNumberSelection(SIDropdown Dropdown, int PreviousIndex, int AppliedIndex);
+
+    /// <summary>
+    /// Finds the squad-number table through one of its number dropdowns and pairs every visible dropdown with the
+    /// table row slot it belongs to. The table owns its scroll view, so this is also the scroll entry point.
+    /// </summary>
+    private static (StreamedListView Table, List<ShirtNumberDropdownRow> Rows)? FindShirtNumberTableOnMainThread()
+    {
+        var dropdowns = FindShirtNumberDropdownsOnMainThread();
+        foreach (var dropdown in dropdowns)
+        {
+            (StreamedListView Table, int Index)? first;
+            try { first = NativeUiTableHelper.RowOf(dropdown); }
+            catch { continue; }
+            if (first is null) continue;
+
+            var rows = new List<ShirtNumberDropdownRow>();
+            foreach (var candidate in dropdowns)
+            {
+                (StreamedListView Table, int Index)? row;
+                try { row = NativeUiTableHelper.RowOf(candidate); }
+                catch { continue; }
+                if (row is null || row.Value.Table.Pointer != first.Value.Table.Pointer) continue;
+                rows.Add(new ShirtNumberDropdownRow(candidate, row.Value.Index));
+            }
+
+            return (first.Value.Table, rows.OrderBy(r => r.Slot).ToList());
+        }
+
+        return null;
+    }
+
+    private static ShirtNumberSelection? TrySelectShirtNumberOnMainThread(int playerId, string? playerName, int number, out string detail)
+    {
+        detail = string.Empty;
+        var basePath = FindSquadNumbersSessionBaseOnMainThread();
+        if (basePath is null)
+        {
+            detail = "The squad-number session is not bound yet; open the Squad Numbers page and retry.";
+            return null;
+        }
+
+        var rows = ReadVisibleShirtNumberRowsOnMainThread(basePath);
+        var row = rows.FirstOrDefault(r => r.PlayerId == playerId);
+        if (row is null && !string.IsNullOrWhiteSpace(playerName))
+            row = rows.FirstOrDefault(r => string.Equals(r.Name, playerName.Trim(), StringComparison.Ordinal));
+        if (row is null)
+        {
+            detail = "not-visible";
+            return null;
+        }
+
+        var table = FindShirtNumberTableOnMainThread();
+        var dropdowns = table is { } found ? found.Rows.Select(r => r.Dropdown).ToList() : FindShirtNumberDropdownsOnMainThread();
+        if (dropdowns.Count == 0)
+        {
+            detail = "No number dropdown is visible on the Squad Numbers page.";
+            return null;
+        }
+
+        // The table's row slots start at 0 while the row binding's Index starts at 1; fall back to the
+        // top-to-bottom order when the two spaces do not line up.
+        SIDropdown? dropdown = null;
+        if (table is { } slots)
+        {
+            dropdown = slots.Rows.FirstOrDefault(r => r.Slot + 1 == row.Index)?.Dropdown
+                       ?? slots.Rows.FirstOrDefault(r => r.Slot == row.Index)?.Dropdown;
+        }
+
+        if (dropdown is null)
+        {
+            var position = rows.IndexOf(row);
+            dropdown = position >= 0 && position < dropdowns.Count ? dropdowns[position] : dropdowns[0];
+        }
+
+        if (dropdown.m_choices is not { } choices)
+        {
+            detail = "The player's number dropdown has no options.";
+            return null;
+        }
+
+        var previousIndex = -1;
+        for (var i = 0; i < choices.Count; i++)
+        {
+            var current = ShirtNumberChoiceParser.Parse(GameActionExecutor.ExtractChoiceText(choices[i]));
+            if (current.IsTaken && string.Equals(current.Owner, row.Name, StringComparison.Ordinal))
+            {
+                previousIndex = i;
+                break;
+            }
+
+            if (previousIndex < 0 && current.IsNone) previousIndex = i;
+        }
+
+        for (var i = 0; i < choices.Count; i++)
+        {
+            var choice = choices[i];
+            var disabled = false;
+            try
+            {
+                if (choice.Get()?.TryCast<DynamicReference>() is { } record &&
+                    BindingAccess.ReadDynamicRecordFields(record).TryGetValue("Disabled", out var flag))
+                    disabled = string.Equals(flag, "True", StringComparison.OrdinalIgnoreCase);
+            }
+            catch { }
+
+            var parsed = ShirtNumberChoiceParser.Parse(GameActionExecutor.ExtractChoiceText(choice), disabled);
+            if (parsed.Number != number) continue;
+            if (parsed.IsTaken && !string.Equals(parsed.Owner, row.Name, StringComparison.Ordinal))
+            {
+                detail = $"Number {number} is already taken by {parsed.Owner}.";
+                return null;
+            }
+
+            dropdown.OnSelectionChangedInternal(i);
+            if (dropdown.SelectionEvents is { Count: > 0 } events) BindingAccess.UiEvents?.QueueEvents(events);
+            detail = string.Equals(parsed.Owner, row.Name, StringComparison.Ordinal) ? "already" : "selected";
+            return new ShirtNumberSelection(dropdown, previousIndex, i);
+        }
+
+        detail = $"Number {number} is not offered by the page's number dropdown.";
+        return null;
+    }
+
+    private static bool RevertShirtNumberSelectionOnMainThread(ShirtNumberSelection selection)
+    {
+        try
+        {
+            if (selection.PreviousIndex < 0 || selection.PreviousIndex == selection.AppliedIndex) return false;
+            selection.Dropdown.OnSelectionChangedInternal(selection.PreviousIndex);
+            if (selection.Dropdown.SelectionEvents is { Count: > 0 } events) BindingAccess.UiEvents?.QueueEvents(events);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static (float Offset, float HighValue) ScrollShirtNumbersTableOnMainThread(float? share)
+    {
+        try
+        {
+            var table = FindShirtNumberTableOnMainThread()?.Table;
+            if (table is null) return (0f, 0f);
+
+            var view = FindScrollableViewOnMainThread(table);
+            if (view is null) return (0f, 0f);
+
+            var scroller = view.verticalScroller;
+            if (share is { } target) scroller.value = scroller.highValue * Math.Clamp(target, 0f, 1f);
+            return (scroller.value, scroller.highValue);
+        }
+        catch
+        {
+            return (0f, 0f);
+        }
+    }
+
+    private static bool HasScrollRange(ScrollView? view)
+    {
+        try { return view is not null && view.verticalScroller.highValue > 0f; }
+        catch { return false; }
+    }
+
+    private static ScrollView? FindScrollableViewOnMainThread(StreamedListView table)
+    {
+        ScrollView? view = null;
+        try { view = table.ScrollViewToScroll; } catch { }
+        if (HasScrollRange(view)) return view;
+
+        for (var e = (VisualElement)table; e is not null; e = e.hierarchy.parent)
+        {
+            ScrollView? ancestor = null;
+            try { ancestor = e.TryCast<ScrollView>(); } catch { }
+            if (HasScrollRange(ancestor)) return ancestor;
+        }
+
+        // The table scrolls through a view inside itself rather than through an ancestor.
+        var queue = new Queue<VisualElement>();
+        queue.Enqueue(table);
+        var seen = 0;
+        while (queue.Count > 0 && seen++ < 600)
+        {
+            var current = queue.Dequeue();
+            ScrollView? descendant = null;
+            try { descendant = current.TryCast<ScrollView>(); } catch { }
+            if (HasScrollRange(descendant)) return descendant;
+            try
+            {
+                var hierarchy = current.hierarchy;
+                for (var i = 0; i < hierarchy.childCount; i++) queue.Enqueue(hierarchy.ElementAt(i));
+            }
+            catch { }
+        }
+
+        return null;
+    }
+
+    private static async Task<GameActionApplyResult> ExecuteAssignShirtNumberAsync(ActionStep step, CancellationToken ct)
+    {
+        var playerId = step.TargetPlayerId ??
+                       (int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var parsedId) ? parsedId : 0);
+        var number = int.TryParse(step.Parameters.GetValueOrDefault("number"), out var parsedNumber) ? parsedNumber : 0;
+        var playerName = step.Parameters.GetValueOrDefault("playerName");
+        if (playerId <= 0 || number <= 0)
+            return Fail("Shirt numbers 'assign' requires player_id and number.");
+
+        if (!await MainThreadDispatcher.RunAsync(() => ReadShirtNumbersOnMainThread().IsPageOpen, ct))
+        {
+            await NativeScreenNavigation.NavigateAsync("shirt_numbers", null, ct);
+            await Task.Delay(600, ct);
+        }
+
+        var scrolled = false;
+        var scrolledTo = 0f;
+        foreach (var stop in new[] { 0f, 0.25f, 0.5f, 0.75f, 1f })
+        {
+            if (stop > 0f)
+            {
+                var (_, high) = await MainThreadDispatcher.RunAsync(() => ScrollShirtNumbersTableOnMainThread(stop), ct);
+                if (high <= 0f) break;
+                scrolled = true;
+                scrolledTo = stop;
+                await Task.Delay(400, ct);
+            }
+
+            var attempt = await MainThreadDispatcher.RunAsync(() =>
+            {
+                var selection = TrySelectShirtNumberOnMainThread(playerId, playerName, number, out var detail);
+                return (Selection: selection, Detail: detail);
+            }, ct);
+
+            if (attempt.Selection is { } applied)
+            {
+                await Task.Delay(450, ct);
+                var snapshot = await MainThreadDispatcher.RunAsync(ReadShirtNumbersOnMainThread, ct);
+                var entry = snapshot.Players.FirstOrDefault(p => p.PlayerId == playerId);
+                if (entry?.CurrentNumber != number)
+                {
+                    // Never leave a half-applied selection behind: put the dropdown back before scrolling away.
+                    var reverted = await MainThreadDispatcher.RunAsync(() => RevertShirtNumberSelectionOnMainThread(applied), ct);
+                    if (scrolled)
+                    {
+                        await MainThreadDispatcher.RunAsync(() => ScrollShirtNumbersTableOnMainThread(0f), ct);
+                        await Task.Delay(150, ct);
+                    }
+
+                    return new GameActionApplyResult
+                    {
+                        Submitted = true,
+                        ObservedStatus = VerificationStatus.PendingInGame,
+                        Message = $"Selected number {number} in the player's dropdown, but the page did not show it" +
+                                  (reverted ? "; the selection was put back." : "; the page may still hold that selection."),
+                        ReadbackAfter = entry is null ? "player not found" : $"number={entry.CurrentNumber?.ToString() ?? "none"}"
+                    };
+                }
+
+                if (scrolled)
+                {
+                    await MainThreadDispatcher.RunAsync(() => ScrollShirtNumbersTableOnMainThread(0f), ct);
+                    await Task.Delay(150, ct);
+                }
+
+                return new GameActionApplyResult
+                {
+                    Submitted = true,
+                    ObservedStatus = VerificationStatus.Applied,
+                    Message = $"Assigned number {number} to {entry.Name} and read it back from the page.",
+                    ReadbackAfter = $"number={entry.CurrentNumber}"
+                };
+            }
+
+            if (attempt.Detail != "not-visible")
+            {
+                if (scrolled)
+                {
+                    await MainThreadDispatcher.RunAsync(() => ScrollShirtNumbersTableOnMainThread(0f), ct);
+                    await Task.Delay(150, ct);
+                }
+
+                return new GameActionApplyResult
+                {
+                    Submitted = false,
+                    ObservedStatus = VerificationStatus.Rejected,
+                    Message = attempt.Detail
+                };
+            }
+        }
+
+        if (scrolled)
+        {
+            await MainThreadDispatcher.RunAsync(() => ScrollShirtNumbersTableOnMainThread(0f), ct);
+            await Task.Delay(150, ct);
+        }
+
+        return Fail(scrolled
+            ? $"Player {playerId} was not among the visible squad-number rows even after scrolling to {scrolledTo:P0} of the table."
+            : $"Player {playerId} is not among the visible squad-number rows and the table could not be scrolled.");
     }
 
     public static async Task<GameActionApplyResult> ExecuteManageShirtNumbersAsync(ActionStep step, CancellationToken ct)
@@ -784,6 +1247,9 @@ internal static partial class NativeClubAndTransfers
             await NativeScreenNavigation.NavigateAsync("shirt_numbers", null, ct);
             await Task.Delay(500, ct);
         }
+
+        if (op == "assign")
+            return await ExecuteAssignShirtNumberAsync(step, ct);
 
         var ok = await MainThreadDispatcher.RunAsync(() =>
         {
@@ -821,7 +1287,9 @@ internal static partial class NativeClubAndTransfers
             {
                 Submitted = false,
                 ObservedStatus = VerificationStatus.Failed,
-                Message = $"Could not execute shirt numbers '{op}'."
+                Message = op == "confirm"
+                    ? "Could not click shirt numbers 'confirm': the page's confirm button is disabled or missing, so there is nothing to confirm."
+                    : $"Could not execute shirt numbers '{op}'."
             };
 
         if (op == "confirm" && !dialogConfirmed)

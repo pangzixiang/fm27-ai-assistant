@@ -3,6 +3,13 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.23] - 2026-12-06
+
+- Read the Squad Numbers page roster. get_shirt_numbers now returns every player the page lists with their current number, plus the numbers that are still free, taken from the number dropdown of the page itself.
+- Implement propose_shirt_numbers(operation="assign"). The number dropdown of the player is selected and read back, the table is scrolled to reach rows that are off screen, and a selection the page does not show is put back instead of being left as a draft.
+- Report a clear error when a shirt-number confirm is requested while the page has no pending changes.
+- Report get_game_flow_state.activeScreen as Transfers while the transfer activity page is open.
+
 ## [2.1.22] - 2026-12-06
 
 - Identify native dialogs by title, body and buttons. A dialog that reopens after being answered is reported as Rejected with a reopen count instead of being retried forever, and a different dialog opening next is reported with its details.

@@ -1,5 +1,18 @@
 # 开发交接
 
+## 2026-12-06 v2.1.23 球衣号码读取与 assign 实现
+
+- 范围：`get_shirt_numbers` 不返回球员行（`players` 恒空、`availableNumbers` 固定 1–30），`propose_shirt_numbers(operation="assign")` 未实现（执行器只处理 `auto_assign`/`confirm`）。
+- 读取器：改为从球衣号码页自身的会话名单（`<base>.SquadNumbers.Players`）按每个 `PersonReference` 的 `UniqueId` 解析球员 ID、姓名与位置，不再依赖只覆盖一线队的 Index 映射；号码占用与空闲来自页面号码下拉选项文本（`-` / 纯数字 / `N. 球员名`）。实机 56 人全部解析（未解析 0），可用号码 3/44/48，10 人待分配。
+- assign：按可见行绑定（`Items.<hex>.binding.UniqueId`/`.Index`）与下拉所在表格行槽位（`NativeUiTableHelper.RowOf`）配对；滚动改用该表格自身的滚动视图（先 `ScrollViewToScroll`，再祖先、再后代）；读回不符时先把下拉恢复为原值再返回，不留半应用草稿。
+- 确认：页面无待确认改动时返回明确错误，不再只报「Could not execute」。
+- 诊断：两轮临时 `debug` 字段（已全部撤掉，模型与读取器均无残留）确认可见行键为十六进制、下拉位于 `StreamedTable+Cell`、表格滚动视图在表格内部。
+- 测试：新增 `ShirtNumberChoices.cs`（`ShirtNumberChoiceParser`/`ShirtNumberAvailabilityBuilder`）与 `V123AcceptanceTests`，全量 142 项通过。
+- 141 实机（独立副本 `FM27-Bug35-ShirtQA.fm`；正式档 `FM27-AUTO-2026-07-15.fm` 哈希 `19D282D6…493D` 在本轮三次部署前后一致）：`get_shirt_numbers` 返回 56 人；对不在首屏的乔治·加姆（`2000330176`）执行 `assign` 44 号，滚动命中并读回 `number=44`；随后 `confirm` 点击页面确认按钮并确认原生弹窗，号码持久化（47 已占 / 2 空闲）。
+- 协作归属：`GameStateReader.cs` 中转会页 `activeScreen="Transfers"` 的判定由协作会话 `mvs_b321c4d53ae94e919cdd2bfbb9d19d1c` 提供，随本版本一并提交，其逻辑与顺序未改动。
+- 已知限制：号码 ≥50（超出页面下拉提供的 1–49）的球员会被标为 `needsNumber`；行槽位与绑定 `Index` 不一致时回退到自上而下顺序；`competitionName` 仍为空。
+- 发行资产：`FM27AiAssistant-v2.1.23-win-x64-full.zip`（SHA-256 `6029355e20b7cdbb5529b2e13b0d48516be0344794887f909268ffe73dcf1ff4`）、`FM27AiAssistant-v2.1.23-hermes.zip`（`408d3cb537fd0e134bfd543605d2d08cb0486655e309e0493e1ee8fad0e42a15`）、`SHA256SUMS.txt`。
+
 ## 2026-12-06 v2.1.22 修复 Hermes 11 条未结工单
 
 - 范围：7 条新上报（`678cb36777` blocker、`eaafb757e5`、`a401bfadac`、`25f60eddc4`、`cbe765fc46`、`56242e69c7`、`6a39b5b42f`）与 4 条旧待修（#4 `2ec349ca94`、#6 `ede44ba89f`、#13 `aa38b2d4cb`、#16 `1570b220bc`）。

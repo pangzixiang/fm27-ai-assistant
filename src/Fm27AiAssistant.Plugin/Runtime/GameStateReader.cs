@@ -4013,6 +4013,11 @@ internal static class GameStateReader
                 return "Inbox";
             }
 
+            if (NativeClubAndTransfers.IsTransferActivityPageOpenOnMainThread())
+            {
+                return "Transfers";
+            }
+
             if (NativeScreenNavigation.IsPortalControlsVisibleOnMainThread())
             {
                 return "Portal";
