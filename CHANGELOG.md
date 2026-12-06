@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.25] - 2026-12-06
+
+- Capture controls that are visible but not enabled in the UI probe. Shown-but-disabled buttons and dropdowns are recorded with a [DISABLED] prefix and counted in the visible totals, so pages such as Squad Numbers report their number dropdowns instead of hiding them.
+
 ## [2.1.24] - 2026-12-06
 
 - Report the real number of visible buttons and dropdowns in the UI probe. get_diagnostics_bundle now returns visibleButtonsTotal, visibleDropdownsTotal, visibleButtonsTruncated and visibleDropdownsTruncated, and the probe keeps up to 400 buttons and 200 dropdowns instead of stopping at 60 and 25 without saying so.

@@ -127,12 +127,13 @@ internal static class NativeScreenshotAndDiagnostics
 
             foreach (var el in NativeUiTableHelper.AllElements())
             {
-                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (!NativeUiTableHelper.IsShown(el)) continue;
                 if (el.TryCast<SIButton>() is { } btn)
                 {
                     var text = NativeGameFlow.ReadButtonText(btn);
                     var ev = NativeGameFlow.DescribeButtonEvents(btn);
-                    var entry = $"{(string.IsNullOrWhiteSpace(el.name) ? "SIButton" : el.name)}[{text}]({ev})";
+                    var prefix = el.enabledInHierarchy ? string.Empty : "[DISABLED]";
+                    var entry = $"{prefix}{(string.IsNullOrWhiteSpace(el.name) ? "SIButton" : el.name)}[{text}]({ev})";
                     if (!seenBtn.Add(entry)) continue;
                     if (buttons.Count < MaxProbeButtons) buttons.Add(entry);
                     else buttonsTruncated = true;
@@ -149,7 +150,8 @@ internal static class NativeScreenshotAndDiagnostics
                             ? $"|raw0={BindingAccess.FormatTypedValue(ch[0])}"
                             : $"|opt0={sample}";
                     }
-                    var entry = $"{(string.IsNullOrWhiteSpace(el.name) ? "SIDropdown" : el.name)}[{text}]({dd.m_choices?.Count ?? 0} choices,{ev}{extra})";
+                    var prefix = el.enabledInHierarchy ? string.Empty : "[DISABLED]";
+                    var entry = $"{prefix}{(string.IsNullOrWhiteSpace(el.name) ? "SIDropdown" : el.name)}[{text}]({dd.m_choices?.Count ?? 0} choices,{ev}{extra})";
                     if (!seenDd.Add(entry)) continue;
                     if (dropdowns.Count < MaxProbeDropdowns) dropdowns.Add(entry);
                     else dropdownsTruncated = true;
