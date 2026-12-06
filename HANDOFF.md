@@ -11,7 +11,9 @@
 - 141 残留核对：chronicle PNG 77（未增）、工单包 PNG 35（未增）、`%TEMP%\fm27-shot-*.png` 0；测试 chronicle 仅 `moments.jsonl`，工单包仅 `issue.json`/`issue.md`。
 - 正式档哈希 `19D282D6…493D` 在部署前后与回载后一致；已回载（柏林赫塔、2028-07-29、分支 `fm27-auto-2026-07-15-fm-fb1e0aaa94d8`、`full_auto`、关闭赛前自动存档）；MCP 回报 `2.1.26.0`、89 工具；18 个安装文件与包内哈希一致。
 - 收尾：141 上的 `FM27-*` 计划任务、`Downloads\fm27-v2126`、QA 副本与测试 chronicle/issue 目录已清理。
-- 未完成：Hermes（Orange Pi）侧 `fm27` 与 `fm27-local` 两个 profile 的 `fm27-mcp-use` 技能文本仍是 v2.1.25（仍写 `filePath` 指向游戏机归档），`BUGS.md` 未补 v2.1.26 复验，容器未重启验证；待授权后处理。
+- Hermes（Orange Pi）：`fm27` 与 `fm27-local` 两个 profile 的 `fm27-mcp-use` 技能已同步到 v2.1.26（SHA-256 `5ed563af…cea4a`，与 hermes 包内副本一致；各自备份在 `profiles/<profile>/backups/fm27-v2126.v2126/`，原 v2.1.25 文本 `81a9fe9e…91ce`）；`BUGS.md` 已补 v2.1.26 复验（备份 `BUGS.md.bak-v2126`，71,921 → 74,002 字节）；容器 `server-hermes` 已重启（`2026-12-06T02:44:13Z`）。
+- 容器内复验：`initialize` 返回 `serverInfo.version=2.1.26.0`；`get_status` 读回正式档分支 `fm27-auto-2026-07-15-fm-fb1e0aaa94d8`（柏林赫塔、2028-07-29、Portal、`full_auto`、关闭赛前自动存档）；`tools/list` 89 个工具；从容器内调用 `capture_game_screenshot` 返回 `text` + `image`（PNG 1,204,040 字节、1920×1200、sha256 `85d660d9…a44b1`），无 `filePath`/`screenshotPath`；调用后 141 `%TEMP%\fm27-shot-*.png` 为 0，chronicle PNG 77、工单包 PNG 35 未增。
+- 字段提醒（已写入 Hermes `BUGS.md`）：`screenshot.delivered` 只在 `record_story_moment` 与 `report_issue` 的 `screenshot` 对象里，`capture_game_screenshot` 响应没有该字段；仓库 `skills/fm27-mcp-use/SKILL.md` 把三个工具并列描述、未单独区分，本次未改动仓库。
 - 观察：`manage_save_game` load 回执里的 `flowState.saveBranchKey` 在切换瞬间仍是旧存档分支，数秒后 `get_status`/`get_game_flow_state` 才读回新分支。
 
 ## 2026-12-06 v2.1.25 探针收录已显示但未启用的控件
