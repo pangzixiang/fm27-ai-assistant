@@ -3,7 +3,7 @@
 ## 2026-12-06 v2.1.26 截图交给调用方，游戏机不再留副本
 
 - 范围：`capture_game_screenshot` 虽内联返回 PNG，但仍在游戏机 `chronicle\<存档>\media\` 归档；`record_story_moment`（`take_screenshot` 默认 true）与 `report_issue`（`include_screenshot` 默认 true）只在游戏机写文件，只返回游戏机路径。
-- 改动：三个工具都在同一响应里以 MCP 图片块返回 PNG，游戏机不保留持久副本。`GameToolSession` 新增 `CaptureForCallerAsync`（`%TEMP%\fm27-shot-<guid>.png` 临时文件 → 读回字节 → `finally` 删除；`DeleteStaleScreenshotTemps` 清 10 分钟前残留）。响应去掉 `filePath`/`screenshotPath`，新增 `suggestedFileName` 与 `screenshot.delivered`；`label`/`category` 保留，改用于建议文件名。`StoryChronicleStore.BuildScreenshotPath` 改为静态 `BuildScreenshotFileName`（不再建目录）；工单包与分镜不再含截图文件，工单包写明图片已交给调用方；`IssueReportRecord` 新增 `ScreenshotDeliveredToCaller`。
+- 改动：三个工具都在同一响应里以 MCP 图片块返回 PNG，游戏机不保留持久副本。`GameToolSession` 新增 `CaptureForCallerAsync`（`%TEMP%\fm27-shot-<guid>.png` 临时文件 → 读回字节 → `finally` 删除；`DeleteStaleScreenshotTemps` 清 10 分钟前残留）。响应去掉 `filePath`/`screenshotPath`，新增 `suggestedFileName`；`record_story_moment` 与 `report_issue` 另有 `screenshot.delivered`，`capture_game_screenshot` 没有该字段；`label`/`category` 保留，改用于建议文件名。`StoryChronicleStore.BuildScreenshotPath` 改为静态 `BuildScreenshotFileName`（不再建目录）；工单包与分镜不再含截图文件，工单包写明图片已交给调用方；`IssueReportRecord` 新增 `ScreenshotDeliveredToCaller`。
 - 已知限制：Unity `ScreenCapture` 必须给文件路径，游戏机仍有一次瞬时写入（读回后立即删除）；旧存档已有的 `chronicle\...\media\*.png`（77 张）与旧工单包截图（35 张）未清理。
 - 构建与测试：Release 构建 0 错误；离线测试全过（发布口径 143 项、全量 147 项）；新增 `StoryMomentAndIssueReportHandTheScreenshotToTheCallerAndKeepNoGameHostCopy`，`V200AutonomousAcceptanceTests` 改用 `BuildScreenshotFileName` 并保留旧记录路径覆盖。
 - 发布：分支 `fix/screenshot-to-caller`（`fd70e85`、`ef2f93f`、`bd3ec1b`）squash 合并为 `efe4b4d`，标签 `v2.1.26`，GitHub Release 3 个资产已回下载核对——完整包 SHA-256 `4cc8658481dbc16a4aa21090953521bb037f8c77fe68593247532a4b1dfae617`，hermes 包 `e43e5c87048231c1f4b471bea464d80396bc4f3ec333ffb9faa03d56acdb2282`，`SHA256SUMS.txt` `58325294c2918e0e126ff5a6118d8f27ea6a72a7011adea2907a33d352f856d3`；合并后分支已从本地与 origin 删除。
@@ -13,7 +13,7 @@
 - 收尾：141 上的 `FM27-*` 计划任务、`Downloads\fm27-v2126`、QA 副本与测试 chronicle/issue 目录已清理。
 - Hermes（Orange Pi）：`fm27` 与 `fm27-local` 两个 profile 的 `fm27-mcp-use` 技能已同步到 v2.1.26（SHA-256 `5ed563af…cea4a`，与 hermes 包内副本一致；各自备份在 `profiles/<profile>/backups/fm27-v2126.v2126/`，原 v2.1.25 文本 `81a9fe9e…91ce`）；`BUGS.md` 已补 v2.1.26 复验（备份 `BUGS.md.bak-v2126`，71,921 → 74,002 字节）；容器 `server-hermes` 已重启（`2026-12-06T02:44:13Z`）。
 - 容器内复验：`initialize` 返回 `serverInfo.version=2.1.26.0`；`get_status` 读回正式档分支 `fm27-auto-2026-07-15-fm-fb1e0aaa94d8`（柏林赫塔、2028-07-29、Portal、`full_auto`、关闭赛前自动存档）；`tools/list` 89 个工具；从容器内调用 `capture_game_screenshot` 返回 `text` + `image`（PNG 1,204,040 字节、1920×1200、sha256 `85d660d9…a44b1`），无 `filePath`/`screenshotPath`；调用后 141 `%TEMP%\fm27-shot-*.png` 为 0，chronicle PNG 77、工单包 PNG 35 未增。
-- 字段提醒（已写入 Hermes `BUGS.md`）：`screenshot.delivered` 只在 `record_story_moment` 与 `report_issue` 的 `screenshot` 对象里，`capture_game_screenshot` 响应没有该字段；仓库 `skills/fm27-mcp-use/SKILL.md` 把三个工具并列描述、未单独区分，本次未改动仓库。
+- 字段提醒（已写入 Hermes `BUGS.md`）：`screenshot.delivered` 只在 `record_story_moment` 与 `report_issue` 的 `screenshot` 对象里，`capture_game_screenshot` 响应没有该字段；仓库 `skills/fm27-mcp-use/SKILL.md` 的并列描述已在 v2.1.27 修正。
 - 观察：`manage_save_game` load 回执里的 `flowState.saveBranchKey` 在切换瞬间仍是旧存档分支，数秒后 `get_status`/`get_game_flow_state` 才读回新分支。
 
 ## 2026-12-06 v2.1.25 探针收录已显示但未启用的控件

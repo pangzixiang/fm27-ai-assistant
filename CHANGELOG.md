@@ -5,8 +5,12 @@ Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATC
 
 ## [2.1.26] - 2026-12-06
 
-- Hand every screenshot to the caller instead of archiving it on the game host. `capture_game_screenshot`, `record_story_moment(take_screenshot=true)` and `report_issue(include_screenshot=true)` return the PNG as an MCP image in the same response and leave no copy on the game host. Responses no longer carry `filePath` or `screenshotPath`; `suggestedFileName` names the file for the caller and `screenshot.delivered` reports whether the image arrived.
+- Hand every screenshot to the caller instead of archiving it on the game host. `capture_game_screenshot`, `record_story_moment(take_screenshot=true)` and `report_issue(include_screenshot=true)` return the PNG as an MCP image in the same response and leave no copy on the game host. Responses no longer carry `filePath` or `screenshotPath`; `suggestedFileName` names the file for the caller, and `screenshot.delivered` in the `record_story_moment` and `report_issue` responses reports whether the image arrived.
 - Issue bundles and video storyboards no longer contain screenshot files. The issue bundle records that the image went to the caller.
+
+## [2.1.27] - 2026-12-06
+
+- Clarify where `screenshot.delivered` is reported: only `record_story_moment` and `report_issue` return it, inside their `screenshot` object. `capture_game_screenshot` has no such field; its `ok` and `error` fields and the presence of the image block tell whether the image arrived. No behaviour changed.
 
 ## [2.1.25] - 2026-12-06
 
