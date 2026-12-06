@@ -1,5 +1,19 @@
 # 开发交接
 
+## 2026-12-06 v2.1.27 修正 `screenshot.delivered` 的措辞
+
+- 范围：v2.1.26 的技能文本、CHANGELOG 与发行说明把 `screenshot.delivered` 说成三个截图工具都有，实际只有 `record_story_moment` 与 `report_issue` 的 `screenshot` 对象里有；`capture_game_screenshot` 的响应没有该字段（看 `ok`/`error` 或响应里有没有图片块）。
+- 改动：只改文档措辞，行为不变。`skills/fm27-mcp-use/SKILL.md` 两处、`CHANGELOG.md`（2.1.26 条目改准并新增 `[2.1.27]`）、`HANDOFF.md` 的 v2.1.26 条目；`Directory.Build.props` 与 `Plugin.cs` 升到 2.1.27。`docs/ACTIONS_AND_DATA.md`、工具描述与测试都不涉及该字段，未改。
+- 构建与测试：Release 构建 0 错误；发布口径 143 项、全量 147 项离线测试通过；`scripts/package-release.sh` 产出 `FM27AiAssistant-v2.1.27-win-x64-full.zip`（SHA-256 `c80cb5fea1ed006ca498e5919edd87aa42ecc4daa4a2da3d92a521510c9f83c8`）与 `FM27AiAssistant-v2.1.27-hermes.zip`（`814fef98a32ace7c47339c0206db04095342a6be06d31aecd22484c494c30529`）。
+- 发布：分支 `docs/delivered-wording-v2127`（`412ed93`）squash 合并为 `a541083`，标签 `v2.1.27`，GitHub Release 3 个资产已回下载核对（`SHA256SUMS.txt` `d6edfad9…a0b2f`）；v2.1.26 的发行说明已同步改成修正后的措辞；合并后分支已从本地与 origin 删除。
+- 141 部署：`update.ps1` 升级到 2.1.27（旧版备份 `BepInEx\fm27-backups\20261206-030425-426`），18 个安装文件与包内哈希一致；安装后 MCP 回报 `2.1.27.0`。
+- 141 实机（独立副本 `FM27-DocQA-v2127.fm`，分支 `fm27-docqa-v2127-fm-62337f56f53c`）：`capture_game_screenshot` 返回 `text` + `image`（PNG 1,151,098 字节、头尾完整，sha256 `77181dc2…9c20`），元数据无 `filePath`/`screenshotPath`；调用后 `%TEMP%\fm27-shot-*.png` 为 0，chronicle PNG 77、工单包 PNG 35 未增。
+- 正式档哈希 `19D282D6…493D` 在部署前后与回载后一致；已回载（柏林赫塔、2028-07-29、分支 `fm27-auto-2026-07-15-fm-fb1e0aaa94d8`、`full_auto`、关闭赛前自动存档——回载后自治策略一度回到 `assisted`，已用 `set_autonomy_policy` 恢复）。
+- Hermes（Orange Pi）：`fm27` 与 `fm27-local` 两个 profile 的 `fm27-mcp-use` 技能已同步到 v2.1.27（SHA-256 `57b2b1a3…86de`，与 hermes 包内副本一致；备份 `profiles/<profile>/backups/fm27-v2127.v2127/`，原 v2.1.26 文本 `5ed563af…cea4a`）；`BUGS.md` 已补 v2.1.27 复验（备份 `BUGS.md.bak-v2127`，75,156 → 77402 字节）；容器 `server-hermes` 已重启（`2026-12-06T03:09:51Z`）。
+- 容器内复验：`initialize` 返回 `serverInfo.version=2.1.27.0`；`get_status` 读回正式档分支与 `full_auto`；`tools/list` 89 个工具；从容器内调用 `capture_game_screenshot` 返回 `text` + `image`（PNG 1,204,043 字节、1920×1200、sha256 `8cd23ecb…92b3`），无 `filePath`/`screenshotPath`；141 无临时截图残留。
+- 收尾：141 上的 `FM27-*` 计划任务、`Downloads\fm27-v2127` 与 QA 副本已清理。
+- 观察（与 v2.1.26 相同）：`manage_save_game` load 回执里的 `flowState.saveBranchKey` 在切换瞬间仍是旧存档分支，随后 `get_game_flow_state` 才读回新分支。
+
 ## 2026-12-06 v2.1.26 截图交给调用方，游戏机不再留副本
 
 - 范围：`capture_game_screenshot` 虽内联返回 PNG，但仍在游戏机 `chronicle\<存档>\media\` 归档；`record_story_moment`（`take_screenshot` 默认 true）与 `report_issue`（`include_screenshot` 默认 true）只在游戏机写文件，只返回游戏机路径。
