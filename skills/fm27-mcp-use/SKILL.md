@@ -58,6 +58,13 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 - **定位球**：定位球页已配置时 `propose_setup_wizard(target="set_pieces")` 返回 `Applied` 并带 `alreadyConfigured=true`，不再报缺少向导。
 - **自由球员**：`manage_shortlist_and_scouting(operation="scout_player")` 可打开自由球员档案；对自由球员发转会报价会提前 `Rejected` 并提示改用 `propose_contract_offer(operation="start_free_agent")`。
 
+## v2.1.23 行为变化
+
+- **球衣号码读取**：`get_shirt_numbers` 现在返回 `players`（`playerId`、`name`、`position`、`currentNumber`、`needsNumber`）和 `availableNumbers`，数据来自球衣号码页自身的号码下拉；页面未打开时先 `navigate_to_screen(screen="shirt_numbers")`。`note` 说明来源与未解析数量。号码超出页面下拉提供的范围时，该球员会被标为 `needsNumber`。
+- **球衣号码分配**：`propose_shirt_numbers(operation="assign", player_id=…, number=…)` 已实现。先预览再用 `confirm_proposal` 执行；目标行不在首屏时会滚动表格查找，执行后读回号码；页面没有显示该号码时会把下拉恢复为原值，不留半应用草稿。先用 `get_shirt_numbers` 取 `availableNumbers`，不要选已被占用的号码。
+- **球衣号码确认**：`propose_shirt_numbers(operation="confirm")` 提交页面改动并确认原生弹窗；页面没有待确认改动时会返回明确错误，不要重复提交。
+- **转会活动页**：`get_game_flow_state.activeScreen` 在转会活动页打开时返回 `Transfers`。
+
 ## 连不上时
 
 - Hermes 显示 `transport is down` 或 FM27 工具暂时从搜索中消失时，保留当前任务和原提案 ID。Hermes 会尝试重连，连接恢复后用 `get_status`、比赛阶段和原提案回执核对现场，再继续原流程。
