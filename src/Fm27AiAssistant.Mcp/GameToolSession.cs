@@ -19,7 +19,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
     private ProposalRecord? _activeProposal;
     private readonly Queue<McpToolAuditEntry> _auditTrail = new(MaxAuditEntries + 1);
     private readonly StoryChronicleStore _chronicle = new(Path.Combine(dataDirectory, "chronicle"));
-    private readonly IssueReportStore _issues = new();
+    private readonly IssueReportStore _issues = new(dataDirectory);
     private AutonomyPolicyState _autonomy = new();
 
     public async Task<(JsonElement Data, bool Error, byte[]? Png)> InvokeAsync(string name, JsonElement arguments, CancellationToken requestToken,
@@ -67,6 +67,12 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             {
                 (outcome, png) = await CaptureScreenshotToolAsync(arguments, cancellationToken);
             }
+            else if (name is "record_story_moment" or "report_issue")
+            {
+                (outcome, png) = name == "record_story_moment"
+                    ? await RecordStoryMomentAsync(arguments, cancellationToken)
+                    : await ReportIssueAsync(arguments, cancellationToken);
+            }
             else
             {
                 outcome = name switch
@@ -75,9 +81,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
                     "get_proposal_status" => await ReadbackAsync(arguments, cancellationToken),
                     "cancel_proposal" => Cancel(arguments),
                     "set_autonomy_policy" => SetAutonomyPolicy(arguments),
-                    "record_story_moment" => await RecordStoryMomentAsync(arguments, cancellationToken),
                     "query_story_moments" => await QueryStoryMomentsAsync(arguments, cancellationToken),
-                    "report_issue" => await ReportIssueAsync(arguments, cancellationToken),
                     "get_diagnostics_bundle" => await GetDiagnosticsBundleAsync(arguments, cancellationToken),
                     "wait_for_match_event" => await WaitForMatchEventAsync(arguments, cancellationToken),
                     "get_match_events" => await GetMatchEventsAsync(arguments, cancellationToken),
@@ -576,30 +580,12 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         var label = ReadString(arguments, "label");
         var category = ReadString(arguments, "category") ?? "general";
         var header = await game.CaptureLightHeaderAsync(ct);
-        var path = _chronicle.BuildScreenshotPath(header.Save.SaveBranchKey, header.CurrentDate, category, label);
-        var shot = await game.CaptureScreenshotAsync(path, ct);
-        var error = shot.Error;
-        byte[]? png = null;
-        if (shot.Captured)
-        {
-            try
-            {
-                var bytes = await File.ReadAllBytesAsync(path, ct);
-                if (IsCompletePng(bytes))
-                    png = bytes;
-                else
-                    error = "The game did not write a complete screenshot PNG.";
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                error = "The screenshot PNG could not be read on the game host.";
-            }
-        }
+        var fileName = StoryChronicleStore.BuildScreenshotFileName(header.CurrentDate, category, label);
+        var (shot, png, error) = await CaptureForCallerAsync(ct);
 
         return (Reply(new
         {
             ok = png is not null,
-            shot.FilePath,
             sizeBytes = png?.LongLength ?? shot.SizeBytes,
             shot.Width,
             shot.Height,
@@ -610,8 +596,76 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             shot.ActiveScreen,
             shot.MatchScore,
             shot.MatchMinute,
+            suggestedFileName = fileName,
             error
         }, error: png is null), png);
+    }
+
+    private const string ScreenshotTempPrefix = "fm27-shot-";
+    private static readonly TimeSpan StaleScreenshotTempAge = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Captures the current frame for the caller. Unity's capture API needs a file path, so the frame goes to a
+    /// transient file in the game host's temp directory, is read back and is deleted again; no copy is kept on the host.
+    /// </summary>
+    private async Task<(ScreenshotResultSnapshot Shot, byte[]? Png, string? Error)> CaptureForCallerAsync(CancellationToken ct)
+    {
+        DeleteStaleScreenshotTemps();
+        var path = Path.Combine(Path.GetTempPath(), $"{ScreenshotTempPrefix}{Guid.NewGuid():N}.png");
+        ScreenshotResultSnapshot shot;
+        try
+        {
+            shot = await game.CaptureScreenshotAsync(path, ct);
+        }
+        catch
+        {
+            TryDelete(path);
+            throw;
+        }
+
+        try
+        {
+            if (!shot.Captured)
+                return (shot, null, shot.Error ?? "The game did not capture a screenshot.");
+            var bytes = await File.ReadAllBytesAsync(path, ct);
+            if (!IsCompletePng(bytes))
+                return (shot, null, "The game did not write a complete screenshot PNG.");
+            return (shot, bytes, null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return (shot, null, "The screenshot PNG could not be read on the game host.");
+        }
+        finally
+        {
+            TryDelete(path);
+        }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try { File.Delete(path); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    /// <summary>Removes capture files a crashed companion left behind, so nothing accumulates on the game host.</summary>
+    private static void DeleteStaleScreenshotTemps()
+    {
+        try
+        {
+            var cutoff = DateTime.UtcNow - StaleScreenshotTempAge;
+            foreach (var file in Directory.EnumerateFiles(Path.GetTempPath(), ScreenshotTempPrefix + "*.png"))
+            {
+                try
+                {
+                    if (File.GetLastWriteTimeUtc(file) < cutoff) File.Delete(file);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     private static bool IsCompletePng(ReadOnlySpan<byte> bytes) =>
@@ -619,7 +673,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         bytes.StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }) &&
         bytes.EndsWith(new byte[] { 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130 });
 
-    private async Task<(JsonElement, bool)> RecordStoryMomentAsync(JsonElement arguments, CancellationToken ct)
+    private async Task<((JsonElement Data, bool Error) Outcome, byte[]? Png)> RecordStoryMomentAsync(JsonElement arguments, CancellationToken ct)
     {
         var title = ReadString(arguments, "title");
         var summary = ReadString(arguments, "summary");
@@ -634,12 +688,21 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         var players = SplitCsv(ReadString(arguments, "players"));
 
         var header = await game.CaptureLightHeaderAsync(ct);
-        string? screenshotPath = null;
+        byte[]? png = null;
+        object? screenshot = null;
         if (takeScreenshot)
         {
-            var path = _chronicle.BuildScreenshotPath(header.Save.SaveBranchKey, header.CurrentDate, category, title);
-            var shot = await game.CaptureScreenshotAsync(path, ct);
-            if (shot.Captured) screenshotPath = shot.FilePath;
+            var (shot, bytes, error) = await CaptureForCallerAsync(ct);
+            png = bytes;
+            screenshot = new
+            {
+                delivered = bytes is not null,
+                sizeBytes = bytes?.LongLength ?? shot.SizeBytes,
+                shot.Width,
+                shot.Height,
+                error,
+                suggestedFileName = StoryChronicleStore.BuildScreenshotFileName(header.CurrentDate, category, title)
+            };
         }
 
         var moment = new StoryMomentRecord
@@ -657,16 +720,16 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             ActiveScreen = header.ActiveScreen,
             Opponent = header.NextOpponent?.OpponentName,
             MatchScore = header.Match.IsDuringMatch ? $"{header.Match.HomeTeam} {header.Match.HomeScore}-{header.Match.AwayScore} {header.Match.AwayTeam}" : null,
-            MatchMinute = header.Match.IsDuringMatch ? header.Match.Minute : null,
-            ScreenshotPath = screenshotPath
+            MatchMinute = header.Match.IsDuringMatch ? header.Match.Minute : null
         };
         _chronicle.AppendMoment(moment);
-        return Reply(new
+        return (Reply(new
         {
             ok = true,
             moment,
-            chronicleDirectory = _chronicle.GetSaveDirectory(header.Save.SaveBranchKey)
-        });
+            chronicleDirectory = _chronicle.GetSaveDirectory(header.Save.SaveBranchKey),
+            screenshot
+        }), png);
     }
 
     private async Task<(JsonElement, bool)> QueryStoryMomentsAsync(JsonElement arguments, CancellationToken ct)
@@ -724,7 +787,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         });
     }
 
-    private async Task<(JsonElement, bool)> ReportIssueAsync(JsonElement arguments, CancellationToken ct)
+    private async Task<((JsonElement Data, bool Error) Outcome, byte[]? Png)> ReportIssueAsync(JsonElement arguments, CancellationToken ct)
     {
         var category = ReadString(arguments, "category");
         var title = ReadString(arguments, "title");
@@ -750,16 +813,38 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             try { uiProbe = await game.QueryUiDiagnosticsProbeAsync(ct); } catch { }
         }
 
-        string? screenshotPath = null;
+        byte[]? png = null;
+        object? screenshot = null;
+        var screenshotDelivered = false;
         if (includeScreenshot)
         {
             try
             {
-                var targetPng = Path.Combine(bundleDir, "issue-screenshot.png");
-                var shot = await game.CaptureScreenshotAsync(targetPng, ct);
-                if (shot.Captured) screenshotPath = shot.FilePath;
+                var (shot, bytes, error) = await CaptureForCallerAsync(ct);
+                png = bytes;
+                screenshotDelivered = bytes is not null;
+                screenshot = new
+                {
+                    delivered = screenshotDelivered,
+                    sizeBytes = bytes?.LongLength ?? shot.SizeBytes,
+                    shot.Width,
+                    shot.Height,
+                    error,
+                    suggestedFileName = $"issue-{issueId}.png"
+                };
             }
-            catch { }
+            catch
+            {
+                screenshot = new
+                {
+                    delivered = false,
+                    sizeBytes = 0L,
+                    width = 0,
+                    height = 0,
+                    error = "The screenshot could not be captured.",
+                    suggestedFileName = $"issue-{issueId}.png"
+                };
+            }
         }
 
         var logTails = includeDiagnostics
@@ -781,14 +866,14 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             ToolName = toolName,
             ReproSteps = reproSteps,
             BundleDirectory = bundleDir,
-            ScreenshotPath = screenshotPath,
+            ScreenshotDeliveredToCaller = screenshotDelivered,
             FlowState = flow,
             UiProbe = uiProbe,
             RecentToolCalls = recentCalls
         };
 
         var saved = _issues.SaveIssueBundle(record, logTails);
-        return Reply(new
+        return (Reply(new
         {
             ok = true,
             saved.IssueId,
@@ -797,10 +882,10 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             saved.Title,
             bundleDir = saved.BundleDirectory,
             markdownPath = saved.MarkdownPath,
-            screenshotPath = saved.ScreenshotPath,
+            screenshot,
             recentToolCallsAttached = recentCalls.Count,
             logsAttached = logTails.Keys.ToList()
-        });
+        }), png);
     }
 
     private async Task<(JsonElement, bool)> GetDiagnosticsBundleAsync(JsonElement arguments, CancellationToken ct)

@@ -65,7 +65,11 @@ public sealed class McpBridgeAcceptanceTests
             Assert.Equal("image/png", image.GetProperty("mimeType").GetString());
             Assert.Equal(FakeGame.ScreenshotPng, image.GetProperty("data").GetBytesFromBase64());
             Assert.Equal(FakeGame.ScreenshotPng.Length, metadata.GetProperty("sizeBytes").GetInt64());
-            Assert.Equal(FakeGame.ScreenshotPng, File.ReadAllBytes(metadata.GetProperty("filePath").GetString()!));
+            Assert.False(metadata.TryGetProperty("filePath", out _));
+            Assert.EndsWith(".png", metadata.GetProperty("suggestedFileName").GetString());
+            // The caller got the frame and the game host kept nothing: the transient capture file is gone.
+            Assert.False(File.Exists(game.LastScreenshotPath!));
+            Assert.Empty(Directory.GetFiles(directory.FullName, "*.png", SearchOption.AllDirectories));
 
             game.IncompleteScreenshot = true;
             var failed = await client.CallAsync("tools/call", new { name = "capture_game_screenshot", arguments = new { label = "incomplete" } });
@@ -74,6 +78,54 @@ public sealed class McpBridgeAcceptanceTests
             Assert.False(error.GetProperty("ok").GetBoolean());
             Assert.Contains("complete screenshot PNG", error.GetProperty("error").GetString());
             Assert.All(failed.GetProperty("content").EnumerateArray(), block => Assert.Equal("text", block.GetProperty("type").GetString()));
+            Assert.False(File.Exists(game.LastScreenshotPath!));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task StoryMomentAndIssueReportHandTheScreenshotToTheCallerAndKeepNoGameHostCopy()
+    {
+        using var owner = Process.GetCurrentProcess();
+        var directory = Directory.CreateTempSubdirectory("fm27-mcp-media-");
+        var port = UnusedPort();
+        var game = new FakeGame();
+        try
+        {
+            using var fixture = new CompanionFixture(owner, game, directory.FullName, port);
+            await fixture.WaitForStartupAsync();
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
+            var client = new JsonRpcClient(http);
+            await client.InitializeAsync();
+
+            var moment = await client.CallAsync("tools/call", new { name = "record_story_moment",
+                arguments = new { title = "Derby winner", summary = "Scored in stoppage time.", category = "goal" } });
+            Assert.False(moment.GetProperty("isError").GetBoolean());
+            var momentData = moment.GetProperty("structuredContent");
+            Assert.True(momentData.GetProperty("ok").GetBoolean());
+            Assert.True(momentData.GetProperty("screenshot").GetProperty("delivered").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, momentData.GetProperty("moment").GetProperty("screenshotPath").ValueKind);
+            Assert.Equal(FakeGame.ScreenshotPng, ImageBytes(moment));
+
+            var issue = await client.CallAsync("tools/call", new { name = "report_issue",
+                arguments = new { category = "bug", title = "Stuck on popup", description = "Continue did nothing.", include_diagnostics = false } });
+            Assert.False(issue.GetProperty("isError").GetBoolean());
+            var issueData = issue.GetProperty("structuredContent");
+            Assert.True(issueData.GetProperty("ok").GetBoolean());
+            Assert.True(issueData.GetProperty("screenshot").GetProperty("delivered").GetBoolean());
+            Assert.False(issueData.TryGetProperty("screenshotPath", out _));
+            Assert.Equal(FakeGame.ScreenshotPng, ImageBytes(issue));
+            Assert.False(File.Exists(Path.Combine(issueData.GetProperty("bundleDir").GetString()!, "issue-screenshot.png")));
+
+            var textOnly = await client.CallAsync("tools/call", new { name = "record_story_moment",
+                arguments = new { title = "No shot", summary = "Text only.", take_screenshot = false } });
+            Assert.All(textOnly.GetProperty("content").EnumerateArray(), block => Assert.Equal("text", block.GetProperty("type").GetString()));
+            Assert.Equal(JsonValueKind.Null, textOnly.GetProperty("structuredContent").GetProperty("screenshot").ValueKind);
+
+            // Both images went to the caller and the game host kept neither the capture file nor an archive.
+            Assert.Equal(2, game.ScreenshotCaptures);
+            Assert.False(File.Exists(game.LastScreenshotPath!));
+            Assert.Empty(Directory.GetFiles(directory.FullName, "*.png", SearchOption.AllDirectories));
         }
         finally { directory.Delete(recursive: true); }
     }
@@ -503,6 +555,10 @@ public sealed class McpBridgeAcceptanceTests
 
     private static string? Status(JsonElement response) => response.GetProperty("status").GetString();
 
+    private static byte[] ImageBytes(JsonElement result) =>
+        Assert.Single(result.GetProperty("content").EnumerateArray(), block => block.GetProperty("type").GetString() == "image")
+            .GetProperty("data").GetBytesFromBase64();
+
     private static int UnusedPort()
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -649,12 +705,16 @@ public sealed class McpBridgeAcceptanceTests
         public static readonly byte[] ScreenshotPng = Convert.FromBase64String(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR9sAAAAASUVORK5CYII=");
         public bool IncompleteScreenshot { get; set; }
+        public string? LastScreenshotPath { get; private set; }
+        public int ScreenshotCaptures { get; private set; }
         public TaskCompletionSource ReleaseTacticWrite { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public void LeaveMatch() => _snapshot = _snapshot with { Match = new(), Tactic = new() { InPossessionFormation = "4-3-3" } };
 
         public async Task<ScreenshotResultSnapshot> CaptureScreenshotAsync(string filePath, CancellationToken cancellationToken = default)
         {
+            LastScreenshotPath = filePath;
+            ScreenshotCaptures++;
             var bytes = IncompleteScreenshot ? ScreenshotPng[..^12] : ScreenshotPng;
             await File.WriteAllBytesAsync(filePath, bytes, cancellationToken);
             return new ScreenshotResultSnapshot { Captured = true, FilePath = filePath, SizeBytes = bytes.Length, Width = 1, Height = 1 };

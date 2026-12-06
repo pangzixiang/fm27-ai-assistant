@@ -440,6 +440,7 @@ public sealed record StoryMomentRecord
     public string? Opponent { get; init; }
     public string? MatchScore { get; init; }
     public int? MatchMinute { get; init; }
+    /// <summary>Only set on moments recorded before screenshots were handed to the caller.</summary>
     public string? ScreenshotPath { get; init; }
 }
 
@@ -490,6 +491,7 @@ public sealed record IssueReportRecord
     public string BundleDirectory { get; init; } = string.Empty;
     public string MarkdownPath { get; init; } = string.Empty;
     public string? ScreenshotPath { get; init; }
+    public bool ScreenshotDeliveredToCaller { get; init; }
     public GameFlowStateSnapshot? FlowState { get; init; }
     public UiDiagnosticsProbeSnapshot? UiProbe { get; init; }
     public List<McpToolAuditEntry> RecentToolCalls { get; init; } = new();

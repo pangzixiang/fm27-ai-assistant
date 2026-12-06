@@ -7,7 +7,7 @@ using Fm27AiAssistant.Core.Models;
 namespace Fm27AiAssistant.Core.Memory;
 
 /// <summary>
-/// Persists per-save screenshots, story moments (moments.jsonl), and short-video storyboard exports
+/// Persists per-save story moments (moments.jsonl) and short-video storyboard exports
 /// under %LOCALAPPDATA%\FM27AiAssistant\chronicle\<saveBranchKey>\.
 /// </summary>
 public sealed class StoryChronicleStore
@@ -37,15 +37,17 @@ public sealed class StoryChronicleStore
         return dir;
     }
 
-    public string BuildScreenshotPath(string saveBranchKey, string? gameDate, string? category, string? label)
+    /// <summary>
+    /// Names a screenshot the caller received. Nothing is written here: screenshots are handed to the caller as an
+    /// MCP image and no copy is kept on the game host.
+    /// </summary>
+    public static string BuildScreenshotFileName(string? gameDate, string? category, string? label)
     {
-        var mediaDir = Path.Combine(GetSaveDirectory(saveBranchKey), "media");
-        Directory.CreateDirectory(mediaDir);
         var dateTag = SanitizeSegment(string.IsNullOrWhiteSpace(gameDate) ? "menu" : gameDate, 16);
         var catTag = SanitizeSegment(string.IsNullOrWhiteSpace(category) ? "general" : category, 20);
         var labelTag = SanitizeSegment(string.IsNullOrWhiteSpace(label) ? "shot" : label, 36);
         var stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss");
-        return Path.Combine(mediaDir, $"{dateTag}_{stamp}_{catTag}_{labelTag}.png");
+        return $"{dateTag}_{stamp}_{catTag}_{labelTag}.png";
     }
 
     public void AppendMoment(StoryMomentRecord moment)

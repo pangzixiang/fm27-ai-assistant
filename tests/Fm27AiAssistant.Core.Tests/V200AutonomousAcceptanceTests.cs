@@ -245,8 +245,11 @@ public sealed class V200AutonomousAcceptanceTests
         try
         {
             var chronicle = new StoryChronicleStore(Path.Combine(tempDir, "chronicle"));
-            var shotPath = chronicle.BuildScreenshotPath("test-save-1", "2026-03-10", "goal", "90min-winner");
-            Assert.EndsWith(".png", shotPath, StringComparison.OrdinalIgnoreCase);
+            var fileName = StoryChronicleStore.BuildScreenshotFileName("2026-03-10", "goal", "90min-winner");
+            Assert.EndsWith(".png", fileName, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(Path.DirectorySeparatorChar, fileName);
+            // Naming a screenshot for the caller must not create anything on the game host.
+            Assert.False(Directory.Exists(Path.Combine(tempDir, "chronicle")));
 
             chronicle.AppendMoment(new StoryMomentRecord
             {
@@ -261,8 +264,7 @@ public sealed class V200AutonomousAcceptanceTests
                 Players = new List<string> { "Zhang Yuning" },
                 Tags = new List<string> { "derby", "comeback" },
                 MatchScore = "Beijing Guoan 3-2 Shanghai Port",
-                MatchMinute = 90,
-                ScreenshotPath = shotPath
+                MatchMinute = 90
             });
 
             var found = chronicle.QueryMoments("test-save-1", category: "comeback", minImportance: 4, player: "Zhang");
@@ -272,6 +274,24 @@ public sealed class V200AutonomousAcceptanceTests
             var sbText = File.ReadAllText(storyboardPath);
             Assert.Contains("90th-Minute Derby Winner", sbText);
             Assert.Contains("Zhang Yuning", sbText);
+            Assert.DoesNotContain("Screenshot", sbText);
+
+            // Moments recorded before screenshots moved to the caller still export their game-host path.
+            chronicle.AppendMoment(new StoryMomentRecord
+            {
+                SaveBranchKey = "test-save-1",
+                ClubName = "Beijing Guoan",
+                GameDate = "2026-01-01",
+                Category = "goal",
+                Importance = 2,
+                Title = "Legacy moment",
+                Summary = "Recorded while the game host still archived screenshots.",
+                ScreenshotPath = "D:\\legacy\\moment.png"
+            });
+            var legacy = chronicle.QueryMoments("test-save-1");
+            Assert.Equal(2, legacy.Count);
+            Assert.Contains("D:\\legacy\\moment.png",
+                File.ReadAllText(chronicle.ExportVideoStoryboard("test-save-1", legacy)));
 
             var issues = new IssueReportStore(tempDir);
             var bundleDir = issues.PrepareBundleDirectory("test-save-1", "iss001");
@@ -288,6 +308,7 @@ public sealed class V200AutonomousAcceptanceTests
                 Description = "Continue stayed blocked on a custom popup.",
                 ToolName = "advance_game",
                 BundleDirectory = bundleDir,
+                ScreenshotDeliveredToCaller = true,
                 RecentToolCalls = new List<McpToolAuditEntry>
                 {
                     new() { ToolName = "advance_game", DurationMs = 420, IsError = false, ResultSummary = "Stopped" }
@@ -295,7 +316,9 @@ public sealed class V200AutonomousAcceptanceTests
             }, new Dictionary<string, List<string>> { ["mcp.log"] = new() { "INFO test line" } });
 
             Assert.True(File.Exists(saved.MarkdownPath));
-            Assert.Contains("Unknown popup after cup draw", File.ReadAllText(saved.MarkdownPath));
+            var issueText = File.ReadAllText(saved.MarkdownPath);
+            Assert.Contains("Unknown popup after cup draw", issueText);
+            Assert.Contains("returned to the caller", issueText);
             Assert.Single(issues.ListRecentIssues(10));
         }
         finally

@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.26] - 2026-12-06
+
+- Hand every screenshot to the caller instead of archiving it on the game host. `capture_game_screenshot`, `record_story_moment(take_screenshot=true)` and `report_issue(include_screenshot=true)` return the PNG as an MCP image in the same response and leave no copy on the game host. Responses no longer carry `filePath` or `screenshotPath`; `suggestedFileName` names the file for the caller and `screenshot.delivered` reports whether the image arrived.
+- Issue bundles and video storyboards no longer contain screenshot files. The issue bundle records that the image went to the caller.
+
 ## [2.1.25] - 2026-12-06
 
 - Capture controls that are visible but not enabled in the UI probe. Shown-but-disabled buttons and dropdowns are recorded with a [DISABLED] prefix and counted in the visible totals, so pages such as Squad Numbers report their number dropdowns instead of hiding them.

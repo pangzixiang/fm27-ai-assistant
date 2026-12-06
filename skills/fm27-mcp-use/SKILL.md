@@ -38,11 +38,11 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
   - **招募球员搜索**：用 `search_players` 查询球员数据库，`query` 使用 FM27 的全局姓名搜索。以 `nativeFilters` 和 `unverifiedFilters` 判断筛选范围，`totalMatches` 缺失时以可读取结果为准。用 `isFreeAgent=true` 确认自由身，优先选择 `canBeOfferedContract=true` 且未退役的球员。自由身原生数量含合同已到期的退役记录。`club` 优先读取合同所属俱乐部。
   - **自由球员签约**：用 `propose_contract_offer(operation="start_free_agent", player_id=…, player_name=…)` 打开对应球员的合同谈判。合同条款由后续提案独立确认。转会和合同提案返回 `Processing` 时按原 ID 调用 `wait_for_proposal`。
   - **IGE 治疗回执**：用球员 ID 指定目标。返回 `Processing` 时用同一提案 ID 查询 `get_proposal_status`，再用 `get_player_detail` 核对伤病。
-  - **素材截图与短视频分镜**：`capture_game_screenshot` 直接返回 MCP 图片（PNG）并在游戏机归档。远程使用时取返回的图片，Hermes 可使用响应中的 `MEDIA:` 媒体缓存路径。`filePath` 指向游戏机上的归档。用 `record_story_moment` 记录故事素材，阶段结束后用 `query_story_moments(format="video_storyboard")` 导出分镜脚本。
+  - **素材截图与短视频分镜**：`capture_game_screenshot`、`record_story_moment`（`take_screenshot=true`）和 `report_issue`（`include_screenshot=true`）都把当前画面作为 MCP 图片（PNG）直接返回给调用方，游戏机不保留任何截图副本。远程使用时取返回的图片块，Hermes 可使用响应中的 `MEDIA:` 媒体缓存路径；响应不再含 `filePath`，`suggestedFileName` 只是调用端保存时的建议文件名，`screenshot.delivered` 表示图片是否送达。`record_story_moment` 仍把文字素材写入游戏机的 `moments.jsonl`，阶段结束后用 `query_story_moments(format="video_storyboard")` 导出分镜脚本（分镜不再含截图文件）。
   - **赛前选人和战术回执**：返回 `Processing` 或 `Queued` 时，用同一 `proposal_id` 调 `wait_for_proposal`，有需要就带原 ID 接着等。收到 `Busy` 时等回执给出的正在运行提案。只有在已确认预览需要排队时才用 `confirm_proposal(queue_if_busy=true)`，排到时会再次核对预览状态。
   - **比赛换人限制**：按 `canMakeSubstitution` 判断原生当前是否可提交，结合 `subsRemaining`（人数）和 `substitutionStoppagesRemaining`（停表机会）解释原因。替补名单仅用于核对可选球员。
   - **赛后查询职位中心**：如果 `get_job_centre` 返回 `isPageOpen=false`，先用 `navigate_to_screen(screen="portal")` 回到经理中心，再查询一次。只有 `isPageOpen=true` 时才能据空列表判断当前筛选无结果。
-  - **Bug/卡死自检反馈**：遇到异常、卡住或功能缺口时调用 `report_issue` 自动打包游戏状态、可见 UI 控件探测、最近 MCP 调用审计、日志尾部与截图到 `%LOCALAPPDATA%\FM27AiAssistant\issues\`；排查上下文可用 `get_diagnostics_bundle`。
+  - **Bug/卡死自检反馈**：遇到异常、卡住或功能缺口时调用 `report_issue` 自动打包游戏状态、可见 UI 控件探测、最近 MCP 调用审计与日志尾部到 `%LOCALAPPDATA%\FM27AiAssistant\issues\`，截图作为 MCP 图片随响应返回、不写入工单包；排查上下文可用 `get_diagnostics_bundle`。
 - 写入前为本次操作生成唯一 `request_id`（建议 UUID），记录在当前任务上下文。断线或超时后按原 `request_id` 查 `get_proposal_status`；只有确认该调用未被接收时，才使用原参数和原键重发。若返回 `UnknownOutcome`，先回读对应游戏对象和阶段，再决定后续操作。使用 `wait_for_state_change` 检查重连前的存档分支和 `stateEpoch`。
 - `Applied` 表示已核对生效。`PendingInGame` 或 `Unverified` 用 `get_proposal_status` 回读。`Stale` 时重新取数、生成预览并等待新的确认。断线时先查询原提案的结果。
 
@@ -73,6 +73,11 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 ## v2.1.25 行为变化
 
 - **UI 探针**：`get_diagnostics_bundle(include_ui_probe=true)` 现在收录已显示但未启用的按钮与下拉，条目前缀为 `[DISABLED]`，并计入 `visibleButtonsTotal`/`visibleDropdownsTotal` 与截断标记；球衣号码页的号码下拉因此会出现在探针与工单里。弹窗按钮仍优先收集，400/200 上限不变。
+
+## v2.1.26 行为变化
+
+- **截图只交给调用方**：`capture_game_screenshot`、`record_story_moment(take_screenshot=true)`、`report_issue(include_screenshot=true)` 都在同一次响应里返回 PNG 图片块，游戏机不再保存任何截图副本。响应不再含 `filePath`，`record_story_moment` 的 `moment.screenshotPath` 与 `report_issue` 的 `screenshotPath` 均为空，改用 `suggestedFileName` 作为调用端保存时的建议文件名；`screenshot.delivered` 表示图片是否成功送达。
+- **工单包与分镜**：工单包只保留诊断文本，不再含 `issue-screenshot.png`；分镜脚本不再列游戏机截图路径（旧记录里已有的路径保持原样）。
 
 ## 连不上时
 

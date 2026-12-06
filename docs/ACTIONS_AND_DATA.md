@@ -67,8 +67,8 @@ MCP 先生成带前后对比的提案，玩家在自己的 Agent 会话里确认
 - **赛事报名、号码与存档**：`get_squad_registration`、`propose_squad_registration`、`get_shirt_numbers`、`propose_shirt_numbers`、`manage_save_game`（`list`/`save`/`save_as`/`load`/`continue_last`，支持主菜单读档与赛前 Checkpoint 另存为）。
 - **转会、合同、检索与俱乐部治理**：`search_players`、`search_staff`、`get_transfer_offers`、`propose_transfer_offer_response`、`propose_transfer_or_loan_bid`、`propose_player_transfer_status`、`get_contract_negotiation`、`propose_contract_offer`、`get_staff_responsibilities`、`propose_staff_responsibility`、`propose_staff_action`、`get_board_and_vision`、`propose_board_request`。
 - **自治策略**：`set_autonomy_policy`（`assisted` / `supervised` / `full_auto`，`full_auto` 下自动确认提案并在赛前自动执行 `save_as` Checkpoint）。
-- **画面截取与故事/短视频素材记录**：`capture_game_screenshot`（Unity 原生 `ScreenCapture` 直出 PNG）、`record_story_moment`（写入 `%LOCALAPPDATA%\FM27AiAssistant\chronicle\<saveBranchKey>\moments.jsonl` 并自动附带比赛/日期元数据与截图）、`query_story_moments`（按标签/球员/重要度筛选或导出 `video_storyboard` 分镜脚本 Markdown）。
-- **AI 自检与 Bug/需求反馈**：`report_issue`（自动打包游戏流状态、可见 UI 控件探测、最近 25 条 MCP 调用审计、日志尾部与截图至 `%LOCALAPPDATA%\FM27AiAssistant\issues\` + `INDEX.jsonl`）、`get_diagnostics_bundle`。
+- **画面截取与故事/短视频素材记录**：`capture_game_screenshot`（Unity 原生 `ScreenCapture` 直出 PNG，作为 MCP 图片返回调用方，游戏机不留副本）、`record_story_moment`（写入 `%LOCALAPPDATA%\FM27AiAssistant\chronicle\<saveBranchKey>\moments.jsonl` 并自动附带比赛/日期元数据，截图随响应返回）、`query_story_moments`（按标签/球员/重要度筛选或导出 `video_storyboard` 分镜脚本 Markdown）。
+- **AI 自检与 Bug/需求反馈**：`report_issue`（自动打包游戏流状态、可见 UI 控件探测、最近 25 条 MCP 调用审计与日志尾部至 `%LOCALAPPDATA%\FM27AiAssistant\issues\` + `INDEX.jsonl`，截图作为 MCP 图片返回调用方、不写入工单包）、`get_diagnostics_bundle`。
 
 `get_tactics` 同时新增 `tacticCount` 与 `slots: [{slot, name, valid, active}]`，供切换、复制和删除前核对。
 

@@ -68,6 +68,8 @@ public sealed class IssueReportStore
             sb.AppendLine($"- **Tool**: `{finalRecord.ToolName}`");
         if (!string.IsNullOrWhiteSpace(finalRecord.ScreenshotPath))
             sb.AppendLine($"- **Screenshot**: `{finalRecord.ScreenshotPath}`");
+        else if (finalRecord.ScreenshotDeliveredToCaller)
+            sb.AppendLine("- **Screenshot**: returned to the caller as an MCP image; no copy is stored on the game host.");
         sb.AppendLine();
         sb.AppendLine("## Description");
         sb.AppendLine(finalRecord.Description);
