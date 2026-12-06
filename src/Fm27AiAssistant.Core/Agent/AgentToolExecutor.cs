@@ -25,6 +25,7 @@ internal sealed partial class AgentToolExecutor
     {
         "stats", "liveStats", "mentality", "availableMentalities", "mentalityDropdownEnabled",
         "activeTacticSlot", "tacticSlots", "opponentLineup",
+        "injuredPlayers", "pendingSubstitutions", "injuryHints", "sentOff",
         // liveStats internals, so a trim never drops one side or one statistic of the live readback.
         "home", "away", "source", "capturedMinute", "possession", "shots", "shotsOnTarget", "expectedGoals",
         "corners", "fouls", "offsides", "yellowCards", "redCards", "passesCompleted", "passesAttempted",
@@ -559,7 +560,9 @@ internal sealed partial class AgentToolExecutor
                 visibleStarters = s.Match.VisibleStarters.Select(r => new { r.SlotLabel, r.ShirtNumber, r.Name, r.Rating, r.ConditionText }).ToList(),
                 visibleBench = s.Match.VisibleBench.Select(r => new { r.SlotLabel, r.ShirtNumber, r.Name, r.Rating, r.ConditionText }).ToList(),
                 s.Match.UnparsedLineupRows, s.Match.SentOff, s.Match.InjuryHints,
-                playerFields = "id,name,position,condition,yellow,red,rating,slot",
+                injuredPlayers = s.Match.InjuredPlayers,
+                pendingSubstitutions = s.Match.PendingSubstitutions,
+                playerFields = "id,name,position,condition,yellow,red,injured,rating,slot",
                 lineup = s.Match.KickoffLineup.Select(MatchPlayer).ToList(), bench = s.Match.Bench.Select(MatchPlayer).ToList(),
                 tweakFields = "id,name,conflicting ids",
                 available = s.Match.AvailableTeamTweaks.Select(t => new object[] { t.TweakId, t.DisplayName, t.ConflictsWith }).ToList(),
@@ -775,7 +778,7 @@ internal sealed partial class AgentToolExecutor
     }
 
     private static object?[] MatchPlayer(PlayerSnapshot p) =>
-        new object?[] { p.PlayerId, p.Name, p.Position, p.Condition, p.HasYellowCard, p.HasRedCard, p.AverageRating, p.SelectionSlotIndex };
+        new object?[] { p.PlayerId, p.Name, p.Position, p.Condition, p.HasYellowCard, p.HasRedCard, p.IsInjured, p.AverageRating, p.SelectionSlotIndex };
 
     private static ToolValue Data(object? data, string summary) => new(new { ok = true, data }, summary);
 

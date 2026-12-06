@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using FM.Match;
 using FM.UI;
 using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 using SI.Bindable;
 using UnityEngine;
@@ -120,6 +121,12 @@ internal static class NativeMatchDayFlow
         if (readiness == "Loading" && !(isDuringMatch && dialog is { IsOpen: true }))
             available.Clear();
 
+        string? injuryStopPlayer = null;
+        if (isDuringMatch && (isPanelOpen || (dialog is { IsOpen: true } && MatchInjuryRules.IsInjuryDialog(dialog.Title, dialog.Body))))
+        {
+            injuryStopPlayer = MatchInjuryRules.FormatInjuryStopPlayer(GameStateReader.ReadLiveInjuredPlayersOnMainThread());
+        }
+
         return new MatchDayFlowSnapshot
         {
             Readiness = readiness,
@@ -129,6 +136,7 @@ internal static class NativeMatchDayFlow
             IsPaused = isPaused,
             Minute = header.Match.Minute,
             Score = isDuringMatch ? $"{header.Match.HomeTeam} {header.Match.HomeScore}-{header.Match.AwayScore} {header.Match.AwayTeam}" : string.Empty,
+            InjuryStopPlayer = injuryStopPlayer,
             LineupIssues = lineupIssues,
             AvailableFlowActions = available,
             IsPanelOpen = isPanelOpen,
@@ -986,7 +994,8 @@ internal static class NativeMatchDayFlow
             {
                 Submitted = true,
                 ObservedStatus = VerificationStatus.Rejected,
-                Message = $"Closed the in-match tactics overlay, but a modal dialog is open. Blocker: Dialog: {dialog.Title} (body={dialog.Body}) -> suggested tool: respond_dialog.",
+                Message = MatchInjuryRules.BuildClosePanelDialogMessage(
+                    confirmChanges, after.IsPanelOpen, dialog.Title, dialog.Body, after.InjuryStopPlayer),
                 ReadbackBefore = DescribePanelState(before),
                 ReadbackAfter = DescribePanelState(after)
             }, after);

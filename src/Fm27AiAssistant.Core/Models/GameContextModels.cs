@@ -359,6 +359,30 @@ public sealed record LiveMatchOpponentPlayerSnapshot
     public bool IsSubbedOn { get; init; }
 }
 
+public sealed record LiveMatchInjuredPlayerSnapshot
+{
+    public int PlayerId { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public string Position { get; init; } = string.Empty;
+    public int? SlotIndex { get; init; }
+    public int? Condition { get; init; }
+    /// <summary>Major (forced off / red cross), Minor (knock / orange cross), or Injured.</summary>
+    public string Severity { get; init; } = "Injured";
+    public bool MustSubOff { get; init; }
+    /// <summary>binding, commentary, or visible-bar.</summary>
+    public string Source { get; init; } = "binding";
+}
+
+public sealed record LiveMatchPendingSubstitutionSnapshot
+{
+    public int SlotIndex { get; init; }
+    public int IncomingPlayerId { get; init; }
+    public string IncomingPlayerName { get; init; } = string.Empty;
+    public int? OutgoingPlayerId { get; init; }
+    public string? OutgoingPlayerName { get; init; }
+    public string Position { get; init; } = string.Empty;
+}
+
 public sealed record MatchSnapshot
 {
     public bool IsDuringMatch { get; init; }
@@ -393,6 +417,10 @@ public sealed record MatchSnapshot
     public List<string> UnparsedLineupRows { get; init; } = new();
     public List<string> SentOff { get; init; } = new();
     public List<string> InjuryHints { get; init; } = new();
+    /// <summary>Structured list of human team players currently injured on the pitch (forced-off first).</summary>
+    public List<LiveMatchInjuredPlayerSnapshot> InjuredPlayers { get; init; } = new();
+    /// <summary>Unconfirmed/pending substitutions staged on starter slots in the in-match tactics overlay.</summary>
+    public List<LiveMatchPendingSubstitutionSnapshot> PendingSubstitutions { get; init; } = new();
     public List<PlayerSnapshot> KickoffLineup { get; init; } = new();
     public List<PlayerSnapshot> Bench { get; init; } = new();
     public List<MatchTweakOption> AvailableTeamTweaks { get; init; } = new();

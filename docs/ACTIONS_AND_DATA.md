@@ -83,6 +83,7 @@ MCP 先生成带前后对比的提案，玩家在自己的 Agent 会话里确认
 | `mentality` / `availableMentalities` / `mentalityDropdownEnabled` | 可见下拉（绑定路径以 `match.tactic.mentalitydropdown` 或 `MentalityDropdown` 结尾）→ `MatchTacticReference.MentalityString` → `tactic.Mentality` | 当前心态、下拉可选项（`m_choices`）、下拉是否可编辑（`enabledInHierarchy`；`false` 为喊话/刚调整后的冷却期） |
 | `activeTacticSlot` / `tacticSlots` | `tactic.ActiveSlot + 1`、`MatchTacticReference.CurrentTacticSlot + 1`、`tactic.TacticSlots` | 1-based 当前槽与三个槽的 `slot`/`name`/`valid`/`active` |
 | `opponentShapeNote` / `opponentLineup` | 非我方 `MatchTacticReference`（`FormationName` / `OOPFormationName`）、`Match.PlayerMatchStats`（`isHomeTeam=0`） | 尽力而为：读不到时 `opponentLineup` 为空列表、阵型为空，捕获所有异常，绝不影响主流程 |
+| `injuredPlayers` / `pendingSubstitutions` / `lineup[...].injured` | 绑定树 `MatchInjuryType` / `IsInjured`（主动绑定）+ `MatchFrame.CommentaryEvents`（`EventPlayerInjuredForcedOff` 等）+ 首发槽待确认替补（`IsSub && !MatchWasSubbedOn`） | 明确标出场上重伤必换球员（`mustSubOff=true`）和战术面板中的待确认换人草稿；`get_match_day_flow` 同步填充 `injuryStopPlayer`，且 `close_panel(confirm_changes=false)` 严格点击「取消」不再误触「确认改变」 |
 
 首次铺设统计路径后数据可能下一帧才就绪，因此 `Fm27GameGateway.CaptureSnapshotAsync` 在 `IsDuringMatch` 且首次绑定后统计为空时，会在非主线程等待约 250ms 并重读（最多 2 次），保证单次 `get_live_match_state` 即可稳定读回；绝不阻塞主线程。
 

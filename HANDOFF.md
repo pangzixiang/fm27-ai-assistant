@@ -1,5 +1,30 @@
 # 开发交接
 
+## 2026-12-06 v2.1.32 修复 Hermes 工单 `9700f9d646`（比赛中伤病弹窗循环、伤员不可见与待确认换人槽位蒸发）
+
+- 根因（经 141 卡在 77′ 的实机截图与诊断确认）：2028-11-11 卡尔斯鲁厄SC vs 柏林赫塔 77′，47 号塞利姆·塔利布（MCL，slot 6）带红十字重伤，FM27 弹出「有受伤的球员（西鲁斯·莫特卡勒米告诉你，场上还有一名伤员呢。）」阻止关闭战术面板；但旧插件存在 4 处叠加缺陷：
+  1. `GameMatchPlayback.ReadHumanMatchPlayer` 用 `TryReadString` 读取 `MatchInjuryType`（未主动绑定且仅认数字）且未扫描 `MatchFrame.CommentaryEvents` 的伤病事件，`AgentToolExecutor`/`GameToolSession` 序列化 `lineup` 时丢弃了 `IsInjured`，`MatchDayFlowSnapshot.InjuryStopPlayer` 恒为 `null`——调用方看不到谁受重伤，误换了艾茨贝格/古拉姆/苏斯洛夫。
+  2. `ReadHumanMatchPlayer` 将战术面板中待确认的换人草稿（`slot < 11 && IsSub && !MatchWasSubbedOn`）直接 `return null` 吞掉，导致 `lineup` 从 11 人缩成 8 人且看不到待确认换人草稿。
+  3. `NativeGameFlow.ReadActiveDialogOnMainThread` 在 `DialogManager` 有按钮时直接把 `Body` 设为 `current.Type`（`"injuredplayer"`），跳过了 UI Toolkit 的 `dialog-description` 真实中文正文。
+  4. `NativeMatchDayFlow.ClosePanelAndVerifyAsync` 在面板被弹窗拦住仍打开时仍谎称 `"Closed the in-match tactics overlay"`，且 `GameMatchPlayback.TryCloseInMatchTacticsOverlay(false)` 在无取消按钮时会 fallback 到「确认改变」。
+- 改动：
+  - 新增 `Core/Domain/MatchInjuryRules.cs`（`ParseMatchInjurySeverity` 兼容数值 0/1/2+ 与枚举名 `MajorInjury`/`MinorInjury`/`ForcedOff` 等、`ClassifyInjuryCommentaryEvent` 映射 `EventPlayerInjuredForcedOff` 等事件、`MaxSeverity`、`FormatInjuryStopPlayer`、`BuildClosePanelDialogMessage`、`IsInjuryDialog`）。
+  - `GameContextModels.cs` 新增 `LiveMatchInjuredPlayerSnapshot`、`LiveMatchPendingSubstitutionSnapshot`，`MatchSnapshot` 新增 `InjuredPlayers`、`PendingSubstitutions`。
+  - `GameMatchPlayback.cs`：主动 `TryReadOrBindString` 读取 `MatchInjuryType`/`IsInjured`；新增 `TryReadPendingSubstitutionOnSlot` 与 `ReadMatchInjuries`（扫描 `MatchFrame.CommentaryEvents`）；修复 `TryCloseInMatchTacticsOverlay(false)` 不再误 fallback 到确认按钮。
+  - `GameStateReader.cs`：合并绑定与 `MatchFrame` 伤病信息输出 `InjuredPlayers`、`PendingSubstitutions` 与补充 `InjuryHints`，新增轻量 `ReadLiveInjuredPlayersOnMainThread`（带 `_cachedSquad` 缓存）。
+  - `NativeGameFlow.cs`：`ReadActiveDialogOnMainThread` 优先读取 UI Toolkit `dialog-description` 真实描述文本。
+  - `NativeMatchDayFlow.cs`：填充 `InjuryStopPlayer`，并在 `ClosePanelAndVerifyAsync` 面板仍打开时诚实报错并给出伤员与 `confirm_changes=false` 放弃草稿指引。
+  - `AgentToolExecutor.cs`、`GameToolSession.cs`、`AgentToolRegistry.cs`、`docs/ACTIONS_AND_DATA.md`、`skills/fm27-mcp-use/SKILL.md`、`CHANGELOG.md`：`playerFields` 更新为 `"id,name,position,condition,yellow,red,injured,rating,slot"`，输出 `injuredPlayers` 与 `pendingSubstitutions`，并将 `injuredPlayers`/`pendingSubstitutions`/`injuryHints`/`sentOff` 加入 `TrimProtectedKeys`；版本升至 `2.1.32`。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 315/315 通过（新增 `V132MatchInjuryAndPendingSubsTests` 34 项用例）。
+- 141 实机（独立副本 `FM27-InjuryQA-v2132.fm`，柏林赫塔 2028-11-11 对卡尔斯鲁厄SC）：
+  - 赛前「阵容选择」弹窗正文直接读出真实中文描述「鲍里斯·马穆扎·卢姆由于受伤，这场比赛无法出场。」。
+  - 上半场 6′ `get_live_match_state` 与 `wait_for_match_event` 读回 `playerFields="id,name,position,condition,yellow,red,injured,rating,slot"`、9 元素 `lineup`、`injuredPlayers`、`pendingSubstitutions`。
+  - 比赛中提交 `slot 1` 换人（詹恩·贝内尔 ← 尤利安·艾茨贝格）回读 `PendingInGame`，`get_live_match_state.pendingSubstitutions` 精准返回 `[{"slotIndex": 1, "incomingPlayerId": 2000197399, "incomingPlayerName": "詹恩·贝内尔", "outgoingPlayerId": 2000154590, "outgoingPlayerName": "尤利安·艾茨贝格", "position": "后卫/翼卫 (右)"}]`。
+  - 注：本场 QA 未自然触发 77′ 场上重伤，`MatchInjuryType` 符号/数字解析、`MatchFrame` 伤病事件映射与 `InjuryStopPlayer` 路径由 34 项离线单元测试覆盖。
+- 正式档核对与收尾：`FM27-AUTO-2026-07-15.fm` 哈希 `A3B647CA1E404F7944E43E444ADF60E1B26E93575613569A75AB3EF143DFDD24` 在部署前后与回载后完全一致；已回载（2028-11-11 `Tactics`、`full_auto`、关闭赛前自动存档）；`FM27-InjuryQA-v2132.fm`、`Downloads\fm27-v2132` 与计划任务 `FM27-Launch-v2132` 已清理。
+- 发行资产：`FM27AiAssistant-v2.1.32-win-x64-full.zip`（SHA-256 `eab764ee76994dcf1ac14051b2261a1cb19c0fcb61360717b8bfa0c189154b53`）、`FM27AiAssistant-v2.1.32-hermes.zip`（`0f5767dd53973376b966212e3e2f75057a8fc143d09fe12fa6c70c3f4bc4d583`）。
+- Hermes（Orange Pi）：`fm27` 与 `fm27-local` 的 `fm27-mcp-use/SKILL.md` 已同步到 v2.1.32（SHA-256 `10c7c8cf8178b1adc81ed0b8e39801050e66aec53fb32ef8889436fc76127e28`，备份在 `backups/fm27-v2132.v2132/`）；`BUGS.md` 已补 v2.1.32 复验（备份 `BUGS.md.bak-v2132`）；`server-hermes` 已重启并从容器内复验 `version=2.1.32.0` 与正式档状态。
+
 ## 2026-12-06 修复 Hermes 自动续接因 `objective` 超长中断
 
 - 根因：`2028-11-04` 柏林赫塔主场 2-0 胜 VfL 波鸿赛后，交接文件 `324adc45-d09c-40da-95db-65499f581a0d.json` 的 `objective` 因多轮把战术代码、轮换名单、实验结论与事故备忘堆入而达到 `1218` 字符，超出 `handler.py` 原 `1200` 字符上限（仅超 18 字符），网关日志记录 `FM27 rotation skipped: missing or oversized continuation objective` 后跳过续接。

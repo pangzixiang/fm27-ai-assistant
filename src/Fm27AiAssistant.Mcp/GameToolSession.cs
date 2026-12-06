@@ -953,7 +953,10 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
                 m.NativeSubsRemaining,
                 m.CanMakeSubstitution,
                 m.HasLiveLineupReadback,
-                playerFields = "id,name,position,condition,yellow,red,rating,slot",
+                m.InjuryHints,
+                injuredPlayers = m.InjuredPlayers,
+                pendingSubstitutions = m.PendingSubstitutions,
+                playerFields = "id,name,position,condition,yellow,red,injured,rating,slot",
                 lineup = m.KickoffLineup.Select(FormatCompactMatchPlayer).ToList(),
                 bench = m.Bench.Select(FormatCompactMatchPlayer).ToList(),
                 active = m.ActiveTeamTweaks,
@@ -1002,7 +1005,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
     }
 
     private static object?[] FormatCompactMatchPlayer(PlayerSnapshot p) =>
-        [p.PlayerId, p.Name, p.Position, p.Condition, p.HasYellowCard, p.HasRedCard, p.AverageRating, p.SelectionSlotIndex];
+        [p.PlayerId, p.Name, p.Position, p.Condition, p.HasYellowCard, p.HasRedCard, p.IsInjured, p.AverageRating, p.SelectionSlotIndex];
 
     private static long ReadLong(JsonElement args, string key, long defaultValue, long min, long max) =>
         args.ValueKind == JsonValueKind.Object && args.TryGetProperty(key, out var prop) &&

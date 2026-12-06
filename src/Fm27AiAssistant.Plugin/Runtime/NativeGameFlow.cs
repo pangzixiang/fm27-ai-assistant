@@ -249,11 +249,14 @@ internal static class NativeGameFlow
                         else if (slot == "tertiary") tertiary = label;
                     }
 
+                    var uiBody = TryReadUiDialogDescriptionOnMainThread();
                     managerDialog = new ActiveDialogSnapshot
                     {
                         IsOpen = true,
                         Title = BindingAccess.CleanRichText(current.Title ?? current.Type ?? string.Empty),
-                        Body = BindingAccess.CleanRichText(current.Type ?? string.Empty),
+                        Body = !string.IsNullOrWhiteSpace(uiBody)
+                            ? BindingAccess.CleanRichText(uiBody)
+                            : BindingAccess.CleanRichText(current.Type ?? string.Empty),
                         PrimaryLabel = primary,
                         SecondaryLabel = secondary,
                         CancelLabel = tertiary ?? secondary,
@@ -306,6 +309,23 @@ internal static class NativeGameFlow
     internal static VisualElement? FindActiveUiDialogRootOnMainThread()
     {
         return TryFindUiDialogOnMainThread(out var root, out _, out _, out _) ? root : null;
+    }
+
+    private static string? TryReadUiDialogDescriptionOnMainThread()
+    {
+        try
+        {
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (el.name != "dialog-description" || !NativeUiTableHelper.IsShown(el)) continue;
+                var text = el.TryCast<TextElement>()?.text;
+                if (!string.IsNullOrWhiteSpace(text))
+                    return text;
+            }
+        }
+        catch { }
+
+        return null;
     }
 
     private static bool TryFindUiDialogOnMainThread(

@@ -3,6 +3,14 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.32] - 2026-12-06
+
+- Fix in-match injury dialog loop and blind substitutions (Hermes issue `9700f9d646`):
+  - Read human-team on-pitch injuries via both active `TryReadOrBindString` (`MatchInjuryType` numeric/symbolic + `IsInjured`) and `MatchFrame.CommentaryEvents` (`EventPlayerInjuredForcedOff` / `EventPlayerInjuredGoesOn` / etc.), exposing `injured` inside `get_live_match_state` / `wait_for_match_event` `lineup` rows (`playerFields="id,name,position,condition,yellow,red,injured,rating,slot"`), a structured `injuredPlayers` list (`slotIndex`, `severity`, `mustSubOff`, `source`), and `MatchDayFlowSnapshot.InjuryStopPlayer`.
+  - Expose unconfirmed in-match draft substitutions occupying starter slots as `pendingSubstitutions` (with `slotIndex`, `incomingPlayerId`, `incomingPlayerName`, `outgoingPlayerId`, `outgoingPlayerName`, `position`) so pending drafts no longer look like mysteriously vanished slots, and protect `injuredPlayers`, `pendingSubstitutions`, `injuryHints`, and `sentOff` from the 2,500-character MCP result trimmer.
+  - Fix `ReadActiveDialogOnMainThread` to prefer the real UI Toolkit `dialog-description` text over `DialogData.Type` (no more raw `"injuredplayer"` body).
+  - Fix `ClosePanelAndVerifyAsync` to report honestly when the in-match tactics overlay stayed open due to a modal dialog (including `injuryStopPlayer` guidance) and prevent `TryCloseInMatchTacticsOverlay(confirmChanges: false)` from falling back to the "Confirm Changes" button.
+
 ## [2.1.31] - 2026-12-06
 
 - Populate live in-match technical statistics (`stats` summary dictionary and structured `liveStats` for both sides: possession, shots, shots on target, xG, corners, fouls, offsides, cards, passes, tackles, chances, saves), current mentality (`mentality`, `availableMentalities`, `mentalityDropdownEnabled`), active tactic slot (`activeTacticSlot`, `tacticSlots`), opponent live formation (`opponentShapeNote`), and opponent lineup (`opponentLineup`, with decoded position codes) in `get_live_match_state` and `wait_for_match_event` via FM27's `"Match"` root binding (`Match.Stats` + `isHomeTeam`).

@@ -35,6 +35,7 @@ internal static class GameStateReader
     internal static void ClearOmniscientCache() => OmniscientCache.Clear();
     private static readonly Dictionary<int, string> SquadRowPaths = new();
     private static readonly Dictionary<int, int> SquadPlayerIdsByNativeIndex = new();
+    private static List<PlayerSnapshot> _cachedSquad = new();
 
     internal static int? TryGetSquadPlayerId(FM.UI.PersonReference person) =>
         SquadPlayerIdsByNativeIndex.TryGetValue(person.Index, out var id) ? id : null;
@@ -43,6 +44,7 @@ internal static class GameStateReader
     {
         var newlyBound = false;
         var (squad, _) = ReadSquadAndIndividualTraining(ref newlyBound, allowScreenFallback: false);
+        if (squad.Count > 0) _cachedSquad = squad;
         return squad;
     }
 
@@ -1730,6 +1732,7 @@ internal static class GameStateReader
 
         var (availableTweaks, activeTweaks, pendingTweaks) =
             ReadMatchTweaks(matchTacticPath, ref newlyBound, out var activePlayerTweaks, out var pendingPlayerTweaks);
+        if (squad.Count > 0) _cachedSquad = squad;
 
         var kickoffLineup = tactic.Starters
             .Where(s => s.PlayerId.HasValue)
@@ -1761,18 +1764,28 @@ internal static class GameStateReader
                 ?? new PlayerSnapshot { PlayerId = slot.PlayerId!.Value, Name = slot.PlayerName ?? string.Empty })
             .ToList();
         List<PlayerSnapshot>? liveStarters = null;
+        var pendingSubstitutions = new List<LiveMatchPendingSubstitutionSnapshot>();
         foreach (var rows in matchPlayers.Values.OrderByDescending(group => group.Count))
         {
             var players = new List<PlayerSnapshot>();
-            foreach (var (slot, path) in rows.Where(pair => pair.Key < 11))
+            var pending = new List<LiveMatchPendingSubstitutionSnapshot>();
+            foreach (var (slot, path) in rows.Where(pair => pair.Key < 11).OrderBy(pair => pair.Key))
             {
                 var item = GameMatchPlayback.ReadHumanMatchPlayer(path, slot, squad, ref newlyBound);
-                if (item is not null) players.Add(item);
+                if (item is not null)
+                {
+                    players.Add(item);
+                }
+                else if (GameMatchPlayback.TryReadPendingSubstitutionOnSlot(path, slot, squad, kickoffLineup, ref newlyBound) is { } staged)
+                {
+                    pending.Add(staged);
+                }
             }
             // FM27 shows fewer than 11 rows after a red card, so 1..11 distinct players is a usable readback.
             if (LineupReadbackRules.IsUsableStarterSet(players.Select(player => player.PlayerId.ToString())))
             {
                 liveStarters = players;
+                pendingSubstitutions = pending;
                 break;
             }
         }
@@ -1865,9 +1878,66 @@ internal static class GameStateReader
             if (!string.IsNullOrWhiteSpace(name) && !sentOff.Contains(name, StringComparer.Ordinal)) sentOff.Add(name);
         }
 
-        // Injury hints: visible incident-list and dugout-advice buttons that describe an injury.
+        var (frameInjurySeverities, frameInjuryEvents) = GameMatchPlayback.ReadMatchInjuries(
+            nativeUi?.m_currentMatchFrame, minute, homeTeam, awayTeam, humanIsHome, squad);
+        foreach (var ev in frameInjuryEvents)
+        {
+            if (!incidents.Any(previous => previous.EventType == "Injury" &&
+                    previous.PlayerId == ev.PlayerId &&
+                    Math.Abs(previous.Minute - ev.Minute) <= 2))
+            {
+                incidents.Add(ev);
+            }
+        }
+
+        // Merge MatchFrame commentary injury events (especially EventPlayerInjuredForcedOff) into the live starters
+        // so forced-off injuries remain visible even before or without a binding-tree refresh.
+        var injuredPlayers = new List<LiveMatchInjuredPlayerSnapshot>();
+        for (var i = 0; i < kickoffLineup.Count; i++)
+        {
+            var p = kickoffLineup[i];
+            var bindingSeverity = p.IsInjured
+                ? MatchInjuryRules.ParseMatchInjurySeverity(p.InjuryDescription, null, true)
+                : MatchInjuryRules.SeverityNone;
+            var hasFrame = frameInjurySeverities.TryGetValue(p.PlayerId, out var frameSeverity);
+            var combined = hasFrame
+                ? MatchInjuryRules.MaxSeverity(bindingSeverity, frameSeverity)
+                : bindingSeverity;
+            if (!MatchInjuryRules.IsInjuredSeverity(combined))
+                continue;
+
+            var updated = p with
+            {
+                IsInjured = true,
+                InjuryDescription = combined
+            };
+            kickoffLineup[i] = updated;
+            injuredPlayers.Add(new LiveMatchInjuredPlayerSnapshot
+            {
+                PlayerId = updated.PlayerId,
+                Name = updated.Name,
+                Position = updated.Position,
+                SlotIndex = updated.SelectionSlotIndex,
+                Condition = updated.Condition,
+                Severity = combined,
+                MustSubOff = MatchInjuryRules.IsForcedOffSeverity(combined),
+                Source = hasFrame && !MatchInjuryRules.IsInjuredSeverity(bindingSeverity) ? "commentary" : "binding"
+            });
+        }
+        injuredPlayers = injuredPlayers
+            .OrderByDescending(p => p.MustSubOff)
+            .ThenBy(p => p.SlotIndex ?? int.MaxValue)
+            .ToList();
+
+        // Injury hints: visible incident-list / dugout-advice buttons plus structured on-pitch injured players.
         var injuryHints = visibleReadback.InjuryHints;
         var humanTeamName = humanIsHome ? homeTeam : awayTeam;
+        foreach (var injured in injuredPlayers)
+        {
+            var hint = MatchInjuryRules.FormatSingleInjuredPlayer(injured);
+            if (!injuryHints.Contains(hint, StringComparer.Ordinal))
+                injuryHints.Add(hint);
+        }
         foreach (var hint in injuryHints)
         {
             if (incidents.Any(entry => entry.EventType == "Injury" && entry.Summary == hint)) continue;
@@ -1912,6 +1982,8 @@ internal static class GameStateReader
             UnparsedLineupRows = unparsedLineupRows,
             SentOff = sentOff,
             InjuryHints = injuryHints,
+            InjuredPlayers = injuredPlayers,
+            PendingSubstitutions = pendingSubstitutions,
             KickoffLineup = kickoffLineup,
             Bench = bench,
             AvailableTeamTweaks = availableTweaks,
@@ -1931,6 +2003,92 @@ internal static class GameStateReader
             ActiveTacticSlot = extras.ActiveTacticSlot,
             TacticSlots = extras.TacticSlots
         };
+    }
+
+    /// <summary>
+    /// Lightweight main-thread scan for currently injured human-team starters, used by
+    /// <see cref="NativeMatchDayFlow.ReadMatchDayFlowOnMainThread"/> to populate <c>InjuryStopPlayer</c>
+    /// without running a full squad/tactics capture.
+    /// </summary>
+    internal static List<LiveMatchInjuredPlayerSnapshot> ReadLiveInjuredPlayersOnMainThread()
+    {
+        var results = new List<LiveMatchInjuredPlayerSnapshot>();
+        try
+        {
+            var nativeUi = GameMatchPlayback.GetActiveUi();
+            var matchPlayers = new Dictionary<string, Dictionary<int, string>>(StringComparer.OrdinalIgnoreCase);
+            var humanIsHome = true;
+            var minute = 0;
+
+            foreach (var (path, node) in BindingAccess.WalkTree())
+            {
+                if (node.Value?.DataType?.Name == "MatchPlayerReference" &&
+                    GameMatchPlayback.TryFindHumanMatchRow(path, out var group, out var slot))
+                {
+                    if (!matchPlayers.TryGetValue(group, out var rows))
+                    {
+                        rows = new Dictionary<int, string>();
+                        matchPlayers[group] = rows;
+                    }
+                    rows.TryAdd(slot, path.TrimStart('.'));
+                }
+                else if (node.Value is { IsNull: false } held)
+                {
+                    var leaf = path[(path.LastIndexOf('.') + 1)..];
+                    if (leaf == "IsHomeTeamHuman")
+                        humanIsHome = !string.Equals(BindingAccess.FormatTypedValue(held), "False", StringComparison.OrdinalIgnoreCase);
+                    else if (leaf == "MatchTime" && minute == 0)
+                        minute = ParseMinute(BindingAccess.FormatTypedValue(held));
+                }
+            }
+
+            var squad = _cachedSquad.Count > 0 ? _cachedSquad : ReadSquadListOnMainThread();
+            var (frameSeverities, _) = GameMatchPlayback.ReadMatchInjuries(
+                nativeUi?.m_currentMatchFrame, minute, string.Empty, string.Empty, humanIsHome, squad);
+
+            var newlyBound = false;
+            var seenIds = new HashSet<int>();
+            foreach (var rows in matchPlayers.Values.OrderByDescending(g => g.Count))
+            {
+                var foundAny = false;
+                foreach (var (slot, path) in rows.Where(p => p.Key < 11).OrderBy(p => p.Key))
+                {
+                    var player = GameMatchPlayback.ReadHumanMatchPlayer(path, slot, squad, ref newlyBound);
+                    if (player is null) continue;
+                    foundAny = true;
+
+                    var bindingSeverity = player.IsInjured
+                        ? MatchInjuryRules.ParseMatchInjurySeverity(player.InjuryDescription, null, true)
+                        : MatchInjuryRules.SeverityNone;
+                    var hasFrame = frameSeverities.TryGetValue(player.PlayerId, out var frameSeverity);
+                    var combined = hasFrame
+                        ? MatchInjuryRules.MaxSeverity(bindingSeverity, frameSeverity)
+                        : bindingSeverity;
+                    if (!MatchInjuryRules.IsInjuredSeverity(combined) || !seenIds.Add(player.PlayerId))
+                        continue;
+
+                    results.Add(new LiveMatchInjuredPlayerSnapshot
+                    {
+                        PlayerId = player.PlayerId,
+                        Name = player.Name,
+                        Position = player.Position,
+                        SlotIndex = slot,
+                        Condition = player.Condition,
+                        Severity = combined,
+                        MustSubOff = MatchInjuryRules.IsForcedOffSeverity(combined),
+                        Source = hasFrame && !MatchInjuryRules.IsInjuredSeverity(bindingSeverity) ? "commentary" : "binding"
+                    });
+                }
+
+                if (foundAny) break;
+            }
+        }
+        catch { }
+
+        return results
+            .OrderByDescending(p => p.MustSubOff)
+            .ThenBy(p => p.SlotIndex ?? int.MaxValue)
+            .ToList();
     }
 
     internal static List<MatchTweakOption> ReadIndividualTweakOptions()

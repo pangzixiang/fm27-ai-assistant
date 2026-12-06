@@ -1,3 +1,4 @@
+using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 using FM.Match;
 using System.Globalization;
@@ -93,11 +94,12 @@ internal static class GameMatchPlayback
                         btn.SimulateButtonClick(false);
                         return true;
                     }
-                    fallbackButton ??= btn;
+                    if (confirmChanges)
+                        fallbackButton ??= btn;
                 }
             }
 
-            if (fallbackButton is not null)
+            if (confirmChanges && fallbackButton is not null)
             {
                 fallbackButton.SimulateButtonClick(false);
                 return true;
@@ -300,6 +302,10 @@ internal static class GameMatchPlayback
 
         var condition = BindingAccess.TryReadString($"{row}.2.playerinfo.Condition");
         var position = BindingAccess.TryReadString($"{row}.2.playerinfo.Position");
+        var injuryTypeRaw = BindingAccess.TryReadOrBindString($"{playerPath}.MatchInjuryType", ref newlyBound);
+        var isInjuredRaw = BindingAccess.TryReadOrBindString($"{playerPath}.IsInjured", ref newlyBound);
+        var severity = MatchInjuryRules.ParseMatchInjurySeverity(injuryTypeRaw, isInjuredRaw, player.IsInjured);
+        var injured = MatchInjuryRules.IsInjuredSeverity(severity);
         return player with
         {
             SelectionSlotIndex = slot,
@@ -307,8 +313,53 @@ internal static class GameMatchPlayback
             Position = position is null ? player.Position : GameStateReader.DecodePositionMask(position),
             HasYellowCard = IsTrue(BindingAccess.TryReadString($"{playerPath}.YellowCardedInMatch")),
             HasRedCard = IsTrue(BindingAccess.TryReadString($"{playerPath}.RedCardedInMatch")),
-            IsInjured = player.IsInjured || int.TryParse(BindingAccess.TryReadString($"{playerPath}.MatchInjuryType"),
-                out var injury) && injury > 0
+            IsInjured = injured,
+            InjuryDescription = injured
+                ? (string.IsNullOrWhiteSpace(player.InjuryDescription) || MatchInjuryRules.IsForcedOffSeverity(severity)
+                    ? severity
+                    : player.InjuryDescription)
+                : player.InjuryDescription
+        };
+    }
+
+    /// <summary>
+    /// Reads a staged/pending substitution occupying a starter slot (<c>slot &lt; 11</c>, <c>IsSub == true</c>,
+    /// <c>MatchWasSubbedOn == false</c>) so callers can see pending draft changes instead of empty slots.
+    /// </summary>
+    internal static LiveMatchPendingSubstitutionSnapshot? TryReadPendingSubstitutionOnSlot(
+        string playerPath,
+        int slot,
+        IReadOnlyList<PlayerSnapshot> squad,
+        IReadOnlyList<PlayerSnapshot> kickoffTemplate,
+        ref bool newlyBound)
+    {
+        if (slot is < 0 or >= 11) return null;
+        if (!IsTrue(BindingAccess.TryReadString($"{playerPath}.IsSub")) ||
+            IsTrue(BindingAccess.TryReadString($"{playerPath}.MatchWasSubbedOn")))
+        {
+            return null;
+        }
+
+        var id = ReadHumanMatchPlayerId(playerPath, ref newlyBound);
+        if (!id.HasValue) return null;
+
+        var incoming = squad.FirstOrDefault(member => member.PlayerId == id.Value);
+        var row = playerPath[..playerPath.LastIndexOf('.')];
+        var positionRaw = BindingAccess.TryReadString($"{row}.2.playerinfo.Position");
+        var position = positionRaw is null
+            ? (incoming?.Position ?? string.Empty)
+            : GameStateReader.DecodePositionMask(positionRaw);
+        var outgoing = kickoffTemplate.FirstOrDefault(p => p.SelectionSlotIndex == slot && p.PlayerId != id.Value)
+            ?? (slot < kickoffTemplate.Count && kickoffTemplate[slot].PlayerId != id.Value ? kickoffTemplate[slot] : null);
+
+        return new LiveMatchPendingSubstitutionSnapshot
+        {
+            SlotIndex = slot,
+            IncomingPlayerId = id.Value,
+            IncomingPlayerName = incoming?.Name ?? $"Player#{id.Value}",
+            OutgoingPlayerId = outgoing?.PlayerId,
+            OutgoingPlayerName = outgoing?.Name,
+            Position = string.IsNullOrWhiteSpace(position) ? (outgoing?.Position ?? string.Empty) : position
         };
     }
 
@@ -375,5 +426,64 @@ internal static class GameMatchPlayback
 
         cards.Reverse();
         return cards;
+    }
+
+    /// <summary>
+    /// Scans already-played commentary events in <paramref name="frame"/> for human-team injuries
+    /// (including forced-off major injuries that trigger FM27's "有受伤的球员" modal dialog).
+    /// </summary>
+    internal static (Dictionary<int, string> HumanPlayerSeverities, List<MatchEventEntry> Events) ReadMatchInjuries(
+        MatchFrame? frame,
+        int minute,
+        string home,
+        string away,
+        bool humanIsHome,
+        IReadOnlyList<PlayerSnapshot> squad)
+    {
+        var severities = new Dictionary<int, string>();
+        var events = new List<MatchEventEntry>();
+        var commentary = frame?.CommentaryEvents;
+        if (commentary is null || frame is null)
+            return (severities, events);
+
+        var humanSide = humanIsHome ? FixtureTeam.Home : FixtureTeam.Away;
+        var last = Math.Min(frame.CurrentLastEventIndex, commentary.Count - 1);
+        for (var index = 0; index <= last; index++)
+        {
+            var entry = commentary[index];
+            if (entry is null || entry.TimeSlice > frame.CurrentTimeSlice)
+                continue;
+
+            var severity = MatchInjuryRules.ClassifyInjuryCommentaryEvent(entry.CommentaryEventID.ToString());
+            if (severity is null)
+                continue;
+
+            var playerId = entry.PlayerUniqueIDs is { Length: > 0 } ids && ids[0] > 0 ? (int?)ids[0] : null;
+            var player = playerId.HasValue ? squad.FirstOrDefault(candidate => candidate.PlayerId == playerId.Value) : null;
+            var isHumanTeam = entry.Team == humanSide || (player is not null && entry.Team != (humanIsHome ? FixtureTeam.Away : FixtureTeam.Home));
+            if (isHumanTeam && playerId.HasValue)
+            {
+                severities[playerId.Value] = severities.TryGetValue(playerId.Value, out var prev)
+                    ? MatchInjuryRules.MaxSeverity(prev, severity)
+                    : severity;
+            }
+
+            if (events.Count < 16)
+            {
+                var text = entry.TextPresent is { Length: > 0 } words ? string.Join(" ", words) : string.Empty;
+                var label = player?.Name ?? BindingAccess.CleanRichText(text);
+                var suffix = MatchInjuryRules.IsForcedOffSeverity(severity) ? " (forced off)" : string.Empty;
+                events.Add(new MatchEventEntry
+                {
+                    Minute = Math.Max(1, minute - (frame.CurrentTimeSlice - entry.TimeSlice) / 240),
+                    EventType = "Injury",
+                    Team = entry.Team == FixtureTeam.Home ? home : entry.Team == FixtureTeam.Away ? away : (isHumanTeam ? (humanIsHome ? home : away) : string.Empty),
+                    PlayerId = playerId,
+                    Summary = string.IsNullOrWhiteSpace(label) ? $"Injury{suffix}" : $"{label}{suffix}"
+                });
+            }
+        }
+
+        return (severities, events);
     }
 }
