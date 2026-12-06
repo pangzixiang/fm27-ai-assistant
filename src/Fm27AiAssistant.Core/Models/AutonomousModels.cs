@@ -455,6 +455,10 @@ public sealed record UiDiagnosticsProbeSnapshot
     public ActiveDialogSnapshot? ActiveDialog { get; init; }
     public List<string> VisibleButtons { get; init; } = new();
     public List<string> VisibleDropdowns { get; init; } = new();
+    public int VisibleButtonsTotal { get; init; }
+    public int VisibleDropdownsTotal { get; init; }
+    public bool VisibleButtonsTruncated { get; init; }
+    public bool VisibleDropdownsTruncated { get; init; }
     public string? BepInExLogPath { get; init; }
 }
 

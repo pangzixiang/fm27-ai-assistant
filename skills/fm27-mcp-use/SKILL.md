@@ -65,6 +65,11 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 - **球衣号码确认**：`propose_shirt_numbers(operation="confirm")` 提交页面改动并确认原生弹窗；页面没有待确认改动时会返回明确错误，不要重复提交。
 - **转会活动页**：`get_game_flow_state.activeScreen` 在转会活动页打开时返回 `Transfers`。
 
+## v2.1.24 行为变化
+
+- **UI 探针**：`get_diagnostics_bundle(include_ui_probe=true)` 的 `uiProbe` 新增 `visibleButtonsTotal`、`visibleDropdownsTotal`、`visibleButtonsTruncated`、`visibleDropdownsTruncated`；按钮上限从 60 提高到 400、下拉上限从 25 提高到 200，被截断时标记里会写明，不再静默丢弃控件。
+- **工单包**：`report_issue` 生成的 `issue.md` 在 Visible Buttons / Visible Dropdowns 行写明总数与是否截断，并列出探针已捕获的全部控件。
+
 ## 连不上时
 
 - Hermes 显示 `transport is down` 或 FM27 工具暂时从搜索中消失时，保留当前任务和原提案 ID。Hermes 会尝试重连，连接恢复后用 `get_status`、比赛阶段和原提案回执核对现场，再继续原流程。

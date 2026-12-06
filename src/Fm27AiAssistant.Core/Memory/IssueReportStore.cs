@@ -89,11 +89,15 @@ public sealed class IssueReportStore
         }
         if (finalRecord.UiProbe is { } probe)
         {
+            var buttonsTotal = Math.Max(probe.VisibleButtonsTotal, probe.VisibleButtons.Count);
+            var dropdownsTotal = Math.Max(probe.VisibleDropdownsTotal, probe.VisibleDropdowns.Count);
+            var buttonsTruncated = probe.VisibleButtonsTruncated || buttonsTotal > probe.VisibleButtons.Count;
+            var dropdownsTruncated = probe.VisibleDropdownsTruncated || dropdownsTotal > probe.VisibleDropdowns.Count;
             sb.AppendLine();
             sb.AppendLine("## Visible UI Probe");
             sb.AppendLine($"- Resolution: `{probe.ScreenWidth}x{probe.ScreenHeight}`");
-            sb.AppendLine($"- Visible Buttons ({probe.VisibleButtons.Count}): {string.Join(", ", probe.VisibleButtons.Take(25))}");
-            sb.AppendLine($"- Visible Dropdowns ({probe.VisibleDropdowns.Count}): {string.Join(", ", probe.VisibleDropdowns.Take(15))}");
+            sb.AppendLine($"- Visible Buttons ({buttonsTotal}{(buttonsTruncated ? $", truncated to {probe.VisibleButtons.Count}" : string.Empty)}): {string.Join(", ", probe.VisibleButtons)}");
+            sb.AppendLine($"- Visible Dropdowns ({dropdownsTotal}{(dropdownsTruncated ? $", truncated to {probe.VisibleDropdowns.Count}" : string.Empty)}): {string.Join(", ", probe.VisibleDropdowns)}");
         }
         if (finalRecord.RecentToolCalls.Count > 0)
         {

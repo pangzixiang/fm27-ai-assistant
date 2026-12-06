@@ -90,11 +90,19 @@ internal static class NativeScreenshotAndDiagnostics
         };
     }
 
+    // Probe payload ceiling. Real totals and truncation flags are reported, so nothing is dropped silently.
+    private const int MaxProbeButtons = 400;
+    private const int MaxProbeDropdowns = 200;
+
     public static UiDiagnosticsProbeSnapshot ReadUiDiagnosticsProbeOnMainThread()
     {
         var flow = NativeGameFlow.ReadGameFlowStateOnMainThread();
         var buttons = new List<string>();
         var dropdowns = new List<string>();
+        var buttonsTotal = 0;
+        var dropdownsTotal = 0;
+        var buttonsTruncated = false;
+        var dropdownsTruncated = false;
 
         try
         {
@@ -111,21 +119,25 @@ internal static class NativeScreenshotAndDiagnostics
                     var text = NativeGameFlow.ReadButtonText(btn);
                     var ev = NativeGameFlow.DescribeButtonEvents(btn);
                     var entry = $"[DIALOG]{(string.IsNullOrWhiteSpace(btn.name) ? "SIButton" : btn.name)}[{text}]({ev})";
-                    if (seenBtn.Add(entry)) buttons.Add(entry);
+                    if (!seenBtn.Add(entry)) return;
+                    if (buttons.Count < MaxProbeButtons) buttons.Add(entry);
+                    else buttonsTruncated = true;
                 });
             }
 
             foreach (var el in NativeUiTableHelper.AllElements())
             {
                 if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
-                if (buttons.Count < 60 && el.TryCast<SIButton>() is { } btn)
+                if (el.TryCast<SIButton>() is { } btn)
                 {
                     var text = NativeGameFlow.ReadButtonText(btn);
                     var ev = NativeGameFlow.DescribeButtonEvents(btn);
                     var entry = $"{(string.IsNullOrWhiteSpace(el.name) ? "SIButton" : el.name)}[{text}]({ev})";
-                    if (seenBtn.Add(entry)) buttons.Add(entry);
+                    if (!seenBtn.Add(entry)) continue;
+                    if (buttons.Count < MaxProbeButtons) buttons.Add(entry);
+                    else buttonsTruncated = true;
                 }
-                else if (dropdowns.Count < 25 && el.TryCast<SIDropdown>() is { } dd)
+                else if (el.TryCast<SIDropdown>() is { } dd)
                 {
                     var text = NativeGameFlow.ReadButtonText(dd);
                     var ev = NativeGameFlow.DescribeDropdownEvents(dd);
@@ -138,9 +150,14 @@ internal static class NativeScreenshotAndDiagnostics
                             : $"|opt0={sample}";
                     }
                     var entry = $"{(string.IsNullOrWhiteSpace(el.name) ? "SIDropdown" : el.name)}[{text}]({dd.m_choices?.Count ?? 0} choices,{ev}{extra})";
-                    if (seenDd.Add(entry)) dropdowns.Add(entry);
+                    if (!seenDd.Add(entry)) continue;
+                    if (dropdowns.Count < MaxProbeDropdowns) dropdowns.Add(entry);
+                    else dropdownsTruncated = true;
                 }
             }
+
+            buttonsTotal = seenBtn.Count;
+            dropdownsTotal = seenDd.Count;
         }
         catch { }
 
@@ -164,6 +181,10 @@ internal static class NativeScreenshotAndDiagnostics
             ActiveDialog = flow.ActiveDialog,
             VisibleButtons = buttons,
             VisibleDropdowns = dropdowns,
+            VisibleButtonsTotal = buttonsTotal,
+            VisibleDropdownsTotal = dropdownsTotal,
+            VisibleButtonsTruncated = buttonsTruncated,
+            VisibleDropdownsTruncated = dropdownsTruncated,
             BepInExLogPath = logPath
         };
     }

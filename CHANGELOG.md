@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.24] - 2026-12-06
+
+- Report the real number of visible buttons and dropdowns in the UI probe. get_diagnostics_bundle now returns visibleButtonsTotal, visibleDropdownsTotal, visibleButtonsTruncated and visibleDropdownsTruncated, and the probe keeps up to 400 buttons and 200 dropdowns instead of stopping at 60 and 25 without saying so.
+- Write those totals and whether the probe truncated into the issue bundle, and list every captured control instead of only the first 25 buttons and 15 dropdowns.
+
 ## [2.1.23] - 2026-12-06
 
 - Read the Squad Numbers page roster. get_shirt_numbers now returns every player the page lists with their current number, plus the numbers that are still free, taken from the number dropdown of the page itself.
