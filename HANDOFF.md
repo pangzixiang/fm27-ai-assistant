@@ -1,5 +1,23 @@
 # 开发交接
 
+## 2026-12-06 v2.1.33 通用批量提案（`propose_batch` + 战术快捷批量）与多步执行优化
+
+- 背景：此前所有 25 个 `propose_*` 工具均只生成单步提案，调整多项战术指令、多名阵容槽位或组合调整需反复往返 MCP 并在每步之间重复全量快照，效率偏低。
+- 实现（`mcode` `minimax/MiniMax-M4` `--effort max` 编写 + 主 Agent Diff 审阅、并发竞态修复与实机验收）：
+  - **通用批量提案 `propose_batch`**：在 `AgentToolRegistry` / `AgentToolProposals` 新增 `propose_batch`（`items[{tool, arguments}]`，1..30 项，支持所有非 `propose_batch` 的 `propose_*` 工具同构或异构组合；自动继承外层 `title`（带 `[n]`）与 `rationale`；禁止嵌套、禁止非提案工具、禁止混合比赛内外步骤、拦截同槽位/同球员/超额换人冲突）。
+  - **战术快捷批量**：`propose_tactic_change` 新增 `operation="batch"` 与 `changes` 有序数组（1..30 项非 batch 战术操作），保持原有单条参数 100% 向后兼容；`GameToolCatalog.ValidateArguments` 新增 `array` 类型与 `minItems`/`maxItems` 校验。
+  - **暂存与执行提速**：`AgentToolExecutor` 新增单次暂存作用域缓存 `BeginStagingScope()`（同批内 9 类只读查询各只走一次游戏管道）；`ActionExecutionEngine` 仅在下一步 `RequiresDuringMatch` 时重拍全量快照，非比赛多步跳过冗余中间快照；`GamePipeServer.ApplyOrReadAsync` 对非比赛非团队训练的 `Execute` 改走 `CaptureLightHeaderAsync`（比赛内 `SetTacticMentality`/`SwitchTacticSlot` 自动升级全量快照）。
+  - **回执与并发安全**：`GameToolSession` 对多步提案与 `propose_batch` 统一走 `Processing` 回执 + `wait_for_proposal`，返回 `totalSteps`/`completedSteps`，扩展 `PreviewKey` 战术字段覆盖；主 Agent 审阅时修复了 `full_auto` 比赛内异步批量提案的 `AutoPausedLiveMatch` 归属竞态（改在启动后台执行前通过 `Interlocked` 原子移交并在 `DrainProposalQueueAsync` 完成后恢复）。
+  - **文档与技能**：同步更新 `docs/ACTIONS_AND_DATA.md`、`skills/fm27-mcp-use/SKILL.md`、`CHANGELOG.md`，版本升至 `2.1.33`（MCP 工具总数 89 → 90）。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 336/336 通过（含新增 `V133BatchProposalsTests` 20 项及 `McpBridgeAcceptanceTests.BatchProposalFlowsThroughMcpSessionWithProcessingAndRequestId` 真实 MCP 进程端到端测试）。
+- 141 实机（独立副本 `FM27-BatchQA-v2133.fm`，柏林赫塔 `2028-11-11` MatchDay `Tactics`）：
+  - `assisted` 模式 `propose_batch` 一次交换两名替补槽位（slot 11 ↔ slot 12）：单次暂存 `PendingConfirmation`（`totalSteps=2`）→ 单次 `confirm_proposal`（`Processing`）→ `wait_for_proposal` 回读 `Applied`（`completedSteps=2/2`），`get_proposal_status(request_id)` 精准恢复回执。
+  - `full_auto` 模式 `propose_batch` 一次还原两名替补槽位：`Applied`（`completedSteps=2/2`）。
+  - `PartialStopped` 遇错止损验证（3 步异构批次：合法槽位 + 非法心态 + 合法槽位）：第 1 步 `Applied`，第 2 步 `Failed`，第 3 步未执行，回读 `PartialStopped`（`totalSteps=3`、`completedSteps=1`、`executedSteps=2`）。
+- 正式档核对与收尾：`FM27-AUTO-2026-07-15.fm` 哈希 `A3B647CA1E404F7944E43E444ADF60E1B26E93575613569A75AB3EF143DFDD24` 在部署前后与回载后完全一致；已回载（2028-11-11 柏林赫塔、`full_auto`、关闭赛前自动存档）；`FM27-BatchQA-v2133.fm`、`Downloads\fm27-v2133` 与计划任务 `FM27-Launch-v2133` 已清理。
+- 发行资产：`FM27AiAssistant-v2.1.33-win-x64-full.zip`（SHA-256 `c4e4e00d6280b1cd12ebc9c62e071bb95eee94aaf8de657d18abc95c9b17cebe`）、`FM27AiAssistant-v2.1.33-hermes.zip`（`36e46ff6499b24cb0051faceba2fdbde2a4de1cb81d0113d9254200bd32cadc8`）。
+- Hermes（Orange Pi）：`fm27` 与 `fm27-local` 的 `fm27-mcp-use/SKILL.md` 已同步到 v2.1.33（SHA-256 `9d80256ddd25666fddd7799d01634b51572ff93eab694edfaaa2f5105303f4a6`，备份在 `backups/fm27-v2133.v2133/`）；`server-hermes` 已重启并从容器内复验 `version=2.1.33.0`、90 工具（含 `propose_batch`）与正式档状态。
+
 ## 2026-12-06 v2.1.32 修复 Hermes 工单 `9700f9d646`（比赛中伤病弹窗循环、伤员不可见与待确认换人槽位蒸发）
 
 - 根因（经 141 卡在 77′ 的实机截图与诊断确认）：2028-11-11 卡尔斯鲁厄SC vs 柏林赫塔 77′，47 号塞利姆·塔利布（MCL，slot 6）带红十字重伤，FM27 弹出「有受伤的球员（西鲁斯·莫特卡勒米告诉你，场上还有一名伤员呢。）」阻止关闭战术面板；但旧插件存在 4 处叠加缺陷：

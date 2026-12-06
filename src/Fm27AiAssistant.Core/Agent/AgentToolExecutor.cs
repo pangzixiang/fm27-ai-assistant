@@ -48,6 +48,13 @@ internal sealed partial class AgentToolExecutor
     private readonly Lazy<Task<GameSnapshot>> _snapshot;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<Task<ToolValue>>> _reads = new();
 
+    /// <summary>
+    /// Staging reads (the FM27 page queries a proposal builder needs) are memoised per executor instance, so a
+    /// batch that stages several changes pays one game round trip per query type instead of one per item.
+    /// A new tool call builds a new executor, so every call still starts from a fresh read.
+    /// </summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, object> _stagingReads = new();
+
     internal AgentToolExecutor(IGameGateway gateway, GameSnapshot header, SaveMemoryStore memory,
         SkillCatalog skills, bool english, CancellationToken cancellationToken,
         string userMessage = "", GlobalPreferencesStore? globalPreferences = null)
@@ -85,6 +92,7 @@ internal sealed partial class AgentToolExecutor
                 : await SnapshotAsync();
             VerifyBranch(snapshot);
             var live = await PrepareSetupPageAsync(name, args, snapshot, cancellationToken);
+            BeginStagingScope();
             var proposal = await BuildProposal(name, args, live, cancellationToken);
             ValidateProposal(proposal, live);
             return new GameToolResult(null, proposal, live);
@@ -105,6 +113,56 @@ internal sealed partial class AgentToolExecutor
         VerifyBranch(snapshot);
         return snapshot;
     }
+
+    /// <summary>
+    /// Starts a new staging scope. Reads are memoised for one proposal build (so a batch hits the game pipe once
+    /// per query type), but a later tool call must still observe fresh FM27 state.
+    /// </summary>
+    internal void BeginStagingScope() => _stagingReads.Clear();
+
+    /// <summary>Runs a staging read once per staging scope and reuses the result afterwards.</summary>
+    private Task<T> CachedStagingRead<T>(string key, Func<Task<T>> read)
+    {
+        var entry = (StagingRead<T>)_stagingReads.GetOrAdd(key, _ => new StagingRead<T>(read));
+        return entry.Value.Value;
+    }
+
+    /// <summary>One memoised staging read; the lazy keeps a racing second caller from reading FM27 twice.</summary>
+    private sealed class StagingRead<T>
+    {
+        public StagingRead(Func<Task<T>> read) => Value = new Lazy<Task<T>>(read);
+        public Lazy<Task<T>> Value { get; }
+    }
+
+    private Task<TacticDetailSnapshot?> CachedTacticDetailAsync(CancellationToken ct) =>
+        CachedStagingRead("tactic_detail", () => _gateway.QueryTacticDetailAsync(ct));
+
+    private Task<SetPieceOverviewSnapshot?> CachedSetPiecesAsync(string? kind, CancellationToken ct) =>
+        CachedStagingRead("set_pieces:" + StagingReadKey(kind), () => _gateway.QuerySetPiecesAsync(kind, ct));
+
+    private Task<SetPieceTakersSnapshot?> CachedSetPieceTakersAsync(string? kind, CancellationToken ct) =>
+        CachedStagingRead("set_piece_takers:" + StagingReadKey(kind), () => _gateway.QuerySetPieceTakersAsync(kind, ct));
+
+    private Task<PenaltiesSnapshot?> CachedPenaltiesAsync(CancellationToken ct) =>
+        CachedStagingRead("penalties", () => _gateway.QueryPenaltiesAsync(ct));
+
+    private Task<CaptainsSnapshot?> CachedCaptainsAsync(CancellationToken ct) =>
+        CachedStagingRead("captains", () => _gateway.QueryCaptainsAsync(ct));
+
+    private Task<TrainingWeekStylesSnapshot?> CachedTrainingWeekStylesAsync(CancellationToken ct) =>
+        CachedStagingRead("training_week_styles", () => _gateway.QueryTrainingWeekStylesAsync(ct));
+
+    private Task<CoachAssignmentsSnapshot?> CachedCoachAssignmentsAsync(CancellationToken ct) =>
+        CachedStagingRead("coach_assignments", () => _gateway.QueryCoachAssignmentsAsync(ct));
+
+    private Task<MentoringGroupsSnapshot?> CachedMentoringGroupsAsync(CancellationToken ct) =>
+        CachedStagingRead("mentoring_groups", () => _gateway.QueryMentoringGroupsAsync(ct));
+
+    private Task<OppositionInstructionsSnapshot?> CachedOppositionInstructionsAsync(CancellationToken ct) =>
+        CachedStagingRead("opposition_instructions", () => _gateway.QueryOppositionInstructionsAsync(ct));
+
+    private static string StagingReadKey(string? kind) =>
+        string.IsNullOrWhiteSpace(kind) ? string.Empty : kind.Trim().ToLowerInvariant();
 
     private async Task<GameSnapshot> PrepareSetupPageAsync(string name, JsonElement args, GameSnapshot live, CancellationToken ct)
     {
@@ -145,6 +203,7 @@ internal sealed partial class AgentToolExecutor
                 var live = await _gateway.CaptureSnapshotAsync(ct);
                 VerifyBranch(live);
                 live = await PrepareSetupPageAsync(call.Name, args, live, ct);
+                BeginStagingScope();
                 var proposal = await BuildProposal(call.Name, args, live, ct);
                 ValidateProposal(proposal, live);
                 var intensityPreview = proposal.Steps.Any(step => step.Kind == AssistantActionKind.ApplyIndividualTraining &&

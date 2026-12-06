@@ -97,6 +97,65 @@ MCP 先生成带前后对比的提案，玩家在自己的 Agent 会话里确认
 
 `GamePipeServer` 在比赛中会把这两个动作的步骤标志归一为 `RequiresDuringMatch=true, RequiresOutsideMatch=false`，因此不会被「仅限赛外」拦截；`ReadbackAsync` 对这两个动作走比赛内回读。
 
+## 批量提案（`propose_batch` / `propose_tactic_change(operation="batch")`）
+
+批量提案把「本应属于同一次玩家决策」的多个变更合并为一份多步骤提案：MCP 只生成一次预览，玩家只确认一次，`ActionExecutionEngine` 按顺序逐步执行并在失败处立即停止。批量不改变任何单项提案的前置条件（存档分支核对、写锁、比赛指纹、玩家确认）——它只改变提案的粒度。
+
+### `propose_batch`
+
+| 参数 | 类型 | 说明 |
+| --- | --- | --- |
+| `title` | `string`（必填） | 整批提案标题，显示在预览与确认回执中 |
+| `rationale` | `string`（必填） | 整批提案理由 |
+| `items` | `array`（必填，最多 30 项） | 有序步骤数组，每项为 `{ tool, arguments }`：`tool` 为 `propose_*` 工具名，`arguments` 为该工具的参数对象 |
+
+- **拍平为多步骤提案**：所有 item 拍平成同一份多步骤提案（`steps`），不是嵌套提案。
+- **标题继承**：省略 `title` 的 item 使用批次标题并追加序号 `… [n]`（n 从 1 开始），便于在预览与逐项回执里区分来源。
+- **理由继承**：省略 `rationale` 的 item 使用批次理由。
+- **只允许 `propose_*`**：`items[].tool` 只接受提案类工具，只读工具（`get_*` 等）不能放进批次。
+- **不允许嵌套**：item 内不得再出现 `propose_batch` 或 `propose_tactic_change(operation="batch")`。
+- **不混合比赛内外**：同时含比赛中步骤（如 `propose_live_tweak`、比赛中可用的 `propose_tactic_change`）与赛外步骤的批次被拒绝，请拆成两批分别提案。
+- **场上换人冲突被拒绝**：同一批里互相冲突的换人（例如同一名球员既被换下又被换上、同一停表机会内重复换人）会被拒绝，不会部分执行。
+- **一次玩家确认**：整批只生成一个提案 ID 与一个预览版本，玩家在自己的 Agent 会话里确认这份合并预览后，再用 `confirm_proposal` 提交整批。
+
+### `propose_tactic_change(operation="batch")`
+
+| 参数 | 类型 | 说明 |
+| --- | --- | --- |
+| `operation` | `"batch"`（必填） | 批量模式标识 |
+| `title` / `rationale` | `string`（必填） | 批次标题与理由，语义同 `propose_batch` |
+| `changes` | `array`（必填，1..30 项） | 有序的战术变更数组，每项是一个**非 batch** 的 `propose_tactic_change` 操作及其参数 |
+
+- `changes` 按数组顺序逐步执行，数组顺序即执行顺序。
+- 每项必须是非 `batch` 的战术操作（`set_style`、`set_mentality`、`set_team_instruction`、`set_player_instruction`、`switch_slot`、`copy_slot`、`clear_slot`、`delete_file`），`changes` 内不允许再嵌套 `batch`。
+- 每项的 `title`/`rationale` 可省略，省略时沿用批次标题（追加 `… [n]`）与批次理由。
+- 跨工具的批量（战术 + 训练 + 阵容等）用 `propose_batch`，不要用本操作。
+
+### 多步骤提案的回执与执行
+
+| 字段 | 说明 |
+| --- | --- |
+| `status` | 多步骤提案确认后先返回 `Processing`，表示写入仍在进行 |
+| `totalSteps` | 本次提案的步骤总数 |
+| `completedSteps` | 已完成并回读通过的步骤数 |
+| `steps` | 逐步骤回执数组，每项含 `stepId`、`title`、`status`、`message`、`readbackBefore`、`readbackAfter`、`submittedToGame` |
+
+- **必须等待**：多步骤提案返回 `Processing` 时，用同一 `proposal_id` 调用 `wait_for_proposal`（或 `get_proposal_status`）取最终回执；超时用同一 ID 接着等，不要重复 `confirm_proposal`。
+- **`PartialStopped` 语义**：表示执行在某个失败步骤处**已经停止**，该步骤之后的步骤**没有被应用**（不是「已应用但未确认」）。先回读当前实际状态，修正失败原因（目标槽位被占用、指令 ID 失效、页面被弹窗遮挡等），再把**未完成的剩余步骤**重新提案一次；不要直接重发整批。
+
+### 什么时候该批量
+
+适合批量：
+
+- 几项互相独立但属于同一次玩家决策的变更，例如同一名球员同时调整角色定位与球员指令，或同一场比赛的赛前阵容与心态调整。
+- 希望玩家只确认一次、只看一份合并的前后对比。
+
+不适合批量：
+
+- 互不相关的决策，例如转会报价与训练强度、签下两名不同球员——应拆成独立提案分别确认。
+- 混合比赛内外动作——必须拆成两批分别提案。
+- 需要中途人工判断的步骤——批量一旦在某步失败即停止，不适合把「先看看效果再决定」的环节塞进同一批。
+
 ## 会话与诊断
 
 - MCP 默认监听所有 IPv4 接口（`0.0.0.0:5728`）。其他电脑可直接通过 HTTP 使用同一套 MCP 工具；Windows 防火墙规则由安装脚本或维护 Skill 管理。插件通过当前用户的命名管道提供游戏接口。模型、会话和执教资料由客户端管理。

@@ -22,6 +22,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 - **对手情报一站式读取**：`get_opponent_intel` 走独立快读通道，默认一次性聚合对手基础信息、已解码的近况（W/D/L）、最近 5 场赛果（`recentMatches`）、对手主力与伤停名单（`keyPlayers`/`injuredOrSuspendedPlayers`）、原生「对手报告」页（`squadNews`/`previousMeetings`/`analystTiles`，也可显式 `navigate_to_screen(screen="opponent_report")`）及收件箱对手/球探/赛前报告（`inboxReports`）；对手指令页已打开时自动附带，比赛日可传 `include_opposition_instructions=true` 主动切页读取。若只需免切页快读（或比赛中），可将 `include_report_page`、`include_inbox_reports` 设为 `false`。
 - 清除个人训练重点/角色用 `propose_squad_or_training_action` 的 `ClearIndividualTraining`；恢复强度自动把 `part` 设为 `intensity`。
 - 玩家要改游戏时，先调用相应的 `propose_*`，展示变更前后、目标和提醒。等玩家明确确认这份预览后，用返回的 `proposalId` 和 `previewVersion` 调用 `confirm_proposal`。
+- **一次提案多项改动**：多个属于同一次玩家决策的独立改动，用 `propose_batch` 合成一份提案（`items[{tool, arguments}]`，最多 30 项，只接受 `propose_*` 工具，不能嵌套 `propose_batch`，不能混合比赛内外动作，冲突的场上换人会被拒绝）；纯战术批量用 `propose_tactic_change(operation="batch")`（`changes` 有序数组 1..30 项，每项为非 batch 操作）。批量整批只确认一次；未写 `title`/`rationale` 的项继承批次标题（带 `… [n]` 序号）与批次理由。
 - **v2.0.0 纯 MCP 全自动游玩（零模拟点击、零截图）**：
   - 使用 `set_autonomy_policy` 切换自治策略：`assisted`（默认，全部提案待人类确认）、`supervised`（高频流程推进直连 + 业务变更待确认）、`full_auto`（自动确认提案，并默认在赛前提交/开球前自动执行 `save_as` Checkpoint 另存为，不覆盖主档）。
   - 标准全自动主循环：`get_game_flow_state`（主菜单也可用）→ 主菜单用 `manage_save_game` 读档 → 有弹窗调用 `respond_dialog` → 有发布会/更衣室喊话/谈话调用 `get_active_conversation` + `respond_conversation` → 有必答邮件调用 `list_inbox_messages` + `get_inbox_message` + `respond_inbox_message`（含下拉选择型邮件如「季前集训时间待定」「季前集训营」，`actions` 会展开为 `"<菜单>: <选项>"`，直接传对应 `actionId` 即可）→ 比赛日调用 `get_match_day_flow` + `control_match_flow`（支持 `set_playback` 将 `highlight_mode` 设为 `commentary_only` 关闭 3D/2D 比赛动画、`replays: "off"` 关闭回放、调节倍速；以及 `quick_pick_lineup`、`submit_team`、`kick_off`、`pause`/`resume`、`proceed_stage`、`skip_replay`、`leave_match`；不含 `instant_result` 与度假）+ `handle_dugout_advice` + `reset_match_tweaks` → 无阻塞时调用 `advance_game` 推进日期。
@@ -88,6 +89,14 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 - **比赛中改心态**：`propose_tactic_change(operation="set_mentality", mentality=...)` 在比赛中可用，助教从比赛底栏心态下拉直接写值，**绝不切到 Portal 战术页**；`mentality` 支持中英文（`Very Defensive`/`全力防守`、`Defensive`/`防守`、`Cautious`/`谨慎`、`Balanced`/`平衡`、`Positive`/`积极进取`、`Attacking`/`进攻`、`Very Attacking`/`全力进攻`）与唯一前缀。冷却期会直接失败并说明原因；回执为 `Applied`（已回读确认）或 `Unverified`（已选但回读不一致）。
 - **比赛中切战术槽**：`propose_tactic_change(operation="switch_slot", slot=1..3)` 在比赛中可用，助手按需打开比赛内战术覆盖层、点击目标槽位、确认并保证覆盖层关闭（失败时以 `confirm_changes=false` 恢复现场）。回执为 `Applied`、`PendingInGame`（等待下一次死球生效）或 `Unverified`。
 - **仍然只在赛前/赛后可用**：`set_style`、`copy_slot`、`clear_slot`、`delete_file`。比赛中提交会被拒绝，先用 `get_live_match_state` 读回当前值再提上述两项。
+
+## v2.1.33 行为变化
+
+- **通用批量提案 `propose_batch`**：`title`、`rationale`、`items`（`{tool, arguments}`）三项必填，最多 30 项。工具必须是 `propose_*`，不能嵌套 `propose_batch`，不能把比赛内外动作混在一批，冲突的场上换人会被拒绝。批量拍平成一份多步骤提案，整批只生成一个 `proposalId`/预览版本，玩家只确认一次。
+- **战术批量 `propose_tactic_change(operation="batch")`**：`changes` 为 1..30 项的有序数组，每项是一个非 batch 的战术操作（`set_style`/`set_mentality`/`set_team_instruction`/`set_player_instruction`/`switch_slot`/`copy_slot`/`clear_slot`/`delete_file`），数组顺序即执行顺序，不可再嵌套 `batch`。跨工具的批量请用 `propose_batch`。
+- **多步骤回执**：多步骤提案确认后可能先返回 `Processing`，此时用同一 `proposal_id` 调 `wait_for_proposal` 取最终回执（超时用同一 ID 接着等，不要重复 `confirm_proposal`）。回执带 `totalSteps`（总步数）、`completedSteps`（已完成步数）和逐步骤 `steps`（`status`/`message`/回读值）。
+- **`PartialStopped`**：执行在某个失败步骤处已停止，后续步骤**没有被应用**（不是「已应用但未确认」）。先回读当前实际状态、修正失败原因（槽位被占用、指令 ID 失效、弹窗遮挡等），再只把**未完成的剩余步骤**重新提案一次，不要重发整批。
+- **何时批量**：几项互相独立但属于同一次玩家决策的改动（如同一名球员同时改角色定位与球员指令、同一场比赛的赛前阵容与心态）。**何时不要批量**：互不相关的决策（转会报价与训练强度、签两名不同球员）分别提案；比赛内外动作必须拆成两批；需要中途人工判断的环节不要塞进同一批。
 
 ## 连不上时
 

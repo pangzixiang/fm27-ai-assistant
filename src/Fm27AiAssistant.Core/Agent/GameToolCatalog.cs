@@ -46,7 +46,19 @@ public static class GameToolCatalog
         return tool;
     }
 
-    private static void ValidateArguments(string schemaJson, JsonElement arguments)
+    /// <summary>
+    /// Validates a tool call's arguments against the registry schema of <paramref name="toolName"/>.
+    /// The registry holds every tool, so proposal tools stay resolvable even when the external
+    /// client catalog omits the memory and skill helpers.
+    /// </summary>
+    internal static void ValidateToolArguments(string toolName, JsonElement arguments)
+    {
+        var definition = AgentToolRegistry.Tools.FirstOrDefault(tool => tool.Name == toolName)
+            ?? throw new ArgumentException("Unknown FM27 tool.");
+        ValidateArguments(definition.ParametersJsonSchema, arguments);
+    }
+
+    internal static void ValidateArguments(string schemaJson, JsonElement arguments)
     {
         if (arguments.ValueKind != JsonValueKind.Object) throw new ArgumentException("Tool arguments must be an object.");
         using var document = JsonDocument.Parse(schemaJson);
@@ -67,11 +79,22 @@ public static class GameToolCatalog
                 "object" => property.Value.ValueKind == JsonValueKind.Object,
                 "boolean" => property.Value.ValueKind is JsonValueKind.True or JsonValueKind.False,
                 "integer" => property.Value.ValueKind == JsonValueKind.Number && property.Value.TryGetInt32(out _),
+                "array" => property.Value.ValueKind == JsonValueKind.Array,
                 _ => false
             };
             if (!isExpectedType) throw new ArgumentException($"Expected {type} for {property.Name}.");
-            if (definition.TryGetProperty("enum", out var values) && !values.EnumerateArray()
-                    .Any(value => value.GetString() == property.Value.GetString()))
+            if (type == "array")
+            {
+                var count = property.Value.GetArrayLength();
+                if (definition.TryGetProperty("minItems", out var minItems) && minItems.TryGetInt32(out var minimum) &&
+                    count < minimum)
+                    throw new ArgumentException($"Expected at least {minimum} items for {property.Name}.");
+                if (definition.TryGetProperty("maxItems", out var maxItems) && maxItems.TryGetInt32(out var maximum) &&
+                    count > maximum)
+                    throw new ArgumentException($"Expected at most {maximum} items for {property.Name}.");
+            }
+            if (definition.TryGetProperty("enum", out var values) && property.Value.ValueKind == JsonValueKind.String &&
+                !values.EnumerateArray().Any(value => value.GetString() == property.Value.GetString()))
                 throw new ArgumentException($"Unsupported value for {property.Name}.");
         }
     }

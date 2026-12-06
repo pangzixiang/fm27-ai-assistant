@@ -164,11 +164,12 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         }
 
         var autoPausedForLiveProposal = false;
-        if (_autonomy.Policy == "full_auto" &&
-            name is "propose_match_substitution" or "propose_live_tweak" or "propose_player_tweak")
+        if (_autonomy.Policy == "full_auto" && TargetsLiveMatchProposal(name, arguments))
         {
             autoPausedForLiveProposal = await TryAutoPauseLiveMatchAsync(cancellationToken);
         }
+
+        ProposalRecord? entry = null;
 
         try
         {
@@ -193,7 +194,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
                 return result;
             }
 
-            var entry = new ProposalRecord(proposal, name, arguments.Clone(), PreviewKey(invocation))
+            entry = new ProposalRecord(proposal, name, arguments.Clone(), PreviewKey(invocation))
             {
                 PreviewMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                 RequestId = identity?.Id,
@@ -204,6 +205,12 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
 
             if (_autonomy.Policy == "full_auto")
             {
+                // A staged batch can still target the running match even when the tool arguments did not name it.
+                if (!autoPausedForLiveProposal && ProposalTargetsLiveMatch(entry))
+                    autoPausedForLiveProposal = await TryAutoPauseLiveMatchAsync(cancellationToken);
+                // Hand ownership of the auto-pause flag to the entry BEFORE starting background execution so
+                // DrainProposalQueueAsync can never observe a stale false if the write finishes right after the 1s wait.
+                entry.AutoPausedLiveMatch = autoPausedForLiveProposal;
                 return await AutoConfirmAsync(entry, cancellationToken);
             }
 
@@ -213,7 +220,12 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         {
             if (autoPausedForLiveProposal)
             {
-                await TryAutoResumeLiveMatchAsync();
+                // When entry.Execution is set, DrainProposalQueueAsync owns resuming after the write completes.
+                // Otherwise (synchronous completion or exception before background launch), resume here.
+                if (entry is null)
+                    await TryAutoResumeLiveMatchAsync();
+                else if (entry.Execution is null)
+                    await ResumeAutoPausedMatchAsync(entry);
             }
         }
     }
@@ -264,6 +276,76 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         {
             // Best-effort resume; caller can still resume explicitly if match entered a break.
         }
+    }
+
+    /// <summary>Proposal tools that write into a running match and therefore need a paused match in full_auto.</summary>
+    private static readonly string[] LiveMatchProposalTools =
+    [
+        "propose_match_substitution", "propose_live_tweak", "propose_player_tweak", "propose_tactic_change"
+    ];
+
+    /// <summary>
+    /// True when the staged call can write into a running match, so full_auto pauses the match before the write.
+    /// </summary>
+    private static bool TargetsLiveMatchProposal(string name, JsonElement arguments) => name switch
+    {
+        "propose_match_substitution" or "propose_live_tweak" or "propose_player_tweak" => true,
+        "propose_tactic_change" => ReadString(arguments, "operation") is "set_mentality" or "switch_slot" or "batch",
+        "propose_batch" => BatchTargetsLiveMatchProposal(arguments),
+        _ => false
+    };
+
+    /// <summary>
+    /// True when a batch item targets one of the live-match proposal tools. The declared item list is read first;
+    /// the generic scan stays as the fallback for any other argument shape.
+    /// </summary>
+    private static bool BatchTargetsLiveMatchProposal(JsonElement arguments)
+    {
+        if (arguments.ValueKind != JsonValueKind.Object ||
+            !arguments.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+            return MentionsLiveMatchProposal(arguments);
+
+        foreach (var item in items.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            if (!item.TryGetProperty("tool", out var tool) || tool.ValueKind != JsonValueKind.String) continue;
+            var toolName = tool.GetString() ?? string.Empty;
+            if (toolName is "propose_match_substitution" or "propose_live_tweak" or "propose_player_tweak")
+                return true;
+            if (toolName == "propose_tactic_change" &&
+                item.TryGetProperty("arguments", out var itemArguments) &&
+                ReadString(itemArguments, "operation") is "set_mentality" or "switch_slot" or "batch")
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Scans arguments for items that target one of the live-match proposal tools.</summary>
+    private static bool MentionsLiveMatchProposal(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.String => LiveMatchProposalTools.Contains(value.GetString() ?? string.Empty, StringComparer.Ordinal),
+        JsonValueKind.Array => value.EnumerateArray().Any(MentionsLiveMatchProposal),
+        JsonValueKind.Object => value.EnumerateObject().Any(property =>
+            LiveMatchProposalTools.Contains(property.Name, StringComparer.Ordinal) ||
+            MentionsLiveMatchProposal(property.Value)),
+        _ => false
+    };
+
+    /// <summary>True when a staged proposal holds a step that can only be applied during a live match.</summary>
+    private static bool ProposalTargetsLiveMatch(ProposalRecord entry) =>
+        entry.Proposal.Steps.Any(step => step.RequiresDuringMatch ||
+            step.Kind is AssistantActionKind.MakeMatchSubstitution or AssistantActionKind.ToggleTeamTacticalTweak
+                or AssistantActionKind.TogglePlayerTacticalTweak);
+
+    /// <summary>
+    /// Resumes a live match that full_auto paused for a proposal. Called once the background write finished, so the
+    /// match never resumes while a step of that proposal is still being applied.
+    /// </summary>
+    private async Task ResumeAutoPausedMatchAsync(ProposalRecord entry)
+    {
+        if (!entry.TakeAutoPauseResumeOwnership()) return;
+        await TryAutoResumeLiveMatchAsync();
     }
 
     private async Task TryAutoCheckpointAsync(CancellationToken cancellationToken)
@@ -349,8 +431,13 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         return await ApplyWithSoftCapAsync(entry, requestToken);
     }
 
+    /// <summary>
+    /// Multi-step proposals and batches always answer with a Processing receipt: the write keeps running on the
+    /// game side and the client collects the outcome with wait_for_proposal instead of holding the call open.
+    /// </summary>
     private static bool UsesProcessingReceipt(ProposalRecord entry) =>
-        entry.Name is "propose_tactic_change" or "propose_ige_edit" or "propose_ige_quick_action"
+        entry.Proposal.Steps.Count > 1 ||
+        entry.Name is "propose_batch" or "propose_tactic_change" or "propose_ige_edit" or "propose_ige_quick_action"
             or "propose_transfer_or_loan_bid" or "propose_contract_offer" or "propose_shirt_numbers" ||
         (entry.Proposal.Steps.Count == 1 && entry.Proposal.Steps[0].Kind == AssistantActionKind.ApplyPreMatchLineupSlot);
 
@@ -520,11 +607,19 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
     {
         var proposal = invocation.Proposal ?? throw new InvalidOperationException("The tool did not produce a game action.");
         var snapshot = invocation.PreviewSnapshot!;
+        // The active tactic slot and name belong to the preview of every tactic related change, not only of the
+        // pre-match proposals, so a changed tactic invalidates the staged preview.
+        var includeTactic = proposal.Category == "PreMatch" || proposal.Steps.Any(step => step.Kind is
+            AssistantActionKind.SetTacticStyle or AssistantActionKind.SetTacticMentality or
+            AssistantActionKind.ApplyPreMatchTeamInstruction or AssistantActionKind.ApplyPlayerInstruction or
+            AssistantActionKind.SwitchTacticSlot or AssistantActionKind.CopyTacticSlot or
+            AssistantActionKind.ClearTacticSlot or AssistantActionKind.ApplyPreMatchLineupSlot or
+            AssistantActionKind.ApplyPreMatchRole);
         return JsonSerializer.Serialize(new
         {
             proposal.SaveBranchKey, proposal.ExpectedMatchFingerprint, snapshot.CurrentDate,
-            tacticSlot = proposal.Category == "PreMatch" ? snapshot.Tactic.ActiveSlot : 0,
-            tacticName = proposal.Category == "PreMatch" ? snapshot.Tactic.TacticName : null,
+            tacticSlot = includeTactic ? snapshot.Tactic.ActiveSlot : 0,
+            tacticName = includeTactic ? snapshot.Tactic.TacticName : null,
             tacticCount = snapshot.Tactic.TacticCount,
             tacticSlots = snapshot.Tactic.TacticSlots.Select(s => new { s.Slot, s.Name, s.Valid, s.Active }),
             steps = proposal.Steps.Select(step => new { step.Kind, step.TargetPlayerId, step.Parameters, step.Diff })
@@ -534,24 +629,29 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
     private static (JsonElement, bool) Show(ProposalRecord entry)
     {
         if (entry.IsQueued && entry.Execution is null && entry.Result is null)
-            return Reply(new { ok = true, entry.Proposal.ProposalId, entry.RequestId, status = "Queued", entry.QueuePosition, entry.Proposal.SaveBranchKey });
+            return Reply(new { ok = true, entry.Proposal.ProposalId, entry.RequestId, status = "Queued", entry.QueuePosition, entry.Proposal.SaveBranchKey,
+                totalSteps = entry.Proposal.Steps.Count });
         if (entry.Execution is not null && entry.Result is null)
             return Reply(new { ok = true, entry.Proposal.ProposalId, entry.RequestId, status = "Processing",
                 nextAction = "wait_for_proposal",
                 summary = "Use wait_for_proposal with this proposal_id. The action has not yet been verified.",
-                entry.Proposal.SaveBranchKey });
+                entry.Proposal.SaveBranchKey, totalSteps = entry.Proposal.Steps.Count });
 
         if (entry.Result is not { } result)
         {
             return Reply(new { ok = true, entry.Proposal.ProposalId, entry.RequestId, previewVersion = PreviewVersion,
                 status = VerificationStatus.PendingConfirmation.ToString(), entry.Proposal.Title, entry.Proposal.SaveBranchKey,
+                totalSteps = entry.Proposal.Steps.Count,
                 steps = entry.Proposal.Steps.Select(step => new { kind = step.Kind.ToString(), step.Diff }),
                 warnings = entry.Proposal.PreApplyWarnings });
         }
 
         var successful = result.OverallStatus is VerificationStatus.Applied or VerificationStatus.PendingInGame or VerificationStatus.Cancelled;
+        var completedSteps = result.StepOutcomes.Count(step =>
+            step.Status is VerificationStatus.Applied or VerificationStatus.PendingInGame);
         return Reply(new { ok = successful, result.ProposalId, entry.RequestId, status = result.OverallStatus.ToString(), result.Summary,
             result.StaleReason, result.RequiresRefreshAndRegenerate, entry.Proposal.SaveBranchKey,
+            totalSteps = entry.Proposal.Steps.Count, completedSteps,
             timing = ProposalTiming(entry),
             steps = result.StepOutcomes.Select(step => new { step.StepId, step.Title, status = step.Status.ToString(),
                 step.Message, step.ReadbackBefore, step.ReadbackAfter, step.SubmittedToGame }) },
@@ -1077,6 +1177,14 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         public TaskCompletionSource QueueCompletion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool IsQueued { get; set; }
         public int QueuePosition { get; set; }
+        private int _autoPausedLiveMatch;
+        /// <summary>True while a live match stays paused for this proposal and the write still runs in the background.</summary>
+        public bool AutoPausedLiveMatch
+        {
+            get => Volatile.Read(ref _autoPausedLiveMatch) != 0;
+            set => Volatile.Write(ref _autoPausedLiveMatch, value ? 1 : 0);
+        }
+        public bool TakeAutoPauseResumeOwnership() => Interlocked.Exchange(ref _autoPausedLiveMatch, 0) != 0;
         public string? RequestId { get; init; }
         public string? RequestFingerprint { get; init; }
         public long PreviewMs { get; init; }

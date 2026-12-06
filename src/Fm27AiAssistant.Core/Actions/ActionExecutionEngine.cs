@@ -174,7 +174,8 @@ public sealed class ActionExecutionEngine
                 {
                     _unverifiedToggleSteps.Remove(stepKey);
                     hadAnySuccess = true;
-                    current = await _gateway.CaptureSnapshotAsync(cancellationToken);
+                    if (NeedsFreshSnapshotBeforeNextStep(proposal, index))
+                        current = await _gateway.CaptureSnapshotAsync(cancellationToken);
                     continue;
                 }
 
@@ -212,7 +213,9 @@ public sealed class ActionExecutionEngine
             {
                 hadAnySuccess = true;
                 _unverifiedToggleSteps.Remove(stepKey);
-                if (index < proposal.Steps.Count - 1)
+                // Only the next in-match step needs a fresh live snapshot (its StateFingerprint must stay current);
+                // outside-match steps do not need the redundant full capture between steps.
+                if (NeedsFreshSnapshotBeforeNextStep(proposal, index))
                     current = await _gateway.CaptureSnapshotAsync(cancellationToken);
                 continue;
             }
@@ -343,6 +346,14 @@ public sealed class ActionExecutionEngine
             ReadbackSnapshot = current
         };
     }
+
+    /// <summary>
+    /// True when the step after <paramref name="index"/> needs a fresh full snapshot: an in-match step compares the
+    /// live match fingerprint, so it must not run against the snapshot taken before the previous step. Outside-match
+    /// steps do not need the redundant inter-step capture.
+    /// </summary>
+    private static bool NeedsFreshSnapshotBeforeNextStep(ActionProposal proposal, int index) =>
+        index < proposal.Steps.Count - 1 && proposal.Steps[index + 1].RequiresDuringMatch;
 
     internal static string? ValidateStepsAgainstLiveState(
         IReadOnlyList<ActionStep> steps, GameSnapshot live, MatchDayFlowSnapshot? matchFlow = null)

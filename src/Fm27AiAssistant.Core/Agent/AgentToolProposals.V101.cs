@@ -45,7 +45,7 @@ internal sealed partial class AgentToolExecutor
         if (toOrder is { } to) parameters["toOrder"] = to.ToString();
         if (!string.IsNullOrWhiteSpace(expectedCurrent)) parameters["expectedCurrent"] = expectedCurrent;
 
-        var liveTakers = await _gateway.QuerySetPieceTakersAsync(kind, ct);
+        var liveTakers = await CachedSetPieceTakersAsync(kind, ct);
         var sideList = liveTakers?.IsOpen == true
             ? liveTakers.Sides.FirstOrDefault(s => s.Side.Equals(side, StringComparison.OrdinalIgnoreCase))?.Takers
             : null;
@@ -96,7 +96,7 @@ internal sealed partial class AgentToolExecutor
             ["operation"] = operation
         };
 
-        var current = await _gateway.QueryPenaltiesAsync(ct);
+        var current = await CachedPenaltiesAsync(ct);
         string before;
         string after;
 
@@ -183,7 +183,7 @@ internal sealed partial class AgentToolExecutor
         if (!string.IsNullOrWhiteSpace(player)) parameters["player"] = player;
         if (!string.IsNullOrWhiteSpace(expectedCurrent)) parameters["expectedCurrent"] = expectedCurrent;
 
-        var current = await _gateway.QueryCaptainsAsync(ct);
+        var current = await CachedCaptainsAsync(ct);
         string before;
         string after;
 
@@ -246,7 +246,7 @@ internal sealed partial class AgentToolExecutor
             throw new ArgumentException("week_date must be yyyy-MM-dd.");
         var monday = parsedDate.AddDays(-(((int)parsedDate.DayOfWeek + 6) % 7)).ToString("yyyy-MM-dd");
 
-        var current = await _gateway.QueryTrainingWeekStylesAsync(ct);
+        var current = await CachedTrainingWeekStylesAsync(ct);
         var week = current?.IsPageOpen == true
             ? current.Weeks.FirstOrDefault(w => w.WeekStartDate == monday)
             : null;
@@ -280,7 +280,7 @@ internal sealed partial class AgentToolExecutor
         if (!string.IsNullOrWhiteSpace(area)) parameters["area"] = area;
         if (!string.IsNullOrWhiteSpace(expectedCurrent)) parameters["expectedCurrent"] = expectedCurrent;
 
-        var current = await _gateway.QueryCoachAssignmentsAsync(ct);
+        var current = await CachedCoachAssignmentsAsync(ct);
         string before;
         string after;
 
@@ -329,7 +329,7 @@ internal sealed partial class AgentToolExecutor
         {
             ["operation"] = operation
         };
-        var current = await _gateway.QueryMentoringGroupsAsync(ct);
+        var current = await CachedMentoringGroupsAsync(ct);
         string before;
         string after;
 
@@ -432,7 +432,7 @@ internal sealed partial class AgentToolExecutor
         var value = Read(args, "value");
         var expectedCurrent = Read(args, "expected_current");
 
-        var current = await _gateway.QueryOppositionInstructionsAsync(ct);
+        var current = await CachedOppositionInstructionsAsync(ct);
         if (current is { HasNextMatch: false })
             throw new InvalidOperationException("There is no upcoming match for opposition instructions.");
         if (current is { IsFriendly: true, IsPageOpen: false })

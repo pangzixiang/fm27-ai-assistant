@@ -314,7 +314,7 @@ public sealed class McpBridgeAcceptanceTests
             Assert.False(File.Exists(Path.Combine(directory.FullName, "mcp-token.txt")));
             var list = await client.CallAsync("tools/list", new { });
             var names = list.GetProperty("tools").EnumerateArray().Select(tool => tool.GetProperty("name").GetString()).ToArray();
-            Assert.Equal(89, names.Length);
+            Assert.Equal(90, names.Length);
             Assert.Contains("wait_for_match_event", names);
             Assert.Contains("get_match_events", names);
             Assert.Contains("get_job_centre", names);
@@ -549,6 +549,81 @@ public sealed class McpBridgeAcceptanceTests
             await fixture.StopBridgeAsync();
             Assert.Equal(0, fixture.Companion.ExitCode);
             Assert.Contains($"http://0.0.0.0:{port}/mcp", File.ReadAllText(Path.Combine(directory.FullName, "mcp.log")));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task BatchProposalFlowsThroughMcpSessionWithProcessingAndRequestId()
+    {
+        var directory = Directory.CreateTempSubdirectory("fm27-mcp-batch-");
+        using var owner = Process.GetCurrentProcess();
+        try
+        {
+            var port = UnusedPort();
+            var game = new FakeGame();
+            game.LeaveMatch();
+            game.ReleaseTacticWrite.TrySetResult();
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
+            using var fixture = new CompanionFixture(owner, game, directory.FullName, port);
+            await fixture.WaitForStartupAsync();
+
+            var client = new JsonRpcClient(http);
+            await client.InitializeAsync();
+
+            // 1. propose_batch with request_id stages a 2-step heterogeneous proposal
+            var staged = await client.ToolAsync("propose_batch", new
+            {
+                request_id = "batch-req-001",
+                title = "Pre-match tactic + set piece batch",
+                rationale = "Adjust engagement and corner delivery together",
+                items = new object[]
+                {
+                    new { tool = "propose_tactic_change", arguments = new { operation = "set_team_instruction", instruction_id = 9, option_id = 1 } },
+                    new { tool = "propose_set_piece_change", arguments = new { kind = "corner", operation = "set_delivery", delivery = "out" } }
+                }
+            });
+            Assert.True(staged.GetProperty("ok").GetBoolean());
+            Assert.Equal("PendingConfirmation", Status(staged));
+            Assert.Equal(2, staged.GetProperty("totalSteps").GetInt32());
+            var proposalId = staged.GetProperty("proposalId").GetString()!;
+
+            // Confirming returns Applied (or Processing -> wait_for_proposal -> Applied)
+            var confirmed = await client.ToolAsync("confirm_proposal", new { proposal_id = proposalId, preview_version = 1 });
+            var final = Status(confirmed) == "Processing"
+                ? await client.ToolAsync("wait_for_proposal", new { proposal_id = proposalId, timeout_seconds = 10 })
+                : confirmed;
+            Assert.Equal("Applied", Status(final));
+            Assert.Equal(2, final.GetProperty("totalSteps").GetInt32());
+            Assert.Equal(2, final.GetProperty("completedSteps").GetInt32());
+            Assert.Equal(2, final.GetProperty("steps").GetArrayLength());
+
+            // Recovering by request_id returns the same receipt
+            var recovered = await client.ToolAsync("get_proposal_status", new { request_id = "batch-req-001" });
+            Assert.Equal(proposalId, recovered.GetProperty("proposalId").GetString());
+            Assert.Equal("Applied", Status(recovered));
+
+            // 2. propose_tactic_change(operation="batch") in full_auto auto-confirms and applies
+            await client.ToolAsync("set_autonomy_policy", new { policy = "full_auto", auto_checkpoint_before_match = false });
+            var tacticBatch = await client.ToolAsync("propose_tactic_change", new
+            {
+                operation = "batch",
+                title = "Two tactic edits",
+                rationale = "Test batch shortcut",
+                changes = new object[]
+                {
+                    new { operation = "set_mentality", mentality = "Positive" },
+                    new { operation = "set_team_instruction", instruction_id = 9, option_id = 1 }
+                }
+            });
+            var tacticFinal = Status(tacticBatch) == "Processing"
+                ? await client.ToolAsync("wait_for_proposal", new { proposal_id = tacticBatch.GetProperty("proposalId").GetString(), timeout_seconds = 10 })
+                : tacticBatch;
+            Assert.Equal("Applied", Status(tacticFinal));
+            Assert.Equal(2, tacticFinal.GetProperty("totalSteps").GetInt32());
+            Assert.Equal(2, tacticFinal.GetProperty("completedSteps").GetInt32());
+
+            await fixture.StopBridgeAsync();
         }
         finally { directory.Delete(recursive: true); }
     }
@@ -976,7 +1051,8 @@ public sealed class McpBridgeAcceptanceTests
                 LastKickoffPause = step.Parameters.GetValueOrDefault("pauseOnStart");
                 return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied };
             }
-            if (step.Kind == AssistantActionKind.ApplyPreMatchTeamInstruction)
+            if (step.Kind is AssistantActionKind.ApplyPreMatchTeamInstruction or AssistantActionKind.SetTacticMentality
+                or AssistantActionKind.ApplySetPieceRoutine)
             {
                 await ReleaseTacticWrite.Task.WaitAsync(cancellationToken);
                 return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied };

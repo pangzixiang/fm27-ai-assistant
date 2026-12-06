@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Fm27AiAssistant.Core.Actions;
 using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Memory;
@@ -8,9 +9,15 @@ namespace Fm27AiAssistant.Core.Agent;
 
 internal sealed partial class AgentToolExecutor
 {
-    private async Task<ActionProposal> BuildProposal(string name, JsonElement args, GameSnapshot live,
+    /// <summary>
+    /// Builds one staged proposal. The caller owns the live snapshot, so a batch can reuse a single
+    /// snapshot for every item instead of capturing one per item.
+    /// </summary>
+    internal async Task<ActionProposal> BuildProposal(string name, JsonElement args, GameSnapshot live,
         CancellationToken cancellationToken)
     {
+        if (name == "propose_batch")
+            return await BuildBatchProposalAsync(args, live, cancellationToken);
         if (name == "propose_tactic_change")
             return await BuildTacticProposalAsync(args, live, cancellationToken);
         if (name == "propose_set_piece_change")
@@ -205,6 +212,152 @@ internal sealed partial class AgentToolExecutor
             before ?? (_english ? "Current setting" : "当前设置"), afterValue ?? (_english ? "Proposed setting" : "拟改设置"));
     }
 
+    /// <summary>Upper bound for one batch: staged items and flattened steps alike.</summary>
+    internal const int MaxBatchItems = 30;
+
+    /// <summary>
+    /// Stages several existing propose_* tools as ONE ordered multi-step proposal so the player confirms a
+    /// single decision. Every item is built against the same live snapshot and the same memoised staging
+    /// reads, so the batch costs one game round trip instead of one per item.
+    /// </summary>
+    internal async Task<ActionProposal> BuildBatchProposalAsync(JsonElement args, GameSnapshot live,
+        CancellationToken cancellationToken)
+    {
+        var title = Required(args, "title");
+        var rationale = Required(args, "rationale");
+        if (!args.TryGetProperty("items", out var itemsElement) || itemsElement.ValueKind != JsonValueKind.Array)
+            throw new ArgumentException("items must be an array of {tool, arguments} objects.");
+        var items = itemsElement.EnumerateArray().ToList();
+        if (items.Count == 0) throw new ArgumentException("A batch needs at least one item.");
+        if (items.Count > MaxBatchItems) throw new ArgumentException($"A batch accepts at most {MaxBatchItems} items.");
+
+        var subProposals = new List<ActionProposal>();
+        for (var index = 0; index < items.Count; index++)
+        {
+            var item = items[index];
+            if (item.ValueKind != JsonValueKind.Object)
+                throw new ArgumentException($"Batch item {index + 1} must be an object.");
+            if (!item.TryGetProperty("tool", out var toolElement) || toolElement.ValueKind != JsonValueKind.String ||
+                string.IsNullOrWhiteSpace(toolElement.GetString()))
+                throw new ArgumentException($"Batch item {index + 1} needs a tool name.");
+            var itemTool = toolElement.GetString()!.Trim();
+            if (itemTool == "propose_batch")
+                throw new ArgumentException("A batch cannot contain another batch.");
+            if (!AgentToolRegistry.IsProposal(itemTool) || !AgentToolRegistry.Tools.Any(tool => tool.Name == itemTool))
+                throw new ArgumentException($"'{itemTool}' is not a proposal tool.");
+            if (!item.TryGetProperty("arguments", out var itemArguments) || itemArguments.ValueKind != JsonValueKind.Object)
+                throw new ArgumentException($"Batch item {index + 1} needs an arguments object.");
+            var normalized = NormalizeBatchItem(itemTool, itemArguments, title, rationale, index);
+            GameToolCatalog.ValidateToolArguments(itemTool, normalized);
+            subProposals.Add(await BuildProposal(itemTool, normalized, live, cancellationToken));
+        }
+
+        var steps = subProposals.SelectMany(proposal => proposal.Steps).ToList();
+        if (steps.Count > MaxBatchItems) throw new ArgumentException($"A batch accepts at most {MaxBatchItems} steps.");
+        ValidateBatchMatchMode(steps);
+        ValidateBatchSubstitutions(steps, live);
+        return MergeBatchProposal(subProposals, steps, live, title, rationale);
+    }
+
+    /// <summary>
+    /// Copies one batch item's arguments and fills in the inherited title and rationale when the target tool
+    /// requires them and the item left them out.
+    /// </summary>
+    private static JsonElement NormalizeBatchItem(string itemTool, JsonElement itemArguments, string batchTitle,
+        string batchRationale, int index)
+    {
+        var normalized = new JsonObject();
+        var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var blank = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var property in itemArguments.EnumerateObject())
+        {
+            present.Add(property.Name);
+            normalized[property.Name] = JsonNode.Parse(property.Value.GetRawText());
+            if (property.Value.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(property.Value.GetString()))
+                blank.Add(property.Name);
+        }
+        if (ToolRequiresArgument(itemTool, "title") && (!present.Contains("title") || blank.Contains("title")))
+            normalized["title"] = $"{batchTitle} [{index + 1}]";
+        if (ToolRequiresArgument(itemTool, "rationale") && (!present.Contains("rationale") || blank.Contains("rationale")))
+            normalized["rationale"] = batchRationale;
+        using var document = JsonDocument.Parse(normalized.ToJsonString());
+        return document.RootElement.Clone();
+    }
+
+    private static bool ToolRequiresArgument(string toolName, string argumentName)
+    {
+        var definition = AgentToolRegistry.Tools.FirstOrDefault(tool => tool.Name == toolName);
+        if (definition is null) return false;
+        using var document = JsonDocument.Parse(definition.ParametersJsonSchema);
+        if (!document.RootElement.TryGetProperty("required", out var required)) return false;
+        return required.EnumerateArray().Any(value => value.GetString() == argumentName);
+    }
+
+    /// <summary>A batch may only stage changes that share the same match context.</summary>
+    private static void ValidateBatchMatchMode(List<ActionStep> steps)
+    {
+        if (steps.Any(step => step.RequiresDuringMatch) && steps.Any(step => step.RequiresOutsideMatch))
+            throw new ArgumentException("A batch cannot mix in-match and outside-match changes.");
+    }
+
+    /// <summary>
+    /// A live batch may not reuse a substitution slot, an outgoing player or an incoming player, and may not
+    /// ask for more substitutions than FM27 still allows.
+    /// </summary>
+    private static void ValidateBatchSubstitutions(List<ActionStep> steps, GameSnapshot live)
+    {
+        var substitutions = steps.Where(step => step.Kind == AssistantActionKind.MakeMatchSubstitution).ToList();
+        if (substitutions.Count == 0) return;
+        var slots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var outgoing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var incoming = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var step in substitutions)
+        {
+            var slot = step.Parameters.GetValueOrDefault("slotIndex");
+            if (!string.IsNullOrWhiteSpace(slot) && !slots.Add(slot))
+                throw new ArgumentException($"Two substitutions target the same slot ({slot}).");
+            var offPlayer = step.Parameters.GetValueOrDefault("offPlayerId");
+            if (!string.IsNullOrWhiteSpace(offPlayer) && !outgoing.Add(offPlayer))
+                throw new ArgumentException($"Two substitutions replace the same player ({offPlayer}).");
+            if (step.TargetPlayerId is > 0 && !incoming.Add(step.TargetPlayerId.Value.ToString()))
+                throw new ArgumentException($"The same substitute ({step.TargetPlayerId}) cannot enter twice.");
+        }
+        if (live.Match.SubsRemaining is { } remaining && substitutions.Count > remaining)
+            throw new ArgumentException($"The batch stages {substitutions.Count} substitutions but only {remaining} remain.");
+    }
+
+    /// <summary>Merges the staged sub-proposals into one proposal that keeps the batch's own title and rationale.</summary>
+    private static ActionProposal MergeBatchProposal(List<ActionProposal> subProposals, List<ActionStep> steps,
+        GameSnapshot live, string title, string rationale)
+    {
+        var duringMatch = steps.Any(step => step.RequiresDuringMatch);
+        var warnings = subProposals.SelectMany(proposal => proposal.PreApplyWarnings)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        return new ActionProposal
+        {
+            SaveBranchKey = live.Save.SaveBranchKey,
+            Category = duringMatch ? subProposals[0].Category : ResolveBatchCategory(subProposals),
+            Title = title,
+            Rationale = rationale,
+            ExpectedMatchFingerprint = duringMatch ? live.Match.StateFingerprint : null,
+            ProposedAtMatchMinute = duringMatch ? live.Match.Minute : null,
+            ProposedAtScore = duringMatch ? $"{live.Match.HomeScore}-{live.Match.AwayScore}" : null,
+            Steps = steps,
+            PreApplyWarnings = warnings
+        };
+    }
+
+    private static string ResolveBatchCategory(List<ActionProposal> subProposals)
+    {
+        var categories = subProposals.Select(proposal => proposal.Category)
+            .Where(category => !string.IsNullOrWhiteSpace(category))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (categories.Count == 1) return categories[0];
+        if (categories.Any(category => category.Equals("PreMatch", StringComparison.OrdinalIgnoreCase)))
+            return "PreMatch";
+        return "Batch";
+    }
+
     private static ActionProposal Single(GameSnapshot live, AssistantActionKind action, string title, string rationale,
         Dictionary<string, string> parameters, int? player, string before, string after)
     {
@@ -241,6 +394,15 @@ internal sealed partial class AgentToolExecutor
             or AssistantActionKind.SetTacticMentality or AssistantActionKind.SwitchTacticSlot;
 
     private async Task<ActionProposal> BuildTacticProposalAsync(JsonElement args, GameSnapshot live,
+        CancellationToken cancellationToken)
+    {
+        if (string.Equals(Required(args, "operation"), "batch", StringComparison.OrdinalIgnoreCase))
+            return await BuildTacticBatchProposalAsync(args, live, cancellationToken);
+        return await BuildSingleTacticProposalAsync(args, live, cancellationToken);
+    }
+
+    /// <summary>Stages one tactic change; the "batch" operation is handled by the caller.</summary>
+    private async Task<ActionProposal> BuildSingleTacticProposalAsync(JsonElement args, GameSnapshot live,
         CancellationToken cancellationToken)
     {
         var operation = Required(args, "operation");
@@ -289,7 +451,7 @@ internal sealed partial class AgentToolExecutor
                     throw new InvalidOperationException("This save has no tactic to change.");
                 var instructionId = RequiredInt(args, "instruction_id");
                 var optionId = RequiredInt(args, "option_id");
-                var detail = await _gateway.QueryTacticDetailAsync(cancellationToken)
+                var detail = await CachedTacticDetailAsync(cancellationToken)
                     ?? throw new InvalidOperationException("FM27 did not return the team instructions. Open the tactics page and retry.");
                 if (!string.IsNullOrWhiteSpace(detail.Error)) throw new InvalidOperationException(detail.Error);
                 var setting = detail.TeamInstructions.FirstOrDefault(i => i.Id == instructionId)
@@ -313,7 +475,7 @@ internal sealed partial class AgentToolExecutor
                 var optionId = RequiredInt(args, "option_id");
                 if (slotIndex is < 0 or > 10)
                     throw new ArgumentException("slot_index must be 0-10.");
-                var detail = await _gateway.QueryTacticDetailAsync(cancellationToken)
+                var detail = await CachedTacticDetailAsync(cancellationToken)
                     ?? throw new InvalidOperationException("FM27 did not return the player instructions. Open the tactics page and retry.");
                 if (!string.IsNullOrWhiteSpace(detail.Error)) throw new InvalidOperationException(detail.Error);
                 var slot = detail.Players.FirstOrDefault(p => p.SlotIndex == slotIndex)
@@ -407,6 +569,101 @@ internal sealed partial class AgentToolExecutor
         return Single(live, kind, title, rationale, parameters, null, before, after);
     }
 
+    /// <summary>The tactic operations a batch may repeat; "batch" itself is not repeatable.</summary>
+    private static readonly HashSet<string> TacticBatchOperations = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "set_style", "set_mentality", "set_team_instruction", "set_player_instruction",
+        "switch_slot", "copy_slot", "clear_slot", "delete_file"
+    };
+
+    /// <summary>
+    /// Stages an ordered list of tactic changes as ONE multi-step proposal, reusing the live snapshot and the
+    /// memoised tactic detail read for every change.
+    /// </summary>
+    private async Task<ActionProposal> BuildTacticBatchProposalAsync(JsonElement args, GameSnapshot live,
+        CancellationToken cancellationToken)
+    {
+        var title = Required(args, "title");
+        var rationale = Required(args, "rationale");
+        if (!args.TryGetProperty("changes", out var changesElement) || changesElement.ValueKind != JsonValueKind.Array)
+            throw new ArgumentException("changes must be an array of tactic changes.");
+        var changes = changesElement.EnumerateArray().ToList();
+        if (changes.Count == 0) throw new ArgumentException("A tactic batch needs at least one change.");
+        if (changes.Count > MaxBatchItems)
+            throw new ArgumentException($"A tactic batch accepts at most {MaxBatchItems} changes.");
+
+        var subProposals = new List<ActionProposal>();
+        for (var index = 0; index < changes.Count; index++)
+        {
+            var change = changes[index];
+            if (change.ValueKind != JsonValueKind.Object)
+                throw new ArgumentException($"Tactic change {index + 1} must be an object.");
+            if (!change.TryGetProperty("operation", out var operationElement) ||
+                operationElement.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(operationElement.GetString()))
+                throw new ArgumentException($"Tactic change {index + 1} needs an operation.");
+            var operation = operationElement.GetString()!.Trim();
+            if (string.Equals(operation, "batch", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("A tactic batch cannot contain another batch.");
+            if (!TacticBatchOperations.Contains(operation))
+                throw new ArgumentException($"Unsupported tactic operation: {operation}.");
+            var changeArgs = BuildTacticChangeArguments(args, change, operation, title, rationale, index);
+            GameToolCatalog.ValidateToolArguments("propose_tactic_change", changeArgs);
+            subProposals.Add(await BuildSingleTacticProposalAsync(changeArgs, live, cancellationToken));
+        }
+
+        var steps = subProposals.SelectMany(proposal => proposal.Steps).ToList();
+        if (steps.Count > MaxBatchItems) throw new ArgumentException($"A tactic batch accepts at most {MaxBatchItems} steps.");
+        ValidateBatchMatchMode(steps);
+        return MergeBatchProposal(subProposals, steps, live, title, rationale);
+    }
+
+    /// <summary>The arguments each tactic operation reads, so a batch can inherit a misplaced outer value.</summary>
+    private static readonly IReadOnlyDictionary<string, string[]> TacticOperationArguments =
+        new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["set_style"] = new[] { "style" },
+            ["set_mentality"] = new[] { "mentality" },
+            ["set_team_instruction"] = new[] { "instruction_id", "option_id" },
+            ["set_player_instruction"] = new[] { "slot_index", "instruction_id", "option_id" },
+            ["switch_slot"] = new[] { "slot" },
+            ["copy_slot"] = new[] { "source_slot", "target_slot" },
+            ["clear_slot"] = new[] { "slot", "expected_current" },
+            ["delete_file"] = new[] { "file_name" }
+        };
+
+    /// <summary>
+    /// Builds one change's own arguments and inherits the batch title and rationale when the change leaves them
+    /// out. A value the batch itself carries for the change's operation is used only when the change omits it.
+    /// </summary>
+    private static JsonElement BuildTacticChangeArguments(JsonElement batchArgs, JsonElement change, string operation,
+        string title, string rationale, int index)
+    {
+        var merged = new JsonObject();
+        var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var blank = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var property in change.EnumerateObject())
+        {
+            present.Add(property.Name);
+            merged[property.Name] = JsonNode.Parse(property.Value.GetRawText());
+            if (property.Value.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(property.Value.GetString()))
+                blank.Add(property.Name);
+        }
+        var operationArguments = TacticOperationArguments.TryGetValue(operation, out var knownArguments)
+            ? knownArguments
+            : Array.Empty<string>();
+        foreach (var key in operationArguments)
+        {
+            if (present.Contains(key)) continue;
+            if (batchArgs.TryGetProperty(key, out var inherited))
+                merged[key] = JsonNode.Parse(inherited.GetRawText());
+        }
+        merged["operation"] = operation;
+        if (!present.Contains("title") || blank.Contains("title")) merged["title"] = $"{title} [{index + 1}]";
+        if (!present.Contains("rationale") || blank.Contains("rationale")) merged["rationale"] = rationale;
+        using var document = JsonDocument.Parse(merged.ToJsonString());
+        return document.RootElement.Clone();
+    }
+
     private async Task<ActionProposal> BuildSetPieceProposalAsync(JsonElement args, GameSnapshot live,
         CancellationToken cancellationToken)
     {
@@ -414,7 +671,7 @@ internal sealed partial class AgentToolExecutor
         var operation = Required(args, "operation");
         var title = Required(args, "title");
         var rationale = Required(args, "rationale");
-        var overview = await _gateway.QuerySetPiecesAsync(kindName, cancellationToken)
+        var overview = await CachedSetPiecesAsync(kindName, cancellationToken)
             ?? throw new InvalidOperationException("Open FM27's Set Pieces page first; set-piece routines are read from it.");
         if (!string.IsNullOrWhiteSpace(overview.Error))
             throw new InvalidOperationException(overview.Error);

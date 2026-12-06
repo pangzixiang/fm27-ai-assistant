@@ -208,14 +208,26 @@ public sealed class GamePipeServer : IDisposable
         if (!Enum.IsDefined(typeof(AssistantActionKind), step.Kind) || step.Parameters.ContainsKey("bindingPath"))
             throw new ArgumentException("This FM27 bridge accepts only supported game actions and their semantic parameters.");
 
-        var live = step.Kind is AssistantActionKind.ApplyPreMatchLineupSlot or AssistantActionKind.AdvanceGame
-            ? await _game.CaptureLightHeaderAsync(cancellationToken).ConfigureAwait(false)
-            : await _game.CaptureSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        // A readback always works from the full snapshot. A write only needs it for in-match steps and for the
+        // team training write, which resolves its target slot from the weekly schedule of the snapshot; every
+        // other write is decided by the save branch, the match state and the write-ready flag alone.
+        var needsFullSnapshot = request.Operation != GamePipeOperation.Execute || step.RequiresDuringMatch ||
+                                step.Kind == AssistantActionKind.ApplyTeamTrainingSession;
+        var live = needsFullSnapshot
+            ? await _game.CaptureSnapshotAsync(cancellationToken).ConfigureAwait(false)
+            : await _game.CaptureLightHeaderAsync(cancellationToken).ConfigureAwait(false);
         // FM27 applies mentality and tactic-slot switches from the match bar while a match runs, so a step that
         // arrives with pre-match flags must not be rejected as "outside match only".
         if (live.Match.IsDuringMatch &&
             step.Kind is AssistantActionKind.SetTacticMentality or AssistantActionKind.SwitchTacticSlot)
+        {
             step = step with { RequiresDuringMatch = true, RequiresOutsideMatch = false };
+            if (!needsFullSnapshot)
+            {
+                // The live match fingerprint carries the on-pitch lineup, so the in-match snapshot must be complete.
+                live = await _game.CaptureSnapshotAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
 
         var allowWithoutSave = step.Kind is AssistantActionKind.ManageSaveGame or AssistantActionKind.RespondDialog;
         if ((!allowWithoutSave && !live.Save.IsLoaded) ||

@@ -101,6 +101,8 @@ internal sealed partial class GameToolSession
         try
         {
             var result = await executing.Execution!;
+            // A live match that full_auto paused for this proposal only resumes after the write finished.
+            await ResumeAutoPausedMatchAsync(executing);
             await _gate.WaitAsync(gameStopping);
             try
             {

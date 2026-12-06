@@ -3,6 +3,16 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.33] - 2026-12-06
+
+- Add a universal `propose_batch` tool that stages several `propose_*` changes as one flattened multi-step proposal (max 30 items). Items that omit `title`/`rationale` inherit the batch title (suffixed with the item index) and the batch rationale; nested batches, non-`propose_*` tools, batches that mix in-match and outside-match steps, and batches with conflicting live-match substitutions are rejected, and the whole batch needs a single player confirmation.
+- Add `propose_tactic_change(operation="batch")` with an ordered `changes` array (1..30 entries) whose items are ordinary non-batch tactic operations.
+- Cache the staging read queries per executor so a batch costs one pipe hit per query type instead of one hit per item.
+- `ActionExecutionEngine` skips the redundant inter-step snapshot for outside-match steps.
+- `GamePipeServer` captures a light header for outside-match non-training Execute steps instead of a full snapshot.
+- `GameToolSession` reports batch progress (`totalSteps`, `completedSteps`) and returns a processing receipt for multi-step proposals; the `full_auto` path no longer resumes the live match before a background batch execution has finished.
+- Teach the schema validator to accept array-typed arguments.
+
 ## [2.1.32] - 2026-12-06
 
 - Fix in-match injury dialog loop and blind substitutions (Hermes issue `9700f9d646`):
