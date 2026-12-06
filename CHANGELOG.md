@@ -3,14 +3,20 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
-## [2.1.26] - 2026-12-06
+## [2.1.28] - 2026-12-06
 
-- Hand every screenshot to the caller instead of archiving it on the game host. `capture_game_screenshot`, `record_story_moment(take_screenshot=true)` and `report_issue(include_screenshot=true)` return the PNG as an MCP image in the same response and leave no copy on the game host. Responses no longer carry `filePath` or `screenshotPath`; `suggestedFileName` names the file for the caller, and `screenshot.delivered` in the `record_story_moment` and `report_issue` responses reports whether the image arrived.
-- Issue bundles and video storyboards no longer contain screenshot files. The issue bundle records that the image went to the caller.
+- Fix `get_transfer_offers` and `propose_transfer_offer_response` when FM27 is blocked on `TransferOffer` (`continue.ContinueButtonMustRespondGrouping=3`, "评估转会报价") with `mustRespondCount=0`. Historical non-required transfer/loan inbox notices (`mustRespond=false`, `availableActions=[]`) no longer short-circuit native Continue jumping or Transfer Activity scanning.
+- Sweep every player entry in Transfer Activity's left-hand list (`SIRadioButton` cards), read each offer row from its actual `StreamedListView` row container without bulk-bar noise, assign stable `ta:p<playerIndex>:r<rowIndex>` IDs, and order actionable offers ahead of historical rows.
+- Target the requested player and offer row in `propose_transfer_offer_response` (matching `expected_player` before index fallback, waiting for virtualized row buttons to enable, and returning flow-state readback).
 
 ## [2.1.27] - 2026-12-06
 
 - Clarify where `screenshot.delivered` is reported: only `record_story_moment` and `report_issue` return it, inside their `screenshot` object. `capture_game_screenshot` has no such field; its `ok` and `error` fields and the presence of the image block tell whether the image arrived. No behaviour changed.
+
+## [2.1.26] - 2026-12-06
+
+- Hand every screenshot to the caller instead of archiving it on the game host. `capture_game_screenshot`, `record_story_moment(take_screenshot=true)` and `report_issue(include_screenshot=true)` return the PNG as an MCP image in the same response and leave no copy on the game host. Responses no longer carry `filePath` or `screenshotPath`; `suggestedFileName` names the file for the caller, and `screenshot.delivered` in the `record_story_moment` and `report_issue` responses reports whether the image arrived.
+- Issue bundles and video storyboards no longer contain screenshot files. The issue bundle records that the image went to the caller.
 
 ## [2.1.25] - 2026-12-06
 

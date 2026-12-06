@@ -47,69 +47,93 @@ internal static partial class NativeClubAndTransfers
 
     public static async Task<TransferOffersSnapshot> QueryTransferOffersAutoNavAsync(CancellationToken ct)
     {
-        var snap = await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
         var grouping = await MainThreadDispatcher.RunAsync(() =>
             BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping"), ct);
         var isTransferBlocker = grouping is "3" or "8";
-        if (isTransferBlocker && !HasIdentifiedOffer(snap))
+
+        // 0. If the inbox already exposes a must-respond transfer message, prefer it immediately
+        //    (e.g. multi-bid inbox summary mail where respond_inbox_message is required).
+        var initialSnap = await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
+        if (TransferOfferRules.HasMustRespondInboxOffer(initialSnap.Offers))
+            return initialSnap;
+
+        // 1. If not already on Transfer Activity and FM27 is blocked on grouping 3/8,
+        //    try the native continue-button jump first ("评估转会报价" / "确认转会").
+        var onTransferPage = await MainThreadDispatcher.RunAsync(IsTransferActivityPageOpenOnMainThread, ct);
+        if (!onTransferPage && isTransferBlocker)
         {
-            if (await MainThreadDispatcher.RunAsync(() => grouping == "8"
-                    ? NativeGameFlow.TryOpenTransferConfirmationOnMainThread()
-                    : NativeGameFlow.TryOpenTransferResponseOnMainThread(), ct))
-            {
-                for (var attempt = 0; attempt < 5; attempt++)
-                {
-                    await Task.Delay(200, ct);
-                    var inboxOffers = await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
-                    if (HasIdentifiedOffer(inboxOffers))
-                        return inboxOffers;
-                }
-            }
-        }
-        if (snap.Offers.Count > 0) return snap;
-
-        // 1. Prefer the top-bar Transfer Activity bookmark ("转会活动 1" / "Transfer Activity")
-        var openedBookmark = await MainThreadDispatcher.RunAsync(TryClickTransferActivityBookmarkOnMainThread, ct);
-        if (!openedBookmark)
-            await NativeScreenNavigation.NavigateAsync("transfers", null, ct);
-
-        await Task.Delay(650, ct);
-        // The bookmark click is only a trigger: verify the page before reading it.
-        if (openedBookmark && !await MainThreadDispatcher.RunAsync(IsTransferActivityPageOpenOnMainThread, ct))
-        {
-            await NativeScreenNavigation.NavigateAsync("transfers", null, ct);
-            await Task.Delay(650, ct);
-        }
-        snap = await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
-        if (snap.Offers.Count > 0) return snap;
-
-        // 2. If FM27 is blocked on mustRespondGrouping=3 ("评估转会报价"), trigger continue-button to jump directly
-        //    to the pending transfer/loan offer screen, or switch Portal inbox to the Tasks tab.
-        if (isTransferBlocker)
-        {
-            await MainThreadDispatcher.RunAsync(TryClickInboxTasksTabOnMainThread, ct);
-            await Task.Delay(350, ct);
-            snap = await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
-            if (snap.Offers.Count > 0) return snap;
-
             var jumped = await MainThreadDispatcher.RunAsync(() => grouping == "8"
                 ? NativeGameFlow.TryOpenTransferConfirmationOnMainThread()
                 : NativeGameFlow.TryOpenTransferResponseOnMainThread(), ct);
             if (jumped)
             {
-                await Task.Delay(750, ct);
-                snap = await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
+                for (var attempt = 0; attempt < 5; attempt++)
+                {
+                    await Task.Delay(200, ct);
+                    var afterJump = await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
+                    if (TransferOfferRules.HasMustRespondInboxOffer(afterJump.Offers))
+                        return afterJump;
+                    if (await MainThreadDispatcher.RunAsync(IsTransferActivityPageOpenOnMainThread, ct))
+                    {
+                        onTransferPage = true;
+                        break;
+                    }
+                }
             }
         }
 
-        return snap;
+        // 2. Otherwise open Transfer Activity via the top-bar bookmark or explicit screen navigation.
+        if (!onTransferPage)
+        {
+            var openedBookmark = await MainThreadDispatcher.RunAsync(TryClickTransferActivityBookmarkOnMainThread, ct);
+            if (!openedBookmark)
+                await NativeScreenNavigation.NavigateAsync("transfers", null, ct);
+
+            await Task.Delay(650, ct);
+            onTransferPage = await MainThreadDispatcher.RunAsync(IsTransferActivityPageOpenOnMainThread, ct);
+            if (openedBookmark && !onTransferPage)
+            {
+                await NativeScreenNavigation.NavigateAsync("transfers", null, ct);
+                await Task.Delay(650, ct);
+                onTransferPage = await MainThreadDispatcher.RunAsync(IsTransferActivityPageOpenOnMainThread, ct);
+            }
+        }
+
+        // 3. On Transfer Activity, sweep the left-hand player list so every player's bids are read
+        //    (not just the default first player, which may be a historical rejected/completed item).
+        if (onTransferPage)
+        {
+            var activitySnap = await ReadTransferActivityAcrossPlayersAsync(ct);
+            if (activitySnap.Offers.Count > 0)
+                return activitySnap;
+        }
+
+        // 4. Fallback: try the Inbox Tasks tab when blocked, or return enhanced readback.
+        if (isTransferBlocker)
+        {
+            await MainThreadDispatcher.RunAsync(TryClickInboxTasksTabOnMainThread, ct);
+            await Task.Delay(350, ct);
+            var fallbackSnap = await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
+            if (TransferOfferRules.HasActionableOffer(fallbackSnap))
+                return fallbackSnap;
+
+            // Never mask an active transfer blocker with non-actionable historical inbox notices.
+            return fallbackSnap with
+            {
+                Offers = fallbackSnap.Offers.Where(TransferOfferRules.IsActionable).ToList(),
+                Note = "FM27 reports a pending transfer offer blocker, but no actionable offer rows or must-respond inbox items were found on Transfer Activity."
+            };
+        }
+
+        return await MainThreadDispatcher.RunAsync(ReadTransferOffersEnhancedOnMainThread, ct);
     }
 
     internal static TransferOffersSnapshot ReadTransferConfirmationOffersOnMainThread() =>
         ReadTransferOffersEnhancedOnMainThread();
 
     private static bool HasIdentifiedOffer(TransferOffersSnapshot snapshot) =>
-        snapshot.Offers.Any(offer => !offer.OfferId.StartsWith("ui-offer-", StringComparison.Ordinal));
+        TransferOfferRules.HasActionableOffer(snapshot) &&
+        snapshot.Offers.Any(offer => TransferOfferRules.IsActionable(offer) && !offer.OfferId.StartsWith("ui-offer-", StringComparison.Ordinal));
 
     internal static bool TryClickTransferActivityBookmarkOnMainThread()
     {
@@ -247,21 +271,219 @@ internal static partial class NativeClubAndTransfers
         if (baseSnap.Offers.Count > 0) return baseSnap;
 
         var fromInbox = ReadTransferOfferInboxEntriesOnMainThread();
-        // Prefer a stable required message over anonymous action buttons from the same offer screen.
-        if (fromInbox.Count == 0 ||
-            (!fromInbox.Any(offer => offer.MustRespond) && BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping") != "3"))
+        // 1. Prefer must-respond inbox correspondence (e.g. multi-bid summary mails handled via respond_inbox_message).
+        if (TransferOfferRules.HasMustRespondInboxOffer(fromInbox))
         {
-            var fromUi = ReadVisibleTransferOfferUiOnMainThread();
-            if (fromUi.Count > 0)
-                return baseSnap with { Offers = fromUi };
+            return baseSnap with
+            {
+                Offers = TransferOfferRules.OrderOffersForDisplay(fromInbox),
+                Note = "Entries with inboxMessageId are inbox messages. Use get_inbox_message for the actual choices and respond_inbox_message for the exact confirmed action. One message may cover several bids."
+            };
         }
 
+        // 2. Otherwise inspect visible Transfer Activity UI controls (actionable rows take precedence over historical inbox notices).
+        var fromUi = ReadVisibleTransferOfferUiOnMainThread();
+        if (fromUi.Count > 0)
+            return baseSnap with { Offers = TransferOfferRules.OrderOffersForDisplay(fromUi) };
+
+        // 3. Fall back to non-required inbox notices only when no actionable UI rows exist.
         return baseSnap with
         {
             Offers = fromInbox,
             Note = fromInbox.Count == 0 ? baseSnap.Note
                 : "Entries with inboxMessageId are inbox messages. Use get_inbox_message for the actual choices and respond_inbox_message for the exact confirmed action. One message may cover several bids."
         };
+    }
+
+    private sealed record TransferActivityPlayerItem(int Index, string PlayerName, string Summary, SIRadioButton RadioButton);
+
+    private sealed record TransferOfferUiRow(
+        VisualElement Container,
+        float TopY,
+        Dictionary<string, SIButton> EnabledButtons,
+        bool HasAnyOfferButton,
+        string FeeText,
+        List<string> Texts);
+
+    private static async Task<TransferOffersSnapshot> ReadTransferActivityAcrossPlayersAsync(CancellationToken ct)
+    {
+        var budgetSnap = await MainThreadDispatcher.RunAsync(ReadTransferOffersOnMainThread, ct);
+        var playerCount = await MainThreadDispatcher.RunAsync(() => FindTransferActivityPlayerRadiosOnMainThread().Count, ct);
+        var allOffers = new List<TransferOfferEntry>();
+
+        if (playerCount > 0)
+        {
+            var limit = Math.Min(playerCount, 20);
+            for (var pIdx = 0; pIdx < limit; pIdx++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var selected = await MainThreadDispatcher.RunAsync(() =>
+                {
+                    var items = FindTransferActivityPlayerRadiosOnMainThread();
+                    if (pIdx >= items.Count) return ((string Name, string Summary)?)null;
+                    var item = items[pIdx];
+                    try { item.RadioButton.OnClickedOrSubmitted(); } catch { }
+                    return (item.PlayerName, item.Summary);
+                }, ct);
+                if (selected is null) break;
+
+                // Wait briefly for FM27's virtualized right-hand table and button bindings to finish updating.
+                List<TransferOfferEntry> playerRows = new();
+                for (var wait = 0; wait < 4; wait++)
+                {
+                    await Task.Delay(150, ct);
+                    playerRows = await MainThreadDispatcher.RunAsync(() =>
+                        ReadTransferActivityRightPaneRowsOnMainThread(pIdx, selected.Value.Name), ct);
+                    if (playerRows.Any(r => r.AvailableActions.Count > 0) ||
+                        (wait >= 1 && playerRows.Count > 0 && !string.IsNullOrWhiteSpace(playerRows[0].FeeText)))
+                        break;
+                }
+                allOffers.AddRange(playerRows);
+            }
+        }
+        else
+        {
+            allOffers.AddRange(await MainThreadDispatcher.RunAsync(() =>
+                ReadTransferActivityRightPaneRowsOnMainThread(-1, null), ct));
+        }
+
+        var ordered = TransferOfferRules.OrderOffersForDisplay(allOffers);
+        return budgetSnap with
+        {
+            Offers = ordered,
+            Note = ordered.Count == 0
+                ? budgetSnap.Note
+                : "Transfer Activity offers use ta:p<playerIndex>:r<rowIndex> IDs. Pass offer_id and expected_player to propose_transfer_offer_response with accept, reject, stall, or negotiate."
+        };
+    }
+
+    private static List<TransferActivityPlayerItem> FindTransferActivityPlayerRadiosOnMainThread()
+    {
+        var items = new List<(float Y, string Name, string Summary, SIRadioButton Button)>();
+        try
+        {
+            var screenWidth = UnityEngine.Screen.width > 0 ? (float)UnityEngine.Screen.width : 1920f;
+            var maxLeftX = screenWidth * 0.45f;
+            var seen = new HashSet<IntPtr>();
+
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (el.TryCast<SIRadioButton>() is not { } rb) continue;
+                if (!seen.Add(rb.Pointer)) continue;
+
+                var bound = rb.worldBound;
+                if (bound.x > maxLeftX || bound.y < 120f) continue;
+
+                var texts = CollectPlayerRadioTexts(rb);
+                if (texts.Count == 0) continue;
+
+                var cleaned = texts.Select(CleanLeadingSymbols).Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
+                var name = cleaned.FirstOrDefault(t => !IsTransferActivityStatusSubtitle(t)) ?? cleaned.FirstOrDefault() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(name) || IsTransferActivityTabLabel(name))
+                    continue;
+
+                var summary = string.Join(" · ", cleaned.Where(t => !string.Equals(t, name, StringComparison.OrdinalIgnoreCase)));
+                items.Add((bound.y, name, summary, rb));
+            }
+        }
+        catch { }
+
+        return items
+            .OrderBy(i => i.Y)
+            .Select((item, idx) => new TransferActivityPlayerItem(idx, item.Name, item.Summary, item.Button))
+            .ToList();
+    }
+
+    private static List<string> CollectPlayerRadioTexts(VisualElement rb)
+    {
+        var texts = CollectReadableTexts(rb, maxCount: 6);
+        if (texts.Any(t => !IsTransferActivityStatusSubtitle(CleanLeadingSymbols(t))))
+            return texts;
+
+        // If the radio circle sits beside the label inside a row card, walk up 1-4 ancestors
+        // while staying inside a single card (height <= 160 and only 1 SIRadioButton inside).
+        var cur = rb.parent;
+        for (var depth = 0; depth < 4 && cur is not null; depth++, cur = cur.parent)
+        {
+            var b = cur.worldBound;
+            if (b.height > 160f) break;
+            if (CountRadioButtonsUnder(cur, 2) > 1) break;
+            var candidate = CollectReadableTexts(cur, maxCount: 6);
+            if (candidate.Count > texts.Count) texts = candidate;
+            if (texts.Any(t => !IsTransferActivityStatusSubtitle(CleanLeadingSymbols(t))))
+                return texts;
+        }
+        return texts;
+    }
+
+    private static bool IsTransferActivityStatusSubtitle(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return true;
+        return text is "合同被拒" or "开出报价" or "报价被拒" or "已接受" or "等待回应" or "Offer Made" or "Contract Rejected" or "Accepted" or "Rejected" ||
+               text.EndsWith("份报价", StringComparison.Ordinal) ||
+               text.EndsWith(" Offers", StringComparison.OrdinalIgnoreCase) ||
+               text.EndsWith(" Offer", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static int CountRadioButtonsUnder(VisualElement root, int stopAt)
+    {
+        var count = 0;
+        var stack = new Stack<VisualElement>();
+        stack.Push(root);
+        while (stack.Count > 0 && count < stopAt)
+        {
+            var cur = stack.Pop();
+            if (cur.TryCast<SIRadioButton>() is not null) count++;
+            for (var i = 0; i < cur.childCount; i++)
+                stack.Push(cur[i]);
+        }
+        return count;
+    }
+
+    private static string CleanLeadingSymbols(string text)
+    {
+        var trimmed = text.Trim();
+        var i = 0;
+        while (i < trimmed.Length && (char.IsSymbol(trimmed[i]) || char.IsPunctuation(trimmed[i]) || char.IsWhiteSpace(trimmed[i])))
+            i++;
+        return i < trimmed.Length ? trimmed[i..].Trim() : trimmed;
+    }
+
+    private static bool IsTransferActivityTabLabel(string label) =>
+        label is "所有" or "转入" or "转出" or "All" or "In" or "Out" or "Incoming" or "Outgoing" or "仅限活跃" or "Active Only";
+
+    internal static (bool Selected, string? MatchedPlayerName, int AvailableCount) SelectTransferActivityPlayerOnMainThread(
+        string? expectedPlayer, int? playerIndex)
+    {
+        var items = FindTransferActivityPlayerRadiosOnMainThread();
+        if (items.Count == 0)
+            return (false, null, 0);
+
+        TransferActivityPlayerItem? target = null;
+        if (!string.IsNullOrWhiteSpace(expectedPlayer))
+        {
+            target = items.FirstOrDefault(i => TransferOfferRules.MatchesPlayerName(i.PlayerName, expectedPlayer));
+            if (target is null)
+                return (false, null, items.Count);
+        }
+        else if (playerIndex.HasValue && playerIndex.Value >= 0 && playerIndex.Value < items.Count)
+        {
+            target = items[playerIndex.Value];
+        }
+
+        if (target is null)
+            return (false, null, items.Count);
+
+        try
+        {
+            target.RadioButton.OnClickedOrSubmitted();
+            return (true, target.PlayerName, items.Count);
+        }
+        catch
+        {
+            return (false, null, items.Count);
+        }
     }
 
     private static List<TransferOfferEntry> ReadTransferOfferInboxEntriesOnMainThread()
@@ -291,52 +513,196 @@ internal static partial class NativeClubAndTransfers
             .ToList();
     }
 
-    private static List<TransferOfferEntry> ReadVisibleTransferOfferUiOnMainThread()
+    private static List<TransferOfferEntry> ReadVisibleTransferOfferUiOnMainThread() =>
+        ReadTransferActivityRightPaneRowsOnMainThread(-1, null)
+            .Where(TransferOfferRules.IsActionable)
+            .ToList();
+
+    private static List<TransferOfferEntry> ReadTransferActivityRightPaneRowsOnMainThread(int playerIndex, string? playerNameOverride)
     {
         var results = new List<TransferOfferEntry>();
         try
         {
-            var groups = new Dictionary<IntPtr, (VisualElement Container, HashSet<string> Actions)>();
-            foreach (var el in NativeUiTableHelper.AllElements())
+            var rows = CollectTransferOfferUiRowsOnMainThread();
+            for (var rowIdx = 0; rowIdx < rows.Count; rowIdx++)
             {
-                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
-                if (el.TryCast<SIButton>() is not { } btn) continue;
-                var ev = NativeGameFlow.DescribeButtonEvents(btn);
-                var label = NativeGameFlow.ReadButtonText(btn);
-                var action = ClassifyTransferOfferButton(ev, label);
-                if (action is null) continue;
-
-                // Group sibling action buttons under their nearest card/row ancestor
-                var container = el.parent?.parent ?? el.parent ?? el;
-                if (!groups.TryGetValue(container.Pointer, out var entry))
-                {
-                    entry = (container, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
-                    groups[container.Pointer] = entry;
-                }
-                entry.Actions.Add(action);
-            }
-
-            var idx = 0;
-            foreach (var (_, (container, actions)) in groups)
-            {
-                var texts = CollectReadableTexts(container, maxCount: 8);
-                var summary = string.Join(" · ", texts);
+                var row = rows[rowIdx];
+                var summary = string.Join(" · ", row.Texts);
                 var isLoan = summary.Contains("租", StringComparison.OrdinalIgnoreCase) ||
                              summary.Contains("Loan", StringComparison.OrdinalIgnoreCase);
+                var actions = row.EnabledButtons.Keys.OrderBy(a => a, StringComparer.OrdinalIgnoreCase).ToList();
+                var club = ExtractCounterpartyClub(row.Texts, row.FeeText, playerNameOverride);
+                var playerName = !string.IsNullOrWhiteSpace(playerNameOverride)
+                    ? playerNameOverride
+                    : row.Texts.FirstOrDefault() ?? "Pending Transfer/Loan Offer";
+                var status = !string.IsNullOrWhiteSpace(row.FeeText)
+                    ? row.FeeText
+                    : (actions.Count > 0 ? "MustRespond" : (string.IsNullOrWhiteSpace(summary) ? "Pending" : summary));
+
                 results.Add(new TransferOfferEntry
                 {
-                    OfferId = $"ui-offer-{idx++}",
+                    OfferId = playerIndex >= 0
+                        ? TransferOfferRules.BuildTransferActivityOfferId(playerIndex, rowIdx)
+                        : $"ui-offer-{rowIdx}",
                     Direction = "Incoming",
                     OfferType = isLoan ? "Loan" : "Transfer",
-                    PlayerName = texts.FirstOrDefault() ?? "Pending Transfer/Loan Offer",
-                    Status = string.IsNullOrWhiteSpace(summary) ? "MustRespond" : summary,
-                    MustRespond = true,
-                    AvailableActions = actions.OrderBy(a => a, StringComparer.OrdinalIgnoreCase).ToList()
+                    PlayerName = playerName,
+                    CounterpartyClub = club,
+                    FeeText = row.FeeText,
+                    Status = status,
+                    MustRespond = actions.Count > 0,
+                    AvailableActions = actions
                 });
             }
         }
         catch { }
         return results;
+    }
+
+    private static List<TransferOfferUiRow> CollectTransferOfferUiRowsOnMainThread()
+    {
+        var groups = new Dictionary<string, (VisualElement Container, float TopY, Dictionary<string, SIButton> EnabledButtons, bool HasAny)>(StringComparer.Ordinal);
+        try
+        {
+            var elements = NativeUiTableHelper.AllElements();
+            var laidRowMap = new Dictionary<(IntPtr Table, int Index), VisualElement>();
+            foreach (var (rowEl, table, rowIndex) in NativeUiTableHelper.LaidRows(elements))
+                laidRowMap.TryAdd((table.Pointer, rowIndex), rowEl);
+
+            foreach (var el in elements)
+            {
+                if (!NativeUiTableHelper.IsShown(el)) continue;
+                if (el.TryCast<SIButton>() is not { } btn) continue;
+                // Exclude bottom bulk-action bar buttons (accept-button/stall-button/reject-button/cancel-button)
+                // which operate on checked rows rather than representing an individual offer row.
+                if (btn.name is "accept-button" or "stall-button" or "reject-button" or "cancel-button")
+                    continue;
+
+                var ev = NativeGameFlow.DescribeButtonEvents(btn);
+                var label = NativeGameFlow.ReadButtonText(btn);
+                var action = ClassifyTransferOfferButton(ev, label);
+                if (action is null) continue;
+
+                var (rowKey, container) = ResolveTransferOfferRowContainer(btn, laidRowMap);
+                if (!groups.TryGetValue(rowKey, out var entry))
+                {
+                    entry = (container, container.worldBound.y, new Dictionary<string, SIButton>(StringComparer.OrdinalIgnoreCase), true);
+                    groups[rowKey] = entry;
+                }
+                if (btn.enabledInHierarchy && !entry.EnabledButtons.ContainsKey(action))
+                    entry.EnabledButtons[action] = btn;
+            }
+        }
+        catch { }
+
+        var rows = new List<TransferOfferUiRow>();
+        foreach (var (_, (container, topY, enabledButtons, hasAny)) in groups.OrderBy(kv => kv.Value.TopY))
+        {
+            var feeText = FindTransferLinkText(container);
+            var texts = CollectReadableTexts(container, maxCount: 10);
+            rows.Add(new TransferOfferUiRow(container, topY, enabledButtons, hasAny, feeText, texts));
+        }
+        return rows;
+    }
+
+    private static (string Key, VisualElement Container) ResolveTransferOfferRowContainer(
+        VisualElement btn, Dictionary<(IntPtr Table, int Index), VisualElement> laidRowMap)
+    {
+        var tableRow = NativeUiTableHelper.RowOf(btn);
+        if (tableRow.HasValue)
+        {
+            var key = (tableRow.Value.Table.Pointer, tableRow.Value.Index);
+            if (laidRowMap.TryGetValue(key, out var rowEl))
+                return ($"tbl:{key.Pointer}:{key.Index}", rowEl);
+        }
+
+        // Walk up to the row card containing transfer-link-button (height <= 180) without climbing into the whole list.
+        var candidate = btn.parent;
+        VisualElement? best = null;
+        for (var depth = 0; depth < 6 && candidate is not null; depth++, candidate = candidate.parent)
+        {
+            var b = candidate.worldBound;
+            if (b.height > 200f) break;
+            if (ContainsNamedElement(candidate, "transfer-link-button"))
+            {
+                best = candidate;
+                break;
+            }
+            if (b.width >= 450f && b.height <= 180f)
+                best = candidate;
+        }
+        var container = best ?? btn.parent?.parent ?? btn.parent ?? btn;
+        return ($"el:{container.Pointer}", container);
+    }
+
+    private static bool ContainsNamedElement(VisualElement root, string name)
+    {
+        var stack = new Stack<VisualElement>();
+        stack.Push(root);
+        var seen = 0;
+        while (stack.Count > 0 && seen++ < 80)
+        {
+            var cur = stack.Pop();
+            if (string.Equals(cur.name, name, StringComparison.Ordinal)) return true;
+            for (var i = 0; i < cur.childCount; i++)
+                stack.Push(cur[i]);
+        }
+        return false;
+    }
+
+    private static string FindTransferLinkText(VisualElement container)
+    {
+        var stack = new Stack<VisualElement>();
+        stack.Push(container);
+        var seen = 0;
+        while (stack.Count > 0 && seen++ < 120)
+        {
+            var cur = stack.Pop();
+            if (string.Equals(cur.name, "transfer-link-button", StringComparison.Ordinal))
+                return NativeGameFlow.ReadButtonText(cur);
+            for (var i = 0; i < cur.childCount; i++)
+                stack.Push(cur[i]);
+        }
+        return string.Empty;
+    }
+
+    private static string ExtractCounterpartyClub(List<string> texts, string feeText, string? playerName)
+    {
+        foreach (var raw in texts)
+        {
+            var t = raw.Trim();
+            if (string.IsNullOrEmpty(t)) continue;
+            if (!string.IsNullOrEmpty(feeText) && feeText.Contains(t, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!string.IsNullOrEmpty(playerName) && string.Equals(t, playerName, StringComparison.OrdinalIgnoreCase)) continue;
+            if (t is "租借" or "转会" or "Loan" or "Transfer" or "跳转到顶部" or "Jump to top" || t.StartsWith("+", StringComparison.Ordinal)) continue;
+            return t;
+        }
+        return string.Empty;
+    }
+
+    internal static bool TryClickTransferOfferActionRowOnMainThread(string op, int? targetRowIndex)
+    {
+        var rows = CollectTransferOfferUiRowsOnMainThread();
+        if (targetRowIndex.HasValue && targetRowIndex.Value >= 0 && targetRowIndex.Value < rows.Count)
+        {
+            var row = rows[targetRowIndex.Value];
+            if (row.EnabledButtons.TryGetValue(op, out var btn) && btn.enabledInHierarchy)
+            {
+                btn.SimulateButtonClick(false);
+                return true;
+            }
+            return false;
+        }
+
+        foreach (var row in rows)
+        {
+            if (row.EnabledButtons.TryGetValue(op, out var btn) && btn.enabledInHierarchy)
+            {
+                btn.SimulateButtonClick(false);
+                return true;
+            }
+        }
+        return false;
     }
 
     internal static string? ClassifyTransferOfferButton(string eventDesc, string label)

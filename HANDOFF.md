@@ -1,5 +1,21 @@
 # 开发交接
 
+## 2026-12-06 v2.1.28 修复 Hermes 工单 `26d5ee3b5b`（continue 卡在「评估转会报价」）
+
+- 范围：2028-08-03 `Daily/NeedAction`、`continueButtonText=评估转会报价`、`mustRespondGrouping=3`、`mustRespondCount=0`、`blockers=[TransferOffer(grouping 3)]`。`get_transfer_offers` 只返回 2 条已完成的非必答收件箱历史消息（`474702`、`475324`，`mustRespond=false`、`availableActions=[]`），短路了原生 `continue-button` 跳转与「转会活动」页扫描；`propose_transfer_offer_response` 也未按球员/行定位目标。
+- 改动：
+  - 新增 `TransferOfferRules.cs`（`HasActionableOffer`/`IsActionable`/`HasMustRespondInboxOffer`/`BuildTransferActivityOfferId`/`TryParseTransferActivityOfferId`/`MatchesPlayerName`/`OrderOffersForDisplay`），非必答历史收件箱通知不再拦截原生跳转或转会活动页扫描。
+  - `NativeClubAndTransfers.FullAuto.cs`：`QueryTransferOffersAutoNavAsync` 优先必答收件箱报价邮件，其次在 `grouping 3/8` 时触发原生 `continue-button` 跳转，若打开「转会活动」页则遍历左侧全部球员单选项（`SIRadioButton`），按 `StreamedListView` 行容器精准提取每份报价、可用动作（排除底部批量操作栏），生成稳定 ID `ta:p<playerIndex>:r<rowIndex>`，并将可操作报价排在历史行前。
+  - `NativeClubAndTransfers.cs`：`ExecuteRespondTransferOfferAsync` 按 `expected_player`（优先）或 `ta:p<playerIndex>:r<rowIndex>` 选中左侧目标球员、短重试等待虚拟化表格按钮启用后点击目标行动作按钮，并回读最新 `GameFlowState`。
+  - `skills/fm27-mcp-use/SKILL.md` 补充 `ta:p<playerIndex>:r<rowIndex>` 与 `expected_player` 用法。
+- 构建与测试：Release 构建 0 警告、0 错误；155 项离线测试全过（新增 `V128TransferOfferTests` 12 项用例）。
+- 141 实机（独立副本 `FM27-Bug26d5-QA.fm`，柏林赫塔 2028-08-03）：
+  - 路径一（收件箱必答跳转）：`get_transfer_offers` 自动点击「评估转会报价」并读回必答邮件 `469976`（「拉戈€47.5万求购沙菲尔」，`mustRespond=true`）；`get_inbox_message` 读回 3 个动作，`respond_inbox_message("拒绝")` 后 `mustRespond 1->0`、`CanContinue`，`advance_game(mode="step")` 推进成功。
+  - 路径二（转会活动多球员遍历与精准响应）：`navigate_to_screen("transfers")` 后 `get_transfer_offers` 读回全部 4 名球员 6 份报价（5 份 `mustRespond=true`：亨利·沙菲尔 2 份、伊萨克·里德博格 1 份、盐贝健人 2 份；1 份历史 `合同被拒`）；对 `ta:p1:r0`（亨利·沙菲尔）执行 `propose_transfer_offer_response(operation="reject")` + `confirm_proposal(dd20e927ae)` 返回 `Applied`，回读可操作报价 5→4（仅拒绝沙菲尔第 1 份），`continueState` 变为 `CanContinue (grouping=0)`。
+- 正式档核对与收尾：`FM27-AUTO-2026-07-15.fm` 哈希 `D2E7392EFEA273CB82DB62BA194B4D7DD75433641E46C0E98B8036AF08833BF1` 在部署前后与回载后一致；已回载并恢复 `full_auto`、关闭赛前自动存档；`FM27-Bug26d5-QA.fm`、`Downloads\fm27-v2128` 与临时计划任务已清理。
+- 发行资产：`FM27AiAssistant-v2.1.28-win-x64-full.zip`（SHA-256 `ea2f7e4c439d5d38ad3994117dc0c79a915794f96e718ec9e05235e928cb2c1d`）、`FM27AiAssistant-v2.1.28-hermes.zip`（`9c1a3925b38b588fb2905deeda3facc0b8878ed149a5cea422fea62e083d016a`）、`SHA256SUMS.txt`（`141104f76771f1e36165e302b586d8e2054cb22ddf38e74ead36bfbdbf42030d`）。
+- Hermes（Orange Pi）：`fm27` 与 `fm27-local` 的 `fm27-mcp-use/SKILL.md` 已同步到 v2.1.28（SHA-256 `b52406bb1f3b1391546d769185673fcb322c47785890f186ac33954be525d92f`，备份在 `backups/fm27-v2128.v2128/`）；`BUGS.md` 已补 v2.1.28 复验（备份 `BUGS.md.bak-v2128`）；`server-hermes` 已重启并从容器内复验 `version=2.1.28.0` 与正式档状态。
+
 ## 2026-12-06 v2.1.27 修正 `screenshot.delivered` 的措辞
 
 - 范围：v2.1.26 的技能文本、CHANGELOG 与发行说明把 `screenshot.delivered` 说成三个截图工具都有，实际只有 `record_story_moment` 与 `report_issue` 的 `screenshot` 对象里有；`capture_game_screenshot` 的响应没有该字段（看 `ok`/`error` 或响应里有没有图片块）。

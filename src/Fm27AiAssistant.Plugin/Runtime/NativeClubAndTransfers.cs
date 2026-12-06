@@ -1759,7 +1759,8 @@ internal static partial class NativeClubAndTransfers
         }
 
         var requestedId = step.Parameters.GetValueOrDefault("offerId", string.Empty);
-        // Transfer Activity offers use binding paths or UI IDs. A bare numeric ID identifies inbox mail.
+        var expectedPlayer = step.Parameters.GetValueOrDefault("expectedPlayer", string.Empty).Trim();
+        // Transfer Activity offers use binding paths or ta:p<player>:r<row> / UI IDs. A bare numeric ID identifies inbox mail.
         if (long.TryParse(requestedId, out _) ||
             await MainThreadDispatcher.RunAsync(() => ReadTransferOfferInboxEntriesOnMainThread()
                 .Any(offer => string.Equals(offer.InboxMessageId, requestedId, StringComparison.OrdinalIgnoreCase)), ct))
@@ -1770,32 +1771,71 @@ internal static partial class NativeClubAndTransfers
                 Message = $"'{requestedId}' is a transfer inbox message. Call get_inbox_message with this ID and use respond_inbox_message for the exact confirmed action. The message may contain more than one bid."
             };
 
-        // 1. Try clicking on the current screen first (in case Transfer Activity / Review Offer is already open)
-        var ok = await MainThreadDispatcher.RunAsync(() => TryClickTransferOfferActionOnMainThread(op), ct);
+        int? targetPlayerIdx = null;
+        int? targetRowIdx = null;
+        if (TransferOfferRules.TryParseTransferActivityOfferId(requestedId, out var pIdx, out var rIdx))
+        {
+            targetPlayerIdx = pIdx;
+            targetRowIdx = rIdx;
+        }
+        else if (requestedId.StartsWith("ui-offer-", StringComparison.OrdinalIgnoreCase) &&
+                 int.TryParse(requestedId["ui-offer-".Length..], out var uiIdx) && uiIdx >= 0)
+        {
+            targetRowIdx = uiIdx;
+        }
 
-        // 2. Otherwise open Transfer Activity via BookmarkButton -> NavigateAsync("transfers") -> continue-button (if grouping=3)
-        if (!ok)
+        // 1. Ensure Transfer Activity is open before selecting player / row.
+        var onTransferPage = await MainThreadDispatcher.RunAsync(IsTransferActivityPageOpenOnMainThread, ct);
+        if (!onTransferPage)
         {
             var openedBookmark = await MainThreadDispatcher.RunAsync(TryClickTransferActivityBookmarkOnMainThread, ct);
             if (!openedBookmark)
                 await NativeScreenNavigation.NavigateAsync("transfers", null, ct);
             await Task.Delay(600, ct);
-            ok = await MainThreadDispatcher.RunAsync(() => TryClickTransferOfferActionOnMainThread(op), ct);
-        }
-
-        if (!ok)
-        {
-            var isTransferBlocker = await MainThreadDispatcher.RunAsync(() =>
-                string.Equals(BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping"), "3", StringComparison.Ordinal), ct);
-            if (isTransferBlocker)
+            onTransferPage = await MainThreadDispatcher.RunAsync(IsTransferActivityPageOpenOnMainThread, ct);
+            if (!onTransferPage)
             {
-                var jumped = await MainThreadDispatcher.RunAsync(() => ClickButtonWithEvent("ContinueGameEventContext"), ct);
-                if (jumped)
+                var isTransferBlocker = await MainThreadDispatcher.RunAsync(() =>
+                    string.Equals(BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping"), "3", StringComparison.Ordinal), ct);
+                if (isTransferBlocker && await MainThreadDispatcher.RunAsync(NativeGameFlow.TryOpenTransferResponseOnMainThread, ct))
                 {
                     await Task.Delay(750, ct);
-                    ok = await MainThreadDispatcher.RunAsync(() => TryClickTransferOfferActionOnMainThread(op), ct);
+                    onTransferPage = await MainThreadDispatcher.RunAsync(IsTransferActivityPageOpenOnMainThread, ct);
                 }
             }
+        }
+
+        // 2. If targeting a specific player on Transfer Activity, select their left-hand radio entry first.
+        string? matchedPlayerName = null;
+        if (onTransferPage && (!string.IsNullOrWhiteSpace(expectedPlayer) || targetPlayerIdx.HasValue))
+        {
+            var selection = await MainThreadDispatcher.RunAsync(() =>
+                SelectTransferActivityPlayerOnMainThread(expectedPlayer, targetPlayerIdx), ct);
+            if (!selection.Selected && !string.IsNullOrWhiteSpace(expectedPlayer) && selection.AvailableCount > 0)
+            {
+                return new GameActionApplyResult
+                {
+                    Submitted = false,
+                    ObservedStatus = VerificationStatus.Failed,
+                    Message = $"Could not find player '{expectedPlayer}' in Transfer Activity ({selection.AvailableCount} players visible). Call get_transfer_offers to refresh."
+                };
+            }
+            if (selection.Selected)
+                matchedPlayerName = selection.MatchedPlayerName;
+        }
+
+        // 3. Click the requested action on the targeted offer row, retrying briefly while FM27's
+        //    virtualized right-hand table finishes binding and enabling the newly selected player's buttons.
+        var ok = false;
+        var maxAttempts = string.IsNullOrWhiteSpace(matchedPlayerName) ? 2 : 5;
+        for (var attempt = 0; attempt < maxAttempts; attempt++)
+        {
+            if (attempt > 0 || !string.IsNullOrWhiteSpace(matchedPlayerName))
+                await Task.Delay(180, ct);
+            ok = await MainThreadDispatcher.RunAsync(() => TryClickTransferOfferActionRowOnMainThread(op, targetRowIdx), ct);
+            if (!ok && !targetRowIdx.HasValue)
+                ok = await MainThreadDispatcher.RunAsync(() => TryClickTransferOfferActionOnMainThread(op), ct);
+            if (ok) break;
         }
 
         if (ok)
@@ -1811,16 +1851,21 @@ internal static partial class NativeClubAndTransfers
                     Parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["action"] = "primary" }
                 };
                 await NativeGameFlow.ExecuteRespondDialogAsync(confirmStep, ct);
+                await Task.Delay(350, ct);
             }
         }
 
+        var afterFlow = await MainThreadDispatcher.RunAsync(NativeGameFlow.ReadGameFlowStateOnMainThread, ct);
+        var playerSuffix = string.IsNullOrWhiteSpace(matchedPlayerName) ? string.Empty : $" for '{matchedPlayerName}'";
         return new GameActionApplyResult
         {
             Submitted = ok,
             ObservedStatus = ok ? VerificationStatus.Applied : VerificationStatus.Failed,
             Message = ok
-                ? $"Transfer offer '{op}' submitted."
-                : $"Could not invoke transfer offer response '{op}' on Transfer Activity. Open Transfers > Transfer Activity in FM27 if the offer requires manual review."
+                ? $"Transfer offer '{op}' submitted{playerSuffix}."
+                : $"Could not invoke transfer offer response '{op}'{playerSuffix} on Transfer Activity (offerId='{requestedId}'). Call get_transfer_offers to inspect current rows and availableActions.",
+            ReadbackAfter = $"{afterFlow.CurrentDate} ({afterFlow.ContinueState}, grouping={afterFlow.MustRespondGrouping ?? "none"})",
+            FlowState = afterFlow
         };
     }
 
