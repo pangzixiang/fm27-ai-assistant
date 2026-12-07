@@ -15,9 +15,9 @@ description: 基于当前 FM27 存档做赛前选人和战术预案、临场决�
 
 ## 临场
 
-- 自治模式下使用 `wait_for_match_event`，沿用默认事件集和 25 秒超时，通常设 `minute_interval=15`、`resume_first=true`、`auto_pause_on_event=true`。逐次传回 `cursorSeq` 给 `since_seq`，遇到 `stage_break` 先处理当前阶段，超时则带光标续等。只读分析用 `get_live_match_state` / `get_match_events`。
+- 自治模式下使用 `wait_for_match_event`，沿用默认事件集和 25 秒超时，通常设 `minute_interval=15`、`resume_first=true`、`auto_pause_on_event=true`。逐次传回 `cursorSeq` 给 `since_seq`，遇到 `stage_break` 先处理当前阶段，超时则带光标续等。只读分析用 `get_live_match_state` / `wait_for_match_event(timeout_seconds=0)`。
 - 先核对比分、人数、伤病、黄牌、体能、对手提示和实际阵容。进球和黄牌是检查信号。伤病、红牌或明显的局面改变优先处置；其他时候按反复出现的场面选择一项可回读调整。落后时先区分推进太慢、射门机会差、终结波动、被反击压制。提速和耐心组织分别对应不同的原因，以当前场面选择，保留上一做法供回退。
-- 球队或球员指令用 `get_tactic_instructions` 的实时选项，再用 `propose_tactic_change`；微调用 `propose_live_tweak` / `propose_player_tweak`，换人用 `propose_match_substitution`。检查相关弹窗，再回读本场设置或球员状态。旧版报不支持时以当前阶段、工具结果和已验证的替代操作为依据。记录变更分钟、赛况、理由及回读状态，供赛后核对。调整后优先观察到下一个合理检查点，出现伤病、红牌或明显失衡时提前处理。
+- 球队或球员指令用 `get_tactics(section="instructions")` 的实时选项，再用 `propose_tactic_change`；微调用 `propose_match_tweak(scope="team"|"player")`，换人用 `propose_match_substitution`。检查相关弹窗，再回读本场设置或球员状态。旧版报不支持时以当前阶段、工具结果和已验证的替代操作为依据。记录变更分钟、赛况、理由及回读状态，供赛后核对。调整后优先观察到下一个合理检查点，出现伤病、红牌或明显失衡时提前处理。
 
 ## 赛后和笔记
 

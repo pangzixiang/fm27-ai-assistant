@@ -16,9 +16,8 @@ internal sealed partial class GameToolSession
     private readonly string _requestJournal = Path.Combine(dataDirectory, "request-journal");
 
     internal static bool SupportsRequestId(string name) => GameToolCatalog.IsProposal(name) ||
-        name is "advance_game" or "respond_dialog" or "respond_inbox_message" or "respond_conversation" or
-            "control_match_flow" or "handle_dugout_advice" or "reset_match_tweaks" or "manage_save_game" or
-            "manage_shortlist_and_scouting" or "move_player_squad";
+        McpToolConsolidation.IsConsolidatedDirectAction(name) ||
+        name is "handle_dugout_advice" or "reset_match_tweaks";
 
     private (JsonElement Data, bool Error, byte[]? Png) FinishCall(string name, JsonElement arguments,
         (JsonElement Data, bool Error) outcome, byte[]? png, long elapsedMs, long queueWaitMs)
@@ -146,7 +145,7 @@ internal sealed partial class GameToolSession
 
     private static RequestIdentity? ReadRequestIdentity(string name, JsonElement arguments)
     {
-        if (!arguments.TryGetProperty("request_id", out var value) || name == "get_proposal_status") return null;
+        if (!arguments.TryGetProperty("request_id", out var value) || name is "get_proposal_status" or "check_proposal") return null;
         if (!SupportsRequestId(name) || value.ValueKind != JsonValueKind.String || value.GetString() is not { } id)
             throw new ArgumentException("request_id must be a string on a supported game write.");
         ValidateRequestId(id);
@@ -316,7 +315,7 @@ internal sealed partial class GameToolSession
 
     private bool TryResolveRequestReceipt(JsonElement arguments, out (JsonElement, bool) receipt, bool isWait = false)
     {
-        if (!isWait) CheckKeys(arguments, "proposal_id", "request_id");
+        if (!isWait) CheckKeys(arguments, "proposal_id", "request_id", "timeout_seconds");
         var id = ReadString(arguments, "request_id");
         if (id is not null)
         {

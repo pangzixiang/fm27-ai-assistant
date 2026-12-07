@@ -98,8 +98,8 @@ public sealed class McpBridgeAcceptanceTests
             var client = new JsonRpcClient(http);
             await client.InitializeAsync();
 
-            var moment = await client.CallAsync("tools/call", new { name = "record_story_moment",
-                arguments = new { title = "Derby winner", summary = "Scored in stoppage time.", category = "goal" } });
+            var moment = await client.CallAsync("tools/call", new { name = "story_moment",
+                arguments = new { operation = "record", title = "Derby winner", summary = "Scored in stoppage time.", category = "goal" } });
             Assert.False(moment.GetProperty("isError").GetBoolean());
             var momentData = moment.GetProperty("structuredContent");
             Assert.True(momentData.GetProperty("ok").GetBoolean());
@@ -117,10 +117,14 @@ public sealed class McpBridgeAcceptanceTests
             Assert.Equal(FakeGame.ScreenshotPng, ImageBytes(issue));
             Assert.False(File.Exists(Path.Combine(issueData.GetProperty("bundleDir").GetString()!, "issue-screenshot.png")));
 
-            var textOnly = await client.CallAsync("tools/call", new { name = "record_story_moment",
-                arguments = new { title = "No shot", summary = "Text only.", take_screenshot = false } });
+            var textOnly = await client.CallAsync("tools/call", new { name = "story_moment",
+                arguments = new { operation = "record", title = "No shot", summary = "Text only.", take_screenshot = false } });
             Assert.All(textOnly.GetProperty("content").EnumerateArray(), block => Assert.Equal("text", block.GetProperty("type").GetString()));
             Assert.Equal(JsonValueKind.Null, textOnly.GetProperty("structuredContent").GetProperty("screenshot").ValueKind);
+
+            var queried = await client.ToolAsync("story_moment", new { operation = "query", limit = 10 });
+            Assert.True(queried.GetProperty("ok").GetBoolean());
+            Assert.Equal(2, queried.GetProperty("total").GetInt32());
 
             // Both images went to the caller and the game host kept neither the capture file nor an archive.
             Assert.Equal(2, game.ScreenshotCaptures);
@@ -162,8 +166,8 @@ public sealed class McpBridgeAcceptanceTests
             using var secondHttp = new HttpClient { BaseAddress = http.BaseAddress };
             var reconnected = new JsonRpcClient(secondHttp);
             await reconnected.InitializeAsync();
-            var query = new { proposal_id = id };
-            Assert.Equal("Processing", Status(await reconnected.ToolAsync("get_proposal_status", query)));
+            var query = new { proposal_id = id, timeout_seconds = 0 };
+            Assert.Equal("Processing", Status(await reconnected.ToolAsync("check_proposal", query)));
             var duplicate = await reconnected.ToolAsync("propose_tactic_change", change);
             Assert.Equal(id, duplicate.GetProperty("proposalId").GetString());
             var blocked = await reconnected.CallAsync("tools/call", new { name = "propose_tactic_change",
@@ -172,7 +176,7 @@ public sealed class McpBridgeAcceptanceTests
             Assert.Equal("Busy", Status(blocked.GetProperty("structuredContent")));
             Assert.Equal(1, game.Submissions);
 
-            var waiter = reconnected.ToolAsync("wait_for_proposal", new { change.request_id, timeout_seconds = 10 });
+            var waiter = reconnected.ToolAsync("check_proposal", new { change.request_id, timeout_seconds = 10 });
             var status = await client.ToolAsync("get_status", new { }).WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal("Fixture FC", status.GetProperty("clubName").GetString());
             var flow = await client.ToolAsync("get_game_flow_state", new { }).WaitAsync(TimeSpan.FromSeconds(5));
@@ -235,7 +239,7 @@ public sealed class McpBridgeAcceptanceTests
                     new { proposal_id = secondId, preview_version = 1, queue_if_busy = true })));
                 var waiting = await client.CallAsync("tools/call", new
                 {
-                    name = "wait_for_proposal", arguments = new { proposal_id = secondId, timeout_seconds = 1 },
+                    name = "check_proposal", arguments = new { proposal_id = secondId, timeout_seconds = 1 },
                     _meta = new { progressToken = "qa-queue-token" }
                 });
                 Assert.Equal("Queued", Status(waiting.GetProperty("structuredContent")));
@@ -243,7 +247,7 @@ public sealed class McpBridgeAcceptanceTests
                 Assert.Equal(1, game.Submissions);
 
                 game.ReleaseTacticWrite.TrySetResult();
-                var end = await client.ToolAsync("wait_for_proposal", new { proposal_id = secondId, timeout_seconds = 5 });
+                var end = await client.ToolAsync("check_proposal", new { proposal_id = secondId, timeout_seconds = 5 });
                 Assert.Equal("Applied", Status(end));
                 Assert.Equal(2, game.Submissions);
             }
@@ -257,7 +261,7 @@ public sealed class McpBridgeAcceptanceTests
             // The request journal survives the restart: the same request_id resolves to its last receipt
             // instead of an unknown outcome, and replaying it does not submit to the game again.
             Assert.Equal("Applied", Status(await after.ToolAsync("propose_tactic_change", firstArgs)));
-            Assert.Equal("Applied", Status(await after.ToolAsync("get_proposal_status", new { firstArgs.request_id })));
+            Assert.Equal("Applied", Status(await after.ToolAsync("check_proposal", new { firstArgs.request_id })));
             Assert.Equal(2, game.Submissions);
         }
         finally
@@ -313,11 +317,13 @@ public sealed class McpBridgeAcceptanceTests
             await client.InitializeAsync();
             Assert.False(File.Exists(Path.Combine(directory.FullName, "mcp-token.txt")));
             var list = await client.CallAsync("tools/list", new { });
+            var listJsonBytes = Encoding.UTF8.GetByteCount(list.GetRawText());
+            Assert.True(listJsonBytes <= 33_000, $"tools/list JSON size was {listJsonBytes} bytes");
             var names = list.GetProperty("tools").EnumerateArray().Select(tool => tool.GetProperty("name").GetString()).ToArray();
-            Assert.Equal(90, names.Length);
+            Assert.Equal(49, names.Length);
             Assert.Contains("wait_for_match_event", names);
-            Assert.Contains("get_match_events", names);
-            Assert.Contains("get_job_centre", names);
+            Assert.DoesNotContain("get_match_events", names);
+            Assert.Contains("get_club_management", names);
 
             var defaultWatchSet = MatchEventWatchKinds.ResolveWatchSet(null);
             Assert.Contains(MatchEventWatchKinds.YellowCard, defaultWatchSet);
@@ -345,56 +351,39 @@ public sealed class McpBridgeAcceptanceTests
             Assert.Equal(2L, watchResult.GetProperty("cursorSeq").GetInt64());
             Assert.Equal("goal", watchResult.GetProperty("events")[0].GetProperty("kind").GetString());
 
-            // Non-blocking journal read returns both events in order
-            var journal = await client.ToolAsync("get_match_events", new { since_seq = 0, limit = 10 });
+            // Non-blocking journal read via timeout_seconds=0 returns both events in order
+            var journal = await client.ToolAsync("wait_for_match_event", new { timeout_seconds = 0, since_seq = 0, limit = 10 });
             Assert.True(journal.GetProperty("ok").GetBoolean());
             Assert.Equal(2, journal.GetProperty("total").GetInt32());
             Assert.Equal(2L, journal.GetProperty("cursorSeq").GetInt64());
             game.ChangeScore(0);
-            Assert.Contains("propose_manager_career_action", names);
-            Assert.Contains("propose_player_interaction", names);
+            Assert.Contains("propose_club_management", names);
             Assert.Contains("manage_shortlist_and_scouting", names);
             Assert.Contains("move_player_squad", names);
-            Assert.Contains("get_ige_panel_state", names);
-            Assert.Contains("get_ige_player_hidden_profile", names);
-            Assert.Contains("propose_ige_edit", names);
-            Assert.Contains("propose_ige_quick_action", names);
+            Assert.Contains("get_ige", names);
+            Assert.Contains("propose_ige", names);
             Assert.Contains("get_game_flow_state", names);
             Assert.Contains("wait_for_state_change", names);
-            Assert.Contains("wait_for_proposal", names);
+            Assert.Contains("check_proposal", names);
             Assert.Contains("advance_game", names);
             Assert.Contains("respond_dialog", names);
             Assert.Contains("control_match_flow", names);
             Assert.Contains("set_autonomy_policy", names);
             Assert.Contains("capture_game_screenshot", names);
-            Assert.Contains("record_story_moment", names);
-            Assert.Contains("query_story_moments", names);
+            Assert.Contains("story_moment", names);
             Assert.Contains("report_issue", names);
             Assert.Contains("get_diagnostics_bundle", names);
             Assert.DoesNotContain("go_on_holiday", names);
             Assert.DoesNotContain("instant_result", names);
             Assert.Contains("get_player_detail", names);
-            Assert.Contains("get_tactic_instructions", names);
-            Assert.Contains("get_set_pieces", names);
-            Assert.Contains("get_set_piece_takers", names);
-            Assert.Contains("get_penalties", names);
-            Assert.Contains("get_captains", names);
-            Assert.Contains("get_training_week_styles", names);
-            Assert.Contains("get_coach_assignments", names);
-            Assert.Contains("get_mentoring_groups", names);
-            Assert.Contains("get_player_traits", names);
-            Assert.Contains("get_opposition_instructions", names);
+            Assert.Contains("get_tactics", names);
+            Assert.Contains("get_set_pieces_and_roles", names);
+            Assert.Contains("get_training", names);
             Assert.Contains("navigate_to_screen", names);
-            Assert.Contains("propose_set_piece_takers_change", names);
-            Assert.Contains("propose_penalties_change", names);
-            Assert.Contains("propose_captains_change", names);
-            Assert.Contains("propose_training_week_style", names);
-            Assert.Contains("propose_coach_assignments_change", names);
-            Assert.Contains("propose_mentoring_change", names);
-            Assert.Contains("propose_player_trait_change", names);
-            Assert.Contains("propose_opposition_instructions_change", names);
+            Assert.Contains("propose_set_pieces_and_roles", names);
+            Assert.Contains("propose_training_change", names);
             Assert.Contains("propose_tactic_change", names);
-            Assert.Contains("propose_set_piece_change", names);
+            Assert.Contains("propose_match_tweak", names);
             Assert.Contains("confirm_proposal", names);
             Assert.DoesNotContain("get_save_memory", names);
 
@@ -404,34 +393,34 @@ public sealed class McpBridgeAcceptanceTests
             var facts = await client.ToolAsync("get_player_detail", new { query = "7" });
             Assert.False(facts.GetProperty("data").TryGetProperty("currentAbility", out _));
             Assert.False(facts.GetProperty("data").TryGetProperty("hiddenAttributes", out _));
-            var igeHidden = await client.ToolAsync("get_ige_player_hidden_profile", new { query = "7" });
+            var igeHidden = await client.ToolAsync("get_ige", new { mode = "hidden_profile", query = "7" });
             Assert.Equal(120, igeHidden.GetProperty("data").GetProperty("currentAbility").GetInt32());
-            var instructions = await client.ToolAsync("get_tactic_instructions", new { scope = "all" });
+            var instructions = await client.ToolAsync("get_tactics", new { section = "instructions", scope = "all" });
             Assert.Equal(1, instructions.GetProperty("data").GetProperty("team").GetArrayLength());
-            var setPieces = await client.ToolAsync("get_set_pieces", new { kind = "corner" });
+            var setPieces = await client.ToolAsync("get_set_pieces_and_roles", new { section = "routines", kind = "corner" });
             Assert.Equal("corner", setPieces.GetProperty("data").GetProperty("routines")[0].GetProperty("kind").GetString());
-            var spTakers = await client.ToolAsync("get_set_piece_takers", new { kind = "corner" });
+            var spTakers = await client.ToolAsync("get_set_pieces_and_roles", new { section = "takers", kind = "corner" });
             Assert.Equal("corner", spTakers.GetProperty("data").GetProperty("activeKind").GetString());
-            var penalties = await client.ToolAsync("get_penalties", new { });
+            var penalties = await client.ToolAsync("get_set_pieces_and_roles", new { section = "penalties" });
             Assert.Equal("Striker", penalties.GetProperty("data").GetProperty("takers")[0].GetProperty("name").GetString());
-            var captains = await client.ToolAsync("get_captains", new { });
+            var captains = await client.ToolAsync("get_set_pieces_and_roles", new { section = "captains" });
             Assert.Equal("Skipper", captains.GetProperty("data").GetProperty("captain").GetProperty("name").GetString());
-            var weekStyles = await client.ToolAsync("get_training_week_styles", new { });
+            var weekStyles = await client.ToolAsync("get_training", new { section = "week_styles" });
             Assert.Equal("General", weekStyles.GetProperty("data").GetProperty("weeks")[0].GetProperty("currentStyle").GetString());
-            var coaches = await client.ToolAsync("get_coach_assignments", new { });
+            var coaches = await client.ToolAsync("get_training", new { section = "coaches" });
             Assert.Equal("Coach A", coaches.GetProperty("data").GetProperty("coaches")[0].GetProperty("name").GetString());
-            var mentoring = await client.ToolAsync("get_mentoring_groups", new { });
+            var mentoring = await client.ToolAsync("get_training", new { section = "mentoring" });
             Assert.Equal("Group 1", mentoring.GetProperty("data").GetProperty("groups")[0].GetProperty("name").GetString());
-            var traits = await client.ToolAsync("get_player_traits", new { });
+            var traits = await client.ToolAsync("get_training", new { section = "traits" });
             Assert.Equal("Test Player", traits.GetProperty("data").GetProperty("playerName").GetString());
-            var opp = await client.ToolAsync("get_opposition_instructions", new { });
+            var opp = await client.ToolAsync("get_tactics", new { section = "opposition" });
             Assert.Equal("Opp Wing", opp.GetProperty("data").GetProperty("players")[0].GetProperty("name").GetString());
             var nav = await client.ToolAsync("navigate_to_screen", new { screen = "penalties" });
             Assert.True(nav.GetProperty("data").GetProperty("navigated").GetBoolean());
 
-            var invalid = await client.ToolAsync("propose_live_tweak", new { tweak_id = "EaseOffPressing", turn_off = "false", rationale = "Test" });
+            var invalid = await client.ToolAsync("propose_match_tweak", new { scope = "team", tweak_id = "EaseOffPressing", turn_off = "false", rationale = "Test" });
             Assert.False(invalid.GetProperty("ok").GetBoolean());
-            var preview = await client.ToolAsync("propose_live_tweak", new { tweak_id = "EaseOffPressing", rationale = "Test" });
+            var preview = await client.ToolAsync("propose_match_tweak", new { scope = "team", tweak_id = "EaseOffPressing", rationale = "Test" });
             Assert.Equal("PendingConfirmation", Status(preview));
             Assert.Equal(0, game.Submissions);
             var proposalId = preview.GetProperty("proposalId").GetString();
@@ -441,7 +430,7 @@ public sealed class McpBridgeAcceptanceTests
             Assert.Equal("Stale", Status(stale));
             Assert.Equal(0, game.Submissions);
 
-            preview = await client.ToolAsync("propose_live_tweak", new { tweak_id = "EaseOffPressing", rationale = "Test" });
+            preview = await client.ToolAsync("propose_match_tweak", new { scope = "team", tweak_id = "EaseOffPressing", rationale = "Test" });
             proposalId = preview.GetProperty("proposalId").GetString();
             var args = new { proposal_id = proposalId, preview_version = 1 };
             Assert.Equal("PendingInGame", Status(await client.ToolAsync("confirm_proposal", args)));
@@ -453,7 +442,7 @@ public sealed class McpBridgeAcceptanceTests
             Assert.Equal(1, game.Submissions);
 
             game.ActivateTweak();
-            var confirmed = await reconnected.ToolAsync("get_proposal_status", new { proposal_id = proposalId });
+            var confirmed = await reconnected.ToolAsync("check_proposal", new { proposal_id = proposalId });
             Assert.Equal("Applied", Status(confirmed));
             Assert.True(confirmed.GetProperty("steps")[0].GetProperty("submittedToGame").GetBoolean());
             Assert.Equal(1, game.Submissions);
@@ -580,7 +569,7 @@ public sealed class McpBridgeAcceptanceTests
                 items = new object[]
                 {
                     new { tool = "propose_tactic_change", arguments = new { operation = "set_team_instruction", instruction_id = 9, option_id = 1 } },
-                    new { tool = "propose_set_piece_change", arguments = new { kind = "corner", operation = "set_delivery", delivery = "out" } }
+                    new { tool = "propose_set_pieces_and_roles", arguments = new { section = "routine", kind = "corner", operation = "set_delivery", delivery = "out" } }
                 }
             });
             Assert.True(staged.GetProperty("ok").GetBoolean());
@@ -588,10 +577,10 @@ public sealed class McpBridgeAcceptanceTests
             Assert.Equal(2, staged.GetProperty("totalSteps").GetInt32());
             var proposalId = staged.GetProperty("proposalId").GetString()!;
 
-            // Confirming returns Applied (or Processing -> wait_for_proposal -> Applied)
+            // Confirming returns Applied (or Processing -> check_proposal -> Applied)
             var confirmed = await client.ToolAsync("confirm_proposal", new { proposal_id = proposalId, preview_version = 1 });
             var final = Status(confirmed) == "Processing"
-                ? await client.ToolAsync("wait_for_proposal", new { proposal_id = proposalId, timeout_seconds = 10 })
+                ? await client.ToolAsync("check_proposal", new { proposal_id = proposalId, timeout_seconds = 10 })
                 : confirmed;
             Assert.Equal("Applied", Status(final));
             Assert.Equal(2, final.GetProperty("totalSteps").GetInt32());
@@ -599,7 +588,7 @@ public sealed class McpBridgeAcceptanceTests
             Assert.Equal(2, final.GetProperty("steps").GetArrayLength());
 
             // Recovering by request_id returns the same receipt
-            var recovered = await client.ToolAsync("get_proposal_status", new { request_id = "batch-req-001" });
+            var recovered = await client.ToolAsync("check_proposal", new { request_id = "batch-req-001" });
             Assert.Equal(proposalId, recovered.GetProperty("proposalId").GetString());
             Assert.Equal("Applied", Status(recovered));
 
@@ -617,7 +606,7 @@ public sealed class McpBridgeAcceptanceTests
                 }
             });
             var tacticFinal = Status(tacticBatch) == "Processing"
-                ? await client.ToolAsync("wait_for_proposal", new { proposal_id = tacticBatch.GetProperty("proposalId").GetString(), timeout_seconds = 10 })
+                ? await client.ToolAsync("check_proposal", new { proposal_id = tacticBatch.GetProperty("proposalId").GetString(), timeout_seconds = 10 })
                 : tacticBatch;
             Assert.Equal("Applied", Status(tacticFinal));
             Assert.Equal(2, tacticFinal.GetProperty("totalSteps").GetInt32());
@@ -672,20 +661,20 @@ public sealed class McpBridgeAcceptanceTests
 
             var change = new
             {
-                week_date = "2026-12-07", style = "General",
+                operation = "week_style", week_date = "2026-12-07", style = "General",
                 title = "Week style fixture", rationale = "v2.1.35 regression fixture",
                 request_id = "fixture-week-style-001"
             };
-            var receipt = await client.ToolAsync("propose_training_week_style", change);
+            var receipt = await client.ToolAsync("propose_training_change", change);
             Assert.True(receipt.GetProperty("ok").GetBoolean(), receipt.GetRawText());
             Assert.Equal("Processing", Status(receipt));
-            Assert.Equal("wait_for_proposal", receipt.GetProperty("nextAction").GetString());
+            Assert.Equal("check_proposal", receipt.GetProperty("nextAction").GetString());
             var id = receipt.GetProperty("proposalId").GetString();
             Assert.False(string.IsNullOrWhiteSpace(id));
 
-            // Release the fake game write gate and verify wait_for_proposal settles cleanly to Applied.
+            // Release the fake game write gate and verify check_proposal settles cleanly to Applied.
             game.ReleaseTacticWrite.TrySetResult();
-            var settled = await client.ToolAsync("wait_for_proposal", new { proposal_id = id, timeout_seconds = 10 });
+            var settled = await client.ToolAsync("check_proposal", new { proposal_id = id, timeout_seconds = 10 });
             Assert.True(settled.GetProperty("ok").GetBoolean(), settled.GetRawText());
             Assert.Equal("Applied", Status(settled));
             Assert.Equal(id, settled.GetProperty("proposalId").GetString());

@@ -1,0 +1,389 @@
+using System.Text.Json;
+using Fm27AiAssistant.Core.Llm;
+
+namespace Fm27AiAssistant.Core.Agent;
+
+/// <summary>
+/// v2.2.0 consolidated MCP tool surface. Pure facade: every exposed tool resolves to one exact
+/// <see cref="AgentToolRegistry"/> tool plus its arguments, so no gameplay handler changes.
+/// </summary>
+public static class McpToolConsolidation
+{
+    public static IReadOnlyList<LlmToolDefinition> McpCoreDefinitions { get; } = Array.AsReadOnly(new[]
+    {
+        Tool("get_game_flow_state", "Autonomous loop state: menu vs loaded save, continue state, must-respond grouping, active dialog/conversation, matchday state and blockers. Works at Main Menu.", "{}"),
+        Tool("advance_game", "Advance FM27 via native Continue; stops at a blocker, target date or time budget.", """{"mode":{"type":"string","enum":["step","until_match","until_date"],"default":"step"},"target_date":{"type":"string"},"max_days":{"type":"integer","minimum":1,"maximum":60,"default":14},"mark_read_before_continue":{"type":"boolean","default":false}}"""),
+        Tool("navigate_to_screen", "Open an allowlisted FM27 screen so the player sees it or page-bound reads can inspect it. Never mutates save data.", """{"screen":{"type":"string","enum":["squad","tactics","set_pieces","set_piece_takers","penalties","captains","training","coach_assignments","mentoring","player_training","opposition_instructions","recruitment","staff","portal","inbox","registration","shirt_numbers","transfers","responsibilities","board","shortlists","job_centre","job_security","opponent_report"]},"kind":{"type":"string","enum":["corner","freekick","wide","deep","throw"]},"player":{"type":"string"}}""", "screen"),
+        Tool("manage_save_game", "List saves, quick-save, save_as a named checkpoint, load a named save, or continue_last from Main Menu.", """{"operation":{"type":"string","enum":["list","save","save_as","load","continue_last"]},"save_name":{"type":"string"}}""", "operation"),
+        Tool("respond_dialog", "Answer an open native modal dialog (primary/secondary/cancel or exact button label) and verify dismissal.", """{"action":{"type":"string","enum":["primary","secondary","cancel","button_label"]},"button_label":{"type":"string"},"expected_title":{"type":"string"}}""", "action"),
+        Tool("get_inbox", "Inbox reads: mode=list messages, mode=message full body plus actions, mode=alerts global alerts (injuries, bans, loans, targets).", """{"mode":{"type":"string","enum":["list","message","alerts"],"default":"list"},"filter":{"type":"string","enum":["all","unread","must_respond","tasks"],"default":"all"},"limit":{"type":"integer","minimum":1,"maximum":100,"default":30},"message_id":{"type":"string"},"include_messages":{"type":"boolean","default":true}}"""),
+        Tool("respond_inbox_message", "Trigger a message action button or dropdown choice, or mark all messages read, then verify readback.", """{"message_id":{"type":"string"},"action_id":{"type":"string"},"mark_all_read":{"type":"boolean","default":false},"expected_subject":{"type":"string"}}"""),
+        Tool("get_active_conversation", "Read the active press conference, team talk, player chat or board meeting: speaker, prompt, mood, gestures and numbered reply options.", "{}"),
+        Tool("respond_conversation", "Reply by option_index, delegate to the assistant, or end the active conversation, then verify the next state.", """{"action":{"type":"string","enum":["reply","delegate_assistant","end_talk"]},"option_index":{"type":"integer","minimum":0,"maximum":100},"gesture":{"type":"string"},"target_group":{"type":"string"}}""", "action"),
+        Tool("get_tactics", "Tactics reads: section=overview formations/style/starters, instructions team and per-slot ids, opposition next-match instructions.", """{"section":{"type":"string","enum":["overview","instructions","opposition"],"default":"overview"},"include_bench":{"type":"boolean","default":true},"scope":{"type":"string","enum":["team","players","all"],"default":"all"},"slot_index":{"type":"integer","minimum":0,"maximum":10},"phase":{"type":"string","enum":["ip","oop","both"],"default":"both"}}"""),
+        Tool("propose_tactic_change", "Stage a tactic change: 9 native operations plus set_starter, set_role and set_opposition. Read ids from get_tactics.", """{"operation":{"type":"string","enum":["set_style","set_mentality","set_team_instruction","set_player_instruction","switch_slot","copy_slot","clear_slot","delete_file","set_starter","set_role","set_opposition","batch"]},"title":{"type":"string"},"rationale":{"type":"string"},"style":{"type":"string"},"mentality":{"type":"string"},"instruction_id":{"type":"integer"},"option_id":{"type":"integer"},"slot_index":{"type":"integer","minimum":0,"maximum":10},"slot":{"type":"integer","minimum":1,"maximum":3},"source_slot":{"type":"integer","minimum":1,"maximum":3},"target_slot":{"type":"integer","minimum":1,"maximum":3},"expected_current":{"type":"string"},"file_name":{"type":"string"},"changes":{"type":"array","minItems":1,"maxItems":30,"items":{"type":"object"}},"player_id":{"type":"integer"},"role":{"type":"string"},"phase":{"type":"string","enum":["ip","oop"]},"op_action":{"type":"string","enum":["apply_advice","clear","set_player"]},"player":{"type":"string"},"field":{"type":"string","enum":["marking","pressing","tackling","foot"]},"value":{"type":"string"}}""", "operation", "title", "rationale"),
+        Tool("propose_setup_wizard", "Stage tactic or set-piece initialization, or a new tactic in empty slot 2/3.", """{"target":{"type":"string","enum":["tactics","set_pieces"]},"style":{"type":"string"},"ip_formation":{"type":"string"},"oop_formation":{"type":"string"},"quick_pick":{"type":"boolean","default":true}}""", "target"),
+        Tool("get_set_pieces_and_roles", "Set-piece reads: routines, taker order, penalty takers/rules, or captains. Page-bound screens return a navigationHint when closed.", """{"section":{"type":"string","enum":["routines","takers","penalties","captains"]},"kind":{"type":"string","enum":["corner","freekick","wide","deep","throw","all"]}}""", "section"),
+        Tool("propose_set_pieces_and_roles", "Stage a set-piece routine, taker order, penalty rule or captaincy change.", """{"section":{"type":"string","enum":["routine","takers","penalties","captains"]},"operation":{"type":"string","enum":["set_delivery","set_aim","set_duty","move","add","remove","set_rule","set_captain","set_vice_captain","quick_pick_standins","add_standin","remove_standin","clear_standins"]},"title":{"type":"string"},"rationale":{"type":"string"},"kind":{"type":"string","enum":["corner","freekick","wide","deep","throw"]},"side":{"type":"string","enum":["right","left"]},"delivery":{"type":"string","enum":["in","out"]},"aim":{"type":"string"},"place":{"type":"string"},"duty":{"type":"string"},"otherwise":{"type":"string"},"rule":{"type":"string","enum":["allow_two_goals","change_already_taken","change_if_missed"]},"enabled":{"type":"boolean"},"player":{"type":"string"},"from_order":{"type":"integer","minimum":1,"maximum":20},"to_order":{"type":"integer","minimum":1,"maximum":20},"expected_current":{"type":"string"}}""", "section", "operation", "title", "rationale"),
+        Tool("get_opponent_intel", "Next opponent intelligence in one call; use include_* to skip heavy reads.", """{"include_squad":{"type":"boolean","default":true},"include_recent_matches":{"type":"boolean","default":true},"include_report_page":{"type":"boolean","default":true},"include_inbox_reports":{"type":"boolean","default":true},"include_opposition_instructions":{"type":"boolean","default":false}}"""),
+        Tool("get_match_day_flow", "Match-day and MatchReplay state machine: phase, pause, lineup eligibility, flow actions, dugout cards, panels.", "{}"),
+        Tool("control_match_flow", "Drive match flow and playback, or reset tweaks (scope) and handle dugout advice cards (dugout_action).", """{"action":{"type":"string","enum":["quick_pick_lineup","submit_team","kick_off","pause","resume","proceed_stage","skip_replay","leave_match","set_playback","close_panel","reset_tweaks","dugout_advice"]},"pause_on_start":{"type":"boolean"},"confirm_changes":{"type":"boolean","default":true},"highlight_mode":{"type":"string","enum":["commentary_only","key","extended","comprehensive","full"]},"replays":{"type":"string","enum":["off","goals","all"]},"match_speed":{"type":"integer","minimum":0,"maximum":10},"between_highlights_speed":{"type":"integer","minimum":0,"maximum":5},"scope":{"type":"string","enum":["team","individual","all"],"default":"all"},"dugout_action":{"type":"string","enum":["apply","dismiss","dismiss_all"]},"card_index":{"type":"integer","minimum":0,"maximum":20}}""", "action"),
+        Tool("get_live_match_state", "Live score, minute, starters, bench, injuries, pending subs, stats, mentality, tactic slots and tweak ids.", "{}"),
+        Tool("propose_match_substitution", "Stage one in-match substitution using live slot and player ids from get_live_match_state.", """{"slot_index":{"type":"integer","minimum":0,"maximum":10},"off_player_id":{"type":"integer"},"on_player_id":{"type":"integer"},"rationale":{"type":"string"}}""", "slot_index", "off_player_id", "on_player_id", "rationale"),
+        Tool("propose_match_tweak", "Stage a team (scope=team) or individual (scope=player) in-match tweak by real tweak_id.", """{"scope":{"type":"string","enum":["team","player"],"default":"team"},"tweak_id":{"type":"string"},"rationale":{"type":"string"},"turn_off":{"type":"boolean","default":false},"slot_index":{"type":"integer","minimum":0,"maximum":10},"player_id":{"type":"integer"}}""", "tweak_id", "rationale"),
+        Tool("get_squad", "Filter first-team, youth, reserve, loan, injured or expiring players; returns game ids for proposals.", """{"filter":{"type":"string","enum":["all","starters","bench","injured","expiring","youth","reserves","loan"],"default":"all"},"position":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":28,"default":28}}"""),
+        Tool("get_player_detail", "Standard player profile by name or id: attributes, positional ability, contract. Use get_ige for hidden CA/PA.", """{"query":{"type":"string"},"player_id":{"type":"integer"},"player_name":{"type":"string"}}"""),
+        Tool("get_schedule_and_standings", "Upcoming fixtures, division and standing, plus previous match statistics and timeline.", """{"future_count":{"type":"integer","minimum":1,"maximum":20,"default":8},"include_last_match":{"type":"boolean","default":true}}"""),
+        Tool("get_training", "Training reads: overview, week styles, coach assignments, mentoring groups, or one player's traits.", """{"section":{"type":"string","enum":["overview","week_styles","coaches","mentoring","traits"],"default":"overview"},"include_individual":{"type":"boolean","default":true},"player":{"type":"string"}}"""),
+        Tool("propose_training_change", "Stage a training change: week style, team session/intensity, individual set/clear, coach, mentoring or trait.", """{"operation":{"type":"string","enum":["week_style","team_session","team_intensity","individual_set","individual_clear","coach","mentoring","trait"]},"title":{"type":"string"},"rationale":{"type":"string"},"week_date":{"type":"string"},"style":{"type":"string"},"date":{"type":"string"},"slot_index":{"type":"integer","minimum":0,"maximum":10},"session_name":{"type":"string"},"condition_band":{"type":"integer","minimum":0,"maximum":4},"level":{"type":"integer","minimum":0,"maximum":3},"target_player_id":{"type":"integer"},"target_player_ids":{"type":"array","minItems":1,"maxItems":30,"items":{"type":"integer"}},"additional_focus":{"type":"string"},"position_role_focus":{"type":"string"},"phase":{"type":"string","enum":["ip","oop"]},"intensity_level":{"type":"integer","minimum":-1,"maximum":2},"part":{"type":"string","enum":["focus","role","oop","intensity"]},"sub_operation":{"type":"string","enum":["assign","unassign","auto_assign","clear_all","create","disband","learn","unlearn","cancel"]},"coach":{"type":"string"},"area":{"type":"string","enum":["att_tact","att_tech","def_tact","def_tech","poss_tact","poss_tech","gk","fitness","set_pieces"]},"expected_current":{"type":"string"},"player_1":{"type":"string"},"player_2":{"type":"string"},"player_3":{"type":"string"},"group_name":{"type":"string"},"player":{"type":"string"},"trait":{"type":"string"}}""", "operation", "title", "rationale"),
+        Tool("move_player_squad", "Move a player between First Team, Youth and Reserves, or toggle their match availability.", """{"operation":{"type":"string","enum":["promote_first_team","move_youth","move_reserves","available_youth","available_reserves"]},"player_id":{"type":"integer"},"player_name":{"type":"string"}}""", "operation"),
+        Tool("get_registration_and_numbers", "Read the competition registration window/rules and selections, or current shirt numbers.", """{"section":{"type":"string","enum":["registration","shirt_numbers"]}}""", "section"),
+        Tool("propose_registration_and_numbers", "Stage a registration draft edit or a shirt number assignment.", """{"section":{"type":"string","enum":["registration","shirt_numbers"]},"operation":{"type":"string","enum":["register","unregister","auto_select","confirm","assign","auto_assign"]},"title":{"type":"string"},"rationale":{"type":"string"},"player_ids":{"type":"string"},"player_id":{"type":"integer"},"number":{"type":"integer","minimum":1,"maximum":99}}""", "section", "operation", "title", "rationale"),
+        Tool("search_database", "Search the FM27 database for players (attributes/filters) or staff (name and role).", """{"entity":{"type":"string","enum":["players","staff"],"default":"players"},"query":{"type":"string"},"position":{"type":"string"},"role":{"type":"string"},"min_age":{"type":"integer","minimum":15,"maximum":50},"max_age":{"type":"integer","minimum":15,"maximum":50},"max_value":{"type":"integer","minimum":0},"transfer_listed":{"type":"boolean"},"loan_listed":{"type":"boolean"},"expiring_contract":{"type":"boolean"},"free_agent":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":50,"default":25}}"""),
+        Tool("manage_shortlist_and_scouting", "List, add or remove shortlist entries, scout a player, or read a scout report.", """{"operation":{"type":"string","enum":["list_shortlist","add_shortlist","remove_shortlist","scout_player","get_scout_report"]},"player_id":{"type":"integer"},"player_name":{"type":"string"}}""", "operation"),
+        Tool("get_transfers_and_contracts", "Read incoming/outgoing transfer and loan offers, or the active contract negotiation state.", """{"section":{"type":"string","enum":["offers","contract_negotiation"]},"player":{"type":"string"}}""", "section"),
+        Tool("propose_transfer_action", "Stage a transfer/loan bid, a response to an existing offer, or a player transfer-status change.", """{"section":{"type":"string","enum":["bid","respond_offer","player_status"]},"title":{"type":"string"},"rationale":{"type":"string"},"player_id":{"type":"integer"},"player_name":{"type":"string"},"bid_type":{"type":"string","enum":["transfer","loan"]},"fee":{"type":"integer","minimum":0},"wage_percent":{"type":"integer","minimum":0,"maximum":100},"clauses":{"type":"string"},"offer_id":{"type":"string"},"operation":{"type":"string","enum":["accept","reject","stall","negotiate","transfer_list","unlist","loan_list","offer_to_clubs","recall_loan","terminate_loan","release_free","mutual_termination"]},"expected_player":{"type":"string"},"asking_price":{"type":"integer","minimum":0},"expected_current":{"type":"string"}}""", "section", "title", "rationale"),
+        Tool("propose_contract_offer", "Manage a player or staff contract negotiation from start through finalize or walk_away.", """{"operation":{"type":"string","enum":["start_renewal","start_free_agent","ask_agent","set_promises","submit_offer","finalize","walk_away"]},"title":{"type":"string"},"rationale":{"type":"string"},"player_id":{"type":"integer"},"player_name":{"type":"string"},"wage":{"type":"integer","minimum":0},"length_years":{"type":"integer","minimum":1,"maximum":8},"playing_time":{"type":"string"}}""", "operation", "title", "rationale"),
+        Tool("get_club_management", "Club reads: finances and staff, staff responsibilities, board and vision, or the job centre.", """{"section":{"type":"string","enum":["finances_and_staff","responsibilities","board_and_vision","job_centre"]},"view":{"type":"string","enum":["vacancies","security"],"default":"vacancies"},"search":{"type":"string"}}""", "section"),
+        Tool("propose_club_management", "Stage a staff responsibility, staff action, board request, player interaction or manager career action.", """{"section":{"type":"string","enum":["responsibility","staff","board","interaction","career"]},"title":{"type":"string"},"rationale":{"type":"string"},"duty":{"type":"string"},"assignee":{"type":"string"},"operation":{"type":"string","enum":["hire","renew","terminate","place_advert","praise_training","criticise_training","praise_form","criticise_form","praise_conduct","warn_player","discipline_player","hold_team_meeting","apply_job","apply_all_jobs","declare_interest","withdraw_application","resign_club","resign_nation"]},"staff_name":{"type":"string"},"role":{"type":"string"},"expected_current":{"type":"string"},"category":{"type":"string"},"request":{"type":"string"},"player_id":{"type":"integer"},"player_name":{"type":"string"},"club_name":{"type":"string"},"job_index":{"type":"integer","minimum":0}}""", "section", "title", "rationale"),
+        Tool("get_ige", "Official In-Game Editor reads: panel state (mode=panel) or a player's hidden profile with exact CA/PA (mode=hidden_profile).", """{"mode":{"type":"string","enum":["panel","hidden_profile"]},"target_type":{"type":"string","enum":["current","club","player","staff"],"default":"current"},"target_id":{"type":"integer"},"target_name":{"type":"string"},"tab":{"type":"string"},"open_panel":{"type":"boolean","default":true},"query":{"type":"string"},"player_name":{"type":"string"}}""", "mode"),
+        Tool("propose_ige", "Stage an Official IGE field edit (mode=edit) or a high-level quick action (mode=quick_action). Requires IGE enabled.", """{"mode":{"type":"string","enum":["edit","quick_action"]},"title":{"type":"string"},"rationale":{"type":"string"},"target_type":{"type":"string","enum":["current","club","player","staff"],"default":"current"},"target_id":{"type":"integer"},"target_name":{"type":"string"},"tab":{"type":"string"},"operation":{"type":"string","enum":["set_field","toggle","select_option","click_action","close_panel"]},"field_name":{"type":"string"},"value":{"type":"string"},"action":{"type":"string","enum":["heal_player","heal_all_squad","remove_ban","set_ca_pa","set_finances","set_facilities","toggle_unsackable","move_player_to_club","max_morale_and_familiarity"]},"player_id":{"type":"integer"},"player_name":{"type":"string"},"ca":{"type":"integer","minimum":1,"maximum":200},"pa":{"type":"integer","minimum":1,"maximum":200},"bank_balance":{"type":"integer"},"transfer_budget":{"type":"integer"},"wage_budget":{"type":"integer"},"training_facilities":{"type":"integer","minimum":1,"maximum":20},"youth_facilities":{"type":"integer","minimum":1,"maximum":20},"youth_recruitment":{"type":"integer","minimum":1,"maximum":20},"club_name":{"type":"string"},"enabled":{"type":"boolean"}}""", "mode", "title", "rationale"),
+        Tool("propose_batch", "Stage an ordered batch of up to 30 propose_* items as one multi-step proposal for a single confirmation.", """{"title":{"type":"string"},"rationale":{"type":"string"},"items":{"type":"array","minItems":1,"maxItems":30,"items":{"type":"object","properties":{"tool":{"type":"string"},"arguments":{"type":"object"}}}}}""", "title", "rationale", "items")
+    });
+
+    private static readonly Dictionary<string, LlmToolDefinition> ByName =
+        McpCoreDefinitions.ToDictionary(tool => tool.Name);
+
+    private static readonly Dictionary<string, HashSet<string>> RegistryProperties =
+        AgentToolRegistry.Tools.ToDictionary(tool => tool.Name, tool => SchemaProperties(tool.ParametersJsonSchema));
+
+    public static bool TryGetDefinition(string name, out LlmToolDefinition definition) =>
+        ByName.TryGetValue(name, out definition!);
+
+    public static bool IsConsolidatedProposal(string name) =>
+        name is "propose_tactic_change" or "propose_setup_wizard" or "propose_set_pieces_and_roles" or
+            "propose_match_substitution" or "propose_match_tweak" or "propose_training_change" or
+            "propose_registration_and_numbers" or "propose_transfer_action" or "propose_contract_offer" or
+            "propose_club_management" or "propose_ige" or "propose_batch";
+
+    public static bool IsConsolidatedDirectAction(string name) =>
+        name is "control_match_flow" or "advance_game" or "respond_dialog" or "respond_inbox_message" or
+            "respond_conversation" or "manage_save_game" or "manage_shortlist_and_scouting" or "move_player_squad";
+
+    public static bool AllowsUnloadedSave(string name) =>
+        name is "get_game_flow_state" or "respond_dialog" or "manage_save_game";
+
+    /// <summary>Maps a consolidated tool call onto the exact registry tool and arguments it stands for.</summary>
+    public static (string TargetTool, JsonElement TargetArgs) Resolve(string toolName, JsonElement arguments)
+    {
+        if (arguments.ValueKind != JsonValueKind.Object) arguments = JsonSerializer.SerializeToElement(new { });
+        return toolName switch
+        {
+            "get_inbox" => ResolveInbox(arguments),
+            "get_tactics" => ResolveTactics(arguments),
+            "propose_tactic_change" => ResolveTacticChange(arguments),
+            "get_set_pieces_and_roles" => ResolveSetPieceRead(arguments),
+            "propose_set_pieces_and_roles" => ResolveSetPieceWrite(arguments),
+            "control_match_flow" => ResolveMatchFlow(arguments),
+            "propose_match_tweak" => ResolveMatchTweak(arguments),
+            "get_training" => ResolveTrainingRead(arguments),
+            "propose_training_change" => ResolveTrainingWrite(arguments),
+            "get_registration_and_numbers" => Text(arguments, "section") switch
+            {
+                "shirt_numbers" => ("get_shirt_numbers", Project("get_shirt_numbers", arguments)),
+                _ => ("get_squad_registration", Project("get_squad_registration", arguments))
+            },
+            "propose_registration_and_numbers" => Text(arguments, "section") switch
+            {
+                "shirt_numbers" => ("propose_shirt_numbers", Project("propose_shirt_numbers", arguments)),
+                _ => ("propose_squad_registration", Project("propose_squad_registration", arguments))
+            },
+            "search_database" => Text(arguments, "entity") == "staff"
+                ? ("search_staff", Project("search_staff", arguments))
+                : ("search_players", Project("search_players", arguments)),
+            "get_transfers_and_contracts" => Text(arguments, "section") switch
+            {
+                "contract_negotiation" => ("get_contract_negotiation", Project("get_contract_negotiation", arguments)),
+                _ => ("get_transfer_offers", Project("get_transfer_offers", arguments))
+            },
+            "propose_transfer_action" => ResolveTransferAction(arguments),
+            "get_club_management" => ResolveClubRead(arguments),
+            "propose_club_management" => ResolveClubWrite(arguments),
+            "get_ige" => Text(arguments, "mode") == "hidden_profile"
+                ? ("get_ige_player_hidden_profile", Project("get_ige_player_hidden_profile", arguments))
+                : ("get_ige_panel_state", Project("get_ige_panel_state", arguments)),
+            "propose_ige" => Text(arguments, "mode") == "quick_action"
+                ? ("propose_ige_quick_action", Project("propose_ige_quick_action", arguments))
+                : ("propose_ige_edit", Project("propose_ige_edit", arguments)),
+            _ => (toolName, arguments)
+        };
+    }
+
+    private static (string, JsonElement) ResolveInbox(JsonElement arguments)
+    {
+        switch (Text(arguments, "mode") ?? "list")
+        {
+            case "alerts":
+                return ("get_inbox_and_alerts", Project("get_inbox_and_alerts", arguments));
+            case "message":
+                if (Text(arguments, "message_id") is null) throw new ArgumentException("Missing message_id for mode=message.");
+                return ("get_inbox_message", Project("get_inbox_message", arguments));
+            default:
+                return ("list_inbox_messages", Project("list_inbox_messages", arguments));
+        }
+    }
+
+    private static (string, JsonElement) ResolveTactics(JsonElement arguments) => Text(arguments, "section") switch
+    {
+        "instructions" => ("get_tactic_instructions", Project("get_tactic_instructions", arguments)),
+        "opposition" => ("get_opposition_instructions", Project("get_opposition_instructions", arguments)),
+        _ => ("get_tactics", Project("get_tactics", arguments))
+    };
+
+    private static (string, JsonElement) ResolveTacticChange(JsonElement arguments)
+    {
+        var operation = Text(arguments, "operation") ?? throw new ArgumentException("Missing operation.");
+        switch (operation)
+        {
+            case "set_starter":
+                return ("propose_squad_or_training_action", SquadAction(arguments, "ApplyPreMatchLineupSlot",
+                    new Dictionary<string, JsonElement> { ["slotIndex"] = Require(arguments, "slot_index") }));
+            case "set_role":
+                return ("propose_squad_or_training_action", SquadAction(arguments, "ApplyPreMatchRole",
+                    new Dictionary<string, JsonElement>
+                    {
+                        ["slotIndex"] = Require(arguments, "slot_index"),
+                        ["role"] = Str(RequireText(arguments, "role")),
+                        ["phase"] = Str(Text(arguments, "phase") ?? "ip")
+                    }));
+            case "set_opposition":
+                var opposition = ProjectBag("propose_opposition_instructions_change", arguments);
+                opposition["operation"] = Str(RequireText(arguments, "op_action"));
+                return ("propose_opposition_instructions_change", Done(opposition));
+            case "batch":
+                if (!arguments.TryGetProperty("changes", out var changes) || changes.ValueKind != JsonValueKind.Array)
+                    throw new ArgumentException("Missing changes.");
+                var escalated = changes.EnumerateArray().Any(change =>
+                    Text(change, "operation") is "set_starter" or "set_role" or "set_opposition");
+                if (!escalated) return ("propose_tactic_change", Project("propose_tactic_change", arguments));
+                var title = RequireText(arguments, "title");
+                var rationale = RequireText(arguments, "rationale");
+                var items = new List<object>();
+                var index = 1;
+                foreach (var change in changes.EnumerateArray())
+                {
+                    var (tool, itemArguments) = ResolveTacticChange(WithProposalText(change, $"{title} [{index++}]", rationale));
+                    items.Add(new { tool, arguments = itemArguments });
+                }
+                var bag = ProposalBase(arguments);
+                bag["items"] = JsonSerializer.SerializeToElement(items);
+                return ("propose_batch", Done(bag));
+            default:
+                return ("propose_tactic_change", Project("propose_tactic_change", arguments));
+        }
+    }
+
+    private static (string, JsonElement) ResolveSetPieceRead(JsonElement arguments) => Text(arguments, "section") switch
+    {
+        "takers" => ("get_set_piece_takers", Project("get_set_piece_takers", arguments)),
+        "penalties" => ("get_penalties", Project("get_penalties", arguments)),
+        "captains" => ("get_captains", Project("get_captains", arguments)),
+        _ => ("get_set_pieces", Project("get_set_pieces", arguments))
+    };
+
+    private static (string, JsonElement) ResolveSetPieceWrite(JsonElement arguments) => Text(arguments, "section") switch
+    {
+        "takers" => ("propose_set_piece_takers_change", Project("propose_set_piece_takers_change", arguments)),
+        "penalties" => ("propose_penalties_change", Project("propose_penalties_change", arguments)),
+        "captains" => ("propose_captains_change", Project("propose_captains_change", arguments)),
+        _ => ("propose_set_piece_change", Project("propose_set_piece_change", arguments))
+    };
+
+    private static (string, JsonElement) ResolveMatchFlow(JsonElement arguments)
+    {
+        switch (Text(arguments, "action"))
+        {
+            case "reset_tweaks":
+                return ("reset_match_tweaks", Project("reset_match_tweaks", arguments));
+            case "dugout_advice":
+                var dugout = ProjectBag("handle_dugout_advice", arguments);
+                dugout["action"] = Str(RequireText(arguments, "dugout_action"));
+                return ("handle_dugout_advice", Done(dugout));
+            default:
+                return ("control_match_flow", Project("control_match_flow", arguments));
+        }
+    }
+
+    private static (string, JsonElement) ResolveMatchTweak(JsonElement arguments) =>
+        Text(arguments, "scope") == "player"
+            ? ("propose_player_tweak", Project("propose_player_tweak", arguments))
+            : ("propose_live_tweak", Project("propose_live_tweak", arguments));
+
+    private static (string, JsonElement) ResolveTrainingRead(JsonElement arguments) => Text(arguments, "section") switch
+    {
+        "week_styles" => ("get_training_week_styles", Project("get_training_week_styles", arguments)),
+        "coaches" => ("get_coach_assignments", Project("get_coach_assignments", arguments)),
+        "mentoring" => ("get_mentoring_groups", Project("get_mentoring_groups", arguments)),
+        "traits" => ("get_player_traits", Project("get_player_traits", arguments)),
+        _ => ("get_training_overview", Project("get_training_overview", arguments))
+    };
+
+    private static (string, JsonElement) ResolveTrainingWrite(JsonElement arguments)
+    {
+        switch (Text(arguments, "operation"))
+        {
+            case "week_style":
+                return ("propose_training_week_style", Project("propose_training_week_style", arguments));
+            case "team_session":
+                return ("propose_squad_or_training_action", SquadAction(arguments, "ApplyTeamTrainingSession",
+                    new Dictionary<string, JsonElement>
+                    {
+                        ["date"] = Str(RequireText(arguments, "date")),
+                        ["slotIndex"] = Require(arguments, "slot_index"),
+                        ["sessionName"] = Str(RequireText(arguments, "session_name"))
+                    }));
+            case "team_intensity":
+                return ("propose_squad_or_training_action", SquadAction(arguments, "ApplyTeamTrainingIntensity",
+                    new Dictionary<string, JsonElement>
+                    {
+                        ["conditionBand"] = Require(arguments, "condition_band"),
+                        ["level"] = Require(arguments, "level")
+                    }));
+            case "individual_set":
+                var focus = new Dictionary<string, JsonElement>();
+                Copy(arguments, focus, "additional_focus", "additionalFocus");
+                Copy(arguments, focus, "position_role_focus", "positionRoleFocus");
+                Copy(arguments, focus, "phase", "phase");
+                Copy(arguments, focus, "intensity_level", "intensityLevel");
+                return ("propose_squad_or_training_action", SquadAction(arguments, "ApplyIndividualTraining", focus, true));
+            case "individual_clear":
+                return ("propose_squad_or_training_action", SquadAction(arguments, "ClearIndividualTraining",
+                    new Dictionary<string, JsonElement> { ["part"] = Str(RequireText(arguments, "part")) }, true));
+            case "coach":
+                var coach = ProjectBag("propose_coach_assignments_change", arguments);
+                coach["operation"] = Str(RequireText(arguments, "sub_operation"));
+                return ("propose_coach_assignments_change", Done(coach));
+            case "mentoring":
+                var mentoring = ProjectBag("propose_mentoring_change", arguments);
+                mentoring["operation"] = Str(RequireText(arguments, "sub_operation"));
+                return ("propose_mentoring_change", Done(mentoring));
+            case "trait":
+                var trait = ProjectBag("propose_player_trait_change", arguments);
+                trait["operation"] = Str(RequireText(arguments, "sub_operation"));
+                return ("propose_player_trait_change", Done(trait));
+            default:
+                throw new ArgumentException("Unsupported training operation.");
+        }
+    }
+
+    private static (string, JsonElement) ResolveTransferAction(JsonElement arguments) => Text(arguments, "section") switch
+    {
+        "respond_offer" => ("propose_transfer_offer_response", Project("propose_transfer_offer_response", arguments)),
+        "player_status" => ("propose_player_transfer_status", Project("propose_player_transfer_status", arguments)),
+        _ => ("propose_transfer_or_loan_bid", Project("propose_transfer_or_loan_bid", arguments))
+    };
+
+    private static (string, JsonElement) ResolveClubRead(JsonElement arguments) => Text(arguments, "section") switch
+    {
+        "responsibilities" => ("get_staff_responsibilities", Project("get_staff_responsibilities", arguments)),
+        "board_and_vision" => ("get_board_and_vision", Project("get_board_and_vision", arguments)),
+        "job_centre" => ("get_job_centre", Project("get_job_centre", arguments)),
+        _ => ("get_staff_and_finances", Project("get_staff_and_finances", arguments))
+    };
+
+    private static (string, JsonElement) ResolveClubWrite(JsonElement arguments) => Text(arguments, "section") switch
+    {
+        "staff" => ("propose_staff_action", Project("propose_staff_action", arguments)),
+        "board" => ("propose_board_request", Project("propose_board_request", arguments)),
+        "interaction" => ("propose_player_interaction", Project("propose_player_interaction", arguments)),
+        "career" => ("propose_manager_career_action", Project("propose_manager_career_action", arguments)),
+        _ => ("propose_staff_responsibility", Project("propose_staff_responsibility", arguments))
+    };
+
+    private static JsonElement SquadAction(JsonElement arguments, string actionKind,
+        Dictionary<string, JsonElement> parameters, bool withPlayerTargets = false)
+    {
+        var bag = ProposalBase(arguments);
+        bag["action_kind"] = Str(actionKind);
+        bag["parameters"] = JsonSerializer.SerializeToElement(parameters);
+        if (withPlayerTargets)
+        {
+            CopyInto(arguments, bag, "target_player_id", "target_player_id");
+            CopyInto(arguments, bag, "target_player_ids", "target_player_ids");
+        }
+        else
+        {
+            CopyInto(arguments, bag, "player_id", "target_player_id");
+        }
+        return Done(bag);
+    }
+
+    private static Dictionary<string, JsonElement> ProposalBase(JsonElement arguments) => new()
+    {
+        ["title"] = Str(RequireText(arguments, "title")),
+        ["rationale"] = Str(RequireText(arguments, "rationale"))
+    };
+
+    private static JsonElement WithProposalText(JsonElement change, string title, string rationale)
+    {
+        var bag = new Dictionary<string, JsonElement>();
+        if (change.ValueKind == JsonValueKind.Object)
+            foreach (var property in change.EnumerateObject()) bag[property.Name] = property.Value.Clone();
+        if (!bag.ContainsKey("title")) bag["title"] = Str(title);
+        if (!bag.ContainsKey("rationale")) bag["rationale"] = Str(rationale);
+        return Done(bag);
+    }
+
+    /// <summary>Keeps only the arguments the target registry tool declares, dropping merged-away fields.</summary>
+    private static JsonElement Project(string targetTool, JsonElement arguments) => Done(ProjectBag(targetTool, arguments));
+
+    private static Dictionary<string, JsonElement> ProjectBag(string targetTool, JsonElement arguments)
+    {
+        var allowed = RegistryProperties.TryGetValue(targetTool, out var names)
+            ? names
+            : throw new ArgumentException($"Unknown FM27 tool: {targetTool}.");
+        var bag = new Dictionary<string, JsonElement>();
+        foreach (var property in arguments.EnumerateObject())
+            if (allowed.Contains(property.Name)) bag[property.Name] = property.Value.Clone();
+        return bag;
+    }
+
+    private static JsonElement Done(object bag) => JsonSerializer.SerializeToElement(bag);
+
+    private static void Copy(JsonElement source, Dictionary<string, JsonElement> target, string from, string to)
+    {
+        if (source.TryGetProperty(from, out var value) && value.ValueKind != JsonValueKind.Null) target[to] = value.Clone();
+    }
+
+    private static void CopyInto(JsonElement source, Dictionary<string, JsonElement> target, string from, string to) =>
+        Copy(source, target, from, to);
+
+    private static string? Text(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) &&
+        value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static string RequireText(JsonElement element, string name) =>
+        Text(element, name) ?? throw new ArgumentException($"Missing {name}.");
+
+    private static JsonElement Require(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) &&
+        value.ValueKind != JsonValueKind.Null ? value.Clone() : throw new ArgumentException($"Missing {name}.");
+
+    private static JsonElement Str(string value) => JsonSerializer.SerializeToElement(value);
+
+    private static HashSet<string> SchemaProperties(string schemaJson)
+    {
+        using var document = JsonDocument.Parse(schemaJson);
+        var properties = document.RootElement.GetProperty("properties");
+        return properties.EnumerateObject().Select(property => property.Name).ToHashSet(StringComparer.Ordinal);
+    }
+
+    private static LlmToolDefinition Tool(string name, string description, string properties = "{}", params string[] required) =>
+        new(name, description, JsonSerializer.Serialize(new
+        {
+            type = "object",
+            properties = JsonSerializer.Deserialize<JsonElement>(properties),
+            required,
+            additionalProperties = false
+        }));
+}

@@ -3,6 +3,22 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.0] - 2026-12-07
+
+### Changed
+- **Consolidated MCP tool surface (90 → 49 tools, ~52% smaller `tools/list` schema payload)**: introduced `McpToolConsolidation` as a pure facade over `AgentToolRegistry` so every external MCP client receives 38 domain-cohesive Core tools + 11 session tools (49 total) instead of 90 fragmented endpoints, with zero gameplay handler regressions and full backward compatibility for Core tests.
+  - **Inbox**: merged `list_inbox_messages`, `get_inbox_message`, `get_inbox_and_alerts` → `get_inbox(mode="list"|"message"|"alerts")`.
+  - **Tactics & Lineup**: merged `get_tactics`, `get_tactic_instructions`, `get_opposition_instructions` → `get_tactics(section="overview"|"instructions"|"opposition")`; extended `propose_tactic_change` with `set_starter`, `set_role`, `set_opposition` (auto-escalating mixed `batch` calls to `propose_batch`), retiring `propose_squad_or_training_action` and `propose_opposition_instructions_change` from `tools/list`.
+  - **Set Pieces & Roles**: merged `get_set_pieces`, `get_set_piece_takers`, `get_penalties`, `get_captains` → `get_set_pieces_and_roles(section=...)`; merged the four write tools → `propose_set_pieces_and_roles(section=..., operation=...)`.
+  - **Match Flow & Live Tweaks**: folded `reset_match_tweaks` and `handle_dugout_advice` into `control_match_flow(action="reset_tweaks"|"dugout_advice")`; merged `propose_live_tweak` + `propose_player_tweak` → `propose_match_tweak(scope="team"|"player")`; folded `get_match_events` into `wait_for_match_event(timeout_seconds=0)`.
+  - **Training**: merged 5 read tools → `get_training(section="overview"|"week_styles"|"coaches"|"mentoring"|"traits")`; merged week styles, team session/intensity, individual set/clear, coach assignments, mentoring, and player traits → `propose_training_change(operation=...)`.
+  - **Registration & Shirt Numbers**: merged into `get_registration_and_numbers` and `propose_registration_and_numbers`.
+  - **Recruitment, Transfers & Contracts**: merged `search_players` + `search_staff` → `search_database(entity="players"|"staff")`; merged `get_transfer_offers` + `get_contract_negotiation` → `get_transfers_and_contracts(section="offers"|"contract_negotiation")`; merged transfer bids, offer responses, and player status → `propose_transfer_action(section="bid"|"respond_offer"|"player_status")`.
+  - **Club Management & Career**: merged `get_staff_and_finances`, `get_staff_responsibilities`, `get_board_and_vision`, `get_job_centre` → `get_club_management(section=...)`; merged the 5 club/staff/board/interaction/career proposal tools → `propose_club_management(section=...)`.
+  - **Official IGE**: merged into `get_ige(mode="panel"|"hidden_profile")` and `propose_ige(mode="edit"|"quick_action")`.
+  - **Session & Chronicle**: merged `get_proposal_status` + `wait_for_proposal` → `check_proposal(timeout_seconds=0|1..40)` (updating `Processing` / `Busy` receipts to point to `check_proposal`); merged `record_story_moment` + `query_story_moments` → `story_moment(operation="record"|"query")`; removed redundant `get_scouting_and_registration` from `tools/list`.
+- Updated `propose_batch` to accept and validate consolidated `propose_*` tool items directly, and updated `skills/fm27-mcp-use/SKILL.md` to match the 49-tool `v2.2.0` catalog.
+
 ## [2.1.42] - 2026-12-07
 
 ### Fixed

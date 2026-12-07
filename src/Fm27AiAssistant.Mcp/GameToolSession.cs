@@ -36,7 +36,10 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         {
             if (IsObservationTool(name))
                 return await ObserveToolAsync(name, arguments, sw, cancellationToken, reportProgress);
-            if (name == "wait_for_proposal")
+            var checkWaits = name == "check_proposal" && arguments.ValueKind == JsonValueKind.Object &&
+                arguments.TryGetProperty("timeout_seconds", out var waitSeconds) && waitSeconds.ValueKind == JsonValueKind.Number &&
+                waitSeconds.TryGetInt32(out var boundedWait) && boundedWait > 0;
+            if (name == "wait_for_proposal" || checkWaits)
             {
                 outcome = await WaitForProposalAsync(arguments, cancellationToken, reportProgress);
                 return FinishCall(name, arguments, outcome, null, sw.ElapsedMilliseconds, 0);
@@ -56,22 +59,28 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
                 if (name == "confirm_proposal" && ReadBool(arguments, "queue_if_busy", false))
                     return FinishCall(name, arguments, QueueConfirmation(arguments), null, sw.ElapsedMilliseconds, queueWaitMs);
 
-                if (name == "get_proposal_status")
+                if (name is "get_proposal_status" or "check_proposal")
                     return FinishCall(name, arguments, CachedReceipt(arguments), null, sw.ElapsedMilliseconds, queueWaitMs);
                 if (name != "cancel_proposal" && (name != "get_diagnostics_bundle" || ReadBool(arguments, "include_ui_probe", false)))
                     return FinishCall(name, arguments, Reply(new { ok = false, status = "Busy",
-                        active.Proposal.ProposalId, retryAfterMs = 1000, nextAvailableActions = new[] { "wait_for_proposal", "get_proposal_status", "get_game_flow_state" },
+                        active.Proposal.ProposalId, retryAfterMs = 1000, nextAvailableActions = new[] { "check_proposal", "get_game_flow_state" },
                         message = "An FM27 proposal is still running." }), null, sw.ElapsedMilliseconds, queueWaitMs);
             }
             if (name == "capture_game_screenshot")
             {
                 (outcome, png) = await CaptureScreenshotToolAsync(arguments, cancellationToken);
             }
-            else if (name is "record_story_moment" or "report_issue")
+            else if (name is "record_story_moment" or "report_issue" or "story_moment")
             {
-                (outcome, png) = name == "record_story_moment"
-                    ? await RecordStoryMomentAsync(arguments, cancellationToken)
-                    : await ReportIssueAsync(arguments, cancellationToken);
+                var op = ReadString(arguments, "operation");
+                if (name == "story_moment" && op is not ("record" or "query"))
+                    throw new ArgumentException("story_moment requires operation=\"record\" or \"query\".");
+                if (name == "record_story_moment" || op == "record")
+                    (outcome, png) = await RecordStoryMomentAsync(arguments, cancellationToken);
+                else if (name == "report_issue")
+                    (outcome, png) = await ReportIssueAsync(arguments, cancellationToken);
+                else
+                    outcome = await QueryStoryMomentsAsync(arguments, cancellationToken);
             }
             else
             {
@@ -79,11 +88,16 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
                 {
                     "confirm_proposal" => await ConfirmAsync(arguments, cancellationToken),
                     "get_proposal_status" => await ReadbackAsync(arguments, cancellationToken),
+                    "check_proposal" => await ReadbackAsync(arguments, cancellationToken),
                     "cancel_proposal" => Cancel(arguments),
                     "set_autonomy_policy" => SetAutonomyPolicy(arguments),
                     "query_story_moments" => await QueryStoryMomentsAsync(arguments, cancellationToken),
                     "get_diagnostics_bundle" => await GetDiagnosticsBundleAsync(arguments, cancellationToken),
-                    "wait_for_match_event" => await WaitForMatchEventAsync(arguments, cancellationToken),
+                    "wait_for_match_event" => arguments.ValueKind == JsonValueKind.Object &&
+                        arguments.TryGetProperty("timeout_seconds", out var matchWait) && matchWait.ValueKind == JsonValueKind.Number &&
+                        matchWait.TryGetInt32(out var matchSeconds) && matchSeconds == 0
+                            ? await GetMatchEventsAsync(arguments, cancellationToken)
+                            : await WaitForMatchEventAsync(arguments, cancellationToken),
                     "get_match_events" => await GetMatchEventsAsync(arguments, cancellationToken),
                     _ => await ReadOrStageAsync(name, StripRequestId(arguments), cancellationToken, identity)
                 };
@@ -281,7 +295,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
     /// <summary>Proposal tools that write into a running match and therefore need a paused match in full_auto.</summary>
     private static readonly string[] LiveMatchProposalTools =
     [
-        "propose_match_substitution", "propose_live_tweak", "propose_player_tweak", "propose_tactic_change"
+        "propose_match_substitution", "propose_match_tweak", "propose_live_tweak", "propose_player_tweak", "propose_tactic_change"
     ];
 
     /// <summary>
@@ -289,7 +303,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
     /// </summary>
     private static bool TargetsLiveMatchProposal(string name, JsonElement arguments) => name switch
     {
-        "propose_match_substitution" or "propose_live_tweak" or "propose_player_tweak" => true,
+        "propose_match_substitution" or "propose_match_tweak" or "propose_live_tweak" or "propose_player_tweak" => true,
         "propose_tactic_change" => ReadString(arguments, "operation") is "set_mentality" or "switch_slot" or "batch",
         "propose_batch" => BatchTargetsLiveMatchProposal(arguments),
         _ => false
@@ -310,7 +324,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             if (item.ValueKind != JsonValueKind.Object) continue;
             if (!item.TryGetProperty("tool", out var tool) || tool.ValueKind != JsonValueKind.String) continue;
             var toolName = tool.GetString() ?? string.Empty;
-            if (toolName is "propose_match_substitution" or "propose_live_tweak" or "propose_player_tweak")
+            if (toolName is "propose_match_substitution" or "propose_match_tweak" or "propose_live_tweak" or "propose_player_tweak")
                 return true;
             if (toolName == "propose_tactic_change" &&
                 item.TryGetProperty("arguments", out var itemArguments) &&
@@ -437,9 +451,13 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
     /// </summary>
     private static bool UsesProcessingReceipt(ProposalRecord entry) =>
         entry.Proposal.Steps.Count > 1 ||
-        entry.Name is "propose_batch" or "propose_tactic_change" or "propose_ige_edit" or "propose_ige_quick_action"
+        entry.Name is "propose_batch" or "propose_tactic_change"
+            or "propose_ige" or "propose_ige_edit" or "propose_ige_quick_action"
             or "propose_transfer_or_loan_bid" or "propose_contract_offer" or "propose_shirt_numbers"
             or "propose_training_week_style" ||
+        (entry.Name == "propose_transfer_action" && ReadString(entry.Arguments, "section") is null or "bid") ||
+        (entry.Name == "propose_registration_and_numbers" && ReadString(entry.Arguments, "section") == "shirt_numbers") ||
+        (entry.Name == "propose_training_change" && ReadString(entry.Arguments, "operation") == "week_style") ||
         (entry.Proposal.Steps.Count == 1 && entry.Proposal.Steps[0].Kind == AssistantActionKind.ApplyPreMatchLineupSlot);
 
     private async Task<(JsonElement, bool)> StartProposalAsync(ProposalRecord entry, CancellationToken ct)
@@ -478,7 +496,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             {
                 ProposalId = entry.Proposal.ProposalId,
                 OverallStatus = VerificationStatus.Unverified,
-                Summary = "FM27 may have applied the action. Check this proposal with get_proposal_status before retrying."
+                Summary = "FM27 may have applied the action. Check this proposal with check_proposal before retrying."
             };
         }
         finally
@@ -511,8 +529,8 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         return Reply(new
         {
             ok = true, entry.Proposal.ProposalId, entry.RequestId, status = "Processing",
-            nextAction = "wait_for_proposal", entry.Proposal.SaveBranchKey,
-            summary = "The FM27 write is still running. Call wait_for_proposal or get_proposal_status with this proposal_id."
+            nextAction = "check_proposal", entry.Proposal.SaveBranchKey,
+            summary = "The FM27 write is still running. Call check_proposal with this proposal_id (timeout_seconds=25 to wait)."
         });
     }
 
@@ -530,7 +548,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             {
                 ProposalId = entry.Proposal.ProposalId,
                 OverallStatus = VerificationStatus.Unverified,
-                Summary = "Submission outcome is uncertain. Use get_proposal_status to read back the action."
+                Summary = "Submission outcome is uncertain. Use check_proposal to read back the action."
             };
         }
         catch (Exception ex)
@@ -540,7 +558,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             {
                 ProposalId = entry.Proposal.ProposalId,
                 OverallStatus = VerificationStatus.Unverified,
-                Summary = $"FM27 may have applied the action ({ex.Message}). Check this proposal with get_proposal_status before retrying."
+                Summary = $"FM27 may have applied the action ({ex.Message}). Check this proposal with check_proposal before retrying."
             };
         }
     }
@@ -634,8 +652,8 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
                 totalSteps = entry.Proposal.Steps.Count });
         if (entry.Execution is not null && entry.Result is null)
             return Reply(new { ok = true, entry.Proposal.ProposalId, entry.RequestId, status = "Processing",
-                nextAction = "wait_for_proposal",
-                summary = "Use wait_for_proposal with this proposal_id. The action has not yet been verified.",
+                nextAction = "check_proposal",
+                summary = "Use check_proposal with this proposal_id (timeout_seconds=25 to wait). The action has not yet been verified.",
                 entry.Proposal.SaveBranchKey, totalSteps = entry.Proposal.Steps.Count });
 
         if (entry.Result is not { } result)

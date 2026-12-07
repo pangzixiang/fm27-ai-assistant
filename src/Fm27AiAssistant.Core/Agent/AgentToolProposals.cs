@@ -255,11 +255,19 @@ internal sealed partial class AgentToolExecutor
             var itemTool = toolElement.GetString()!.Trim();
             if (itemTool == "propose_batch")
                 throw new ArgumentException("A batch cannot contain another batch.");
-            if (!AgentToolRegistry.IsProposal(itemTool) || !AgentToolRegistry.Tools.Any(tool => tool.Name == itemTool))
+            var consolidated = McpToolConsolidation.TryGetDefinition(itemTool, out var mcpDefinition) &&
+                McpToolConsolidation.IsConsolidatedProposal(itemTool);
+            if (!consolidated && (!AgentToolRegistry.IsProposal(itemTool) || !AgentToolRegistry.Tools.Any(tool => tool.Name == itemTool)))
                 throw new ArgumentException($"'{itemTool}' is not a proposal tool.");
             if (!item.TryGetProperty("arguments", out var itemArguments) || itemArguments.ValueKind != JsonValueKind.Object)
                 throw new ArgumentException($"Batch item {index + 1} needs an arguments object.");
             var normalized = NormalizeBatchItem(itemTool, itemArguments, title, rationale, index);
+            if (consolidated)
+            {
+                normalized = EnsureConsolidatedText(normalized, mcpDefinition.ParametersJsonSchema, title, rationale, index);
+                GameToolCatalog.ValidateArguments(mcpDefinition.ParametersJsonSchema, normalized);
+                (itemTool, normalized) = McpToolConsolidation.Resolve(itemTool, normalized);
+            }
             GameToolCatalog.ValidateToolArguments(itemTool, normalized);
             subProposals.Add(await BuildProposal(itemTool, normalized, live, cancellationToken));
         }
@@ -275,6 +283,29 @@ internal sealed partial class AgentToolExecutor
     /// Copies one batch item's arguments and fills in the inherited title and rationale when the target tool
     /// requires them and the item left them out.
     /// </summary>
+    /// <summary>
+    /// Fills in the inherited batch title and rationale for a consolidated propose_* item whose own schema
+    /// requires them, so the item validates before it is resolved to its underlying registry tool.
+    /// </summary>
+    private static JsonElement EnsureConsolidatedText(JsonElement arguments, string schemaJson, string batchTitle,
+        string batchRationale, int index)
+    {
+        using var schema = JsonDocument.Parse(schemaJson);
+        var required = schema.RootElement.GetProperty("required").EnumerateArray()
+            .Select(value => value.GetString()!).ToHashSet(StringComparer.Ordinal);
+        var normalized = new JsonObject();
+        foreach (var property in arguments.EnumerateObject()) normalized[property.Name] = JsonNode.Parse(property.Value.GetRawText());
+        var missingTitle = IsBlank(normalized["title"]);
+        var missingRationale = IsBlank(normalized["rationale"]);
+        if (required.Contains("title") && missingTitle) normalized["title"] = $"{batchTitle} [{index + 1}]";
+        if (required.Contains("rationale") && missingRationale) normalized["rationale"] = batchRationale;
+        using var document = JsonDocument.Parse(normalized.ToJsonString());
+        return document.RootElement.Clone();
+    }
+
+    private static bool IsBlank(JsonNode? node) =>
+        node is null || (node is JsonValue value && value.TryGetValue<string>(out var text) && string.IsNullOrWhiteSpace(text));
+
     private static JsonElement NormalizeBatchItem(string itemTool, JsonElement itemArguments, string batchTitle,
         string batchRationale, int index)
     {

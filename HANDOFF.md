@@ -1,5 +1,21 @@
 # 开发交接
 
+## 2026-12-08 v2.2.0 MCP 工具面精简重构（90 → 49 个高内聚域工具，Schema 体积压缩 51.5%）
+
+- 目标：在不丢失任何玩法能力、不改动 Plugin IL2CPP 运行时执行器、保持全部历史单测兼容的前提下，将 MCP `tools/list` 从 **90 工具 / 67,218 字节（~19,200 tokens）** 合并收敛为 **49 个高内聚域工具（38 Core + 11 Session）**，显著降低每轮 Agent 系统提示开销。
+- 实现（`mcode` 实现初版合并层 + 主 Agent 语法修复、契约审计与运行时加固、实机验收与部署）：
+  - 新增 `src/Fm27AiAssistant.Core/Agent/McpToolConsolidation.cs`：纯 Facade 路由层，暴露 38 个精简 Core 工具定义并精确投影/路由至底层 `AgentToolRegistry`（收件箱 `get_inbox`、战术 `get_tactics` / 扩展 `propose_tactic_change` 支持 `set_starter`/`set_role`/`set_opposition` 及混合 `batch` 自动升级、定位球与队长 `get_set_pieces_and_roles` / `propose_set_pieces_and_roles`、比赛微调与流控 `control_match_flow` + `propose_match_tweak`、训练 `get_training` / `propose_training_change`、报名与号码 `get_registration_and_numbers` / `propose_registration_and_numbers`、数据库检索 `search_database`、转会与合同 `get_transfers_and_contracts` / `propose_transfer_action`、俱乐部与生涯 `get_club_management` / `propose_club_management`、官方核武 `get_ige` / `propose_ige`，并从 `tools/list` 移除冗余 `get_scouting_and_registration`）。
+  - `src/Fm27AiAssistant.Core/Agent/GameToolCatalog.cs` & `AgentToolProposals.cs`：暴露 `McpDefinitions`，执行前先校验合并 Schema、再经 `Resolve` 投影并对目标工具再次执行 `ValidateToolArguments`；`propose_batch` 支持直接传入合并后的 `propose_*` 子项；旧工具名仍保留内部兼容以保证历史核心单测全部通过。
+  - `src/Fm27AiAssistant.Mcp/FmMcpTool.cs`、`GameToolSession.cs`、`GameToolSession.Receipts.cs`：Session 工具精简为 11 个（`get_proposal_status` + `wait_for_proposal` → `check_proposal(timeout_seconds=0|1..40)`，`record_story_moment` + `query_story_moments` → `story_moment(operation="record"|"query")`，`get_match_events` → `wait_for_match_event(timeout_seconds=0)`）；同步更新直播自动暂停名单（含 `propose_match_tweak`）、异步 `Processing` 回执规则（`propose_ige`/`propose_transfer_action(bid)`/`propose_registration_and_numbers(shirt_numbers)`/`propose_training_change(week_style)`）与 `nextAction="check_proposal"`；精简 `request_id` 注入描述。
+  - 技能与文档：重写 `skills/fm27-mcp-use/SKILL.md` 与 `skills/fm27-tactical-coaching` 以匹配 49 工具契约，更新 `CHANGELOG.md` 与版本号 `2.2.0`（`Directory.Build.props`、`Plugin.cs`）。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 **631/631** 通过（新增 `V220ConsolidatedMcpToolsTests` 62 项，`McpBridgeAcceptanceTests` 全面迁至 v2.2.0 49 工具 HTTP MCP 端到端断言）。
+- 141 实机验收（独立副本 `FM27-V220QA.fm`，柏林赫塔 `2029-04-20`）：
+  - `initialize` 返回 `version=2.2.0.0`，`tools/list` 精确 **49 个工具 / 32,605 字节（较 v2.1.42 的 67,218 字节减少 51.5%）**。
+  - 12 项合并只读工具全部 `ok=true`；`propose_tactic_change(operation="set_mentality", mentality="进攻")` 返回 `Processing`（`nextAction="check_proposal"`）并经 `check_proposal(timeout_seconds=0)` 跨会话回收 `Applied`（`当前心态：进攻`）；`propose_batch` 嵌套合并项 `propose_tactic_change(mentality="平衡")` 生效并回读为 `攻守平衡`。
+  - 正式档无损恢复：`FM27-AUTO-2026-07-15.fm` SHA-256 `2924D66D1890884AAC07505E1D9C3FCF316308352661B21DAAD3108E6BB7281A` 部署前后完全一致，已回载并恢复 `full_auto`（`autoCheckpointBeforeMatch=false`），临时副本 `FM27-V220QA.fm`、`Downloads\fm27-v220` 与计划任务 `FM27-Launch-v220` 已清理。
+- 发行资产：`FM27AiAssistant-v2.2.0-win-x64-full.zip`（SHA-256 `2bbfdbcbf6b46f9ac73978292d066029273d1c3a3e4dcd8a1f8aef86d2cce50e`）、`FM27AiAssistant-v2.2.0-hermes.zip`（`971159a4963c5d30b5e6714ef7b517f3a0224e9dd842f145fb5ae877b47c5e07`）。
+- Hermes（Orange Pi）：已将 `fm27-mcp-use` 与 `fm27-tactical-coaching` 同步至 `fm27` 与 `fm27-local`，更新 `SOUL.md`、`fm27-play-notes/SKILL.md`、`GOALS.md`、`BRAIN.md` 中旧工具名引用并重启 `server-hermes`，容器内验证 `version=2.2.0.0`、`tools=49` 与正式档状态正常。
+
 ## 2026-12-07 v2.1.42 修复 Hermes 工单 `9a9b1176f1`（空槽位新建不同阵型战术）+ Hermes 文档与上下文全量瘦身自维护机制
 
 - 根因（`9a9b1176f1`）：

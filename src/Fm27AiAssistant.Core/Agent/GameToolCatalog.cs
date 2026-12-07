@@ -17,15 +17,32 @@ public static class GameToolCatalog
 
     private static readonly Dictionary<string, LlmToolDefinition> ByName = Definitions.ToDictionary(tool => tool.Name);
 
-    public static bool IsProposal(string name) => AgentToolRegistry.IsProposal(name);
+    /// <summary>v2.2.0 consolidated MCP surface: 38 high-cohesion domain tools.</summary>
+    public static IReadOnlyList<LlmToolDefinition> McpDefinitions => McpToolConsolidation.McpCoreDefinitions;
+
+    public static bool IsProposal(string name) =>
+        AgentToolRegistry.IsProposal(name) || McpToolConsolidation.IsConsolidatedProposal(name);
 
     public static async Task<GameToolResult> ExecuteAsync(IGameGateway gateway, string name, JsonElement arguments,
         CancellationToken cancellationToken)
     {
-        if (!ByName.TryGetValue(name, out var definition)) throw new ArgumentException("Unknown FM27 tool.");
-        ValidateArguments(definition.ParametersJsonSchema, arguments);
+        string targetTool;
+        JsonElement targetArguments;
+        if (McpToolConsolidation.TryGetDefinition(name, out var mcpDefinition))
+        {
+            ValidateArguments(mcpDefinition.ParametersJsonSchema, arguments);
+            (targetTool, targetArguments) = McpToolConsolidation.Resolve(name, arguments);
+            ValidateToolArguments(targetTool, targetArguments);
+        }
+        else
+        {
+            if (!ByName.TryGetValue(name, out var definition)) throw new ArgumentException("Unknown FM27 tool.");
+            ValidateArguments(definition.ParametersJsonSchema, arguments);
+            (targetTool, targetArguments) = (name, arguments);
+        }
         var header = await gateway.CaptureLightHeaderAsync(cancellationToken);
-        if (!header.Save.IsLoaded && !AgentToolRegistry.AllowsUnloadedSave(name))
+        if (!header.Save.IsLoaded && !AgentToolRegistry.AllowsUnloadedSave(targetTool) &&
+            !McpToolConsolidation.AllowsUnloadedSave(name))
             return new GameToolResult(JsonSerializer.SerializeToElement(new
             {
                 ok = false,
@@ -35,7 +52,7 @@ public static class GameToolCatalog
             }), null, null);
         var english = AssistantLanguage.IsEnglish("auto", header.Save.Language);
         var executor = new AgentToolExecutor(gateway, header, english, cancellationToken);
-        return await executor.ExecuteGameToolAsync(name, arguments, cancellationToken);
+        return await executor.ExecuteGameToolAsync(targetTool, targetArguments, cancellationToken);
     }
 
     private static LlmToolDefinition ForExternalClient(LlmToolDefinition tool)
