@@ -1,5 +1,24 @@
 # 开发交接
 
+## 2026-12-07 v2.1.35 修复 Hermes 工单 `e317dffe88`（`propose_training_week_style` 首次 60s 超时）与 `player_training` 姓名冷绑定匹配
+
+- 根因：
+  1. `GameToolSession.UsesProcessingReceipt` 未包含 `propose_training_week_style`，`full_auto` 下暂存读周课表（~15–20s）叠加 45s 同步软上限直接超过 60s MCP 客户端超时，客户端超时前未能拿到可恢复的 `Processing` 回执。
+  2. `GameActionExecutor.V101.Training.cs` 的 `ExecuteSetTrainingWeekStyleAsync` 分类循环每类固定等 `450ms + 300ms`，周弹窗日期冷绑定未重试，回读未做短轮询。
+  3. `NativeScreenNavigation.TryOpenSquadPlayerOnMainThread` 每次新建临时绑定根且冷绑定无重试、未归一化中点/空格变体，导致偶发 `No squad player matches`。
+- 实现（`mcode` `minimax/MiniMax-M4` `--effort max` 编写 + 主 Agent Diff 审阅、端到端测试门控补齐与实机验收）：
+  - `src/Fm27AiAssistant.Mcp/GameToolSession.cs`：将 `propose_training_week_style` 加入 `UsesProcessingReceipt`，提交后立即返回 `Processing` + `proposalId` + `nextAction=wait_for_proposal`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/GameActionExecutor.V101.Training.cs`：`FindWeekPopupByMondayOnMainThread` 改用稳定临时根 `fm27ai.findwkpop` 并返回 `newlyBound`（冷绑定等待 250ms 重试一次）；分类扫描改为 `300ms` + 仅 `newlyBound` 时补 `200ms`；`ReadbackTrainingWeekStyleAsync` 提交后最多短轮询 3×400ms。
+  - `src/Fm27AiAssistant.Core/Domain/PlayerNameMatching.cs` 与 `NativeScreenNavigation.cs`：新增 `PlayerNameMatching` 归一化空格与中点变体（`·`/`•`/`・`/`-`/`.`），`TryOpenSquadPlayerOnMainThread` 改用稳定临时根 `fm27ai.navplayer` 并在 `OpenPlayerTrainingAsync` 冷绑定失败时等 250ms 重试一次。
+  - 文档与版本：更新 `Directory.Build.props`、`Plugin.cs`、`CHANGELOG.md`、`skills/fm27-mcp-use/SKILL.md`，版本升至 `2.1.35`。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 391/391 通过（含新增 `V135TrainingWeekStyleTests` 15 项及 `McpBridgeAcceptanceTests.TrainingWeekStyleProposalReturnsProcessingReceiptAndSettlesToApplied` 完整断言 `Processing` → `Applied`）。
+- 141 实机（独立副本 `FM27-WeekStyleQA-v2135.fm`，柏林赫塔 `2028-12-02` Portal）：
+  - 冷态调用 `propose_training_week_style(2028-12-11)` 在 `8.3s` / `3.1s` 内返回 `Processing` + `wait_for_proposal`；写入 `培养重点 - 均衡` 经 `wait_for_proposal`（`23.4s`）回读 `Applied`（`战术重点 - 均衡` → `培养重点 - 均衡`）。
+  - `navigate_to_screen(player_training)` 按完整姓名 `苏菲安·古拉姆` 与空格变体 `塞利姆 塔利布` 均返回 `ok=true`、`pageReady=true`。
+- 正式档核对与收尾：`FM27-AUTO-2026-07-15.fm` 哈希 `5B2C0A7BB253C3ECE6621CC41B6DB4A4DD1CD9132EAE3F6332C2A6F56455F108` 在部署前后与回载后完全一致；已回载（2028-12-02 柏林赫塔、`full_auto`、关闭赛前自动存档）；`FM27-WeekStyleQA-v2135.fm`、`Downloads\fm27-v2135` 与计划任务 `FM27-Launch-v2135` 已清理。
+- 发行资产：`FM27AiAssistant-v2.1.35-win-x64-full.zip`（SHA-256 `9fb62d7ffd1fd68093093b6a3ea75806af6fd0ec03bd8452ddb9f6f5828e6b46`）、`FM27AiAssistant-v2.1.35-hermes.zip`（`6c1ced04b517aa9ded589a6a926cb55d9021924e6b6939cda542fce2481d1468`）。
+- Hermes（Orange Pi）：`fm27` 与 `fm27-local` 的 `fm27-mcp-use/SKILL.md` 已同步到 v2.1.35（SHA-256 `8f2efdde7fbb13e5128b4f995ba6c1ca072f9e9bb74ab001a0ff84dbcf00f6d2`，备份在 `backups/fm27-v2135.v2135/`）；`BUGS.md` 已补 v2.1.35 复验（备份 `BUGS.md.bak-v2135`）；`server-hermes` 已重启并从容器内复验 `version=2.1.35.0` 与正式档状态。
+
 ## 2026-12-07 v2.1.34 修复 Hermes 工单 `5c99192f30`（个人训练清/改重点在第一名球员后失败）并新增个人训练批量快捷参数
 
 - 根因（经 141 柏林赫塔 `2028-12-02` 实机复现与诊断确认）：

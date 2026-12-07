@@ -1,5 +1,6 @@
 using FM.UI;
 using Fm27AiAssistant.Core.Agent;
+using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 using SI.Bindable;
 using SI.Core;
@@ -648,6 +649,12 @@ internal static class NativeScreenNavigation
         }
 
         var openedPlayer = await MainThreadDispatcher.RunAsync(() => TryOpenSquadPlayerOnMainThread(query), ct);
+        if (!openedPlayer.Found && openedPlayer.NewlyBound)
+        {
+            // Name / UniqueId were bound by this very probe: give FM27 one more tick before calling the player missing.
+            await Task.Delay(250, ct);
+            openedPlayer = await MainThreadDispatcher.RunAsync(() => TryOpenSquadPlayerOnMainThread(query), ct);
+        }
         if (!openedPlayer.Found)
             return Fail("player_training", query, openedPlayer.Error ?? $"Squad player '{query}' not found.");
 
@@ -1004,10 +1011,10 @@ internal static class NativeScreenNavigation
         return false;
     }
 
-    private static (bool Found, string? PlayerName, int PlayerId, string? Error) TryOpenSquadPlayerOnMainThread(string query)
+    private static (bool Found, string? PlayerName, int PlayerId, string? Error, bool NewlyBound) TryOpenSquadPlayerOnMainThread(string query)
     {
         var events = BindingAccess.Events;
-        if (events is null) return (false, null, 0, "EventSubsystem unavailable.");
+        if (events is null) return (false, null, 0, "EventSubsystem unavailable.", false);
 
         var listVal = BindingAccess.TryGetValue("Human.Team.Players");
         if (listVal is null)
@@ -1017,18 +1024,19 @@ internal static class NativeScreenNavigation
         }
         var entries = BindingAccess.TryGetValueList(listVal);
         if (entries is null || entries.Count == 0)
-            return (false, null, 0, "Squad list Human.Team.Players is not loaded.");
+            return (false, null, 0, "Squad list Human.Team.Players is not loaded.", false);
 
-        var tempRoot = NativeUiTableHelper.NextTempRoot("navplayer");
+        // A stable root keeps Name / UniqueId bindings warm across calls instead of re-binding the whole squad.
+        const string tempRoot = "fm27ai.navplayer";
         var isId = int.TryParse(query, out var wantedId) && wantedId > 0;
-        var dummyBound = false;
+        var newlyBound = false;
 
         var matches = new List<(TypedValue Entry, string Name, int Id)>();
         for (var i = 0; i < entries.Count; i++)
         {
             var entry = entries[i];
             if (entry is null || entry.IsNull) continue;
-            if (!NativeUiTableHelper.TryBindAndReadTempProps(entry, $"{tempRoot}.{i}", ["Name", "UniqueId"], out var fields, ref dummyBound))
+            if (!NativeUiTableHelper.TryBindAndReadTempProps(entry, $"{tempRoot}.{i}", ["Name", "UniqueId"], out var fields, ref newlyBound))
                 continue;
             var name = fields.GetValueOrDefault("Name", string.Empty);
             var id = int.TryParse(fields.GetValueOrDefault("UniqueId"), out var pid) ? pid : 0;
@@ -1036,22 +1044,22 @@ internal static class NativeScreenNavigation
             {
                 if (id == wantedId) matches.Add((entry, name, id));
             }
-            else if (name.Equals(query, StringComparison.OrdinalIgnoreCase))
+            else if (PlayerNameMatching.MatchesExact(name, query))
             {
                 matches.Clear();
                 matches.Add((entry, name, id));
                 break;
             }
-            else if (name.Contains(query, StringComparison.OrdinalIgnoreCase))
+            else if (PlayerNameMatching.MatchesContains(name, query))
             {
                 matches.Add((entry, name, id));
             }
         }
 
         if (matches.Count == 0)
-            return (false, null, 0, $"No squad player matches '{query}'.");
+            return (false, null, 0, $"No squad player matches '{query}'.", newlyBound);
         if (matches.Count > 1)
-            return (false, null, 0, $"'{query}' matches multiple players: {string.Join(", ", matches.Select(m => $"{m.Name} (#{m.Id})"))}.");
+            return (false, null, 0, $"'{query}' matches multiple players: {string.Join(", ", matches.Select(m => $"{m.Name} (#{m.Id})"))}.", newlyBound);
 
         var chosen = matches[0];
         try
@@ -1061,11 +1069,11 @@ internal static class NativeScreenNavigation
                 Record = EmbeddedDataClickedEvent.PackValueInRecordForEvent(chosen.Entry)
             };
             events.SendEvent(click.TryCast<SI.Core.EventBase>());
-            return (true, chosen.Name, chosen.Id, null);
+            return (true, chosen.Name, chosen.Id, null, newlyBound);
         }
         catch (Exception ex)
         {
-            return (false, chosen.Name, chosen.Id, $"Failed to open player card: {ex.Message}");
+            return (false, chosen.Name, chosen.Id, $"Failed to open player card: {ex.Message}", newlyBound);
         }
     }
 

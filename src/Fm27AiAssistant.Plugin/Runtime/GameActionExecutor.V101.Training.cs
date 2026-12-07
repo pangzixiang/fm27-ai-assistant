@@ -42,7 +42,14 @@ internal static partial class GameActionExecutor
             return Failed($"该周（{weekStart}）不可编辑（已过去或进行中）。", beforeTitle);
 
         // Close any already-open selector popup first.
-        var opened = await MainThreadDispatcher.RunAsync(() => OpenWeekSelectorPopupOnMainThread(weekStart), ct);
+        var coldDateBinding = false;
+        var opened = await MainThreadDispatcher.RunAsync(() => OpenWeekSelectorPopupOnMainThread(weekStart, out coldDateBinding), ct);
+        if (!opened.Ok && coldDateBinding)
+        {
+            // The card's Date binding was created by this very probe: FM27 needs one more tick before the popup resolves.
+            await Task.Delay(250, ct);
+            opened = await MainThreadDispatcher.RunAsync(() => OpenWeekSelectorPopupOnMainThread(weekStart, out coldDateBinding), ct);
+        }
         if (!opened.Ok) return Failed(opened.Error ?? $"未找到 {weekStart} 的周训练风格选择器。", beforeTitle);
 
         // Wait for #category-list to appear.
@@ -67,10 +74,14 @@ internal static partial class GameActionExecutor
             for (var c = 0; c < catCount && !applied; c++)
             {
                 await MainThreadDispatcher.RunAsync(() => SelectCategoryIndexOnMainThread(c), ct);
-                await Task.Delay(450, ct);
-                // Warm bindings inside schedule rows
-                await MainThreadDispatcher.RunAsync(() => ProbeVisibleScheduleRowsOnMainThread(out _), ct);
                 await Task.Delay(300, ct);
+                // Warm bindings inside schedule rows; only a newly bound row needs another tick before it is readable.
+                var newlyBound = await MainThreadDispatcher.RunAsync(() =>
+                {
+                    ProbeVisibleScheduleRowsOnMainThread(out var bound);
+                    return bound;
+                }, ct);
+                if (newlyBound) await Task.Delay(200, ct);
 
                 var pick = await MainThreadDispatcher.RunAsync(() => TryPressMatchingScheduleOnMainThread(wantedStyle, seenNames), ct);
                 if (pick.Pressed)
@@ -100,9 +111,9 @@ internal static partial class GameActionExecutor
         return await ReadbackTrainingWeekStyleAsync(step, beforeTitle, matchedName ?? wantedStyle, submitted: true, ct);
     }
 
-    private static (bool Ok, string? Error) OpenWeekSelectorPopupOnMainThread(string weekStart)
+    private static (bool Ok, string? Error) OpenWeekSelectorPopupOnMainThread(string weekStart, out bool newlyBound)
     {
-        var popup = FindWeekPopupByMondayOnMainThread(weekStart);
+        var popup = FindWeekPopupByMondayOnMainThread(weekStart, out newlyBound);
         if (popup is null) return (false, $"训练总览中未找到 {weekStart} 对应周的 TrainingScheduleSelectorPopup。");
         if (!popup.enabledInHierarchy) return (false, $"{weekStart} 周的训练风格选择器当前被禁用。");
         try
@@ -116,14 +127,15 @@ internal static partial class GameActionExecutor
 
     private static void CloseWeekSelectorPopupOnMainThread(string weekStart)
     {
-        try { FindWeekPopupByMondayOnMainThread(weekStart)?.HideFloatingPart(); }
+        try { FindWeekPopupByMondayOnMainThread(weekStart, out _)?.HideFloatingPart(); }
         catch { }
     }
 
-    private static SIFloatingPopupWidget? FindWeekPopupByMondayOnMainThread(string weekStart)
+    private static SIFloatingPopupWidget? FindWeekPopupByMondayOnMainThread(string weekStart, out bool newlyBound)
     {
-        var tempRoot = NativeUiTableHelper.NextTempRoot("findwkpop");
-        var dummy = false;
+        // A stable root keeps the Date bindings warm between probes instead of re-binding them on every call.
+        const string tempRoot = "fm27ai.findwkpop";
+        newlyBound = false;
         var idx = 0;
         foreach (var e in NativeUiTableHelper.AllElements())
         {
@@ -138,7 +150,7 @@ internal static partial class GameActionExecutor
                 if (sentVal is not null) break;
             }
             if (sentVal is null) continue;
-            if (!NativeUiTableHelper.TryBindAndReadTempProps(sentVal, $"{tempRoot}.{idx++}", ["Date"], out var fields, ref dummy))
+            if (!NativeUiTableHelper.TryBindAndReadTempProps(sentVal, $"{tempRoot}.{idx++}", ["Date"], out var fields, ref newlyBound))
                 continue;
             var raw = fields.GetValueOrDefault("Date", string.Empty);
             var monday = NormalizeDateToMonday(raw);
@@ -235,14 +247,23 @@ internal static partial class GameActionExecutor
     {
         var weekStart = step.Parameters.GetValueOrDefault("weekStartDate", string.Empty);
         var wanted = expectedName ?? step.Parameters.GetValueOrDefault("style", string.Empty);
-        var snap = await ReadWeekStylesSettledAsync(ct);
-        var week = snap.Weeks.FirstOrDefault(w => w.WeekStartDate == weekStart);
-        var actual = week?.CurrentStyle;
-        var matched = !string.IsNullOrWhiteSpace(actual) &&
+        string? actual = null;
+        var matched = false;
+        // A submitted style change can need a few more FM27 ticks before the week card commits it.
+        var attempts = submitted ? 3 : 1;
+        for (var attempt = 0; attempt < attempts; attempt++)
+        {
+            if (attempt > 0) await Task.Delay(400, ct);
+            var snap = await ReadWeekStylesSettledAsync(ct);
+            var week = snap.Weeks.FirstOrDefault(w => w.WeekStartDate == weekStart);
+            actual = week?.CurrentStyle;
+            matched = !string.IsNullOrWhiteSpace(actual) &&
                       (actual.Equals(wanted, StringComparison.OrdinalIgnoreCase) ||
                        actual.Contains(wanted, StringComparison.OrdinalIgnoreCase) ||
                        wanted.Contains(actual, StringComparison.OrdinalIgnoreCase) ||
                        (!string.IsNullOrWhiteSpace(beforeTitle) && !actual.Equals(beforeTitle, StringComparison.OrdinalIgnoreCase)));
+            if (matched) break;
+        }
         return new GameActionApplyResult
         {
             Submitted = submitted,

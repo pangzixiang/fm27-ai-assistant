@@ -650,6 +650,49 @@ public sealed class McpBridgeAcceptanceTests
         listener.Stop();
     }
 
+    [Fact]
+    public async Task TrainingWeekStyleProposalReturnsProcessingReceiptAndSettlesToApplied()
+    {
+        // v2.1.35 / Hermes e317dffe88: propose_training_week_style must answer with a recoverable Processing receipt
+        // (proposalId + nextAction=wait_for_proposal) instead of holding the call open past the client's 60s timeout.
+        using var owner = Process.GetCurrentProcess();
+        var directory = Directory.CreateTempSubdirectory("fm27-mcp-weekstyle-");
+        var port = UnusedPort();
+        var game = new FakeGame();
+        game.LeaveMatch();
+        try
+        {
+            using var fixture = new CompanionFixture(owner, game, directory.FullName, port);
+            await fixture.WaitForStartupAsync();
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
+            // The client keeps the real 60s budget; the receipt itself must come back immediately.
+            var client = new JsonRpcClient(http, timeoutSeconds: 60);
+            await client.InitializeAsync();
+            await client.ToolAsync("set_autonomy_policy", new { policy = "full_auto", auto_checkpoint_before_match = false });
+
+            var change = new
+            {
+                week_date = "2026-12-07", style = "General",
+                title = "Week style fixture", rationale = "v2.1.35 regression fixture",
+                request_id = "fixture-week-style-001"
+            };
+            var receipt = await client.ToolAsync("propose_training_week_style", change);
+            Assert.True(receipt.GetProperty("ok").GetBoolean(), receipt.GetRawText());
+            Assert.Equal("Processing", Status(receipt));
+            Assert.Equal("wait_for_proposal", receipt.GetProperty("nextAction").GetString());
+            var id = receipt.GetProperty("proposalId").GetString();
+            Assert.False(string.IsNullOrWhiteSpace(id));
+
+            // Release the fake game write gate and verify wait_for_proposal settles cleanly to Applied.
+            game.ReleaseTacticWrite.TrySetResult();
+            var settled = await client.ToolAsync("wait_for_proposal", new { proposal_id = id, timeout_seconds = 10 });
+            Assert.True(settled.GetProperty("ok").GetBoolean(), settled.GetRawText());
+            Assert.Equal("Applied", Status(settled));
+            Assert.Equal(id, settled.GetProperty("proposalId").GetString());
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     private sealed class CompanionFixture : IDisposable
     {
         private readonly GamePipeServer _server;
@@ -1052,7 +1095,7 @@ public sealed class McpBridgeAcceptanceTests
                 return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied };
             }
             if (step.Kind is AssistantActionKind.ApplyPreMatchTeamInstruction or AssistantActionKind.SetTacticMentality
-                or AssistantActionKind.ApplySetPieceRoutine)
+                or AssistantActionKind.ApplySetPieceRoutine or AssistantActionKind.SetTrainingWeekStyle)
             {
                 await ReleaseTacticWrite.Task.WaitAsync(cancellationToken);
                 return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied };

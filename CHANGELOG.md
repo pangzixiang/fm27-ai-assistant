@@ -3,6 +3,25 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.35] - 2026-12-07
+
+### Fixed
+- `propose_training_week_style` no longer times out without applying (Hermes issue `e317dffe88`): it is now in
+  `UsesProcessingReceipt`, so a `full_auto` call answers immediately with a recoverable `Processing` receipt
+  (`proposalId` + `nextAction="wait_for_proposal"`) instead of staging plus a 45s soft-capped write inside the
+  client's 60s timeout. The write keeps running and is collected with `wait_for_proposal`.
+- Training week style popup: `FindWeekPopupByMondayOnMainThread` now reports `newlyBound` and reuses a stable
+  temp root (`fm27ai.findwkpop`) instead of a fresh root per probe, and the week selector is retried once after
+  250ms when the `Date` binding was cold.
+- Training category scan is faster: only 300ms per category plus 200ms more when
+  `ProbeVisibleScheduleRowsOnMainThread` reports newly bound rows (previously a fixed 750ms per category).
+- Training week style readback polls up to 3 times (400ms apart) after a submitted write, so a style change that
+  FM27 commits one tick later is still confirmed.
+- `navigate_to_screen(screen="player_training", player=<name>)` resolves names reliably again: the squad lookup
+  uses a stable temp root (`fm27ai.navplayer`), returns `NewlyBound`, retries once after 250ms on cold
+  `Name`/`UniqueId` bindings, and matches names through middle-dot / bullet / whitespace variants via the new
+  pure `PlayerNameMatching` helper.
+
 ## [2.1.34] - 2026-12-07
 
 - Add a `target_player_ids` batch shortcut to `propose_squad_or_training_action` for `ApplyIndividualTraining` and `ClearIndividualTraining`: pass 1-30 player IDs instead of one `target_player_id` and the tool expands into one step per player (each step reads its own player's live plan and is validated on its own), merged into a single proposal that needs one player confirmation. Fully backward compatible with `target_player_id` and with `propose_batch`, whose items may now also use `target_player_ids` (the flattened step count stays capped at 30). Passing both `target_player_id` and `target_player_ids`, repeating a player ID, using the shortcut with a non-individual-training `action_kind`, or exceeding 30 IDs is rejected with a clear `ArgumentException`.
