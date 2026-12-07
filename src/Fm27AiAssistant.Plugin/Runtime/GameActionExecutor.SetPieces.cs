@@ -1,4 +1,5 @@
 using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 using SI.Bindable;
 using SI.Core;
@@ -176,8 +177,8 @@ internal static partial class GameActionExecutor
     private static async Task<GameActionApplyResult> ExecuteClearIndividualTrainingAsync(ActionStep step,
         CancellationToken ct)
     {
-        var part = (step.Parameters.GetValueOrDefault("part") ?? "focus").Trim().ToLowerInvariant();
-        if (part == "intensity")
+        var part = IndividualTrainingRules.NormalizePart(step.Parameters.GetValueOrDefault("part"));
+        if (part == IndividualTrainingRules.Intensity)
         {
             var intensityStep = step with
             {
@@ -197,59 +198,39 @@ internal static partial class GameActionExecutor
             };
         }
 
-        var targetEvent = part switch
-        {
-            "role" or "position" => "EventFmxPlayerTrainingPositionChanged",
-            "oop" => "EventFmxPlayerOOPTrainingRoleChanged",
-            _ => "EventFmxPlayerTrainingFocusChanged"
-        };
+        var targetEvent = IndividualTrainingRules.GetInteropEventName(part);
         var playerId = step.TargetPlayerId;
         var before = await MainThreadDispatcher.RunAsync(() =>
             GameStateReader.CaptureOnMainThread().Training.IndividualPlans.FirstOrDefault(p => p.PlayerId == playerId), ct);
         var beforeText = before is null ? null : $"{before.PositionRoleFocus} | {before.AdditionalFocus}";
 
-        var submitted = await MainThreadDispatcher.RunAsync(() =>
-        {
-            foreach (var doc in Resources.FindObjectsOfTypeAll<UIDocument>())
-            {
-                if (doc?.rootVisualElement is null) continue;
-                foreach (var dropdown in FindElementsOfType<SIDropdown>(doc.rootVisualElement))
-                {
-                    if (dropdown.panel is null || !dropdown.enabledInHierarchy) continue;
-                    SI.Bindable.EventList? events;
-                    try { events = dropdown.SelectionEvents; } catch { continue; }
-                    if (events is null || events.Count == 0 || dropdown.m_choices is not { } choices) continue;
-                    var matches = false;
-                    for (var i = 0; i < events.Events.Length; i++)
-                    {
-                        var ctx = events.Events[i];
-                        if (ctx is null) continue;
-                        if (string.Equals(ReadEventContextId(ctx), targetEvent, StringComparison.OrdinalIgnoreCase))
-                        {
-                            matches = true;
-                            break;
-                        }
-                    }
-                    if (!matches || playerId is { } expected && ReadTrainingPlayerId(dropdown, events) != expected) continue;
+        // Already cleared: report the read-back instead of hunting for a "none" row that does not exist.
+        if (IndividualTrainingRules.IsAlreadyCleared(before, part))
+            return VerifyClearedIndividualTraining(step, before, beforeText, submitted: false);
 
-                    for (var i = 0; i < choices.Count; i++)
-                    {
-                        var label = ExtractChoiceText(choices[i]).Trim();
-                        var code = ReadDropdownChoiceCode(choices[i]);
-                        var isNone = code == 0 || label is "无" or "None" or "-" or "—" ||
-                                     label.Contains("无", StringComparison.Ordinal) ||
-                                     label.Contains("None", StringComparison.OrdinalIgnoreCase);
-                        if (!isNone || IsDropdownChoiceDisabled(choices[i])) continue;
-                        dropdown.OnSelectionChangedInternal(i);
-                        if (BindingAccess.UiEvents is { } queue) queue.QueueEvents(events);
-                        return true;
-                    }
-                }
+        // ---- Visible dropdown, auto-navigating to the player's Development > Training page when needed ----
+        var dropdown = await MainThreadDispatcher.RunAsync(() =>
+            TrySubmitIndividualTrainingDropdownOnMainThread(targetEvent, part, playerId, null, null,
+                matchNone: true, allowSingleUnboundOnPlayerPage: false), ct);
+
+        string? navigationDetail = null;
+        if (!dropdown.Submitted && playerId is > 0)
+        {
+            var navigation = await NativeScreenNavigation.OpenPlayerTrainingAsync(playerId.Value.ToString(), ct);
+            if (!navigation.Navigated) navigationDetail = navigation.Message;
+            for (var retry = 0; retry < 6 && !dropdown.Submitted; retry++)
+            {
+                await Task.Delay(300, ct);
+                dropdown = await MainThreadDispatcher.RunAsync(() =>
+                    TrySubmitIndividualTrainingDropdownOnMainThread(targetEvent, part, playerId, null, null,
+                        matchNone: true, allowSingleUnboundOnPlayerPage: navigation.Navigated && retry >= 2), ct);
             }
-            return false;
-        }, ct);
-        if (!submitted)
-            return Failed("未找到「无 / None」选项；请先打开 FM27 的个人训练页并选中该球员。", beforeText);
+        }
+
+        if (!dropdown.Submitted)
+            return Failed("未找到「无 / None」选项；请先打开 FM27 的个人训练页并选中该球员。" +
+                          $"{(string.IsNullOrWhiteSpace(navigationDetail) ? string.Empty : $"（导航诊断：{navigationDetail}）")}" +
+                          $"{(string.IsNullOrWhiteSpace(dropdown.Detail) ? string.Empty : $"（下拉诊断：{dropdown.Detail}）")}", beforeText);
 
         await Task.Delay(SettleDelayMs, ct);
         var after = await MainThreadDispatcher.RunAsync(() =>
@@ -260,22 +241,14 @@ internal static partial class GameActionExecutor
     private static GameActionApplyResult VerifyClearedIndividualTraining(ActionStep step,
         IndividualTrainingRecord? plan, string? before, bool submitted)
     {
-        var part = (step.Parameters.GetValueOrDefault("part") ?? "focus").Trim().ToLowerInvariant();
-        var actual = part switch
-        {
-            "intensity" => plan?.IsIntensityAutomatic == true ? "Automatic" : plan?.Intensity,
-            "role" or "oop" => plan?.PositionRoleFocus,
-            _ => plan?.AdditionalFocus
-        };
-        var cleared = part == "intensity"
-            ? plan?.IsIntensityAutomatic == true
-            : string.IsNullOrWhiteSpace(actual) || actual is "无" or "None" or "-" or "—" ||
-              actual.Contains("无", StringComparison.Ordinal) || actual.Contains("None", StringComparison.OrdinalIgnoreCase);
+        var part = IndividualTrainingRules.NormalizePart(step.Parameters.GetValueOrDefault("part"));
+        var actual = IndividualTrainingRules.ExtractPartValue(plan, part);
+        var cleared = IndividualTrainingRules.IsAlreadyCleared(plan, part);
         return new GameActionApplyResult
         {
             Submitted = submitted,
             ObservedStatus = cleared ? VerificationStatus.Applied : VerificationStatus.Unverified,
-            Message = cleared ? "已清除该球员的个人训练设置。" : $"尚未回读到清除结果，当前：{actual ?? "未读到"}。",
+            Message = cleared ? "已清除该球员的个人训练设置。" : $"尚未回读到清除结果，当前：{(string.IsNullOrWhiteSpace(actual) ? "未读到" : actual)}。",
             ReadbackBefore = before,
             ReadbackAfter = actual
         };

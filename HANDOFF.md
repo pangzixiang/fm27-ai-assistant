@@ -1,5 +1,26 @@
 # 开发交接
 
+## 2026-12-07 v2.1.34 修复 Hermes 工单 `5c99192f30`（个人训练清/改重点在第一名球员后失败）并新增个人训练批量快捷参数
+
+- 根因（经 141 柏林赫塔 `2028-12-02` 实机复现与诊断确认）：
+  1. `ExecuteIndividualTrainingAsync`（`focus`/`role`/`oop`）与 `ExecuteClearIndividualTrainingAsync` 仅扫描当前可见 `UIDocument` 内的 `SIDropdown`，既不会自动切入目标球员的 `Development > Training` 页面，也未对已清空项短路，且 `VerifyClearedIndividualTraining` 未按 `" / OOP: "` 拆分 `role` 与 `oop`；实机验证确认 FM27 27.1.1 下 `intensity` 可走页面无关原生 Interop，而 `focus`/`role`/`oop` 需通过球员训练页原生 `SIDropdown` 提交。
+  2. `NativeScreenNavigation.OpenPlayerTrainingAsync` 从「阵容」页跳转时被阵容页已挂载的 `SecondaryTabDropdownButton[一线队]` 提前命中 `IndividualTrainingPageGuid` 导致 `#ActionsBar did not appear`；在两名球员之间切换时 FM27 会复用球员卡片子标签下拉与 `#ActionsBar` 指针，旧排除集合误排除了复用控件；单人训练页偶发 `UniqueId` 延迟绑定导致下拉被跳过。
+- 实现（`mcode` `minimax/MiniMax-M4` `--effort max` 编写 + 主 Agent Diff 审阅、实机调优与验收）：
+  - 新增纯领域规则 `src/Fm27AiAssistant.Core/Domain/IndividualTrainingRules.cs`（`NormalizePart`、`IsExactNoneLabel`、`IsNoneOrClearLabel`、`IsNoneChoice`、`ExtractPartValue`、`IsAlreadyCleared`、`GetInteropListCandidatePaths`、`GetInteropTargetSubpath`、`GetInteropEventName`、`MatchesChoiceLabel`）。
+  - `GameActionExecutor.cs` 与 `GameActionExecutor.SetPieces.cs`：`intensity` 继续走页面无关原生 `PlayerTraining` Interop；`focus`/`role`/`oop` 优先命中可见 `SIDropdown`，未命中时自动调用 `NativeScreenNavigation.OpenPlayerTrainingAsync(playerId)` 切入目标球员训练页并在单人页 `UniqueId` 延迟绑定时增加 `allowSingleUnboundOnPlayerPage` 兜底与详细下拉诊断；`ClearIndividualTraining` 对已清空项直接短路返回 `Applied`，`VerifyClearedIndividualTraining` 按 `" / OOP: "` 分别校验 `role` 与 `oop`。
+  - `NativeScreenNavigation.cs`：`OpenPlayerTrainingAsync` 记录并排除非球员页（如 `Squad`）既有子标签下拉，球员间切换先等旧 `#ActionsBar` 卸载且不排除复用子标签指针，并用可见训练下拉绑定的球员 ID 复核就绪状态（同球员直接短路）。
+  - **个人训练快捷批量 `target_player_ids`**：`AgentToolRegistry.cs` 与 `AgentToolProposals.cs` 为 `propose_squad_or_training_action` 的 `ApplyIndividualTraining` / `ClearIndividualTraining` 新增 `target_player_ids`（1–30 名不重复正整数球员 ID，与 `target_player_id` 互斥、与 `propose_batch` 完全兼容），按球员逐条展开校验并合并为单份多步骤提案。
+  - 文档与技能：同步更新 `CHANGELOG.md`、`docs/ACTIONS_AND_DATA.md`、`skills/fm27-mcp-use/SKILL.md`，版本升至 `2.1.34`。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 375/375 通过（含新增 `V134IndividualTrainingTests` 39 项用例）。
+- 141 实机（独立副本 `FM27-TrainQA-v2134.fm`，柏林赫塔 `2028-12-02` Portal，6/6 全过）：
+  - Portal 连续清空 P1（詹恩·贝内尔 `防守站位`→`无`）与 P2（杰罗姆·迪亚洛 `抢断`→`无`）均返回 `Applied`；对 P1 二次清空短路 `Applied`（`submittedToGame=false`）。
+  - `target_player_ids` 批量清空 `[迪约瓦西奥·泽夫克, 博巴]` 返回 `Applied`（`completedSteps=2/2`，均回读 `无`）。
+  - `propose_batch` 异构批量（清空 `苏菲安·古拉姆` + 为 `杰罗姆·迪亚洛` 设置 `抢断`）返回 `Applied`（`completedSteps=2/2`，回读 `无` 与 `抢断`）。
+  - `navigate_to_screen` 连续跳转 `squad` → `迪约瓦西奥·泽夫克` → `博巴` 全部 `ok=true`、`pageReady=true`。
+- 正式档核对与收尾：`FM27-AUTO-2026-07-15.fm` 哈希 `1500BD435ECE2A49634B8491A2EE295E96AA7308B785763F265EE26468915CB8` 在部署前后与回载后完全一致；已回载（2028-12-02 柏林赫塔、`full_auto`、关闭赛前自动存档）；`FM27-TrainQA-v2134.fm`、`Downloads\fm27-v2134` 与计划任务 `FM27-Launch-v2134` 已清理。
+- 发行资产：`FM27AiAssistant-v2.1.34-win-x64-full.zip`（SHA-256 `9fcfb1e3a870ef2f6324f16ed739031f8d4d1f32efd3bc71484ea7652dbe90c1`）、`FM27AiAssistant-v2.1.34-hermes.zip`（`746e37248d2f729acb8d7980ecce2fa21d3d702b5d2e313cd8623c46cde4adc2`）。
+- Hermes（Orange Pi）：`fm27` 与 `fm27-local` 的 `fm27-mcp-use/SKILL.md` 已同步到 v2.1.34（SHA-256 `ecd0cd0afb4b44c61429ddc2f714c28ff24c88423e64c1f14a9bc5a26821c5fb`，备份在 `backups/fm27-v2134.v2134/`）；`BUGS.md` 已补 v2.1.34 复验（备份 `BUGS.md.bak-v2134`）；`server-hermes` 已重启并从容器内复验 `version=2.1.34.0`、90 工具（`propose_squad_or_training_action` 含 `target_player_ids`）与正式档状态。
+
 ## 2026-12-06 v2.1.33 通用批量提案（`propose_batch` + 战术快捷批量）与多步执行优化
 
 - 背景：此前所有 25 个 `propose_*` 工具均只生成单步提案，调整多项战术指令、多名阵容槽位或组合调整需反复往返 MCP 并在每步之间重复全量快照，效率偏低。

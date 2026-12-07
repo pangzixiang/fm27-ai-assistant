@@ -120,6 +120,9 @@ internal sealed partial class AgentToolExecutor
             throw new ArgumentException("Unsupported action_kind.");
         }
 
+        if (args.TryGetProperty("target_player_ids", out var idsElement))
+            return await BuildIndividualTrainingBatchAsync(args, idsElement, action, live, cancellationToken);
+
         var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (args.TryGetProperty("parameters", out var raw))
         {
@@ -345,6 +348,67 @@ internal sealed partial class AgentToolExecutor
             Steps = steps,
             PreApplyWarnings = warnings
         };
+    }
+
+    /// <summary>
+    /// Expands the <c>target_player_ids</c> batch shortcut into one sub-proposal per player, so a single
+    /// individual-training change can cover several players without spelling out one propose_batch item each.
+    /// Each step reads its own player's live plan and is validated on its own before the merge.
+    /// </summary>
+    private async Task<ActionProposal> BuildIndividualTrainingBatchAsync(JsonElement args, JsonElement idsElement,
+        AssistantActionKind action, GameSnapshot live, CancellationToken cancellationToken)
+    {
+        if (args.TryGetProperty("target_player_id", out _))
+            throw new ArgumentException("Provide either target_player_id or target_player_ids, not both.");
+        if (action is not (AssistantActionKind.ApplyIndividualTraining or AssistantActionKind.ClearIndividualTraining))
+            throw new ArgumentException("target_player_ids is only supported for ApplyIndividualTraining and ClearIndividualTraining.");
+        if (idsElement.ValueKind != JsonValueKind.Array)
+            throw new ArgumentException("target_player_ids must be an array of player IDs.");
+
+        var rawIds = idsElement.EnumerateArray().ToList();
+        if (rawIds.Count == 0)
+            throw new ArgumentException("target_player_ids needs at least one player ID.");
+        if (rawIds.Count > MaxBatchItems)
+            throw new ArgumentException($"target_player_ids accepts at most {MaxBatchItems} player IDs.");
+
+        var playerIds = new List<int>();
+        var seen = new HashSet<int>();
+        foreach (var element in rawIds)
+        {
+            if (element.ValueKind != JsonValueKind.Number || !element.TryGetInt32(out var id) || id <= 0)
+                throw new ArgumentException("target_player_ids must contain positive integer player IDs.");
+            if (!seen.Add(id))
+                throw new ArgumentException($"target_player_ids repeats player {id}.");
+            playerIds.Add(id);
+        }
+
+        var title = Required(args, "title");
+        var rationale = Required(args, "rationale");
+        var subProposals = new List<ActionProposal>();
+        for (var index = 0; index < playerIds.Count; index++)
+        {
+            var id = playerIds[index];
+            var perPlayer = new JsonObject();
+            foreach (var property in args.EnumerateObject())
+            {
+                if (property.Name.Equals("target_player_ids", StringComparison.OrdinalIgnoreCase)) continue;
+                perPlayer[property.Name] = JsonNode.Parse(property.Value.GetRawText());
+            }
+            perPlayer["target_player_id"] = id;
+            var playerName = live.Squad.FirstOrDefault(p => p.PlayerId == id)?.Name;
+            perPlayer["title"] = string.IsNullOrWhiteSpace(playerName) ? $"{title} [{index + 1}]" : $"{title} · {playerName}";
+
+            using var document = JsonDocument.Parse(perPlayer.ToJsonString());
+            var subProposal = await BuildProposal("propose_squad_or_training_action", document.RootElement.Clone(),
+                live, cancellationToken);
+            ValidateProposal(subProposal, live);
+            subProposals.Add(subProposal);
+        }
+
+        var steps = subProposals.SelectMany(proposal => proposal.Steps).ToList();
+        if (steps.Count > MaxBatchItems)
+            throw new ArgumentException($"A batch accepts at most {MaxBatchItems} steps.");
+        return MergeBatchProposal(subProposals, steps, live, title, rationale);
     }
 
     private static string ResolveBatchCategory(List<ActionProposal> subProposals)

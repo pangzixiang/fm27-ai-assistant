@@ -118,6 +118,15 @@ MCP 先生成带前后对比的提案，玩家在自己的 Agent 会话里确认
 - **场上换人冲突被拒绝**：同一批里互相冲突的换人（例如同一名球员既被换下又被换上、同一停表机会内重复换人）会被拒绝，不会部分执行。
 - **一次玩家确认**：整批只生成一个提案 ID 与一个预览版本，玩家在自己的 Agent 会话里确认这份合并预览后，再用 `confirm_proposal` 提交整批。
 
+### 个人训练快捷批量（`target_player_ids`）
+
+`propose_squad_or_training_action` 的 `ApplyIndividualTraining` 与 `ClearIndividualTraining` 可用 `target_player_ids`（`array`，1..30 个正整数球员 ID）代替单个 `target_player_id`：
+
+- 工具按球员展开为每人一行的步骤，每步按该球员自己的实时 `IndividualPlans` 读取变更前值，并逐条通过既有校验，最后合并为一份多步骤提案（沿用调用方传入的 `title` / `rationale`），玩家只确认一次。
+- 步骤标题在 `title` 后追加球员名（读不到名字时追加 `[n]` 序号）。
+- 与 `target_player_id` 互斥（同时传会被拒绝），球员 ID 必须为正整数且不可重复，仅适用于这两个 `action_kind`，超过 30 个 ID 会被拒绝。
+- 与 `target_player_id`、`propose_batch` 完全向后兼容；`propose_batch` 的 item 也可以使用 `target_player_ids`（整批拍平后的总步数仍以 30 为上限）。
+
 ### `propose_tactic_change(operation="batch")`
 
 | 参数 | 类型 | 说明 |

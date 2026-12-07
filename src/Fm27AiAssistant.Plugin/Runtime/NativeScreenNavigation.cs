@@ -631,30 +631,158 @@ internal static class NativeScreenNavigation
             return Fail("player_training", playerQuery, "A squad player name or ID is required.");
 
         var query = playerQuery.Trim();
+        var wantedId = int.TryParse(query, out var parsedId) && parsedId > 0 ? parsedId : (int?)null;
+
+        // A still-mounted #ActionsBar / subtab dropdown belongs to the previously opened player — or, on the Squad
+        // screen, to the squad list itself — so remember them and only accept NEW elements as the target's page.
+        var previousBarPtr = await MainThreadDispatcher.RunAsync(ReadActionsBarPointerOnMainThread, ct);
+        var previousSubtabPtrs = await MainThreadDispatcher.RunAsync(() =>
+            ReadSubtabDropdownPointersWithGuidOnMainThread(NativeV101Readers.IndividualTrainingPageGuid), ct);
+
+        // Already on the requested player's training page: a visible training dropdown is bound to that player.
+        if (previousBarPtr.HasValue && wantedId is { } alreadyId)
+        {
+            var visibleId = await MainThreadDispatcher.RunAsync(ReadVisibleTrainingPlayerIdOnMainThread, ct);
+            if (visibleId == alreadyId)
+                return Ok("player_training", query, $"Already on #{alreadyId}'s Development > Training page.");
+        }
+
         var openedPlayer = await MainThreadDispatcher.RunAsync(() => TryOpenSquadPlayerOnMainThread(query), ct);
         if (!openedPlayer.Found)
             return Fail("player_training", query, openedPlayer.Error ?? $"Squad player '{query}' not found.");
 
-        // Wait for player card to open and its subtab bar to contain IndividualTraining.
+        // Wait for Player A's #ActionsBar to detach when switching between player cards (FM27 reuses the player
+        // card's subtab dropdown and #ActionsBar pointers across players, so we only exclude pre-existing subtab
+        // dropdowns when leaving a non-player screen like Squad).
+        var barDetached = !previousBarPtr.HasValue;
+        if (previousBarPtr.HasValue)
+        {
+            for (var wait = 0; wait < 12; wait++)
+            {
+                await Task.Delay(200, ct);
+                var (barNow, playerNow) = await MainThreadDispatcher.RunAsync(() =>
+                    (ReadActionsBarPointerOnMainThread(), ReadVisibleTrainingPlayerIdOnMainThread()), ct);
+                if (barNow.HasValue && playerNow == openedPlayer.PlayerId)
+                    return Ok("player_training", openedPlayer.PlayerName, $"Navigated to {openedPlayer.PlayerName}'s Development > Training page.");
+                if (!barNow.HasValue || barNow.Value != previousBarPtr.Value)
+                {
+                    barDetached = true;
+                    break;
+                }
+            }
+        }
+
+        var subtabExclusions = previousBarPtr.HasValue ? null : previousSubtabPtrs;
+
+        // Wait for the player card to mount a subtab dropdown that contains IndividualTraining.
         var openedTrainingTab = false;
-        for (var i = 0; i < 20 && !openedTrainingTab; i++)
+        for (var tick = 0; tick < 20 && !openedTrainingTab; tick++)
         {
             await Task.Delay(300, ct);
             openedTrainingTab = await MainThreadDispatcher.RunAsync(() =>
-                TryOpenSubtabOnMainThread(NativeV101Readers.IndividualTrainingPageGuid, barOnly: true), ct);
+                TryOpenSubtabOnMainThread(NativeV101Readers.IndividualTrainingPageGuid, barOnly: true,
+                    excludePointers: subtabExclusions), ct);
+
+            // The click can be swallowed while the previous screen is still unmounting, so re-send it once.
+            if (!openedTrainingTab && tick == 6)
+                await MainThreadDispatcher.RunAsync(() => TryOpenSquadPlayerOnMainThread(query), ct);
         }
         if (!openedTrainingTab)
             return Fail("player_training", openedPlayer.PlayerName, $"Opened {openedPlayer.PlayerName}, but could not open Development > Training subtab.");
 
-        // Wait for ActionsBar to appear.
-        for (var i = 0; i < 20; i++)
+        // Wait for the target player's ActionsBar (and training dropdown binding) to appear; retry the subtab while waiting.
+        for (var tick = 0; tick < 20; tick++)
         {
             await Task.Delay(300, ct);
-            var hasBar = await MainThreadDispatcher.RunAsync(() => NativeContextMenuHelper.FindActionsMenu("ActionsBar") is not null, ct);
-            if (hasBar)
+            var (current, visiblePlayerId) = await MainThreadDispatcher.RunAsync(() =>
+                (ReadActionsBarPointerOnMainThread(), ReadVisibleTrainingPlayerIdOnMainThread()), ct);
+            if (current.HasValue &&
+                (visiblePlayerId == openedPlayer.PlayerId ||
+                 (visiblePlayerId is null && (barDetached || !previousBarPtr.HasValue || current.Value != previousBarPtr.Value))))
                 return Ok("player_training", openedPlayer.PlayerName, $"Navigated to {openedPlayer.PlayerName}'s Development > Training page.");
+
+            if (tick is 4 or 8 or 12)
+                await MainThreadDispatcher.RunAsync(() =>
+                    TryOpenSubtabOnMainThread(NativeV101Readers.IndividualTrainingPageGuid, barOnly: true,
+                        excludePointers: subtabExclusions) ||
+                    TryClickSubtabBarForGuid(NativeV101Readers.IndividualTrainingPageGuid,
+                        excludePointers: subtabExclusions), ct);
         }
         return Fail("player_training", openedPlayer.PlayerName, $"Opened {openedPlayer.PlayerName}'s training tab, but #ActionsBar did not appear.");
+    }
+
+    /// <summary>Pointers of every shown non-NavTabDropdown dropdown that currently offers <paramref name="guid"/>.</summary>
+    private static HashSet<IntPtr> ReadSubtabDropdownPointersWithGuidOnMainThread(string guid)
+    {
+        var pointers = new HashSet<IntPtr>();
+        try
+        {
+            foreach (var e in NativeUiTableHelper.AllElements())
+            {
+                var dd = e.TryCast<SIDropdown>();
+                if (dd is null || dd.name == "NavTabDropdown" || !NativeUiTableHelper.IsShown(dd)) continue;
+                var choices = dd.m_choices;
+                if (choices is null) continue;
+                for (var i = 0; i < choices.Count; i++)
+                {
+                    if (!string.Equals(PageGuid(choices[i]), guid, StringComparison.OrdinalIgnoreCase)) continue;
+                    pointers.Add(dd.Pointer);
+                    break;
+                }
+            }
+        }
+        catch { }
+        return pointers;
+    }
+
+    /// <summary>Player ID bound to a currently shown <c>EventFmxPlayerTraining*</c> dropdown, or null when none is visible.</summary>
+    private static int? ReadVisibleTrainingPlayerIdOnMainThread()
+    {
+        try
+        {
+            foreach (var e in NativeUiTableHelper.AllElements())
+            {
+                var dd = e.TryCast<SIDropdown>();
+                if (dd is null || !NativeUiTableHelper.IsShown(dd)) continue;
+                SI.Bindable.EventList? events;
+                try { events = dd.SelectionEvents; } catch { continue; }
+                if (events is null || events.Count == 0) continue;
+
+                var matches = false;
+                for (var i = 0; i < events.Events.Length; i++)
+                {
+                    var ctx = events.Events[i];
+                    if (ctx is null) continue;
+                    var id = GameActionExecutor.ReadEventContextId(ctx) ?? string.Empty;
+                    if (id.Contains("EventFmxPlayerTraining", StringComparison.OrdinalIgnoreCase) ||
+                        id.Contains("EventFmxPlayerOOPTraining", StringComparison.OrdinalIgnoreCase))
+                    {
+                        matches = true;
+                        break;
+                    }
+                }
+                if (!matches) continue;
+
+                if (GameActionExecutor.ReadTrainingPlayerId(dd, events) is { } playerId && playerId > 0) return playerId;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    /// <summary>Pointer of the currently mounted #ActionsBar element, or null when no such bar is shown.</summary>
+    private static IntPtr? ReadActionsBarPointerOnMainThread()
+    {
+        try
+        {
+            foreach (var element in NativeUiTableHelper.AllElements())
+            {
+                if (element is null || element.name != "ActionsBar" || !NativeUiTableHelper.IsShown(element)) continue;
+                return element.Pointer;
+            }
+        }
+        catch { }
+        return null;
     }
 
     // ------------------------------------------------------------------ Main-thread primitives
@@ -730,7 +858,7 @@ internal static class NativeScreenNavigation
         return TryOpenSubtabOnMainThread(pageGuid, barOnly: false);
     }
 
-    internal static bool TryOpenSubtabOnMainThread(string guid, bool barOnly)
+    internal static bool TryOpenSubtabOnMainThread(string guid, bool barOnly, HashSet<IntPtr>? excludePointers = null)
     {
         var queue = BindingAccess.UiEvents;
         if (queue is null) return false;
@@ -747,6 +875,7 @@ internal static class NativeScreenNavigation
 
         foreach (var dd in ordered)
         {
+            if (excludePointers is not null && excludePointers.Contains(dd.Pointer)) continue;
             try
             {
                 var choices = dd.m_choices;
@@ -768,7 +897,7 @@ internal static class NativeScreenNavigation
         return false;
     }
 
-    private static bool TryClickSubtabBarForGuid(string guid)
+    private static bool TryClickSubtabBarForGuid(string guid, HashSet<IntPtr>? excludePointers = null)
     {
         var queue = BindingAccess.UiEvents;
         if (queue is null) return false;
@@ -776,6 +905,7 @@ internal static class NativeScreenNavigation
         {
             var dd = e.TryCast<SIDropdown>();
             if (dd is null || dd.name == "NavTabDropdown" || !NativeUiTableHelper.IsShown(dd)) continue;
+            if (excludePointers is not null && excludePointers.Contains(dd.Pointer)) continue;
             try
             {
                 var choices = dd.m_choices;
@@ -874,10 +1004,10 @@ internal static class NativeScreenNavigation
         return false;
     }
 
-    private static (bool Found, string? PlayerName, string? Error) TryOpenSquadPlayerOnMainThread(string query)
+    private static (bool Found, string? PlayerName, int PlayerId, string? Error) TryOpenSquadPlayerOnMainThread(string query)
     {
         var events = BindingAccess.Events;
-        if (events is null) return (false, null, "EventSubsystem unavailable.");
+        if (events is null) return (false, null, 0, "EventSubsystem unavailable.");
 
         var listVal = BindingAccess.TryGetValue("Human.Team.Players");
         if (listVal is null)
@@ -887,7 +1017,7 @@ internal static class NativeScreenNavigation
         }
         var entries = BindingAccess.TryGetValueList(listVal);
         if (entries is null || entries.Count == 0)
-            return (false, null, "Squad list Human.Team.Players is not loaded.");
+            return (false, null, 0, "Squad list Human.Team.Players is not loaded.");
 
         var tempRoot = NativeUiTableHelper.NextTempRoot("navplayer");
         var isId = int.TryParse(query, out var wantedId) && wantedId > 0;
@@ -919,9 +1049,9 @@ internal static class NativeScreenNavigation
         }
 
         if (matches.Count == 0)
-            return (false, null, $"No squad player matches '{query}'.");
+            return (false, null, 0, $"No squad player matches '{query}'.");
         if (matches.Count > 1)
-            return (false, null, $"'{query}' matches multiple players: {string.Join(", ", matches.Select(m => $"{m.Name} (#{m.Id})"))}.");
+            return (false, null, 0, $"'{query}' matches multiple players: {string.Join(", ", matches.Select(m => $"{m.Name} (#{m.Id})"))}.");
 
         var chosen = matches[0];
         try
@@ -931,11 +1061,11 @@ internal static class NativeScreenNavigation
                 Record = EmbeddedDataClickedEvent.PackValueInRecordForEvent(chosen.Entry)
             };
             events.SendEvent(click.TryCast<SI.Core.EventBase>());
-            return (true, chosen.Name, null);
+            return (true, chosen.Name, chosen.Id, null);
         }
         catch (Exception ex)
         {
-            return (false, chosen.Name, $"Failed to open player card: {ex.Message}");
+            return (false, chosen.Name, chosen.Id, $"Failed to open player card: {ex.Message}");
         }
     }
 

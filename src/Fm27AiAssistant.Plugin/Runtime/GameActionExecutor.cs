@@ -1,5 +1,6 @@
 using System.Reflection;
 using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 using Il2CppInterop.Runtime.InteropTypes;
 using SI.Bindable;
@@ -2417,13 +2418,7 @@ internal static partial class GameActionExecutor
             };
         }
 
-        var targetEvent = part switch
-        {
-            "position" or "role" => "EventFmxPlayerTrainingPositionChanged",
-            "oop" => "EventFmxPlayerOOPTrainingRoleChanged",
-            "intensity" => "EventFmxPlayerTrainingIntensityLevelChanged",
-            _ => "EventFmxPlayerTrainingFocusChanged"
-        };
+        var targetEvent = IndividualTrainingRules.GetInteropEventName(part);
 
         if (string.IsNullOrWhiteSpace(wantedFocus))
         {
@@ -2458,111 +2453,91 @@ internal static partial class GameActionExecutor
             if (IntensityMatches(before, code))
                 return VerifyIndividualTraining(step, before, beforeText, submitted: false);
             intensity = code;
+        }
+
+        var normalizedPart = IndividualTrainingRules.NormalizePart(part);
+        string? nativeDetail = null;
+
+        // ---- Tier 1: page-independent native Interop (verified for intensity; focus/role/oop require UI dropdown) ----
+        if (normalizedPart == IndividualTrainingRules.Intensity && playerId is { } nativeId && nativeId > 0)
+        {
+            // Warm the option lists while FM27 is still loading them. A loaded list that has no match must not be polled again.
             for (var attempt = 0; attempt < 8; attempt++)
             {
-                var ready = await MainThreadDispatcher.RunAsync(() =>
-                    ReadIndividualIntensityChoice(playerId.Value, code).Data is not null, cancellationToken);
-                if (ready) break;
+                var probe = await MainThreadDispatcher.RunAsync(() =>
+                    ReadIndividualTrainingChoice(nativeId, normalizedPart,
+                        intensity is null ? wantedFocus : null, intensity, matchNone: false), cancellationToken);
+                if (probe.Data is not null || probe.ListLoaded) break;
                 await Task.Delay(250, cancellationToken);
+            }
+
+            var native = await MainThreadDispatcher.RunAsync<(bool Submitted, string? Detail)>(() =>
+            {
+                var choice = ReadIndividualTrainingChoice(nativeId, normalizedPart,
+                    intensity is null ? wantedFocus : null, intensity, matchNone: false);
+                if (choice.Target is not null && choice.Data is not null && BindingAccess.Interop is { } interop)
+                {
+                    interop.SendEvent(ResolveInteropEventId(normalizedPart), choice.Target, choice.Data);
+                    return (true, (string?)null);
+                }
+                return (false, choice.Detail);
+            }, cancellationToken);
+
+            if (native.Submitted)
+            {
+                await Task.Delay(SettleDelayMs, cancellationToken);
+                var afterNative = await MainThreadDispatcher.RunAsync(() =>
+                {
+                    var snap = GameStateReader.CaptureOnMainThread();
+                    return playerId.HasValue
+                        ? snap.Training.IndividualPlans.FirstOrDefault(p => p.PlayerId == playerId.Value)
+                        : snap.Training.IndividualPlans.FirstOrDefault(p =>
+                            p.AdditionalFocus.Contains(wantedFocus, StringComparison.OrdinalIgnoreCase) ||
+                            p.PositionRoleFocus.Contains(wantedFocus, StringComparison.OrdinalIgnoreCase));
+                }, cancellationToken);
+                var nativeResult = VerifyIndividualTraining(step, afterNative, beforeText, submitted: true);
+                if (nativeResult.ObservedStatus == VerificationStatus.Applied) return nativeResult;
+                Plugin.Log?.LogWarning($"Individual training #{nativeId} ({normalizedPart}): native Interop submitted but read-back is not Applied; falling back to the visible dropdown.");
+            }
+            else
+            {
+                nativeDetail = native.Detail;
+                Plugin.Log?.LogWarning($"Individual training #{nativeId} ({normalizedPart}): {native.Detail}");
             }
         }
 
-        var submit = await MainThreadDispatcher.RunAsync<(bool Submitted, string? Chosen, string? Error)>(() =>
+        // ---- Tier 2: visible dropdown, auto-navigating to the player's training page when needed ----
+        var dropdown = await MainThreadDispatcher.RunAsync(() =>
+            TrySubmitIndividualTrainingDropdownOnMainThread(targetEvent, normalizedPart, playerId,
+                wantedFocus, intensity, matchNone: false, allowSingleUnboundOnPlayerPage: false), cancellationToken);
+
+        string? navigationDetail = null;
+        if (!dropdown.Submitted && playerId is > 0)
         {
-            var queue = BindingAccess.UiEvents;
-            if (queue is null)
+            var navigation = await NativeScreenNavigation.OpenPlayerTrainingAsync(playerId.Value.ToString(), cancellationToken);
+            if (!navigation.Navigated) navigationDetail = navigation.Message;
+            for (var retry = 0; retry < 6 && !dropdown.Submitted; retry++)
             {
-                return (false, null, "UIEventQueue 不可用。");
+                await Task.Delay(300, cancellationToken);
+                dropdown = await MainThreadDispatcher.RunAsync(() =>
+                    TrySubmitIndividualTrainingDropdownOnMainThread(targetEvent, normalizedPart, playerId,
+                        wantedFocus, intensity, matchNone: false, allowSingleUnboundOnPlayerPage: navigation.Navigated && retry >= 2), cancellationToken);
             }
+        }
 
-            string? nativeDetail = null;
-            if (intensity is { } level && playerId is { } id && BindingAccess.Interop is { } interop)
-            {
-                var choice = ReadIndividualIntensityChoice(id, level);
-                if (choice.Target is not null && choice.Data is not null)
-                {
-                    interop.SendEvent((uint)FM.GamePlugin.InteropEventIDs.EventFmxPlayerTrainingIntensityLevelChanged, choice.Target, choice.Data);
-                    return (true, level.ToString(), null);
-                }
-                nativeDetail = choice.Detail;
-                Plugin.Log?.LogWarning($"Individual training #{id}: {choice.Detail}");
-            }
-
-            foreach (var doc in Resources.FindObjectsOfTypeAll<UIDocument>())
-            {
-                if (doc?.rootVisualElement is null)
-                {
-                    continue;
-                }
-
-                foreach (var dropdown in FindElementsOfType<SIDropdown>(doc.rootVisualElement))
-                {
-                    if (dropdown.panel is null || !dropdown.enabledInHierarchy)
-                    {
-                        continue;
-                    }
-
-                    SI.Bindable.EventList? events;
-                    try { events = dropdown.SelectionEvents; } catch { continue; }
-                    if (events is null || events.Count == 0)
-                    {
-                        continue;
-                    }
-
-                    var matchesEvent = false;
-                    try
-                    {
-                        for (var i = 0; i < events.Events.Length; i++)
-                        {
-                            var ctx = events.Events[i];
-                            if (ctx is null) continue;
-                            var evId = ReadEventContextId(ctx) ?? ctx.ToString() ?? string.Empty;
-                            if (evId.Contains(targetEvent, StringComparison.OrdinalIgnoreCase) ||
-                                part == "intensity" &&
-                                ctx.TryCast<FM.UI.TeamTrainingChangeEventContext>()?.m_singleTrainingID ==
-                                    FM.GamePlugin.InteropEventIDs.EventFmxPlayerTrainingIntensityLevelChanged)
-                            {
-                                matchesEvent = true;
-                                break;
-                            }
-                        }
-                    }
-                    catch { }
-
-                    if (!matchesEvent || dropdown.m_choices is null ||
-                        playerId is { } expected && ReadTrainingPlayerId(dropdown, events) != expected)
-                    {
-                        continue;
-                    }
-
-                    for (var i = 0; i < dropdown.m_choices.Count; i++)
-                    {
-                        var choice = dropdown.m_choices[i];
-                        var label = ExtractChoiceText(choice);
-                        var matches = intensity is { } code
-                            ? ReadDropdownChoiceCode(choice) == code
-                            : string.Equals(label.Trim(), wantedFocus, StringComparison.OrdinalIgnoreCase);
-                        if (matches && !IsDropdownChoiceDisabled(choice))
-                        {
-                            dropdown.OnSelectionChangedInternal(i);
-                            queue.QueueEvents(events);
-                            return (true, label, null);
-                        }
-                    }
-                }
-            }
-
-            var suffix = string.IsNullOrWhiteSpace(nativeDetail) ? string.Empty : $"（原生诊断：{nativeDetail}）";
-            return (false, null, $"当前页面未找到可选择的「{wantedFocus}」。请打开 FM27 训练 → {(part == "intensity" ? "训练强度" : "个人训练")}，核对目标球员后重试。{suffix}");
-        }, cancellationToken);
-
-        if (!submit.Submitted)
+        if (!dropdown.Submitted)
         {
+            var suffix = string.Join(string.Empty, new[]
+            {
+                string.IsNullOrWhiteSpace(nativeDetail) ? string.Empty : $"（原生诊断：{nativeDetail}）",
+                string.IsNullOrWhiteSpace(navigationDetail) ? string.Empty : $"（导航诊断：{navigationDetail}）",
+                string.IsNullOrWhiteSpace(dropdown.Detail) ? string.Empty : $"（下拉诊断：{dropdown.Detail}）"
+            });
             return new GameActionApplyResult
             {
                 Submitted = false,
                 ObservedStatus = VerificationStatus.Failed,
-                Message = submit.Error ?? "个人训练写入失败。",
+                Message = $"当前页面未找到可选择的「{wantedFocus}」。请核对目标球员与可选项后重试。{suffix}",
                 ReadbackBefore = beforeText
             };
         }
@@ -2581,43 +2556,173 @@ internal static partial class GameActionExecutor
         }, cancellationToken);
     }
 
-    private static (SI.Interop.InteropReference? Target, TypedValue? Data, string Detail) ReadIndividualIntensityChoice(int id, int level)
+    /// <summary>
+    /// Submits one individual-training choice through a currently mounted native <c>SIDropdown</c> whose
+    /// selection events carry <paramref name="targetEvent"/> (and whose bound player matches when known).
+    /// </summary>
+    internal static (bool Submitted, string? Chosen, string Detail) TrySubmitIndividualTrainingDropdownOnMainThread(
+        string targetEvent, string part, int? playerId, string? wantedFocus, int? intensity, bool matchNone,
+        bool allowSingleUnboundOnPlayerPage = false)
+    {
+        var queue = BindingAccess.UiEvents;
+        if (queue is null) return (false, null, "UIEventQueue unavailable");
+        var isIntensity = IndividualTrainingRules.NormalizePart(part) == IndividualTrainingRules.Intensity;
+
+        var candidates = new List<(SIDropdown Dropdown, SI.Bindable.EventList Events, int? BoundPlayerId)>();
+        var diag = new List<string>();
+
+        foreach (var doc in Resources.FindObjectsOfTypeAll<UIDocument>())
+        {
+            if (doc?.rootVisualElement is null) continue;
+
+            foreach (var dropdown in FindElementsOfType<SIDropdown>(doc.rootVisualElement))
+            {
+                if (dropdown.panel is null || !dropdown.enabledInHierarchy || !NativeUiTableHelper.IsShown(dropdown)) continue;
+
+                SI.Bindable.EventList? events;
+                try { events = dropdown.SelectionEvents; } catch { continue; }
+                if (events is null || events.Count == 0) continue;
+
+                var matchesEvent = false;
+                try
+                {
+                    for (var i = 0; i < events.Events.Length; i++)
+                    {
+                        var ctx = events.Events[i];
+                        if (ctx is null) continue;
+                        var evId = ReadEventContextId(ctx) ?? ctx.ToString() ?? string.Empty;
+                        if (evId.Contains(targetEvent, StringComparison.OrdinalIgnoreCase) ||
+                            isIntensity &&
+                            ctx.TryCast<FM.UI.TeamTrainingChangeEventContext>()?.m_singleTrainingID ==
+                                FM.GamePlugin.InteropEventIDs.EventFmxPlayerTrainingIntensityLevelChanged)
+                        {
+                            matchesEvent = true;
+                            break;
+                        }
+                    }
+                }
+                catch { }
+
+                if (!matchesEvent || dropdown.m_choices is null) continue;
+                var boundId = ReadTrainingPlayerId(dropdown, events);
+                candidates.Add((dropdown, events, boundId));
+                if (diag.Count < 4)
+                    diag.Add($"id={boundId?.ToString() ?? "null"},choices={dropdown.m_choices.Count}");
+            }
+        }
+
+        foreach (var (dropdown, events, boundId) in candidates)
+        {
+            var idOk = playerId is not { } expected ||
+                       boundId == expected ||
+                       (allowSingleUnboundOnPlayerPage && boundId is null && candidates.Count == 1);
+            if (!idOk) continue;
+
+            var sample = new List<string>();
+            for (var i = 0; i < dropdown.m_choices!.Count; i++)
+            {
+                var choice = dropdown.m_choices[i];
+                var label = ExtractChoiceText(choice).Trim();
+                var code = ReadDropdownChoiceCode(choice);
+                var disabled = IsDropdownChoiceDisabled(choice);
+                if (sample.Count < 8)
+                    sample.Add($"{code?.ToString() ?? "?"}:{label}({(disabled ? "dis" : "ok")})");
+                var matches = matchNone
+                    ? IndividualTrainingRules.IsNoneChoice(code, label)
+                    : intensity is { } wantedCode
+                        ? code == wantedCode
+                        : string.Equals(label, (wantedFocus ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase);
+                if (!matches || disabled) continue;
+
+                dropdown.OnSelectionChangedInternal(i);
+                queue.QueueEvents(events);
+                return (true, label, string.Empty);
+            }
+            if (sample.Count > 0)
+                diag.Add($"seen=[{string.Join(", ", sample)}]");
+        }
+
+        return (false, null, candidates.Count == 0 ? "no matching dropdown" : string.Join("; ", diag));
+    }
+
+    internal static uint ResolveInteropEventId(string part) => (uint)(IndividualTrainingRules.NormalizePart(part) switch
+    {
+        IndividualTrainingRules.Role => FM.GamePlugin.InteropEventIDs.EventFmxPlayerTrainingPositionChanged,
+        IndividualTrainingRules.Oop => FM.GamePlugin.InteropEventIDs.EventFmxPlayerOOPTrainingRoleChanged,
+        IndividualTrainingRules.Intensity => FM.GamePlugin.InteropEventIDs.EventFmxPlayerTrainingIntensityLevelChanged,
+        _ => FM.GamePlugin.InteropEventIDs.EventFmxPlayerTrainingFocusChanged
+    });
+
+    /// <summary>
+    /// Page-independent read of one option row from a player's native <c>PlayerTraining</c> Interop list.
+    /// <paramref name="matchNone"/> prefers an exact none row and falls back to any none-looking row;
+    /// otherwise <paramref name="wantedCode"/> wins over <paramref name="wantedLabel"/>.
+    /// </summary>
+    internal static (SI.Interop.InteropReference? Target, TypedValue? Data, string? ChosenLabel, bool ListLoaded, string Detail)
+        ReadIndividualTrainingChoice(int playerId, string part, string? wantedLabel, int? wantedCode, bool matchNone)
     {
         var bound = false;
-        var person = GameStateReader.VerifiedSquadPersonPath(id, ref bound);
-        if (person is null) return (null, null, "player reference unavailable");
+        var person = GameStateReader.VerifiedSquadPersonPath(playerId, ref bound);
+        if (person is null) return (null, null, null, false, "player reference unavailable");
 
-        var scope = $"fm27ai.g{GameStateReader.PullGen}.individualTraining{id}";
+        var scope = $"fm27ai.g{GameStateReader.PullGen}.individualTraining{playerId}";
         var hasTeam = BindingAccess.TryCopyNode(scope + ".team", "Human.Team", ref bound);
         var hasHuman = BindingAccess.TryCopyNode(scope + ".human", "Human", ref bound);
         var hasJudge = BindingAccess.TryCopyNode(scope + ".Judge", "Human.Team.Manager", ref bound) ||
                        BindingAccess.TryCopyNode(scope + ".Judge", "Human", ref bound);
         var hasPerson = BindingAccess.TryCopyNode(scope + ".person", person, ref bound);
         if (!hasTeam || !hasHuman || !hasJudge || !hasPerson)
-            return (null, null, $"ctx team={hasTeam},human={hasHuman},judge={hasJudge},person={hasPerson}");
+            return (null, null, null, false, $"ctx team={hasTeam},human={hasHuman},judge={hasJudge},person={hasPerson}");
 
         var path = scope + ".person.PlayerTraining";
-        var target = BindingAccess.TryGetOrBindValue(path, ref bound)?.Get()?.TryCast<SI.Interop.InteropReference>();
+        var normalized = IndividualTrainingRules.NormalizePart(part);
+
+        // FM27 commits focus / position / OOP through distinct InteropReference sub-objects under PlayerTraining,
+        // so try the part's own sub-object first and only fall back to PlayerTraining itself.
+        var targetSubpath = IndividualTrainingRules.GetInteropTargetSubpath(normalized);
+        SI.Interop.InteropReference? target = null;
+        if (targetSubpath is not null)
+        {
+            target = BindingAccess.TryGetOrBindValue(path + "." + targetSubpath, ref bound)?.Get()
+                ?.TryCast<SI.Interop.InteropReference>();
+        }
+        target ??= BindingAccess.TryGetOrBindValue(path, ref bound)?.Get()?.TryCast<SI.Interop.InteropReference>();
         if (target is null)
-            return (null, null, "PlayerTraining target pending");
+            return (null, null, null, false, "PlayerTraining target pending");
 
-        var listVal = BindingAccess.TryGetOrBindValue(path + ".IndividualTrainingIntensityList", ref bound);
-        var entries = BindingAccess.TryGetValueList(listVal);
-        if (entries is null || entries.Count == 0)
-            return (target, null, $"list={(entries is null ? "null" : "0")}");
+        var candidates = IndividualTrainingRules.GetInteropListCandidatePaths(normalized);
+        var loaded = false;
+        var counts = new List<string>();
+        foreach (var relative in candidates)
+        {
+            var entries = BindingAccess.TryGetValueList(BindingAccess.TryGetOrBindValue(path + "." + relative, ref bound));
+            if (entries is null || entries.Count == 0)
+            {
+                counts.Add($"{relative}=none");
+                continue;
+            }
 
-        var seen = new List<string>();
-        var matched = FindIntensityChoiceRow(entries, level, seen);
-        if (matched is not null)
-            return (target, matched, string.Empty);
+            loaded = true;
+            counts.Add($"{relative}={entries.Count}");
+            var seen = new List<string>();
+            var exact = FindIndividualTrainingChoiceRow(entries, wantedLabel, wantedCode, matchNone, exactNoneOnly: true, seen);
+            var matched = exact ?? FindIndividualTrainingChoiceRow(entries, wantedLabel, wantedCode, matchNone, exactNoneOnly: false, null);
+            if (matched is { } found)
+                return (target, found.Data, found.Label, true, string.Empty);
 
-        return (target, null, $"list={entries.Count}, seen=[{string.Join(", ", seen)}]");
+            return (target, null, null, true, $"{normalized}: {string.Join(", ", counts)}, seen=[{string.Join(", ", seen)}]");
+        }
+
+        return (target, null, null, loaded, $"{normalized}: {string.Join(", ", counts)}");
     }
 
-    private static TypedValue? FindIntensityChoiceRow(
+    private static (TypedValue Data, string? Label)? FindIndividualTrainingChoiceRow(
         Il2CppSystem.Collections.Generic.List<TypedValue>? rows,
-        int level,
-        List<string> seen)
+        string? wantedLabel,
+        int? wantedCode,
+        bool matchNone,
+        bool exactNoneOnly,
+        List<string>? seen)
     {
         if (rows is null) return null;
         for (var i = 0; i < rows.Count; i++)
@@ -2634,16 +2739,23 @@ internal static partial class GameActionExecutor
                            (rowRec is not null && BindingAccess.FormatTypedValue(BindingAccess.TryGetDynamicProperty(rowRec, "Disabled")) == "True");
             var code = BindingAccess.ReadNumericValue(BindingAccess.TryGetDynamicProperty(effective, "PropertyValue"))
                        ?? BindingAccess.ReadNumericValue(BindingAccess.TryGetDynamicProperty(outer, "PropertyValue"));
-            if (seen.Count < 12)
-                seen.Add($"{code?.ToString() ?? "?"}({(disabled ? "dis" : "ok")})");
+            var label = ExtractChoiceText(rowVal is { IsNull: false } ? rowVal : entry).Trim();
+            if (label.Contains("DynamicReference", StringComparison.Ordinal) ||
+                label.Contains("TypedValue", StringComparison.Ordinal))
+            {
+                label = string.Empty;
+            }
 
-            if (!disabled && code == level)
-                return TypedValue.CreateCopyFrom(rowVal is { IsNull: false } ? rowVal : entry);
+            if (seen is not null && seen.Count < 12)
+                seen.Add($"{code?.ToString() ?? "?"}:{(label.Length == 0 ? "?" : label)}({(disabled ? "dis" : "ok")})");
+
+            if (!disabled && RowMatchesChoice(code, label, wantedLabel, wantedCode, matchNone, exactNoneOnly))
+                return (TypedValue.CreateCopyFrom(rowVal is { IsNull: false } ? rowVal : entry), label);
 
             var children = BindingAccess.TryGetValueList(BindingAccess.TryGetDynamicProperty(outer, "ChildList"));
             if (children is { Count: > 0 })
             {
-                var nested = FindIntensityChoiceRow(children, level, seen);
+                var nested = FindIndividualTrainingChoiceRow(children, wantedLabel, wantedCode, matchNone, exactNoneOnly, seen);
                 if (nested is not null) return nested;
             }
         }
@@ -2651,7 +2763,21 @@ internal static partial class GameActionExecutor
         return null;
     }
 
-    private static int? ReadTrainingPlayerId(SIDropdown dropdown, SI.Bindable.EventList events)
+    private static bool RowMatchesChoice(int? code, string label, string? wantedLabel, int? wantedCode,
+        bool matchNone, bool exactNoneOnly)
+    {
+        if (matchNone)
+        {
+            if (exactNoneOnly) return code == 0 || IndividualTrainingRules.IsExactNoneLabel(label);
+            if (code == 0) return true;
+            return label.Length > 0 && IndividualTrainingRules.IsNoneChoice(code, label);
+        }
+
+        if (wantedCode.HasValue) return code == wantedCode.Value;
+        return IndividualTrainingRules.MatchesChoiceLabel(label, wantedLabel ?? string.Empty);
+    }
+
+    internal static int? ReadTrainingPlayerId(SIDropdown dropdown, SI.Bindable.EventList events)
     {
         var bindings = BindingAccess.Bindings;
         if (bindings is null) return null;

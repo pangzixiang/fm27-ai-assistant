@@ -3,6 +3,16 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.34] - 2026-12-07
+
+- Add a `target_player_ids` batch shortcut to `propose_squad_or_training_action` for `ApplyIndividualTraining` and `ClearIndividualTraining`: pass 1-30 player IDs instead of one `target_player_id` and the tool expands into one step per player (each step reads its own player's live plan and is validated on its own), merged into a single proposal that needs one player confirmation. Fully backward compatible with `target_player_id` and with `propose_batch`, whose items may now also use `target_player_ids` (the flattened step count stays capped at 30). Passing both `target_player_id` and `target_player_ids`, repeating a player ID, using the shortcut with a non-individual-training `action_kind`, or exceeding 30 IDs is rejected with a clear `ArgumentException`.
+
+- Fix individual-training clear/apply failing after the first player (Hermes issue `5c99192f30`):
+  - `ApplyIndividualTraining` (`intensity`) continues to write directly via page-independent native `PlayerTraining` Interop (`IndividualTrainingIntensityList` + `EventFmxPlayerTrainingIntensityLevelChanged`); for `focus`, `role`/`position`, and `oop`, both `ApplyIndividualTraining` and `ClearIndividualTraining` now check the visible `SIDropdown` first and automatically navigate to the target player's `Development > Training` page when the dropdown is not mounted on screen, then submit and read back—eliminating manual per-player page switching and enabling multi-player batches.
+  - `ClearIndividualTraining` short-circuits cleanly when the requested part is already cleared, and `role` vs `oop` verification now splits `PositionRoleFocus` on `" / OOP: "`.
+  - Add the pure `IndividualTrainingRules` helper (part normalisation, none/clear detection, current-value extraction, already-cleared check, Interop list/target paths and event names) with offline unit tests.
+- Fix `navigate_to_screen(player_training)` when switching between players or navigating from Squad: pre-existing non-player subtab dropdowns (e.g. Squad's `SecondaryTabDropdownButton`) are excluded while waiting for the player card, player-to-player switches wait for the previous `#ActionsBar` to detach without excluding the reused player-card subtab pointer, and readiness verifies the bound training dropdown's player ID.
+
 ## [2.1.33] - 2026-12-06
 
 - Add a universal `propose_batch` tool that stages several `propose_*` changes as one flattened multi-step proposal (max 30 items). Items that omit `title`/`rationale` inherit the batch title (suffixed with the item index) and the batch rationale; nested batches, non-`propose_*` tools, batches that mix in-match and outside-match steps, and batches with conflicting live-match substitutions are rejected, and the whole batch needs a single player confirmation.
