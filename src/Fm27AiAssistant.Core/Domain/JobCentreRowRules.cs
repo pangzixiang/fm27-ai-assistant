@@ -16,11 +16,22 @@ public sealed record ParsedJobCentreRow(
     string Finances,
     string RawRow)
 {
+    public bool IsApplicationPending =>
+        Status.Contains("申请", StringComparison.OrdinalIgnoreCase) ||
+        Status.Contains("Applied", StringComparison.OrdinalIgnoreCase) ||
+        Status.Contains("Pending", StringComparison.OrdinalIgnoreCase);
+
     public bool IsVacant =>
-        string.Equals(Manager, "-", StringComparison.Ordinal) ||
-        Status.Contains("可用", StringComparison.OrdinalIgnoreCase) ||
-        Status.Contains("Available", StringComparison.OrdinalIgnoreCase) ||
-        Status.Contains("Vacant", StringComparison.OrdinalIgnoreCase);
+        !IsApplicationPending &&
+        (string.Equals(Manager, "-", StringComparison.Ordinal) ||
+         Status.Contains("可用", StringComparison.OrdinalIgnoreCase) ||
+         Status.Contains("Available", StringComparison.OrdinalIgnoreCase) ||
+         Status.Contains("Vacant", StringComparison.OrdinalIgnoreCase));
+
+    public string FormatRole() =>
+        IsApplicationPending
+            ? (string.Equals(Manager, "-", StringComparison.Ordinal) ? "Vacant (Applied)" : $"Manager: {Manager} (Applied)")
+            : (IsVacant ? "Vacant" : $"Manager: {Manager}");
 
     public string FormatLeagueOrStatus()
     {
@@ -44,18 +55,25 @@ public static class JobCentreRowRules
 
     private static readonly string[] ExactJobStatuses =
     [
-        "可用的", "可用", "已申请",
-        "极不稳", "非常不稳", "很不稳", "岌岌可危", "不稳", "不稳定", "略微不稳",
+        "可用的", "可用", "工作申请中", "申请中", "已申请",
+        "极不稳", "非常不稳", "很不稳", "岌岌可危", "不稳", "不稳定", "略微不稳", "不稳妥", "非常不稳妥", "极其不稳妥",
         "稳定", "稳固", "很稳定", "非常稳定", "非常稳固", "安全", "很安全", "非常安全", "不可动摇",
-        "Available", "Vacant", "Applied",
+        "Available", "Vacant", "Applied", "Pending", "Under Review", "Application Submitted",
         "Very Insecure", "Precarious", "Insecure", "Stable", "Secure", "Very Secure", "Untouchable"
     ];
 
     private static readonly string[] SubstringJobStatuses =
     [
-        "可用", "已申请", "不稳", "岌岌可危", "稳定", "稳固", "安全",
-        "Available", "Vacant", "Applied", "Insecure", "Precarious", "Stable", "Secure", "Untouchable"
+        "可用", "工作申请中", "申请中", "已申请", "不稳妥", "不稳", "岌岌可危", "稳定", "稳固", "安全",
+        "Available", "Vacant", "Applied", "Pending", "Insecure", "Precarious", "Stable", "Secure", "Untouchable"
     ];
+
+    public static bool MatchesDetailHeader(string? detailHeaderText, string? targetClub)
+    {
+        if (string.IsNullOrWhiteSpace(detailHeaderText) || string.IsNullOrWhiteSpace(targetClub))
+            return false;
+        return detailHeaderText.Contains(targetClub.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
 
     public static bool IsJobStatusCell(string? cell)
     {

@@ -1,5 +1,31 @@
 # 开发交接
 
+## 2026-12-08 v2.2.2 修复 Job Centre 职位申请误投/禁用按钮/多级确认弹窗与 `工作申请中` 状态识别 + 关闭 Hermes `tool_search` 根除 `report_issue` JSON 解析失败
+
+- 根因：
+  1. **Hermes `report_issue` 连续 19 次失败**：并非 MCP 服务端故障（直接合法 JSON 调用两次均 `ok=true`），而是 Hermes `fm27` profile 默认启用 `tools.tool_search: auto`，将全部 MCP 工具包进 `tool_call(calls=[...])` 元工具；DeepSeek-V4.1-Flash 在长文本参数下将 `calls` 误字符串化导致 `tool_call 'calls' is not valid JSON`。
+  2. **Job Centre 与 `apply_job`/`apply_all_jobs` 四个缺陷**：
+     - `JobCentreRowRules` 漏掉 `"工作申请中"` / `"不稳妥"` 状态，导致已投递球队（如 AS 罗马、贝加莫、伯恩茅斯）被漏读或错把末尾财政列 `"安全"/"不安全"` 当作工作状态。
+     - `ExecuteManagerCareerActionAsync` 未检查 `rowSelected == false`，当 `club_name`（如英文 `"AS Roma"`）未命中任何中文行时仍继续点击默认第 0 行（伯恩茅斯）的「申请执教」并误报 `Applied`。
+     - 选中行后未核验右侧详情面板标题（`<俱乐部>经理职位`），且未区分「申请执教」按钮处于禁用状态（灰色不可点）与按钮不存在。
+     - `apply_all_jobs` 会触发连续两级「请确定」模态框，旧 `ConfirmDialogIfOpenAsync` 仅等待 500ms 点一次即返回 `Applied`，残留未确认弹窗。
+- 实现：
+  - `src/Fm27AiAssistant.Core/Domain/JobCentreRowRules.cs`：新增 `"工作申请中"` / `"申请中"` / `"不稳妥"` / `"Pending"` / `"Under Review"` 识别、`IsApplicationPending`、`FormatRole()`（明确输出 `"Vacant (Applied)"`）与 `MatchesDetailHeader()`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeJobCentreController.cs`：
+    - `SelectJobRowOnMainThread` 返回 `(Selected, MatchedClub, Error)`，`club_name` 未命中任何可见行立即返回 `Failed` 并列出真实本地化俱乐部名，绝不回落误投第 0 行；同步通过 `SIRadioButton` + `StreamedListView.ListElement.SelectionInternal.SetSelected` 切换选中行。
+    - 选中行后轮询最多 1.6s 核验右侧详情面板 `<俱乐部>经理职位` 标题与目标俱乐部一致才允许点击申请。
+    - 新增 `TryClickActionButtonStateOnMainThread` 明确区分 `Clicked` / `Disabled` / `NotFound`，按钮禁用时返回 `Rejected` 与真实原因。
+    - 新增 `ConfirmDialogsIfOpenAsync` 轮询连续确认最多 3 个串联模态框，若有残留弹窗返回 `PendingInGame`。
+  - 版本升至 `2.2.2`（`Directory.Build.props`、`Plugin.cs`），更新 `CHANGELOG.md`。
+  - Orange Pi Hermes `fm27/config.yaml`：在 `tools.tool_search.enabled` 设置为 `"off"`（利用 v2.2.0 精简后的 49 工具直接原生暴露），消除 `tool_call` 双重嵌套 JSON 报错。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 **637/637** 通过（新增 `V222JobCentreApplyTests`）。
+- 141 实机验收（独立副本 `FM27-JobApplyQA.fm`，柏林赫塔 `2029-06-17`）：
+  - `get_club_management(section="job_centre")` 返回全部 16 行，清晰呈现 `[06] AS罗马 | Vacant (Applied) | 意甲联赛 · 意大利 · #3 · 世界闻名 · 工作申请中 · 财政:富裕` 与 `[14] 切尔西 | Manager: 佩普·瓜迪奥拉 | ... · 不稳妥`。
+  - 英文错名 `apply_job(club_name="AS Roma", job_index=5)` 立即安全拦截返回 `Failed`（`Club 'AS Roma' did not match any visible Job Centre row`），未误投第 0 行。
+  - `apply_job(club_name="拜耳04勒沃库森")` 核验标题后精准识别禁用按钮返回 `Rejected`；非第 0 行 `apply_job(club_name="浙江队")` 成功切换右侧面板至 `浙江队经理职位` 并准确识别禁用状态返回 `Rejected`。
+  - 正式档无损恢复：`FM27-AUTO-2026-07-15.fm` SHA-256 `DC461CC56CA363352BA3286272ABD4B849335CF006E352F9D1BC097D5EFCD57C` 前后完全一致，已恢复 `full_auto`（`autoCheckpointBeforeMatch=false`），临时文件与计划任务已清理。
+- 发行资产：`FM27AiAssistant-v2.2.2-win-x64-full.zip`（SHA-256 `0882a391f1645cc360053b7b3b0dd111a71dfa35f591b853e894d8868da651f5`）、`FM27AiAssistant-v2.2.2-hermes.zip`（`a91e258f18d10f856314fa8cf6f9fc379c5b1b84dbbd9010ebe6c83146ca009d`）。
+
 ## 2026-12-08 v2.2.1 修复 Job Centre 空缺职位总返回空（宽屏列错位 + 异步行绑定）并加固续约菜单诊断 / 纯姓名查找 / `walk_away`
 
 - 根因：

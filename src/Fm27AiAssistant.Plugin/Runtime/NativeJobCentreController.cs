@@ -219,7 +219,7 @@ internal static class NativeJobCentreController
                 {
                     Index = vacancies.Count,
                     ClubOrNation = parsed.Club,
-                    Role = parsed.IsVacant ? "Vacant" : $"Manager: {parsed.Manager}",
+                    Role = parsed.FormatRole(),
                     LeagueOrStatus = parsed.FormatLeagueOrStatus(),
                     RawRow = parsed.RawRow
                 });
@@ -354,9 +354,19 @@ internal static class NativeJobCentreController
             case "apply_all_jobs":
             {
                 await NavigateToJobCentreAsync("vacancies", ct);
-                var clicked = await MainThreadDispatcher.RunAsync(() =>
-                    TryClickActionButtonOnMainThread(new[] { "EventFmxApplyForAllJobs", "PersonApplyForAllJobs", "申请全部职位", "申请所有职位", "Apply for All Jobs" }), ct);
-                if (!clicked)
+                await WaitForJobCentreRowsAsync("vacancies", null, ct);
+                var (clickState, btnLabel) = await MainThreadDispatcher.RunAsync(() =>
+                    TryClickActionButtonStateOnMainThread(new[] { "EventFmxApplyForAllJobs", "PersonApplyForAllJobs", "申请全部职位", "申请所有职位", "Apply for All Jobs" }), ct);
+                if (clickState == ButtonClickState.Disabled)
+                {
+                    return new GameActionApplyResult
+                    {
+                        Submitted = false,
+                        ObservedStatus = VerificationStatus.Rejected,
+                        Message = $"FM27 shows '{btnLabel}' as DISABLED on Job Centre (no eligible vacancies left to batch-apply)."
+                    };
+                }
+                if (clickState != ButtonClickState.Clicked)
                 {
                     return new GameActionApplyResult
                     {
@@ -365,12 +375,22 @@ internal static class NativeJobCentreController
                         Message = "Could not find 'Apply for All Jobs' button on Job Centre."
                     };
                 }
-                await ConfirmDialogIfOpenAsync(ct);
+                var (confirmed, remainingDialog) = await ConfirmDialogsIfOpenAsync(ct);
+                if (!string.IsNullOrWhiteSpace(remainingDialog))
+                {
+                    return new GameActionApplyResult
+                    {
+                        Submitted = true,
+                        ObservedStatus = VerificationStatus.PendingInGame,
+                        ReadbackAfter = remainingDialog,
+                        Message = $"Clicked '{btnLabel}' and confirmed {confirmed} dialog(s), but FM27 is still showing modal dialog '{remainingDialog}'. Call respond_dialog to finish."
+                    };
+                }
                 return new GameActionApplyResult
                 {
                     Submitted = true,
                     ObservedStatus = VerificationStatus.Applied,
-                    Message = "Applied to all available jobs on Job Centre."
+                    Message = $"Applied to all available jobs on Job Centre (confirmed {confirmed} modal dialog(s))."
                 };
             }
 
@@ -382,8 +402,48 @@ internal static class NativeJobCentreController
                 await NavigateToJobCentreAsync(targetView, ct);
                 await WaitForJobCentreRowsAsync(targetView, null, ct);
 
-                var rowSelected = await MainThreadDispatcher.RunAsync(() => SelectJobRowOnMainThread(clubName, jobIndex), ct);
-                if (rowSelected) await Task.Delay(750, ct);
+                var (rowSelected, matchedClub, selectError) = await MainThreadDispatcher.RunAsync(
+                    () => SelectJobRowOnMainThread(clubName, jobIndex), ct);
+                if (!rowSelected)
+                {
+                    return new GameActionApplyResult
+                    {
+                        Submitted = false,
+                        ObservedStatus = VerificationStatus.Failed,
+                        Message = selectError ?? $"Could not find matching job row for '{clubName ?? jobIndex?.ToString()}' on Job Centre. Aborted without clicking apply."
+                    };
+                }
+
+                // Wait for the right-hand detail panel ("<Club>经理职位" / "<Club> Manager Job") to switch to the selected club
+                // so we NEVER click Apply on the wrong default row (e.g. row 0).
+                string? detailHeader = null;
+                var panelMatched = string.IsNullOrWhiteSpace(matchedClub);
+                if (!panelMatched)
+                {
+                    for (var attempt = 0; attempt < 8; attempt++)
+                    {
+                        await Task.Delay(200, ct);
+                        detailHeader = await MainThreadDispatcher.RunAsync(ReadSelectedJobPanelHeaderOnMainThread, ct);
+                        if (JobCentreRowRules.MatchesDetailHeader(detailHeader, matchedClub))
+                        {
+                            panelMatched = true;
+                            break;
+                        }
+                    }
+                    if (!panelMatched)
+                    {
+                        return new GameActionApplyResult
+                        {
+                            Submitted = false,
+                            ObservedStatus = VerificationStatus.Failed,
+                            Message = $"Selected row for '{matchedClub}', but the Job Centre detail panel still shows '{detailHeader ?? "(none)"}'. Aborted to avoid applying to the wrong club."
+                        };
+                    }
+                }
+                else
+                {
+                    await Task.Delay(400, ct);
+                }
 
                 var actionIds = op switch
                 {
@@ -398,11 +458,23 @@ internal static class NativeJobCentreController
                     _ => new[] { "撤回申请", "取消申请", "Withdraw Application", "Withdraw" }
                 };
 
-                var clicked = await MainThreadDispatcher.RunAsync(() => TryClickActionButtonOnMainThread(keywords), ct);
-                string matchedInfo = op;
+                var (btnState, btnText) = await MainThreadDispatcher.RunAsync(() => TryClickActionButtonStateOnMainThread(keywords), ct);
+                if (btnState == ButtonClickState.Disabled)
+                {
+                    return new GameActionApplyResult
+                    {
+                        Submitted = false,
+                        ObservedStatus = VerificationStatus.Rejected,
+                        Message = $"FM27 shows '{btnText}' as DISABLED for '{matchedClub ?? clubName ?? $"row #{jobIndex}"}' (already applied, recently rejected, or ineligible)."
+                    };
+                }
+
+                var clicked = btnState == ButtonClickState.Clicked;
+                string matchedInfo = clicked ? (btnText ?? op) : op;
+                string? remainingDialog = null;
+                var confirmedDialogs = 0;
                 if (!clicked)
                 {
-                    // Clicking a row in 经理岗位空缺 opens the club profile; invoke the native ActionsDropdown / ContextMenu action there!
                     var (ctxOk, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(
                         actionIds, keywords, ct, confirmDialogAfter: true);
                     clicked = ctxOk;
@@ -410,7 +482,7 @@ internal static class NativeJobCentreController
                 }
                 else
                 {
-                    await ConfirmDialogIfOpenAsync(ct);
+                    (confirmedDialogs, remainingDialog) = await ConfirmDialogsIfOpenAsync(ct);
                 }
 
                 if (!clicked)
@@ -419,7 +491,18 @@ internal static class NativeJobCentreController
                     {
                         Submitted = false,
                         ObservedStatus = VerificationStatus.Failed,
-                        Message = $"Could not find native '{op}' button or context menu action for '{clubName ?? jobIndex?.ToString() ?? "selected row"}' on Job Centre / Club Profile."
+                        Message = $"Could not find enabled '{op}' button or context menu action for '{matchedClub ?? clubName ?? jobIndex?.ToString() ?? "selected row"}' on Job Centre (detail panel: '{detailHeader ?? "(none)"}')."
+                    };
+                }
+
+                if (!string.IsNullOrWhiteSpace(remainingDialog))
+                {
+                    return new GameActionApplyResult
+                    {
+                        Submitted = true,
+                        ObservedStatus = VerificationStatus.PendingInGame,
+                        ReadbackAfter = remainingDialog,
+                        Message = $"Clicked '{matchedInfo}' for '{matchedClub ?? clubName ?? $"row #{jobIndex}"}' and confirmed {confirmedDialogs} dialog(s), but modal '{remainingDialog}' is still open. Call respond_dialog to finish."
                     };
                 }
 
@@ -427,7 +510,8 @@ internal static class NativeJobCentreController
                 {
                     Submitted = true,
                     ObservedStatus = VerificationStatus.Applied,
-                    Message = $"Executed '{op}' ({matchedInfo}) for '{clubName ?? $"row #{jobIndex}"}'."
+                    ReadbackAfter = detailHeader,
+                    Message = $"Executed '{op}' ({matchedInfo}) for '{matchedClub ?? clubName ?? $"row #{jobIndex}"}' (confirmed {confirmedDialogs} dialog(s))."
                 };
             }
 
@@ -511,77 +595,191 @@ internal static class NativeJobCentreController
         return cells;
     }
 
-    private static bool SelectJobRowOnMainThread(string? clubName, int? jobIndex)
+    private enum ButtonClickState { NotFound, Disabled, Clicked }
+
+    private static (bool Selected, string? MatchedClub, string? Error) SelectJobRowOnMainThread(string? clubName, int? jobIndex)
     {
         try
         {
             var rows = NativeUiTableHelper.LaidRows();
-            var filteredIdx = 0;
+            var parsedRows = new List<(VisualElement Row, StreamedListView Table, int RowIndex, ParsedJobCentreRow Parsed, int FilteredIndex)>();
             for (var i = 0; i < rows.Count; i++)
             {
                 var cells = ReadRowCells(rows[i].Row);
                 if (!JobCentreRowRules.TryParseRow(cells, out var parsed))
                     continue;
+                parsedRows.Add((rows[i].Row, rows[i].Table, rows[i].Index, parsed, parsedRows.Count));
+            }
 
-                var match = (!string.IsNullOrWhiteSpace(clubName) &&
-                             (parsed.Club.Contains(clubName, StringComparison.OrdinalIgnoreCase) ||
-                              parsed.RawRow.Contains(clubName, StringComparison.OrdinalIgnoreCase))) ||
-                            (string.IsNullOrWhiteSpace(clubName) && jobIndex.HasValue && filteredIdx == jobIndex.Value);
-                filteredIdx++;
-                if (!match) continue;
-                var rowEl = rows[i].Row;
-                // Prefer selecting the row's SIRadioButton / Toggle (updates right-hand detail panel without navigating away to Club Profile!)
-                var selected = false;
-                WalkSubtree(rowEl, child =>
+            if (parsedRows.Count == 0)
+                return (false, null, "No job rows are currently rendered on Job Centre.");
+
+            (VisualElement Row, StreamedListView Table, int RowIndex, ParsedJobCentreRow Parsed, int FilteredIndex)? chosen = null;
+            if (!string.IsNullOrWhiteSpace(clubName))
+            {
+                // Exact club match first, then substring match. Never silently apply to row 0 if club_name doesn't match!
+                chosen = parsedRows.FirstOrDefault(r => r.Parsed.Club.Equals(clubName.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (chosen.Value.Row is null)
+                    chosen = parsedRows.FirstOrDefault(r =>
+                        r.Parsed.Club.Contains(clubName.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                        r.Parsed.RawRow.Contains(clubName.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (chosen.Value.Row is null)
                 {
-                    if (selected || !NativeUiTableHelper.IsShown(child) || !child.enabledInHierarchy) return;
-                    if (child.TryCast<SIRadioButton>() is { } rb)
-                    {
-                        try { rb.OnClickedOrSubmitted(); selected = true; } catch { }
-                    }
-                    else if (child.TryCast<Toggle>() is { } tog)
-                    {
-                        try { tog.value = true; selected = true; } catch { }
-                    }
-                });
-                if (selected) return true;
-                if (rowEl.TryCast<SIButton>() is { } btn)
-                {
-                    btn.SimulateButtonClick(true);
-                    return true;
+                    var sample = string.Join(", ", parsedRows.Take(12).Select(r => $"[{r.FilteredIndex}]{r.Parsed.Club}({r.Parsed.Status})"));
+                    return (false, null, $"Club '{clubName}' did not match any visible Job Centre row (use the exact localized club name from get_club_management(section=\"job_centre\") or omit club_name and pass job_index only). Visible: {sample}");
                 }
-                return false;
+            }
+            else if (jobIndex.HasValue)
+            {
+                var hit = parsedRows.FirstOrDefault(r => r.FilteredIndex == jobIndex.Value);
+                if (hit.Row is null)
+                    return (false, null, $"job_index={jobIndex.Value} is out of range (visible rows: 0..{parsedRows.Count - 1}).");
+                chosen = hit;
+            }
+            else
+            {
+                return (false, null, "Provide club_name (exact name from job_centre) or job_index.");
+            }
+
+            var target = chosen.Value;
+            var rowEl = target.Row;
+            var selected = false;
+
+            // 1. Prefer selecting the row's SIRadioButton / Toggle (updates right-hand detail panel without navigating away)
+            WalkSubtree(rowEl, child =>
+            {
+                if (selected || !NativeUiTableHelper.IsShown(child) || !child.enabledInHierarchy) return;
+                if (child.TryCast<SIRadioButton>() is { } rb)
+                {
+                    try { rb.OnClickedOrSubmitted(); selected = true; } catch { }
+                    if (!selected)
+                    {
+                        try { rb.value = true; selected = true; } catch { }
+                    }
+                }
+                else if (child.TryCast<Toggle>() is { } tog)
+                {
+                    try { tog.value = true; selected = true; } catch { }
+                }
+            });
+
+            // 2. Also update StreamedListView selection if available so row highlight & right-hand detail panel sync cleanly
+            try
+            {
+                var sel = target.Table.ListElement?.SelectionInternal;
+                if (sel is not null)
+                {
+                    for (var sIdx = 0; sIdx < target.Table.ItemCount; sIdx++)
+                    {
+                        if (sIdx == target.RowIndex) continue;
+                        try { if (sel.Contains(sIdx)) sel.SetSelected(sIdx, false); } catch { }
+                    }
+                    if (!sel.Contains(target.RowIndex)) sel.SetSelected(target.RowIndex, true);
+                    if (sel.Contains(target.RowIndex)) selected = true;
+                }
+            }
+            catch { }
+
+            if (!selected && rowEl.TryCast<SIButton>() is { } btn)
+            {
+                try { btn.SimulateButtonClick(true); selected = true; } catch { }
+            }
+
+            return selected
+                ? (true, target.Parsed.Club, null)
+                : (false, target.Parsed.Club, $"Found row for '{target.Parsed.Club}' but could not activate its selection control.");
+        }
+        catch (Exception ex)
+        {
+            return (false, null, $"Error selecting Job Centre row: {ex.Message}");
+        }
+    }
+
+    private static string? ReadSelectedJobPanelHeaderOnMainThread()
+    {
+        try
+        {
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el)) continue;
+                if (el.TryCast<TextElement>() is not { } te || string.IsNullOrWhiteSpace(te.text)) continue;
+                var clean = BindingAccess.CleanRichText(te.text).Trim();
+                if (clean.Length is < 4 or > 60) continue;
+                if (clean.EndsWith("经理职位", StringComparison.OrdinalIgnoreCase) ||
+                    clean.EndsWith("主教练职位", StringComparison.OrdinalIgnoreCase) ||
+                    clean.EndsWith("Manager Job", StringComparison.OrdinalIgnoreCase) ||
+                    clean.EndsWith("Head Coach Job", StringComparison.OrdinalIgnoreCase))
+                    return clean;
             }
         }
         catch { }
-        return false;
+        return null;
     }
 
-    private static bool TryClickActionButtonOnMainThread(string[] keywords)
+    private static (ButtonClickState State, string? Label) TryClickActionButtonStateOnMainThread(string[] keywords)
     {
+        string? disabledLabel = null;
         foreach (var el in NativeUiTableHelper.AllElements())
         {
-            if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+            if (!NativeUiTableHelper.IsShown(el)) continue;
             if (el.TryCast<SIButton>() is not { } btn) continue;
             var text = NativeGameFlow.ReadButtonText(btn);
             var ev = NativeGameFlow.DescribeButtonEvents(btn);
-            if (keywords.Any(k => text.Contains(k, StringComparison.OrdinalIgnoreCase) ||
-                                  ev.Contains(k, StringComparison.OrdinalIgnoreCase)))
+            if (!keywords.Any(k => text.Contains(k, StringComparison.OrdinalIgnoreCase) ||
+                                   ev.Contains(k, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            var label = string.IsNullOrWhiteSpace(text) ? ev : text.Trim();
+            if (!el.enabledInHierarchy)
             {
-                try { btn.SimulateButtonClick(true); return true; } catch { }
+                disabledLabel ??= label;
+                continue;
             }
+            try { btn.SimulateButtonClick(true); return (ButtonClickState.Clicked, label); } catch { }
         }
-        return false;
+        return disabledLabel is not null
+            ? (ButtonClickState.Disabled, disabledLabel)
+            : (ButtonClickState.NotFound, null);
     }
 
-    private static async Task ConfirmDialogIfOpenAsync(CancellationToken ct)
+    private static bool TryClickActionButtonOnMainThread(string[] keywords) =>
+        TryClickActionButtonStateOnMainThread(keywords).State == ButtonClickState.Clicked;
+
+    private static async Task ConfirmDialogIfOpenAsync(CancellationToken ct) =>
+        await ConfirmDialogsIfOpenAsync(ct);
+
+    private static async Task<(int ConfirmedCount, string? RemainingDialogTitle)> ConfirmDialogsIfOpenAsync(CancellationToken ct)
     {
-        await Task.Delay(500, ct);
-        await MainThreadDispatcher.RunAsync(() =>
+        var confirmed = 0;
+        // FM27 can raise 1 or 2 sequential "请确定" modals (e.g. employed warning + "申请所有主教练职位?").
+        // Poll up to ~3.5s, answering up to 3 sequential confirmation dialogs until the modal chain clears.
+        var idleTicks = 0;
+        for (var tick = 0; tick < 14; tick++)
         {
-            if (NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true })
-                FMDialogHandler.Instance?.PressPrimaryButton(null);
-        }, ct);
+            await Task.Delay(250, ct);
+            var state = await MainThreadDispatcher.RunAsync(() =>
+            {
+                var dlg = NativeGameFlow.ReadActiveDialogOnMainThread();
+                if (dlg is not { IsOpen: true }) return (Open: false, Answered: false, Title: (string?)null);
+                var answered = confirmed < 3 && NativeGameFlow.TryAnswerDialogOnMainThread("primary", null);
+                return (Open: true, Answered: answered, Title: dlg.Title);
+            }, ct);
+
+            if (state.Answered)
+            {
+                confirmed++;
+                idleTicks = 0;
+                await Task.Delay(350, ct);
+                continue;
+            }
+            if (state.Open)
+                return (confirmed, state.Title);
+
+            if (++idleTicks >= 3 && (confirmed > 0 || tick >= 3))
+                return (confirmed, null);
+        }
+
+        var tail = await MainThreadDispatcher.RunAsync(() => NativeGameFlow.ReadActiveDialogOnMainThread(), ct);
+        return (confirmed, tail is { IsOpen: true } ? tail.Title : null);
     }
 
     private static void WalkSubtree(VisualElement root, Action<VisualElement> visit)

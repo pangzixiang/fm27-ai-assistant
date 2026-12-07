@@ -3,6 +3,15 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.2] - 2026-12-08
+
+### Fixed
+- **Job Centre (`job_centre`, `apply_job`, `declare_interest`, `apply_all_jobs`) safety and status coverage**:
+  - `JobCentreRowRules` now recognizes `"工作申请中"`, `"申请中"`, `"不稳妥"`, `"Pending"`, `"Under Review"` so already-applied clubs (such as AS Roma, Atalanta/贝加莫, Bournemouth) are never dropped or misread with their trailing Finances column (`安全`/`不安全`), and clearly marks their role as `"Vacant (Applied)"`.
+  - `propose_club_management(section="career", operation="apply_job" | "declare_interest")` now **aborts with `Failed`** when `club_name` or `job_index` does not match any visible row (listing the actual localized clubs) instead of falling through and applying to the default row 0 club (e.g., applying to Bournemouth when `"AS Roma"` was requested).
+  - After selecting a Job Centre row, `NativeJobCentreController` verifies that the right-hand detail panel header (`<Club>经理职位` / `<Club> Manager Job`) actually switched to the target club before clicking Apply, and explicitly detects **disabled** `申请执教` / `公开表示对这个职位感兴趣` buttons (returning `Rejected` with the real disabled reason instead of `"Could not find native button"`).
+  - `ConfirmDialogsIfOpenAsync` now polls and confirms sequential confirmation modals (up to 3, e.g. employed warning → `申请所有主教练职位?`) for `apply_all_jobs` and `apply_job`, returning `PendingInGame` if any modal still remains open instead of a false `Applied`.
+
 ## [2.2.1] - 2026-12-08
 
 ### Fixed
