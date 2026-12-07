@@ -1359,7 +1359,11 @@ internal static partial class NativeClubAndTransfers
             var canSave = await MainThreadDispatcher.RunAsync(
                 () => string.Equals(BindingAccess.TryReadString("game.CanSave"), "True", StringComparison.OrdinalIgnoreCase), ct);
             if (!canSave)
+            {
+                if (await MainThreadDispatcher.RunAsync(NativeMatchDayFlow.IsMatchReplayOpenOnMainThread, ct))
+                    return Fail("FM27 reports game.CanSave=false because a match highlights/replay viewer is currently open. Call control_match_flow(action=\"leave_match\") to exit the replay first, then retry saving.");
                 return Fail("FM27 reports game.CanSave=false right now. FM27 does not allow saving during a match; clear the open dialog or panel and let the match continue first.");
+            }
 
             var sent = await MainThreadDispatcher.RunAsync(() =>
             {

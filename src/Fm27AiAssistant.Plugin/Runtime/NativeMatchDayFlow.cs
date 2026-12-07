@@ -24,13 +24,17 @@ internal static class NativeMatchDayFlow
         var header = GameStateReader.CaptureLightHeaderOnMainThread();
         var continueState = BindingAccess.TryReadString("continue.State") ?? string.Empty;
         var isDuringMatch = header.Match.IsDuringMatch;
-        var isMatchDay = isDuringMatch || continueState is "Tactics" or "SubmitTeam" or "TeamNews" or "TeamTalk" or "TunnelInterview" or "Match";
+        // The highlights/replay viewer ("观看精彩片段") is not a live match: detect it before phase/isMatchDay.
+        var hasMatchExitButton = HasMatchExitButtonOnMainThread();
+        var isMatchReplay = MatchReplayRules.IsMatchReplayViewer(isDuringMatch, hasMatchExitButton);
+        var isMatchDay = isDuringMatch || isMatchReplay || continueState is "Tactics" or "SubmitTeam" or "TeamNews" or "TeamTalk" or "TunnelInterview" or "Match";
         var dialog = NativeGameFlow.ReadActiveDialogOnMainThread();
 
         var period = header.Match.Period;
         var isPaused = isDuringMatch && header.Match.IsPaused;
 
         var phase = !isMatchDay ? "NotMatchDay"
+            : isMatchReplay ? "MatchReplay"
             : continueState == "TeamTalk" && !isDuringMatch ? "PreMatchTeamTalk"
             : continueState is "Tactics" or "SubmitTeam" or "TeamNews" ? "PreMatchLineup"
             : period.Contains("HalfTime", StringComparison.OrdinalIgnoreCase) ? "HalfTime"
@@ -74,6 +78,8 @@ internal static class NativeMatchDayFlow
                     }
                     if (ev.Contains("MatchSkipReplay", StringComparison.OrdinalIgnoreCase))
                         AddUnique(available, "skip_replay");
+                    if (MatchReplayRules.IsMatchExitButtonEvent(ev))
+                        AddUnique(available, "leave_match");
                     if (el.name == "continue-button" && !ev.Contains("ClosePanel", StringComparison.OrdinalIgnoreCase))
                     {
                         if (phase == "PreMatchLineup") AddUnique(available, "submit_team");
@@ -121,6 +127,9 @@ internal static class NativeMatchDayFlow
         if (readiness == "Loading" && !(isDuringMatch && dialog is { IsOpen: true }))
             available.Clear();
 
+        // The replay viewer can stay visible while FM27 loads the 3D scene: never hide leave_match.
+        if (hasMatchExitButton) AddUnique(available, "leave_match");
+
         string? injuryStopPlayer = null;
         if (isDuringMatch && (isPanelOpen || (dialog is { IsOpen: true } && MatchInjuryRules.IsInjuryDialog(dialog.Title, dialog.Body))))
         {
@@ -144,7 +153,10 @@ internal static class NativeMatchDayFlow
             PanelCloseAvailable = panelCloseAvailable,
             DugoutCards = dugoutCards,
             Playback = ReadPlaybackSettingsOnMainThread(),
-            ActiveDialog = dialog
+            ActiveDialog = dialog,
+            Note = isMatchReplay
+                ? "Match highlights/replay viewer is open (blocking Continue and Save). Call control_match_flow(action=\"leave_match\") to exit."
+                : null
         };
     }
 
@@ -170,11 +182,17 @@ internal static class NativeMatchDayFlow
 
         var before = await MainThreadDispatcher.RunAsync(ReadMatchDayFlowOnMainThread, ct);
         if (before.Readiness == "Loading")
-            return new GameActionApplyResult
-            {
-                ObservedStatus = VerificationStatus.Rejected,
-                Message = "FM27 is loading the match. Use wait_for_state_change with until=match_ready."
-            };
+        {
+            // The replay viewer stays open while FM27 loads the 3D scene: leaving it must remain possible.
+            var replayOpen = action == "leave_match" &&
+                             await MainThreadDispatcher.RunAsync(IsMatchReplayOpenOnMainThread, ct);
+            if (!replayOpen)
+                return new GameActionApplyResult
+                {
+                    ObservedStatus = VerificationStatus.Rejected,
+                    Message = "FM27 is loading the match. Use wait_for_state_change with until=match_ready."
+                };
+        }
         if (action == "close_panel")
             return await ExecuteClosePanelAsync(step, before, ct);
 
@@ -238,7 +256,7 @@ internal static class NativeMatchDayFlow
                     before.Readiness == "KickoffTransition");
             var wantsPause = opening && step.Parameters.GetValueOrDefault("pauseOnStart") == bool.TrueString;
             var kickoffHeader = wantsPause ? GameStateReader.CaptureLightHeaderOnMainThread() : null;
-            if (!TryExecuteMatchFlowActionOnMainThread(action)) return false;
+            if (!TryExecuteMatchFlowActionOnMainThread(action, before.Phase)) return false;
             if (kickoffHeader is not null) KickoffPauseGuard.Arm(kickoffHeader);
             else if (opening && step.Parameters.GetValueOrDefault("pauseOnStart") == bool.FalseString)
                 KickoffPauseGuard.Clear();
@@ -263,6 +281,16 @@ internal static class NativeMatchDayFlow
 
         await Task.Delay(550, ct);
         var after = await MainThreadDispatcher.RunAsync(ReadMatchDayFlowOnMainThread, ct);
+
+        if (action == "leave_match" && before.Phase == "MatchReplay")
+        {
+            // Exiting the 3D replay scene back to the Inbox takes ~1-2s: poll up to 6 x 400ms (~3s).
+            for (var attempt = 0; attempt < 6 && after.Phase == "MatchReplay"; attempt++)
+            {
+                await Task.Delay(400, ct);
+                after = await MainThreadDispatcher.RunAsync(ReadMatchDayFlowOnMainThread, ct);
+            }
+        }
 
         if (action is "pause" or "resume")
         {
@@ -289,6 +317,20 @@ internal static class NativeMatchDayFlow
                     ReadbackAfter = $"{after.Phase} (paused={after.IsPaused})"
                 };
             }
+        }
+
+        if (action == "leave_match")
+        {
+            var (verified, message) = MatchReplayRules.VerifyLeaveMatchOutcome(
+                before.Phase == "MatchReplay", after.Phase == "MatchReplay", before.Phase, after.Phase);
+            return new GameActionApplyResult
+            {
+                Submitted = true,
+                ObservedStatus = verified ? VerificationStatus.Applied : VerificationStatus.Unverified,
+                Message = message,
+                ReadbackBefore = $"{before.Phase} (paused={before.IsPaused})",
+                ReadbackAfter = $"{after.Phase} (paused={after.IsPaused})"
+            };
         }
 
         return new GameActionApplyResult
@@ -401,9 +443,32 @@ internal static class NativeMatchDayFlow
         };
     }
 
-    private static bool TryExecuteMatchFlowActionOnMainThread(string action)
+    private static bool TryExecuteMatchFlowActionOnMainThread(string action, string? currentPhase = null)
     {
         NativeGameFlow.DismissTutorialOverlayOnMainThread();
+
+        // A match highlights/replay viewer is exited only through the native "离开比赛" (MatchExit) button.
+        // Continue must never be used as a fallback for MatchReplay / NotMatchDay.
+        var isReplayOrNotMatchDay =
+            string.Equals(currentPhase, "MatchReplay", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(currentPhase, "NotMatchDay", StringComparison.OrdinalIgnoreCase);
+
+        if (action == "leave_match")
+        {
+            try
+            {
+                foreach (var el in NativeUiTableHelper.AllElements())
+                {
+                    if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                    if (el.TryCast<SIButton>() is not { } btn) continue;
+                    if (!MatchReplayRules.IsMatchExitButtonEvent(NativeGameFlow.DescribeButtonEvents(btn))) continue;
+                    btn.SimulateButtonClick(false);
+                    return true;
+                }
+            }
+            catch { }
+        }
+
         try
         {
             foreach (var el in NativeUiTableHelper.AllElements())
@@ -417,7 +482,9 @@ internal static class NativeMatchDayFlow
                     "quick_pick_lineup" => ev.Contains("EventFmxQuickPick", StringComparison.OrdinalIgnoreCase),
                     "pause" or "resume" => ev.Contains("MatchTogglePlayPause", StringComparison.OrdinalIgnoreCase),
                     "skip_replay" => ev.Contains("MatchSkipReplay", StringComparison.OrdinalIgnoreCase),
-                    "submit_team" or "kick_off" or "proceed_stage" or "leave_match" =>
+                    "submit_team" or "kick_off" or "proceed_stage" =>
+                        el.name == "continue-button" && !ev.Contains("ClosePanel", StringComparison.OrdinalIgnoreCase),
+                    "leave_match" => !isReplayOrNotMatchDay &&
                         el.name == "continue-button" && !ev.Contains("ClosePanel", StringComparison.OrdinalIgnoreCase),
                     _ => false
                 };
@@ -431,7 +498,9 @@ internal static class NativeMatchDayFlow
         }
         catch { }
 
-        if (action is "submit_team" or "kick_off" or "proceed_stage" or "leave_match")
+        if (action is "submit_team" or "kick_off" or "proceed_stage")
+            return NativeGameFlow.TryTriggerContinueOnMainThread();
+        if (action == "leave_match" && !isReplayOrNotMatchDay)
             return NativeGameFlow.TryTriggerContinueOnMainThread();
 
         return false;
@@ -929,6 +998,27 @@ internal static class NativeMatchDayFlow
         catch { }
         return false;
     }
+
+    /// <summary>True when the native "离开比赛" button (MatchExitEventContext) is shown and enabled.</summary>
+    internal static bool HasMatchExitButtonOnMainThread()
+    {
+        try
+        {
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (el.TryCast<SIButton>() is not { } btn) continue;
+                if (MatchReplayRules.IsMatchExitButtonEvent(NativeGameFlow.DescribeButtonEvents(btn)))
+                    return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    /// <summary>True when the 3D match highlights/replay viewer is open (not a live match, leave-match button visible).</summary>
+    internal static bool IsMatchReplayOpenOnMainThread() =>
+        !GameStateReader.CaptureLightHeaderOnMainThread().Match.IsDuringMatch && HasMatchExitButtonOnMainThread();
 
     private static bool HasCloseTacticalPanelButtonOnMainThread()
     {

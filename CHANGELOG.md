@@ -3,6 +3,16 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.40] - 2026-12-07
+
+### Fixed
+- Exiting the 3D match highlights/replay viewer opened from an inbox match-report item (「观看精彩片段: 综合」) now works end to end (Hermes BLOCKER `bac4029648`). In that state FM27 reports `header.Match.IsDuringMatch=false`, `continue.State=CanContinue`, `activeScreen=Inbox` and `game.CanSave=false`, so the flow was previously misread as an ordinary daily state: `get_game_flow_state` reported `stage=Daily, blockers=[]`, `get_match_day_flow` reported `isMatchDay=false, phase=NotMatchDay` without `leave_match`, and `control_match_flow(action="leave_match")` fell back to `TryTriggerContinueOnMainThread()` and falsely returned `Applied (NotMatchDay -> NotMatchDay)` while `advance_game` and `manage_save_game(save)` stayed stuck.
+- New pure `MatchReplayRules` (`IsMatchExitButtonEvent`, `IsMatchReplayViewer`, `CanTriggerLeaveMatch`, `VerifyLeaveMatchOutcome`) drives the detection: a shown and enabled `SIButton` carrying `MatchExitEventContext` / `MatchExit` while the match is not live means the replay viewer is open.
+- `get_match_day_flow` now reports `isMatchDay=true`, `phase=MatchReplay`, `availableFlowActions` including `leave_match`, and a `note` telling the agent to call `control_match_flow(action="leave_match")`.
+- `get_game_flow_state` now reports `stage=MatchReplay` with a `MatchReplay` blocker (`suggestedTool=control_match_flow`) and `canContinue=false`; `advance_game` stops immediately with `Rejected` instead of pressing Continue.
+- `control_match_flow(action="leave_match")` clicks the native 「离开比赛」 button (`MatchExitEventContext`) first, never falls back to Continue when the phase is `MatchReplay` or `NotMatchDay`, polls up to 6 x 400ms after the initial 550ms settle, and returns `Unverified` with a clear message when the replay viewer is still open instead of a false `Applied`.
+- `manage_save_game(operation="save")` now explains that `game.CanSave=false` is caused by the open match highlights/replay viewer and points at `control_match_flow(action="leave_match")`.
+
 ## [2.1.39] - 2026-12-07
 
 ### Fixed

@@ -209,7 +209,7 @@ public sealed record MatchDayFlowSnapshot
 {
     public bool IsMatchDay { get; init; }
     public bool IsDuringMatch { get; init; }
-    public string Phase { get; init; } = "NotMatchDay"; // NotMatchDay, PreMatchLineup, PreMatchTeamTalk, KickOffReady, FirstHalf, HalfTime, SecondHalf, ExtraTime, Penalties, FullTime, PostMatchTalk, Ended
+    public string Phase { get; init; } = "NotMatchDay"; // NotMatchDay, PreMatchLineup, PreMatchTeamTalk, KickOffReady, FirstHalf, HalfTime, SecondHalf, ExtraTime, Penalties, FullTime, PostMatchTalk, MatchReplay, Ended
     public bool IsPaused { get; init; }
     public string Readiness { get; init; } = "Unknown";
     public int Minute { get; init; }

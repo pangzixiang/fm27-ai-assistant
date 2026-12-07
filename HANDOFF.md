@@ -1,5 +1,26 @@
 # 开发交接
 
+## 2026-12-07 v2.1.40 修复 Hermes BLOCKER 工单 `bac4029648`（比赛精彩片段回放视图卡死，`leave_match` 无法退出）
+
+- 根因：
+  1. 在收件箱赛后新闻中点击「观看精彩片段」（经 `PlayerChat` 选项）进入 FM27 3D 比赛回放视图后，`header.Match.IsDuringMatch=false`、`continue.State=CanContinue`、`activeScreen=Inbox`、`game.CanSave=false`，但顶栏存在原生红色「离开比赛」按钮（`MatchExitEventContext`）。
+  2. `NativeMatchDayFlow` 与 `NativeGameFlow` 未识别 `MatchExitEventContext`，导致 `get_game_flow_state` 报 `stage=Daily, blockers=[]`、`get_match_day_flow` 报 `phase=NotMatchDay` 且不暴露 `leave_match`；`TryExecuteMatchFlowActionOnMainThread("leave_match")` 只找 `continue-button` 并回退到 `TryTriggerContinueOnMainThread`，误返 `Applied (NotMatchDay -> NotMatchDay)` 而未退出回放，使 `advance_game` 与 `manage_save_game(save)` 全部卡死。
+- 实现（`mcode` `minimax/MiniMax-M4` `--effort max` 编写 + 主 Agent Diff 审阅、打包部署与实机全链路验收）：
+  - 新增 `src/Fm27AiAssistant.Core/Domain/MatchReplayRules.cs`：纯规则判定 `IsMatchExitButtonEvent`、`IsMatchReplayViewer`、`CanTriggerLeaveMatch` 与 `VerifyLeaveMatchOutcome`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeMatchDayFlow.cs`：新增 `HasMatchExitButtonOnMainThread()` 与 `IsMatchReplayOpenOnMainThread()`；`ReadMatchDayFlowOnMainThread` 先探测退出按钮，回放视图下报告 `phase="MatchReplay"`、`isMatchDay=true`、`readiness="ActionRequired"`、`availableFlowActions` 含 `leave_match` 并附 `note`；`TryExecuteMatchFlowActionOnMainThread("leave_match")` 优先点击 `MatchExitEventContext` 按钮，在 `MatchReplay`/`NotMatchDay` 下绝不回退到 Continue；`ExecuteControlMatchFlowAsync` 退出回放后轮询最多 6×400ms 并用 `VerifyLeaveMatchOutcome` 严核（仍在回放时返回 `Unverified`）。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeGameFlow.cs`：`ReadGameFlowStateOnMainThread` 在回放视图下返回 `stage="MatchReplay"`、`canContinue=false`、`blockers=[{kind="MatchReplay", suggestedTool="control_match_flow"}]`；`ExecuteAdvanceGameAsync` 检测到 `MatchReplay` 立即 `Rejected` 并提示先调 `leave_match`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeClubAndTransfers.cs`：`game.CanSave=false` 时若处于回放视图返回专属提示，引导先调 `control_match_flow(action="leave_match")`。
+  - 版本与文档：版本 `2.1.39` → `2.1.40`（`Directory.Build.props`、`Plugin.cs`），更新 `AutonomousModels.cs`、`CHANGELOG.md` 与 `skills/fm27-mcp-use/SKILL.md`。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 **535/535** 通过（新增 `tests/Fm27AiAssistant.Core.Tests/V140MatchReplayExitTests.cs` 41 项）。
+- 141 实机全链路复现与验收（独立副本 `FM27-ReplayQA-v2140.fm`，柏林赫塔 `2029-04-14`，消息 `636222` → `PlayerChat` → `观看精彩片段: 进球`）：
+  - 进入回放后 `get_game_flow_state` 报 **`stage="MatchReplay"`**、`canContinue=false`、`blockers=[{kind="MatchReplay", suggestedTool="control_match_flow"}]`。
+  - `get_match_day_flow` 报 **`phase="MatchReplay"`**、`isMatchDay=true`、`availableFlowActions=["leave_match", "pause", "set_playback"]`。
+  - `advance_game(mode="step")` 报 **`Rejected`** 并提示先调 `leave_match`；`manage_save_game(save)` 报回放专属 `CanSave=false` 提示。
+  - `control_match_flow(action="leave_match")` 返回 **`Applied`**（`Exited match highlights/replay viewer (MatchReplay -> NotMatchDay).`）；退出后 `get_game_flow_state` 恢复 `stage="Daily", canContinue=true, blockers=[]`，`manage_save_game(save)` 返回 **`Applied`**（`Saved current game.`）。
+- 正式档核对与收尾：`FM27-AUTO-2026-07-15.fm` SHA-256 `C62DE242B641E79500196AA34866C698FE2BD050B44E5D06D0F38A1C5F9169E1` 在部署前后与回载后完全一致；已回载并恢复 `full_auto`、关闭赛前自动存档；已清理 `FM27-ReplayQA-v2140.fm`、`Downloads\fm27-v2140` 与 `FM27-Launch-v2140`。
+- 发行资产：`FM27AiAssistant-v2.1.40-win-x64-full.zip`（SHA-256 `1eba1781814e4aa3e13d21af8be4d982b5e76a4dffb6c2515e7e91b7267cc19d`）、`FM27AiAssistant-v2.1.40-hermes.zip`（`c52a566adb2675b359eee2f4b690f0b42820309151fb6f93bb6f99564cc3cd84`）。
+- Hermes（Orange Pi）：`fm27` 与 `fm27-local` 的 `fm27-mcp-use/SKILL.md` 已同步到 v2.1.40（SHA-256 `479fa81b7bfc753b3e7959f619a5daa1169015ee6071e00129756eebbab640dd`，备份在 `/opt/data/backups/fm27-v2140.v2140/`）；`BUGS.md` 已追加 v2.1.40 修复与验证记录（备份 `BUGS.md.bak-v2140`）；`server-hermes` 已重启并从容器内复验 `version=2.1.40.0` 与正式档状态。
+
 ## 2026-12-07 v2.1.39 修复 Hermes 工单 `6e71a54dd9`（进球后战术确认弹窗语义误判）与 `08f5a3201f`（比赛内 `set_mentality` 找不到下拉）
 
 - 根因：

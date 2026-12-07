@@ -46,6 +46,8 @@ internal static class NativeGameFlow
         var isProcessing = IsProcessingOnMainThread();
         var isSaving = IsTrue("game.GameSaving") || string.Equals(continueState, "Saving", StringComparison.OrdinalIgnoreCase);
         var isDuringMatch = header.Match.IsDuringMatch;
+        // The 3D match highlights/replay viewer is not a live match but blocks Continue and Save.
+        var isMatchReplay = !isDuringMatch && NativeMatchDayFlow.HasMatchExitButtonOnMainThread();
         var dialog = ReadActiveDialogOnMainThread();
         var conv = NativeInboxAndTalk.ReadActiveConversationOnMainThread();
 
@@ -75,6 +77,15 @@ internal static class NativeGameFlow
                 Kind = "Dialog",
                 Summary = string.IsNullOrWhiteSpace(dialog.Title) ? "Native modal dialog is open." : $"Dialog: {dialog.Title}",
                 SuggestedTool = "respond_dialog"
+            });
+        }
+        if (isMatchReplay)
+        {
+            blockers.Add(new PendingBlockerSnapshot
+            {
+                Kind = "MatchReplay",
+                Summary = "A match highlights/replay viewer is currently open (blocking Continue and Save). Call control_match_flow(action=\"leave_match\") to exit it.",
+                SuggestedTool = "control_match_flow"
             });
         }
         if (conv.IsActive)
@@ -192,10 +203,12 @@ internal static class NativeGameFlow
             : dialog is { IsOpen: true } ? "Dialog"
             : conv.IsActive ? "Conversation"
             : (isDuringMatch || MatchDayContinueStates.Contains(continueState)) ? "MatchDay"
+            : isMatchReplay ? "MatchReplay"
             : "Daily";
 
         var canContinue = header.Save.IsLoaded && !isProcessing && !isSaving &&
                           dialog is not { IsOpen: true } &&
+                          !isMatchReplay &&
                           (PassableContinueStates.Contains(continueState) || string.Equals(mustRespondGroup, "0", StringComparison.Ordinal));
 
         return new GameFlowStateSnapshot
@@ -454,6 +467,19 @@ internal static class NativeGameFlow
         if (!startState.IsLoaded)
             return Fail("Load a save in FM27 before advancing the game.");
 
+        if (startState.Stage == "MatchReplay" || startState.Blockers.Any(b => b.Kind == "MatchReplay"))
+        {
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Rejected,
+                Message = "A match highlights/replay viewer is currently open (blocking Continue and Save). Call control_match_flow(action=\"leave_match\") to exit it, then retry advance_game.",
+                ReadbackBefore = DescribeAdvanceState(startState),
+                ReadbackAfter = DescribeAdvanceState(startState),
+                FlowState = startState
+            };
+        }
+
         var startDate = startState.CurrentDate;
         var didAnyProcess = false;
         var targetReached = false;
@@ -489,6 +515,11 @@ internal static class NativeGameFlow
             if (current.IsDuringMatch || MatchDayContinueStates.Contains(current.ContinueState))
             {
                 stopReason = $"Stopped at match day ({current.ContinueState})";
+                break;
+            }
+            if (current.Stage == "MatchReplay" || current.Blockers.Any(b => b.Kind == "MatchReplay"))
+            {
+                stopReason = "Stopped: a match highlights/replay viewer is open. Call control_match_flow(action=\"leave_match\") to exit it.";
                 break;
             }
             if (mode == "until_date" && !string.IsNullOrWhiteSpace(targetDate) &&
