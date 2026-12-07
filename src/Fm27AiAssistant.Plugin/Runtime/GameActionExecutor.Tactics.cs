@@ -157,77 +157,136 @@ internal static partial class GameActionExecutor
     }
 
     /// <summary>
-    /// Applies a mentality change from the match bar or the open in-match tactics overlay. The Portal tactics page
-    /// is never opened during a match.
+    /// Applies a mentality change from the match bar or the in-match tactics overlay. When the bottom-bar dropdown is
+    /// hidden or unmounted the in-match tactics overlay is opened, applied, confirmed and closed again. The Portal
+    /// tactics page is never opened during a match.
     /// </summary>
     private static async Task<GameActionApplyResult> ExecuteInMatchMentalityAsync(ActionStep step, string wanted, CancellationToken ct)
     {
-        var outcome = await MainThreadDispatcher.RunAsync(() =>
+        // 1) Match bar, or an overlay the player already left open.
+        var outcome = await MainThreadDispatcher.RunAsync(() => TrySelectMatchMentalityDropdown(wanted), ct);
+        var openedByUs = false;
+
+        // 2) No visible dropdown: open the in-match tactics overlay (never the Portal tactics page).
+        if (!outcome.Found)
         {
-            var dropdown = NativeLiveMatchStatsReader.FindMatchMentalityDropdown();
-            if (dropdown is not null)
+            var wasOverlayOpen = await MainThreadDispatcher.RunAsync(GameMatchPlayback.IsInMatchTacticsOverlayOpen, ct);
+            if (!wasOverlayOpen && await MainThreadDispatcher.RunAsync(GameMatchPlayback.TryOpenInMatchTacticsOverlay, ct))
             {
-                if (!NativeLiveMatchStatsReader.SafeEnabled(dropdown))
-                    return (Submitted: false, Picked: string.Empty,
-                        Reason: "当前比赛心态下拉处于冷却期（刚喊话或刚调整过），FM27 暂不允许修改心态；请稍后重试。");
-
-                var choices = NativeLiveMatchStatsReader.ReadDropdownChoices(dropdown);
-                var index = LiveMatchStatsRules.MatchMentalityOption(wanted, choices, choices);
-                if (index < 0)
-                    return (Submitted: false, Picked: string.Empty,
-                        Reason: $"比赛底栏心态下拉未找到「{wanted}」；当前可选项：{string.Join(" · ", choices)}。");
-
-                dropdown.OnSelectionChangedInternal(index);
-                return (Submitted: true, Picked: choices[index], Reason: string.Empty);
+                openedByUs = true;
+                var deadline = Environment.TickCount64 + 5_000;
+                var visible = false;
+                while (!visible && Environment.TickCount64 < deadline)
+                {
+                    await Task.Delay(200, ct);
+                    visible = await MainThreadDispatcher.RunAsync(
+                        () => NativeLiveMatchStatsReader.FindMatchMentalityDropdown() is not null, ct);
+                }
             }
 
-            // Fallback: the match tactic reference's own dropdown binding (half-time, or an overlay without the bar).
-            var bound = false;
-            var matchTacticPath = GameStateReader.FindHumanMatchTacticPath();
-            if (string.IsNullOrWhiteSpace(matchTacticPath))
-                return (Submitted: false, Picked: string.Empty,
-                    Reason: "比赛画面未找到心态下拉，也未找到比赛战术绑定节点；请回到比赛画面后重试。");
+            if (openedByUs || wasOverlayOpen)
+                outcome = await MainThreadDispatcher.RunAsync(() => TrySelectMatchMentalityDropdown(wanted), ct);
+        }
 
-            var dropdownPath = $"{matchTacticPath}.MentalityDropdown";
-            var options = BindingAccess.TryGetValueList(BindingAccess.TryGetOrBindValue(dropdownPath + "Options", ref bound));
-            if (options is null || options.Count == 0 || BindingAccess.TryGetOrBindValue(dropdownPath, ref bound) is null)
-                return (Submitted: false, Picked: string.Empty,
-                    Reason: "比赛画面未找到可用的心态下拉（比赛底栏或比赛内战术面板）；请确认面板已打开后重试。");
+        // 3) The overlay still exposes no dropdown: fall back to the match tactic's own binding.
+        if (!outcome.Found)
+            outcome = await MainThreadDispatcher.RunAsync(() => TrySelectMatchMentalityBinding(wanted), ct);
 
-            var labels = new List<string>();
-            for (var i = 0; i < options.Count; i++) labels.Add(ExtractChoiceText(options[i]).Trim());
-            var optionIndex = LiveMatchStatsRules.MatchMentalityOption(wanted, labels, labels);
-            if (optionIndex < 0)
-                return (Submitted: false, Picked: string.Empty,
-                    Reason: $"比赛战术绑定中未找到「{wanted}」；当前可选项：{string.Join(" · ", labels)}。");
+        if (!outcome.Submitted)
+        {
+            // Restore the screen exactly as we found it.
+            if (openedByUs) await CloseInMatchOverlayAsync(confirmChanges: false, ct);
+            return Failed(outcome.Reason + (openedByUs ? "；已关闭面板恢复现场" : string.Empty));
+        }
 
-            return BindingAccess.TrySetValue(dropdownPath, options[optionIndex])
-                ? (Submitted: true, Picked: labels[optionIndex], Reason: string.Empty)
-                : (Submitted: false, Picked: string.Empty,
-                    Reason: "比赛战术绑定的心态下拉不可写；请在比赛内战术面板中手动调整。");
-        }, ct);
-
-        if (!outcome.Submitted) return Failed(outcome.Reason);
+        if (openedByUs || await MainThreadDispatcher.RunAsync(GameMatchPlayback.HasEnabledConfirmOverlayButton, ct))
+        {
+            await Task.Delay(500, ct);
+            await CloseInMatchOverlayAsync(confirmChanges: true, ct);
+        }
 
         await Task.Delay(SettleDelayMs, ct);
-        var after = await MainThreadDispatcher.RunAsync(() =>
+        var matched = false;
+        var after = string.Empty;
+        for (var attempt = 0; attempt < 3 && !matched; attempt++)
         {
-            var bound = false;
-            var current = NativeLiveMatchStatsReader.ReadCurrentMentality(GameStateReader.FindHumanMatchTacticPath(), ref bound);
-            return string.IsNullOrWhiteSpace(current) ? GameStateReader.CaptureOnMainThread().Tactic.Mentality : current!;
-        }, ct);
+            if (attempt > 0) await Task.Delay(300, ct);
+            after = await MainThreadDispatcher.RunAsync(() =>
+            {
+                var bound = false;
+                var current = NativeLiveMatchStatsReader.ReadCurrentMentality(GameStateReader.FindHumanMatchTacticPath(), ref bound);
+                return string.IsNullOrWhiteSpace(current) ? GameStateReader.CaptureOnMainThread().Tactic.Mentality : current!;
+            }, ct);
+            matched = LiveMatchStatsRules.IsSameMentality(after, wanted);
+        }
 
-        var matched = LiveMatchStatsRules.IsSameMentality(after, wanted);
+        if (matched)
+            return new GameActionApplyResult
+            {
+                Submitted = true,
+                ObservedStatus = VerificationStatus.Applied,
+                Message = $"比赛回读确认：心态 = {after}。",
+                ReadbackBefore = step.Parameters.GetValueOrDefault("before"),
+                ReadbackAfter = after
+            };
+
+        var pending = await MainThreadDispatcher.RunAsync(NativeLiveMatchStatsReader.HasPendingTacticChanges, ct);
         return new GameActionApplyResult
         {
             Submitted = true,
-            ObservedStatus = matched ? VerificationStatus.Applied : VerificationStatus.Unverified,
-            Message = matched
-                ? $"比赛回读确认：心态 = {after}。"
+            ObservedStatus = pending ? VerificationStatus.PendingInGame : VerificationStatus.Unverified,
+            Message = pending
+                ? $"已提交「{outcome.Picked}」，FM27 将在下一次死球时生效。"
                 : $"已在比赛中选择「{outcome.Picked}」，但回读心态为 {after}，请在比赛底栏核对。",
             ReadbackBefore = step.Parameters.GetValueOrDefault("before"),
             ReadbackAfter = after
         };
+    }
+
+    private static (bool Found, bool Submitted, string Picked, string Reason) TrySelectMatchMentalityDropdown(string wanted)
+    {
+        var dropdown = NativeLiveMatchStatsReader.FindMatchMentalityDropdown();
+        if (dropdown is null) return (false, false, string.Empty, string.Empty);
+
+        if (!NativeLiveMatchStatsReader.SafeEnabled(dropdown))
+            return (true, false, string.Empty,
+                "当前比赛心态下拉处于冷却期（刚喊话或刚调整过），FM27 暂不允许修改心态；请稍后重试。");
+
+        var choices = NativeLiveMatchStatsReader.ReadDropdownChoices(dropdown);
+        var index = LiveMatchStatsRules.MatchMentalityOption(wanted, choices, choices);
+        if (index < 0)
+            return (true, false, string.Empty,
+                $"比赛底栏心态下拉未找到「{wanted}」；当前可选项：{string.Join(" · ", choices)}。");
+
+        dropdown.OnSelectionChangedInternal(index);
+        return (true, true, choices[index], string.Empty);
+    }
+
+    private static (bool Found, bool Submitted, string Picked, string Reason) TrySelectMatchMentalityBinding(string wanted)
+    {
+        var bound = false;
+        var matchTacticPath = GameStateReader.FindHumanMatchTacticPath();
+        if (string.IsNullOrWhiteSpace(matchTacticPath))
+            return (false, false, string.Empty,
+                "比赛画面未找到心态下拉，也未找到比赛战术绑定节点；请回到比赛画面后重试。");
+
+        var dropdownPath = $"{matchTacticPath}.MentalityDropdown";
+        var options = BindingAccess.TryGetValueList(BindingAccess.TryGetOrBindValue(dropdownPath + "Options", ref bound));
+        if (options is null || options.Count == 0 || BindingAccess.TryGetOrBindValue(dropdownPath, ref bound) is null)
+            return (false, false, string.Empty,
+                "比赛画面未找到可用的心态下拉（比赛底栏或比赛内战术面板）；请确认面板已打开后重试。");
+
+        var labels = new List<string>();
+        for (var i = 0; i < options.Count; i++) labels.Add(ExtractChoiceText(options[i]).Trim());
+        var optionIndex = LiveMatchStatsRules.MatchMentalityOption(wanted, labels, labels);
+        if (optionIndex < 0)
+            return (true, false, string.Empty,
+                $"比赛战术绑定中未找到「{wanted}」；当前可选项：{string.Join(" · ", labels)}。");
+
+        return BindingAccess.TrySetValue(dropdownPath, options[optionIndex])
+            ? (true, true, labels[optionIndex], string.Empty)
+            : (true, false, string.Empty,
+                "比赛战术绑定的心态下拉不可写；请在比赛内战术面板中手动调整。");
     }
 
     private static bool PressTacticSlotButton(int slot)

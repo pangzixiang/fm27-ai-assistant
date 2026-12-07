@@ -91,7 +91,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 
 - **实时技术统计**：`get_live_match_state` 现在返回 `stats`（`"{主} - {客}"` 汇总行，如 `Possession: "54% - 46%"`、`Shots: "8 - 5"`、`ShotsOnTarget`、`xG`、`Corners`、`Fouls`、`Offsides`、`PassCompletion`、`ClearCutChances` 等，与赛后 Data Hub 风格一致；仅在双方都有该数据时出现）和 `liveStats`（`home`/`away` 两侧的类型化字段 + `raw` 扩展键、`source` 为 `match.stats` 或 `none`、`capturedMinute`）。首次绑定统计路径后插件会在非主线程轻等并重读，因此单次调用即可读到；`source="none"` 表示 FM27 当前未暴露可读统计。
 - **心态与战术槽状态**：同一响应带 `mentality`（当前心态）、`availableMentalities`（比赛底栏下拉可选项）、`mentalityDropdownEnabled`（`false` 表示处于喊话/刚调整后的冷却期，暂时不能改心态）、`activeTacticSlot`（1-3）与 `tacticSlots`（三个槽的 `slot`/`name`/`valid`/`active`）。`opponentLineup` 与 `opponentShapeNote` 为尽力而为的对手球员与阵型（读不到时为空，不影响主流程）。
-- **比赛中改心态**：`propose_tactic_change(operation="set_mentality", mentality=...)` 在比赛中可用，助教从比赛底栏心态下拉直接写值，**绝不切到 Portal 战术页**；`mentality` 支持中英文（`Very Defensive`/`全力防守`、`Defensive`/`防守`、`Cautious`/`谨慎`、`Balanced`/`平衡`、`Positive`/`积极进取`、`Attacking`/`进攻`、`Very Attacking`/`全力进攻`）与唯一前缀。冷却期会直接失败并说明原因；回执为 `Applied`（已回读确认）或 `Unverified`（已选但回读不一致）。
+- **比赛中改心态**：`propose_tactic_change(operation="set_mentality", mentality=...)` 在比赛中可用，助教从比赛底栏心态下拉直接写值，**绝不切到 Portal 战术页**；`mentality` 支持中英文（`Very Defensive`/`全力防守`、`Defensive`/`防守`、`Cautious`/`谨慎`、`Balanced`/`平衡`、`Positive`/`积极进取`、`Attacking`/`进攻`、`Very Attacking`/`全力进攻`）与唯一前缀。冷却期会直接失败并说明原因；回执为 `Applied`（已回读确认）或 `Unverified`（已选但回读不一致）。若比赛底栏心态下拉当前不可见/未挂载，助手会**自动打开比赛内战术面板**（绝不切到 Portal 战术页）→ 等待下拉出现 → 写入心态 → 确认并干净关闭面板；未提交成功时会以 `confirm_changes=false` 关闭面板恢复现场。回读会在 `SettleDelayMs` 后轮询最多 3×300ms，未匹配但 FM27 仍有待生效战术变化时回执为 `PendingInGame`。
 - **比赛中切战术槽**：`propose_tactic_change(operation="switch_slot", slot=1..3)` 在比赛中可用，助手按需打开比赛内战术覆盖层、点击目标槽位、确认并保证覆盖层关闭（失败时以 `confirm_changes=false` 恢复现场）。回执为 `Applied`、`PendingInGame`（等待下一次死球生效）或 `Unverified`。
 - **仍然只在赛前/赛后可用**：`set_style`、`copy_slot`、`clear_slot`、`delete_file`。比赛中提交会被拒绝，先用 `get_live_match_state` 读回当前值再提上述两项。
 
@@ -110,3 +110,11 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 - 连接被拒绝或超时时，确认 FM27 正在运行、游戏电脑的 MCP 监听在 `0.0.0.0:5728`，并检查 Windows 防火墙规则 `FM27AiAssistant-MCP`。
 
 管理防火墙规则、更新和卸载使用 `fm27-mcp-maintenance`。
+
+## v2.1.39 进球后「确认战术调整」弹窗语义（必读）
+
+- 进球后 FM27 会弹出原生模态框「确认战术调整」/「Confirm Tactical Changes」，正文为「在这个进球后照常进行战术变化」/ "Make tactical changes after this goal"，按钮为 是/否 或 Yes/No。
+- **选 `primary`（是 / Yes）= 保留并照常执行此前已提交的待生效换人与战术微调**，它们会在下一次死球生效。
+- **选 `secondary`（否 / No）= 取消并丢弃此前已提交的待生效换人与战术微调**。不要把「否」误读成「保留我的调整」——已排队换人（含把受伤球员换下）会被直接丢弃，需要重新提交。
+- 弹窗快照的 `activeDialog.actionGuidance` 会给出同样的语义提示；`respond_dialog` 的回执在弹窗关闭或被替换时会追加明确结果说明（已保留 / 已取消并丢弃）。
+- 比赛中 `propose_tactic_change(operation="set_mentality")` 在底栏心态下拉不可用时会自动打开比赛内战术面板、应用、确认并干净关闭。

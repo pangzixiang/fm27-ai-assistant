@@ -1,5 +1,6 @@
 using FM.UI;
 using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 using SI.Bindable;
 using SI.Core;
@@ -250,16 +251,19 @@ internal static class NativeGameFlow
                     }
 
                     var uiBody = TryReadUiDialogDescriptionOnMainThread();
+                    var dialogTitle = BindingAccess.CleanRichText(current.Title ?? current.Type ?? string.Empty);
+                    var dialogBody = !string.IsNullOrWhiteSpace(uiBody)
+                        ? BindingAccess.CleanRichText(uiBody)
+                        : BindingAccess.CleanRichText(current.Type ?? string.Empty);
                     managerDialog = new ActiveDialogSnapshot
                     {
                         IsOpen = true,
-                        Title = BindingAccess.CleanRichText(current.Title ?? current.Type ?? string.Empty),
-                        Body = !string.IsNullOrWhiteSpace(uiBody)
-                            ? BindingAccess.CleanRichText(uiBody)
-                            : BindingAccess.CleanRichText(current.Type ?? string.Empty),
+                        Title = dialogTitle,
+                        Body = dialogBody,
                         PrimaryLabel = primary,
                         SecondaryLabel = secondary,
                         CancelLabel = tertiary ?? secondary,
+                        ActionGuidance = MatchDialogRules.BuildActionGuidance(dialogTitle, dialogBody),
                         Buttons = buttons
                     };
 
@@ -289,14 +293,17 @@ internal static class NativeGameFlow
                         secondary = label;
                 }
 
+                var uiTitle = !string.IsNullOrWhiteSpace(titleText) ? BindingAccess.CleanRichText(titleText) : (managerDialog?.Title ?? string.Empty);
+                var uiBodyText = !string.IsNullOrWhiteSpace(descText) ? BindingAccess.CleanRichText(descText) : (managerDialog?.Body ?? string.Empty);
                 return new ActiveDialogSnapshot
                 {
                     IsOpen = true,
-                    Title = !string.IsNullOrWhiteSpace(titleText) ? BindingAccess.CleanRichText(titleText) : (managerDialog?.Title ?? string.Empty),
-                    Body = !string.IsNullOrWhiteSpace(descText) ? BindingAccess.CleanRichText(descText) : (managerDialog?.Body ?? string.Empty),
+                    Title = uiTitle,
+                    Body = uiBodyText,
                     PrimaryLabel = primary ?? buttons.FirstOrDefault(),
                     SecondaryLabel = secondary ?? (buttons.Count > 1 ? buttons[^1] : null),
                     CancelLabel = secondary ?? (buttons.Count > 1 ? buttons[^1] : null),
+                    ActionGuidance = MatchDialogRules.BuildActionGuidance(uiTitle, uiBodyText),
                     Buttons = buttons
                 };
             }
@@ -943,6 +950,9 @@ internal static class NativeGameFlow
         var needsInGameAction = DialogReopens.RequiresInGameAction(reopenCount);
         var beforeSummary = DescribeDialog(before);
         var afterSummary = DescribeDialog(after);
+        // Post-goal "确认战术调整" / "Confirm Tactical Changes": tell the caller immediately whether pending
+        // substitutions and tactical tweaks were kept (primary/是) or discarded (secondary/否).
+        var tacticalOutcomeNote = MatchDialogRules.FormatConfirmTacticalChangesOutcomeNote(action, buttonLabel, before);
 
         switch (transition)
         {
@@ -951,7 +961,7 @@ internal static class NativeGameFlow
                 {
                     Submitted = true,
                     ObservedStatus = VerificationStatus.Applied,
-                    Message = $"Dialog '{before.Title}' answered and closed.",
+                    Message = $"Dialog '{before.Title}' answered and closed." + tacticalOutcomeNote,
                     ReadbackBefore = beforeSummary,
                     ReadbackAfter = "Closed"
                 };
@@ -963,7 +973,7 @@ internal static class NativeGameFlow
                 {
                     Submitted = true,
                     ObservedStatus = VerificationStatus.Applied,
-                    Message = $"Answered '{before.Title}'; FM27 opened the next dialog '{nextDialog?.Title}' (body={nextDialog?.Body}). Follow up with respond_dialog.",
+                    Message = $"Answered '{before.Title}'; FM27 opened the next dialog '{nextDialog?.Title}' (body={nextDialog?.Body}). Follow up with respond_dialog." + tacticalOutcomeNote,
                     ReadbackBefore = beforeSummary,
                     ReadbackAfter = DescribeDialog(nextDialog) + DescribeFlow(flow),
                     FlowState = flow

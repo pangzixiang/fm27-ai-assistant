@@ -1,5 +1,23 @@
 # 开发交接
 
+## 2026-12-07 v2.1.39 修复 Hermes 工单 `6e71a54dd9`（进球后战术确认弹窗语义误判）与 `08f5a3201f`（比赛内 `set_mentality` 找不到下拉）
+
+- 根因：
+  1. 比赛中进球后 FM27 弹出原生模态框「确认战术调整」/「Confirm Tactical Changes」（正文「在这个进球后照常进行战术变化」/ "Make tactical changes after this goal"，按钮 `是/否`），其原生语义是 **`primary`/「是」= 保留并照常执行待生效换人与战术调整**、**`secondary`/「否」= 取消并丢弃待生效换人与战术调整**。弹窗快照与 `respond_dialog` 回执未提示该语义，导致 Agent 误选「否」丢弃排队换人（含换下伤员）。
+  2. `GameActionExecutor.Tactics.cs` 的 `ExecuteInMatchMentalityAsync` 在比赛底栏心态下拉隐藏/未挂载（`availableMentalities=[]`）时仅尝试绑定节点，从未像 `ExecuteInMatchSwitchTacticSlotAsync` 那样打开比赛内战术浮层，直接报错「比赛画面未找到可用的心态下拉」。
+- 实现（`mcode` `minimax/MiniMax-M4` `--effort max` 编写 + 主 Agent Diff 审阅、补浮层失败回退绑定兜底与部署验收）：
+  - 新增 `src/Fm27AiAssistant.Core/Domain/MatchDialogRules.cs`：纯规则识别中英文「确认战术调整」弹窗（`IsConfirmTacticalChangesDialog`）、生成 `BuildActionGuidance` 语义提示、分类 `ClassifyConfirmTacticalChangesChoice`（显式 `buttonLabel` 优先于泛型 `action`）并生成 `FormatConfirmTacticalChangesOutcomeNote` 结果后缀。
+  - `src/Fm27AiAssistant.Core/Models/AutonomousModels.cs` 与 `src/Fm27AiAssistant.Plugin/Runtime/NativeGameFlow.cs`：`ActiveDialogSnapshot` 新增可选 `ActionGuidance`；`ReadActiveDialogOnMainThread` 在 `DialogManager` 与 UI Toolkit 两条路径均填充 `ActionGuidance`；`ExecuteRespondDialogAsync` 在弹窗 `Closed` / `ReplacedByOther` 时向 `Message` 追加保留/丢弃结果说明。
+  - `src/Fm27AiAssistant.Plugin/Runtime/GameActionExecutor.Tactics.cs`：`ExecuteInMatchMentalityAsync` 在未找到底栏下拉时自动打开比赛内战术浮层（绝不切到 Portal 战术页），轮询最多 5s（200ms 步进）等待下拉出现、写入心态并等待 500ms 后以 `confirmChanges: true` 确认关闭；若未提交成功则以 `confirmChanges: false` 关闭恢复现场；浮层打开失败时仍继续尝试 `${matchTacticPath}.MentalityDropdown` 绑定回退；回读在 `SettleDelayMs` 后轮询最多 3×300ms，未匹配但存在待生效变化时返回 `PendingInGame`。
+  - 版本与文档：版本 `2.1.38` → `2.1.39`（`Directory.Build.props`、`Plugin.cs`），更新 `CHANGELOG.md` 与 `skills/fm27-mcp-use/SKILL.md`。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 **494/494** 通过（新增 `tests/Fm27AiAssistant.Core.Tests/V139InMatchMentalityAndDialogTests.cs` 32 项，覆盖中英文标题/正文匹配、action/label/dialog-label 优先级、outcome note 与 `ActionGuidance` JSON 往返）。
+- 141 实机与正式档保护：
+  - 部署 `v2.1.39` 至 `192.168.1.141` 并经 Steam 重启，MCP `initialize` 确认 `version=2.1.39.0`。
+  - 在独立副本 `FM27-InMatchQA-v2139.fm`（柏林赫塔 `2029-04-09`）验证加载、流状态读回与 `propose_tactic_change(operation="set_mentality", mentality="平衡")` 写入并读回 `攻守平衡`（注：当前正式档距下一场比赛 `2029-04-14` 尚有 5 天且含 `PlayerChat` 对话阻塞，比赛内浮层与进球弹窗路径由 494 项离线单测与编译检查覆盖，待下场实战进一步观察）。
+  - 正式档 `FM27-AUTO-2026-07-15.fm` SHA-256 `16B13FD5AE649D6FFC216C2F003A88CBEE8F26D539EC81A3360ED18DD48E8A58` 在部署前后与回载后完全一致；已回载并恢复 `full_auto`、关闭赛前自动存档；已清理 `FM27-InMatchQA-v2139.fm`、`Downloads\fm27-v2139` 与 `FM27-Launch-v2139`。
+- 发行资产：`FM27AiAssistant-v2.1.39-win-x64-full.zip`（SHA-256 `d68b8bc71a4be2b74496d185e00ebf53b28da5c549c406943dbf01445d374b05`）、`FM27AiAssistant-v2.1.39-hermes.zip`（`8bce6d3105b8c096ef18260c9ad75f15a940a777bcd70a7e0512219129c0cb91`）。
+- Hermes（Orange Pi）：`fm27` 与 `fm27-local` 的 `fm27-mcp-use/SKILL.md` 已同步到 v2.1.39（SHA-256 `573160d21d18d58909a68a67af25f32a5b3ce2ed507b44eee73fe49cd12753d2`，备份在 `/opt/data/backups/fm27-v2139.v2139/`）；`BUGS.md` 已追加 v2.1.39 修复与验证记录（备份 `BUGS.md.bak-v2139`）；`server-hermes` 已重启并从容器内复验 `version=2.1.39.0` 与正式档状态。
+
 ## 2026-12-07 v2.1.38 修复 Hermes 工单 `6aba35e0e2`（新闻发布会下拉框题无选项与 `end_talk` 假阳性回执）
 
 - 根因：

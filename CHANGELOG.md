@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.39] - 2026-12-07
+
+### Fixed
+- The post-goal native modal 「确认战术调整」 / "Confirm Tactical Changes" dialog is now explained to agents (Hermes issue `6e71a54dd9`). Choosing `primary`/「是」 **keeps and applies** the already submitted pending substitutions and tactical tweaks at the next stoppage; choosing `secondary`/「否」 **cancels and discards** them. The new pure `MatchDialogRules` detects the dialog from its Chinese or English title/body, dialog snapshots now carry `activeDialog.actionGuidance`, and `respond_dialog` receipts append an explicit outcome note so a discarded pending substitution (including an injured player left on the pitch) is never silent.
+- In-match `propose_tactic_change(operation="set_mentality")` no longer fails with "比赛画面未找到可用的心态下拉" when the match-bar mentality dropdown is hidden or unmounted (Hermes issue `08f5a3201f`). `ExecuteInMatchMentalityAsync` now mirrors `ExecuteInMatchSwitchTacticSlotAsync`: it opens the in-match tactics overlay (never the Portal tactics page), waits for the dropdown, applies the mentality, confirms and closes the overlay cleanly; when nothing was submitted the overlay is closed with `confirm_changes=false` to restore the screen. The match-tactic binding fallback is kept, and readback polls up to 3 x 300ms and reports `PendingInGame` when FM27 still holds pending tactical changes.
+
 ## [2.1.38] - 2026-12-07
 
 ### Fixed

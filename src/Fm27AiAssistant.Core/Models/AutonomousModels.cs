@@ -23,6 +23,8 @@ public sealed record ActiveDialogSnapshot
     public string? PrimaryLabel { get; init; }
     public string? SecondaryLabel { get; init; }
     public string? CancelLabel { get; init; }
+    /// <summary>FM27 semantics hint for dialogs whose buttons are easy to misread (e.g. post-goal tactical confirmation).</summary>
+    public string? ActionGuidance { get; init; }
     public List<string> Buttons { get; init; } = new();
 }
 
