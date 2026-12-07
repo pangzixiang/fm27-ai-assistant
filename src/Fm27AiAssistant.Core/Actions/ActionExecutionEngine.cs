@@ -289,13 +289,45 @@ public sealed class ActionExecutionEngine
         };
     }
 
+    /// <summary>
+    /// True only when the readback of <paramref name="step"/> reads values out of the full snapshot. Every other
+    /// step reads its own state straight from the game (tactic instructions, set pieces, training week styles,
+    /// inbox and dialog answers, ...), so a light header is enough and the ~20s full capture would only stall
+    /// get_proposal_status.
+    /// </summary>
+    public static bool NeedsFullSnapshotForReadback(ActionStep step) =>
+        step.RequiresDuringMatch || step.Kind is AssistantActionKind.ToggleTeamTacticalTweak
+            or AssistantActionKind.TogglePlayerTacticalTweak
+            or AssistantActionKind.MakeMatchSubstitution
+            or AssistantActionKind.ApplyPreMatchLineupSlot
+            or AssistantActionKind.ApplyPreMatchRole
+            or AssistantActionKind.ApplyTeamTrainingSession
+            or AssistantActionKind.ApplyTeamTrainingIntensity
+            or AssistantActionKind.ApplyIndividualTraining
+            or AssistantActionKind.ClearIndividualTraining;
+
     public async Task<ActionExecutionResult> RecheckUnverifiedAsync(
         ActionProposal proposal,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<StepExecutionOutcome>? previousOutcomes = null)
     {
-        var current = proposal.Steps.Count == 1 && proposal.Steps[0].Kind == AssistantActionKind.ApplyPreMatchLineupSlot
-            ? await _gateway.CaptureLightHeaderAsync(cancellationToken)
-            : await _gateway.CaptureSnapshotAsync(cancellationToken);
+        // Only steps that were actually submitted and are still unconfirmed need another readback. Steps that
+        // already confirmed as Applied keep their previous outcome, and steps that were never submitted (because
+        // the batch stopped earlier) must not be read back at all.
+        bool NeedsRecheck(ActionStep step)
+        {
+            if (previousOutcomes is null || previousOutcomes.Count == 0) return true;
+            var prior = previousOutcomes.FirstOrDefault(outcome => outcome.StepId == step.StepId);
+            return prior is { SubmittedToGame: true } &&
+                   prior.Status is VerificationStatus.Unverified or VerificationStatus.PendingInGame;
+        }
+
+        var stepsToRecheck = proposal.Steps.Where(NeedsRecheck).ToList();
+        var useFullSnapshot = proposal.Steps.Any(s => s.RequiresDuringMatch) ||
+                              stepsToRecheck.Any(NeedsFullSnapshotForReadback);
+        var current = useFullSnapshot
+            ? await _gateway.CaptureSnapshotAsync(cancellationToken)
+            : await _gateway.CaptureLightHeaderAsync(cancellationToken);
         var matchId = proposal.ExpectedMatchFingerprint?.Split('|', 2)[0];
         if ((proposal.SaveBranchKey.Length > 0 && proposal.SaveBranchKey != current.Save.SaveBranchKey) ||
             (proposal.Steps.Any(s => s.RequiresDuringMatch) && (!current.Match.IsDuringMatch ||
@@ -312,6 +344,14 @@ public sealed class ActionExecutionEngine
 
         foreach (var step in proposal.Steps)
         {
+            var prior = previousOutcomes?.FirstOrDefault(outcome => outcome.StepId == step.StepId);
+            if (!NeedsRecheck(step))
+            {
+                // Confirmed steps keep their previous outcome; steps that were never submitted stay out entirely.
+                if (prior is not null) outcomes.Add(prior);
+                continue;
+            }
+
             var rb = await _gateway.ReadbackStepAsync(step, current, cancellationToken);
             var stepKey = $"{proposal.ProposalId}:{step.StepId}";
             if (rb.ObservedStatus is VerificationStatus.Applied or VerificationStatus.PendingInGame)
@@ -327,21 +367,34 @@ public sealed class ActionExecutionEngine
                 Message = rb.Message,
                 ReadbackBefore = rb.ReadbackBefore,
                 ReadbackAfter = rb.ReadbackAfter,
-                SubmittedToGame = false
+                SubmittedToGame = prior?.SubmittedToGame ?? false
             });
         }
 
-        var status = outcomes.All(o => o.Status == VerificationStatus.Applied)
+        var allStepsExecuted = outcomes.Count == proposal.Steps.Count;
+        var confirmed = outcomes.Count(o => o.Status == VerificationStatus.Applied);
+        var status = allStepsExecuted && outcomes.All(o => o.Status == VerificationStatus.Applied)
             ? VerificationStatus.Applied
-            : outcomes.Any(o => o.Status == VerificationStatus.PendingInGame)
-                ? VerificationStatus.PendingInGame
-                : VerificationStatus.Unverified;
+            : !allStepsExecuted && outcomes.Count > 0 &&
+              outcomes.All(o => o.Status is VerificationStatus.Applied or VerificationStatus.PendingInGame)
+                ? VerificationStatus.PartialStopped
+                : outcomes.Any(o => o.Status == VerificationStatus.PendingInGame)
+                    ? VerificationStatus.PendingInGame
+                    : VerificationStatus.Unverified;
+
+        var summary = status switch
+        {
+            VerificationStatus.Applied => $"回读完成，当前状态：Applied（已确认 {confirmed}/{proposal.Steps.Count} 项）。",
+            VerificationStatus.PartialStopped =>
+                $"回读完成：已确认 {confirmed}/{proposal.Steps.Count} 项生效，其余 {proposal.Steps.Count - outcomes.Count} 项此前未执行，请重新提案后再应用。",
+            _ => $"回读完成，当前状态：{status}。"
+        };
 
         return new ActionExecutionResult
         {
             ProposalId = proposal.ProposalId,
             OverallStatus = status,
-            Summary = $"回读完成，当前状态：{status}。",
+            Summary = summary,
             StepOutcomes = outcomes,
             ReadbackSnapshot = current
         };

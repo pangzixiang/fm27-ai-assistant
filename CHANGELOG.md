@@ -3,6 +3,22 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.37] - 2026-12-07
+
+### Fixed
+- `propose_tactic_change(operation=batch)` no longer stops at step 1 with `Unverified` on `set_team_instruction` /
+  `set_player_instruction` even though the write landed (Hermes issue `fccb64ad41`). Both executors waited a single
+  450ms settle delay and read once; FM27 often needs 500-1200ms to publish the new binding. They now wait 350ms and
+  poll up to 7 more times at 250ms (about 2.1s in total), breaking as soon as the readback matches. When the readback
+  still does not match, `ReadbackAfter` now reports the name of the *actual* option instead of the requested target.
+- `get_proposal_status` no longer times out after 60s on multi-step `Unverified` proposals (Hermes issue
+  `9bc14e1be9`). The new pure `ActionExecutionEngine.NeedsFullSnapshotForReadback` decides which readbacks read from
+  the full snapshot; every self-contained readback (tactic instructions, set pieces, training week style, coaching,
+  mentoring, shirt numbers, inbox and dialog answers, ...) now uses the light header, so `GamePipeServer` and
+  `RecheckUnverifiedAsync` skip the ~20s full capture. `RecheckUnverifiedAsync` also accepts the previous step
+  outcomes and only reads back steps that were actually submitted and are still unconfirmed, so steps that were never
+  executed are no longer read back, and it reports `PartialStopped` with the confirmed/not-executed counts.
+
 ## [2.1.36] - 2026-12-07
 
 ### Fixed

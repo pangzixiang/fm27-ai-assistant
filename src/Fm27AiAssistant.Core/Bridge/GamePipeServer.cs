@@ -211,8 +211,9 @@ public sealed class GamePipeServer : IDisposable
         // A readback always works from the full snapshot. A write only needs it for in-match steps and for the
         // team training write, which resolves its target slot from the weekly schedule of the snapshot; every
         // other write is decided by the save branch, the match state and the write-ready flag alone.
-        var needsFullSnapshot = request.Operation != GamePipeOperation.Execute || step.RequiresDuringMatch ||
-                                step.Kind == AssistantActionKind.ApplyTeamTrainingSession;
+        var needsFullSnapshot = request.Operation == GamePipeOperation.Readback
+            ? ActionExecutionEngine.NeedsFullSnapshotForReadback(step)
+            : step.RequiresDuringMatch || step.Kind == AssistantActionKind.ApplyTeamTrainingSession;
         var live = needsFullSnapshot
             ? await _game.CaptureSnapshotAsync(cancellationToken).ConfigureAwait(false)
             : await _game.CaptureLightHeaderAsync(cancellationToken).ConfigureAwait(false);

@@ -347,12 +347,25 @@ internal static partial class GameActionExecutor
 
         var submitMs = submitTimer.ElapsedMilliseconds;
         var readbackTimer = System.Diagnostics.Stopwatch.StartNew();
-        await Task.Delay(SettleDelayMs, ct);
-        var actual = await MainThreadDispatcher.RunAsync(() =>
-            NativeTacticReader.ReadTeamInstruction(instructionId), ct);
+        // FM27 often needs 500-1200ms to publish the new binding, so poll until the readback matches instead of
+        // reading once after a single settle delay (which made step 1 of a tactic batch return Unverified).
+        int? actual = null;
+        await Task.Delay(350, ct);
+        for (var poll = 0; poll < 8; poll++)
+        {
+            actual = await MainThreadDispatcher.RunAsync(() =>
+                NativeTacticReader.ReadTeamInstruction(instructionId), ct);
+            if (actual == optionId) break;
+            if (poll < 7) await Task.Delay(250, ct);
+        }
         var matched = actual == optionId;
-        var option = await MainThreadDispatcher.RunAsync(() =>
-            NativeTacticReader.TeamInstructionOptionName(instructionId, optionId), ct);
+        var option = matched
+            ? await MainThreadDispatcher.RunAsync(() =>
+                NativeTacticReader.TeamInstructionOptionName(instructionId, optionId), ct)
+            : actual is { } actualValue
+                ? await MainThreadDispatcher.RunAsync(() =>
+                    NativeTacticReader.TeamInstructionOptionName(instructionId, actualValue), ct)
+                : null;
         return new GameActionApplyResult
         {
             Submitted = true,
@@ -361,7 +374,7 @@ internal static partial class GameActionExecutor
             ObservedStatus = matched ? VerificationStatus.Applied : VerificationStatus.Unverified,
             Message = matched
                 ? $"球队指令回读确认：{step.Parameters.GetValueOrDefault("instructionName")} = {option}。"
-                : $"已写入，但回读值为 {actual}，请核对。",
+                : $"已写入，但回读值为 {option ?? actual?.ToString()}，请核对。",
             ReadbackBefore = step.Parameters.GetValueOrDefault("before"),
             ReadbackAfter = option ?? actual?.ToString()
         };
@@ -389,12 +402,25 @@ internal static partial class GameActionExecutor
 
         var submitMs = submitTimer.ElapsedMilliseconds;
         var readbackTimer = System.Diagnostics.Stopwatch.StartNew();
-        await Task.Delay(SettleDelayMs, ct);
-        var actual = await MainThreadDispatcher.RunAsync(() =>
-            NativeTacticReader.ReadPlayerInstruction(slotIndex, instructionId), ct);
+        // FM27 often needs 500-1200ms to publish the new binding, so poll until the readback matches instead of
+        // reading once after a single settle delay (which made step 1 of a tactic batch return Unverified).
+        int? actual = null;
+        await Task.Delay(350, ct);
+        for (var poll = 0; poll < 8; poll++)
+        {
+            actual = await MainThreadDispatcher.RunAsync(() =>
+                NativeTacticReader.ReadPlayerInstruction(slotIndex, instructionId), ct);
+            if (actual == optionId) break;
+            if (poll < 7) await Task.Delay(250, ct);
+        }
         var matched = actual == optionId;
-        var option = await MainThreadDispatcher.RunAsync(() =>
-            NativeTacticReader.PlayerInstructionOptionName(instructionId, optionId), ct);
+        var option = matched
+            ? await MainThreadDispatcher.RunAsync(() =>
+                NativeTacticReader.PlayerInstructionOptionName(instructionId, optionId), ct)
+            : actual is { } actualValue
+                ? await MainThreadDispatcher.RunAsync(() =>
+                    NativeTacticReader.PlayerInstructionOptionName(instructionId, actualValue), ct)
+                : null;
         return new GameActionApplyResult
         {
             Submitted = true,
@@ -403,7 +429,7 @@ internal static partial class GameActionExecutor
             ObservedStatus = matched ? VerificationStatus.Applied : VerificationStatus.Unverified,
             Message = matched
                 ? $"球员指令回读确认：槽位 {slotIndex} 的 {step.Parameters.GetValueOrDefault("instructionName")} = {option}。"
-                : $"已写入，但回读值为 {actual}，请核对。",
+                : $"已写入，但回读值为 {option ?? actual?.ToString()}，请核对。",
             ReadbackBefore = step.Parameters.GetValueOrDefault("before"),
             ReadbackAfter = option ?? actual?.ToString()
         };

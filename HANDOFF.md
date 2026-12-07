@@ -1,5 +1,22 @@
 # 开发交接
 
+## 2026-12-07 v2.1.37 修复 Hermes 工单 `fccb64ad41`（战术批首步 Unverified 中止）与 `9bc14e1be9`（`get_proposal_status` 挂死 60s）
+
+- 根因：
+  1. `GameActionExecutor.Tactics.cs` 的 `ExecuteTeamInstructionAsync` / `ExecutePlayerInstructionAsync` 写入后只固定等 `450ms` 并读回一次，而 FM27 常需 ~500–1200ms 才提交到读回绑定，导致批量首步判 `Unverified` 而中止整批，且 `!matched` 时 `ReadbackAfter` 误输出了目标名。
+  2. `GamePipeServer.ApplyOrReadAsync` 与 `ActionExecutionEngine.RecheckUnverifiedAsync` 对所有 `Readback` 都无条件抓取 ~18–20s 全量快照，且 `RecheckUnverifiedAsync` 会遍历从未提交的后续步骤，导致单步 `get_proposal_status` 耗时 ~37s、5–6 步批量耗时 >100s 直接撞死 60s 客户端超时。
+- 实现（`mcode` `minimax/MiniMax-M4` `--effort max` 编写 + 主 Agent Diff 审阅与实机验收）：
+  - `src/Fm27AiAssistant.Plugin/Runtime/GameActionExecutor.Tactics.cs`：`ExecuteTeamInstructionAsync` / `ExecutePlayerInstructionAsync` 改为 `350ms` + 最多 `7×250ms` 有界回读轮询，命中即返回 `Applied`；未命中时 `ReadbackAfter` 解析并输出当前实际选项名。
+  - `src/Fm27AiAssistant.Core/Actions/ActionExecutionEngine.cs`、`src/Fm27AiAssistant.Core/Bridge/GamePipeServer.cs` 与 `src/Fm27AiAssistant.Mcp/GameToolSession.cs`：新增 `NeedsFullSnapshotForReadback(ActionStep)`，自包含回读切 `CaptureLightHeaderAsync`；`RecheckUnverifiedAsync` 接收 `previousOutcomes`，仅重查已提交且仍 `Unverified`/`PendingInGame` 的步骤，跳过未执行步骤并准确输出 `PartialStopped`。
+  - 文档与版本：更新 `Directory.Build.props`、`Plugin.cs`、`CHANGELOG.md`、`skills/fm27-mcp-use/SKILL.md`，版本升至 `2.1.37`。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 445/445 通过（含新增 `V137TacticBatchAndStatusTests` 34 项）。
+- 141 实机（独立副本 `FM27-TacticBatchQA-v2137.fm`，柏林赫塔 `2029-01-19`）：
+  - 4 步 `propose_tactic_change(operation="batch")`（后防线=标准、遭遇线=中位逼抢、耐心=尽早传中、槽位 10 射门=多些打门）一次全部 **`Applied`（`completedSteps=4/4`）**，不再在首步 `Unverified` 中止。
+  - `get_proposal_status` 耗时 `0.01s` 返回 `Applied`（`completedSteps=4/4`）。
+- 正式档核对与收尾：`FM27-AUTO-2026-07-15.fm` 哈希 `1E440AC8F54BB4077E034ABEF0B5CE974463859302EE15EFF0215583D328521E` 在部署前后与回载后完全一致；已回载（2029-01-19 柏林赫塔、`full_auto`、关闭赛前自动存档）；`FM27-TacticBatchQA-v2137.fm`、`Downloads\fm27-v2137` 与计划任务 `FM27-Launch-v2137` 已清理。
+- 发行资产：`FM27AiAssistant-v2.1.37-win-x64-full.zip`（SHA-256 `a3ba376619a5e9c68355564208842f9e325025858c6c5d5445073b48725f621b`）、`FM27AiAssistant-v2.1.37-hermes.zip`（`e52de99fda433f993a35551991871f125307b4bee4f0428185ab4ab7c1df28a3`）。
+- Hermes（Orange Pi）：`fm27` 与 `fm27-local` 的 `fm27-mcp-use/SKILL.md` 已同步到 v2.1.37（SHA-256 `061913b7e2d8ed8a5d43df51ddc81d3e26927fc0a4bbb6963b50bd5b03e2ff5f`，备份在 `backups/fm27-v2137.v2137/`）；`BUGS.md` 已补 v2.1.37 复验（备份 `BUGS.md.bak-v2137`）；`server-hermes` 已重启并从容器内复验 `version=2.1.37.0` 与正式档状态。
+
 ## 2026-12-07 v2.1.36 修复 Hermes 工单 `c394419b2c`（外部有合同球员转会报价菜单未绑定）
 
 - 根因：`NativeContextMenuHelper.FindPersonMenuOnMainThread(int playerId)` 仅通过 `GameStateReader.VerifiedSquadPersonPath(playerId)` 查找本队 `Human.Team.Players`，对任何外部有合同引援目标恒返回 `null`，导致 `propose_transfer_or_loan_bid` 一律 `Rejected`（「FM27 did not expose an offer for '<球员名>'. No context menu was bound to the requested record.」）。

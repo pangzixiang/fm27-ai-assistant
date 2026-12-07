@@ -552,7 +552,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         if (entry.Result?.OverallStatus is VerificationStatus.PendingInGame or VerificationStatus.Unverified)
         {
             var previous = entry.Result;
-            var result = await _engine.RecheckUnverifiedAsync(entry.Proposal, cancellationToken);
+            var result = await _engine.RecheckUnverifiedAsync(entry.Proposal, cancellationToken, previous.StepOutcomes);
             entry.Result = result with
             {
                 ExecutedAtUtc = previous.ExecutedAtUtc,
