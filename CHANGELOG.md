@@ -3,6 +3,16 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.1] - 2026-12-08
+
+### Fixed
+- **Job Centre (`get_club_management(section="job_centre")` & `apply_job`/`declare_interest`) no longer returns an empty vacancy list on widescreen layouts**: `NativeJobCentreController` previously hardcoded `cells[4]` as the job-status column, which read the league rank or nation column on FM27's 8-column widescreen table (`当前主帅 | 球队 | 联赛 | 俱乐部评分 | 国家或地区 | 排名 | 工作稳定性 | 财政`) and dropped all vacancies (e.g., AS Roma, Bayer Leverkusen, Bournemouth). Introduced pure `JobCentreRowRules.TryParseRow` scanning left-to-right from column 3 so both compact 5-column and widescreen 7/8-column rows parse cleanly without confusing trailing Finances (`安全`/`不安全`) for Job Status, and shared it across both reading (`ReadJobCentreOnMainThread`) and row selection (`SelectJobRowOnMainThread`). Also added `申请执教` / `公开表示对这个职位感兴趣` to `isJobControl` detection.
+- **Contract renewal (`start_renewal`), profile lookup, and `walk_away` hardening**:
+  - `NativeContextMenuHelper.FindPersonMenusOnMainThread` now returns all matching `PluginContextMenuBindings` sorted by container priority instead of stopping at the first one, and `InvokePersonContextActionAsync` iterates across candidate menus, detects when a matching `PersonOfferContract` entry exists as **DISABLED** (e.g., active/delegated DoF offer or refusal cooldown) to report the real reason clearly, and deduplicates `Available:` entries (surfacing contract/transfer actions first so repeated reserve-availability rows never truncate diagnostics).
+  - `start_renewal` now waits briefly for the player profile to mount, resolves `verifiedSquadId` by name when `player_id` is omitted, and adds `verifiedShortcut` + visible profile button fallbacks (matching `start_free_agent`).
+  - `OpenPersonProfileAsync` now recognizes when the requested player's profile is already open and resolves squad players by name via `GameStateReader.FindVerifiedSquadPersonByName`.
+  - `propose_contract_offer(operation="walk_away")` now also matches localized cancel buttons (`取消协商`, `退出谈判`, `退出会谈`, `Cancel Negotiation`, `Walk Away`) on the `Promises` stage and auto-confirms a follow-up confirmation dialog if raised.
+
 ## [2.2.0] - 2026-12-07
 
 ### Changed

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using FM.UI;
 using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 using SI.Bindable;
 using SI.Core;
@@ -18,7 +19,7 @@ internal static class NativeJobCentreController
 {
     private static readonly string[] CareerTabLabels = { "生涯", "Career", "我的个人资料", "My Profile" };
     private static readonly string[] JobCentreLabels = { "经理岗位空缺", "岗位空缺", "工作中心", "职缺", "职位空缺", "求职", "Job Centre", "Job Center", "Job Vacancies", "Manager Jobs", "Available Jobs" };
-    private static readonly string[] JobSecurityLabels = { "帅位稳固度", "帅位稳固", "工作安全", "职位稳固", "Job Security", "经理岗位空缺" };
+    private static readonly string[] JobSecurityLabels = { "帅位稳固度", "帅位稳固", "工作稳定性", "工作安全", "职位稳固", "Job Security", "经理岗位空缺" };
     private static readonly string[] VacancyPanelKeywords = { "JobCentre", "JobCenter", "JobVacanc", "JobsScreen", "JobMarket" };
     private static readonly string[] SecurityPanelKeywords = { "JobSecurity", "Job_Security" };
 
@@ -46,7 +47,36 @@ internal static class NativeJobCentreController
         catch { }
 
         await NavigateToJobCentreAsync(view, ct);
-        return await MainThreadDispatcher.RunAsync(() => ReadJobCentreOnMainThread(view, search), ct);
+        return await WaitForJobCentreRowsAsync(view, search, ct);
+    }
+
+    private static async Task<JobCentreSnapshot> WaitForJobCentreRowsAsync(string view, string? search, CancellationToken ct)
+    {
+        var snapshot = await MainThreadDispatcher.RunAsync(() => ReadJobCentreOnMainThread(view, search), ct);
+        if (!snapshot.IsPageOpen)
+            return snapshot;
+
+        // FM27 mounts Job Centre buttons ("申请所有职位") before its StreamedListView finishes binding
+        // all club/league/nation text elements (~500-1500ms). Poll briefly until rows settle completely.
+        var lastCount = snapshot.Vacancies.Count;
+        var stableTicks = 0;
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
+            var fullyPopulated = snapshot.Vacancies.Count > 0 &&
+                                 snapshot.Vacancies.All(v => !string.IsNullOrWhiteSpace(v.ClubOrNation) &&
+                                                             !JobCentreRowRules.IsReputationCell(v.ClubOrNation) &&
+                                                             v.RawRow.Split('|').Length >= 5);
+            if (fullyPopulated && snapshot.Vacancies.Count == lastCount && ++stableTicks >= 2)
+                return snapshot;
+            if (!fullyPopulated) stableTicks = 0;
+            lastCount = snapshot.Vacancies.Count;
+
+            await Task.Delay(250, ct);
+            snapshot = await MainThreadDispatcher.RunAsync(() => ReadJobCentreOnMainThread(view, search), ct);
+            if (!snapshot.IsPageOpen)
+                return snapshot;
+        }
+        return snapshot;
     }
 
     public static async Task<bool> NavigateToJobCentreAsync(string view, CancellationToken ct)
@@ -149,6 +179,9 @@ internal static class NativeJobCentreController
                     ev.Contains("ApplyForAllJobs", StringComparison.OrdinalIgnoreCase) ||
                     ev.Contains("DeclareInterestInJob", StringComparison.OrdinalIgnoreCase) ||
                     text.Contains("申请职位", StringComparison.OrdinalIgnoreCase) ||
+                    text.Contains("申请执教", StringComparison.OrdinalIgnoreCase) ||
+                    text.Contains("申请所有职位", StringComparison.OrdinalIgnoreCase) ||
+                    text.Contains("公开表示对这个职位感兴趣", StringComparison.OrdinalIgnoreCase) ||
                     text.Contains("Apply for Job", StringComparison.OrdinalIgnoreCase);
                 isPageOpen |= isJobControl;
                 if (!el.enabledInHierarchy) continue;
@@ -168,41 +201,16 @@ internal static class NativeJobCentreController
                 }
             }
 
-            // Read visible StreamedListView / StreamedTable rows on Job Centre (经理岗位空缺: 5 columns = Manager | Club | League | Nation | Status)
+            // Read visible StreamedListView / StreamedTable rows on Job Centre (supports both compact 5-col and widescreen 7/8-col layouts)
             var laidRows = NativeUiTableHelper.LaidRows();
             for (var i = 0; i < laidRows.Count; i++)
             {
                 var cells = ReadRowCells(laidRows[i].Row);
-                if (cells.Count < 5) continue;
-                var statusCell = cells[4];
-                var looksLikeJobStatus =
-                    statusCell.Contains("可用", StringComparison.OrdinalIgnoreCase) ||
-                    statusCell.Contains("不稳", StringComparison.OrdinalIgnoreCase) ||
-                    statusCell.Contains("安全", StringComparison.OrdinalIgnoreCase) ||
-                    statusCell.Contains("稳定", StringComparison.OrdinalIgnoreCase) ||
-                    statusCell.Contains("已申请", StringComparison.OrdinalIgnoreCase) ||
-                    statusCell.Contains("Available", StringComparison.OrdinalIgnoreCase) ||
-                    statusCell.Contains("Insecure", StringComparison.OrdinalIgnoreCase) ||
-                    statusCell.Contains("Stable", StringComparison.OrdinalIgnoreCase) ||
-                    statusCell.Contains("Secure", StringComparison.OrdinalIgnoreCase) ||
-                    statusCell.Contains("Applied", StringComparison.OrdinalIgnoreCase);
-                if (!looksLikeJobStatus) continue;
+                if (!JobCentreRowRules.TryParseRow(cells, out var parsed)) continue;
 
                 isPageOpen = true;
-                var managerCell = cells[0];
-                var clubCell = cells[1];
-                var leagueCell = cells[2];
-                var nationCell = cells[3];
-                if (view == "vacancies" && managerCell != "-" &&
-                    !statusCell.Contains("可用", StringComparison.OrdinalIgnoreCase) &&
-                    !statusCell.Contains("Available", StringComparison.OrdinalIgnoreCase))
-                {
-                    // In vacancies view, prioritize vacant/available jobs first (still include pressured jobs in security view)
-                }
-
-                var joined = string.Join(" | ", cells.Take(5));
                 if (!string.IsNullOrWhiteSpace(search) &&
-                    !joined.Contains(search, StringComparison.OrdinalIgnoreCase))
+                    !parsed.RawRow.Contains(search, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
@@ -210,10 +218,10 @@ internal static class NativeJobCentreController
                 vacancies.Add(new JobVacancyEntry
                 {
                     Index = vacancies.Count,
-                    ClubOrNation = clubCell,
-                    Role = managerCell == "-" ? "Vacant" : $"Manager: {managerCell}",
-                    LeagueOrStatus = $"{leagueCell} · {nationCell} · {statusCell}",
-                    RawRow = joined
+                    ClubOrNation = parsed.Club,
+                    Role = parsed.IsVacant ? "Vacant" : $"Manager: {parsed.Manager}",
+                    LeagueOrStatus = parsed.FormatLeagueOrStatus(),
+                    RawRow = parsed.RawRow
                 });
             }
         }
@@ -372,6 +380,7 @@ internal static class NativeJobCentreController
             {
                 var targetView = op == "declare_interest" ? "security" : "vacancies";
                 await NavigateToJobCentreAsync(targetView, ct);
+                await WaitForJobCentreRowsAsync(targetView, null, ct);
 
                 var rowSelected = await MainThreadDispatcher.RunAsync(() => SelectJobRowOnMainThread(clubName, jobIndex), ct);
                 if (rowSelected) await Task.Delay(750, ct);
@@ -511,22 +520,12 @@ internal static class NativeJobCentreController
             for (var i = 0; i < rows.Count; i++)
             {
                 var cells = ReadRowCells(rows[i].Row);
-                if (cells.Count < 5) continue;
-                var statusCell = cells[4];
-                if (!statusCell.Contains("可用", StringComparison.OrdinalIgnoreCase) &&
-                    !statusCell.Contains("不稳", StringComparison.OrdinalIgnoreCase) &&
-                    !statusCell.Contains("安全", StringComparison.OrdinalIgnoreCase) &&
-                    !statusCell.Contains("稳定", StringComparison.OrdinalIgnoreCase) &&
-                    !statusCell.Contains("已申请", StringComparison.OrdinalIgnoreCase) &&
-                    !statusCell.Contains("Available", StringComparison.OrdinalIgnoreCase) &&
-                    !statusCell.Contains("Insecure", StringComparison.OrdinalIgnoreCase) &&
-                    !statusCell.Contains("Stable", StringComparison.OrdinalIgnoreCase) &&
-                    !statusCell.Contains("Secure", StringComparison.OrdinalIgnoreCase) &&
-                    !statusCell.Contains("Applied", StringComparison.OrdinalIgnoreCase))
+                if (!JobCentreRowRules.TryParseRow(cells, out var parsed))
                     continue;
 
                 var match = (!string.IsNullOrWhiteSpace(clubName) &&
-                             cells.Any(c => c.Contains(clubName, StringComparison.OrdinalIgnoreCase))) ||
+                             (parsed.Club.Contains(clubName, StringComparison.OrdinalIgnoreCase) ||
+                              parsed.RawRow.Contains(clubName, StringComparison.OrdinalIgnoreCase))) ||
                             (string.IsNullOrWhiteSpace(clubName) && jobIndex.HasValue && filteredIdx == jobIndex.Value);
                 filteredIdx++;
                 if (!match) continue;

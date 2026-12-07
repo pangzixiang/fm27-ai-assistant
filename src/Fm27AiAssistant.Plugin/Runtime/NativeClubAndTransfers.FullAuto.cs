@@ -1082,25 +1082,71 @@ internal static partial class NativeClubAndTransfers
                 var opened = await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, playerName, ct);
                 if (!opened)
                     return Fail($"Could not open profile for '{playerName ?? playerId?.ToString()}'.");
+                if (!string.IsNullOrWhiteSpace(playerName))
+                    await NativeFormAndPersonHelper.WaitForPlayerProfileAsync(playerName, ct);
 
                 var (ids, kws) = op == "ask_agent"
                     ? (new[] { "AskAgentAboutAvailability", "PersonAskAgent" }, new[] { "询问经纪人", "Ask Agent" })
                     : (new[] { "PersonOfferContract", "PersonApproachToSign" }, new[] { "开始合同协商", "提供新合同", "提供合同", "Offer New Contract", "Enter Contract Negotiations", "Approach to Sign" });
 
-                var verifiedSquadId = op == "start_renewal" && playerId is { } targetId &&
-                    await MainThreadDispatcher.RunAsync(() =>
+                var verifiedSquadId = op == "start_renewal"
+                    ? await MainThreadDispatcher.RunAsync(() =>
                     {
                         var newlyBound = false;
-                        return GameStateReader.VerifiedSquadPersonPath(targetId, ref newlyBound) is not null;
+                        if (playerId is { } targetId && GameStateReader.VerifiedSquadPersonPath(targetId, ref newlyBound) is not null)
+                            return (int?)targetId;
+                        if (!string.IsNullOrWhiteSpace(playerName) &&
+                            GameStateReader.FindVerifiedSquadPersonByName(playerName, ref newlyBound) is { } byName)
+                            return (int?)byName.PlayerId;
+                        return null;
                     }, ct)
-                    ? playerId
                     : null;
                 var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(ids, kws, ct, personId: verifiedSquadId);
+                if (!ok && op == "start_renewal" && verifiedSquadId is not null &&
+                    !matched.Contains("is DISABLED", StringComparison.OrdinalIgnoreCase))
+                {
+                    var (shortcutOk, shortcutMatched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(
+                        ids, kws, ct, personId: verifiedSquadId, verifiedShortcut: true);
+                    if (shortcutOk)
+                    {
+                        ok = true;
+                        matched = shortcutMatched;
+                    }
+                    else if (shortcutMatched.Contains("is DISABLED", StringComparison.OrdinalIgnoreCase))
+                    {
+                        matched = shortcutMatched;
+                    }
+                }
+                if (!ok && op == "start_renewal" && !matched.Contains("is DISABLED", StringComparison.OrdinalIgnoreCase))
+                {
+                    var btnClicked = await MainThreadDispatcher.RunAsync(() =>
+                    {
+                        var button = FindButtonWithEvent("PersonOfferContract") ?? FindButtonWithEvent("PersonApproachToSign");
+                        if (button is null)
+                        {
+                            button = NativeUiTableHelper.AllElements()
+                                .Where(element => NativeUiTableHelper.IsShown(element) && element.enabledInHierarchy)
+                                .Select(element => element.TryCast<SIButton>())
+                                .FirstOrDefault(candidate => candidate is not null &&
+                                    NativeGameFlow.ReadButtonText(candidate).Trim() is "提供新合同" or "开始合同协商" or "提供合同" or
+                                        "Offer New Contract" or "Enter Contract Negotiations");
+                        }
+                        return button is not null && PressButton(button);
+                    }, ct);
+                    if (btnClicked)
+                    {
+                        ok = true;
+                        matched = "player profile renewal button";
+                    }
+                }
                 if (!ok && op == "start_renewal")
                 {
                     var header = await MainThreadDispatcher.RunAsync(GameStateReader.CaptureLightHeaderOnMainThread, ct);
                     var scope = verifiedSquadId is not null ? "the requested player's verified menu" : "the visible profile menu";
-                    return Fail($"FM27 did not expose an enabled renewal action in {scope} for '{playerName ?? playerId?.ToString()}' on {header.CurrentDate} ({header.ContinueFlowState}). {matched}");
+                    var futureHint = matched.Contains("PlayerCancelFutureTransfer", StringComparison.OrdinalIgnoreCase)
+                        ? " Player appears to have an agreed future transfer (PlayerCancelFutureTransfer present), so FM27 does not allow a renewal."
+                        : string.Empty;
+                    return Fail($"FM27 did not expose an enabled renewal action in {scope} for '{playerName ?? playerId?.ToString()}' on {header.CurrentDate} ({header.ContinueFlowState}).{futureHint} {matched}");
                 }
                 if (!ok)
                     return Fail($"Could not start '{op}': {matched}");
@@ -1165,7 +1211,9 @@ internal static partial class NativeClubAndTransfers
             if (wage.HasValue)
                 NativeFormAndPersonHelper.SetFirstVisibleComboboxLongOnMainThread(wage.Value, "wage");
             if (op == "walk_away")
-                return ClickButtonWithEvent("EventFmxExitNegotiations") || ClickButtonWithEvent("EventFmxWithdrawContractNegotiationProcess");
+                return ClickButtonWithEvent("EventFmxExitNegotiations") ||
+                       ClickButtonWithEvent("EventFmxWithdrawContractNegotiationProcess") ||
+                       ClickButtonWithLabel("取消协商", "退出谈判", "退出会谈", "退出协商", "Cancel Negotiation", "Walk Away", "Exit Talks");
             if (op == "finalize")
                 return ClickButtonWithEvent("EventFmxConfirmTerms") || ClickButtonWithEvent("SpeakToAction");
             if (op == "set_promises")
@@ -1174,6 +1222,16 @@ internal static partial class NativeClubAndTransfers
         }, ct);
 
         await Task.Delay(500, ct);
+        if (done && op == "walk_away")
+        {
+            // Auto-confirm a follow-up "确定退出/取消协商？" modal if FM27 raises one.
+            await MainThreadDispatcher.RunAsync(() =>
+            {
+                if (NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true })
+                    NativeGameFlow.TryAnswerDialogOnMainThread("primary", null);
+            }, ct);
+            await Task.Delay(300, ct);
+        }
         if (done)
             return new GameActionApplyResult
             {

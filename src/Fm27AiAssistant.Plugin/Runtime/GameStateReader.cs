@@ -780,6 +780,29 @@ internal static class GameStateReader
         return ParseInt(BindingAccess.TryReadOrBindString($"{path}.UniqueId", ref bound)) == playerId ? path : null;
     }
 
+    internal static (int PlayerId, string Path)? FindVerifiedSquadPersonByName(string? playerName, ref bool bound)
+    {
+        if (string.IsNullOrWhiteSpace(playerName)) return null;
+        var expected = playerName.Trim();
+        foreach (var (id, path) in SquadRowPaths)
+        {
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            var actualName = BindingAccess.TryReadOrBindString($"{path}.Name", ref bound);
+            if (string.IsNullOrWhiteSpace(actualName))
+                actualName = BindingAccess.TryReadOrBindString($"{path}.LongName", ref bound);
+            if (string.IsNullOrWhiteSpace(actualName)) continue;
+            var cleaned = BindingAccess.CleanRichText(actualName);
+            if (SamePlayerName(cleaned, expected) ||
+                cleaned.Contains(expected, StringComparison.OrdinalIgnoreCase) ||
+                expected.Contains(cleaned, StringComparison.OrdinalIgnoreCase))
+            {
+                if (ParseInt(BindingAccess.TryReadOrBindString($"{path}.UniqueId", ref bound)) == id)
+                    return (id, path);
+            }
+        }
+        return null;
+    }
+
     private static string? ResolvePersonPath(PlayerSnapshot player)
     {
         if (SquadRowPaths.TryGetValue(player.PlayerId, out var rowPath) && !string.IsNullOrWhiteSpace(rowPath))

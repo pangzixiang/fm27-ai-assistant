@@ -110,12 +110,14 @@ internal static class NativeContextMenuHelper
         return null;
     }
 
-    internal static PluginContextMenuBindings? FindPersonMenuOnMainThread(int playerId)
-    {
-        if (ResolvePersonReferenceOnMainThread(playerId) is not { } person) return null;
+    internal static PluginContextMenuBindings? FindPersonMenuOnMainThread(int playerId) =>
+        FindPersonMenusOnMainThread(playerId).FirstOrDefault();
 
-        PluginContextMenuBindings? best = null;
-        var bestScore = -1;
+    internal static List<PluginContextMenuBindings> FindPersonMenusOnMainThread(int playerId)
+    {
+        var results = new List<(PluginContextMenuBindings Menu, int Score)>();
+        if (ResolvePersonReferenceOnMainThread(playerId) is not { } person) return new();
+
         foreach (var element in NativeUiTableHelper.AllElements())
         {
             if (!NativeUiTableHelper.IsShown(element) || !element.enabledInHierarchy ||
@@ -136,11 +138,9 @@ internal static class NativeContextMenuHelper
                 NativeUiTableHelper.HasAncestorNamed(element, "FrameActions"),
                 NativeUiTableHelper.HasAncestorNamed(element, "ActionsBar"),
                 NativeUiTableHelper.HasAncestorNamed(element, "ActionsDropdown"));
-            if (score <= bestScore) continue;
-            best = menu;
-            bestScore = score;
+            results.Add((menu, score));
         }
-        return best;
+        return results.OrderByDescending(item => item.Score).Select(item => item.Menu).ToList();
     }
 
     public static bool TryOpenMenu(PluginContextMenuBindings menu, bool verifiedRecord = false)

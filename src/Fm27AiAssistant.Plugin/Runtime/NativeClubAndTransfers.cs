@@ -2395,6 +2395,28 @@ internal static partial class NativeClubAndTransfers
         return false;
     }
 
+    private static bool ClickButtonWithLabel(params string[] labels)
+    {
+        try
+        {
+            SIButton? substringMatch = null;
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (el.TryCast<SIButton>() is not { } btn) continue;
+                var text = NativeGameFlow.ReadButtonText(btn).Trim();
+                if (string.IsNullOrEmpty(text)) continue;
+                if (labels.Any(label => text.Equals(label, StringComparison.OrdinalIgnoreCase)))
+                    return PressButton(btn);
+                if (substringMatch is null && labels.Any(label => text.Contains(label, StringComparison.OrdinalIgnoreCase)))
+                    substringMatch = btn;
+            }
+            if (substringMatch is not null) return PressButton(substringMatch);
+        }
+        catch { }
+        return false;
+    }
+
     private static readonly Dictionary<string, SI.Core.DataCollection> FmMenuTables = new(StringComparer.Ordinal);
 
     internal static bool TriggerFmMenuOptionOnMainThread(string optionName)

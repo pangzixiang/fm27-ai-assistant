@@ -1,5 +1,25 @@
 # 开发交接
 
+## 2026-12-08 v2.2.1 修复 Job Centre 空缺职位总返回空（宽屏列错位 + 异步行绑定）并加固续约菜单诊断 / 纯姓名查找 / `walk_away`
+
+- 根因：
+  1. **Job Centre（`get_club_management(section="job_centre")` 与 `apply_job`/`declare_interest`）总返回空**：
+     - `NativeJobCentreController.cs` 的 `ReadJobCentreOnMainThread` 与 `SelectJobRowOnMainThread` 硬编码把 `cells[4]` 当作「工作稳定性」状态列；在 1920×1200 宽屏 8 列布局（`当前主帅 | 球队 | 联赛 | 俱乐部评分 | 国家或地区 | 排名 | 工作稳定性 | 财政`）下 `cells[4]` 读到国家或排名数字，导致页面上全部 20 个真实空缺（含 AS 罗马、拜耳 04 勒沃库森、伯恩茅斯、贝加莫）被过滤成 `[]`。
+     - `TryOpenJobViewAsync` 在 250ms 见到「申请所有职位」按钮即提前返回，未等 `StreamedListView` 绑定完整俱乐部与联赛文本（首帧半绑定行甚至会把声望 `世界闻名`/`享誉一方` 错排到 `cells[1]`）。
+  2. **续约入口 `start_renewal` 排查与加固**：
+     - 实机验证同档下塔利布（`2000280742`）与同日到期的布赫曼（`2000171001`）`start_renewal` 均正常 `Applied`；唯独贝内尔（`2000197399`）因已签未来转会预合同（菜单含 `PlayerCancelFutureTransfer`），FM27 本身不提供「提供新合同」选项。但旧版 `InvokePersonContextActionAsync` 仅打印前 12 项启用条目（全被转队/预备队时长占满），掩盖了真实原因；此外 `OpenPersonProfileAsync` 仅传姓名时找不到 `PersonReference`，`walk_away` 在 `Promises` 阶段未匹配「取消协商」。
+- 实现：
+  - 新增 `src/Fm27AiAssistant.Core/Domain/JobCentreRowRules.cs`：纯规则 `TryParseRow` / `IsJobStatusCell` / `IsReputationCell`，从第 3 列起从左到右扫描状态列（避免与末尾财政列「安全/不安全」混淆）、拒绝半绑定声望占位行，同时兼容 5 列紧凑与 7/8 列宽屏布局。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeJobCentreController.cs`：读取与选行共享 `JobCentreRowRules.TryParseRow`；新增 `WaitForJobCentreRowsAsync` 轮询等待全列绑定稳定（最多 10×250ms），冷启动首次调用即可直接返回完整空缺列表；`isJobControl` 补齐「申请执教」「公开表示对这个职位感兴趣」。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeContextMenuHelper.cs`、`NativeFormAndPersonHelper.cs`、`GameStateReader.cs`、`NativeClubAndTransfers.FullAuto.cs`、`NativeClubAndTransfers.cs`：遍历全部匹配 `PersonReference` 的菜单并检查禁用项；诊断优先置顶 `Contract`/合同条目并限制批量转会/预备队条数；若检测到 `PlayerCancelFutureTransfer` 直接提示已有未来转会无法续约；`OpenPersonProfileAsync` 支持已开资料页识别与 `FindVerifiedSquadPersonByName` 姓名反查；`start_renewal` 补齐 `verifiedShortcut` 与可见按钮兜底；`walk_away` 支持精确/子串按钮文案（「取消协商」等）并自动确认后续弹窗。
+  - 版本号升至 `2.2.1`（`Directory.Build.props`、`Plugin.cs`），更新 `CHANGELOG.md`。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 **635/635** 通过（新增 `V221JobCentreAndRenewalTests` 4 项覆盖宽屏 8 列、财政列防混淆、5 列/英文与半绑定声望行拒绝）。
+- 141 实机验收（独立副本 `FM27-RenewBugQA.fm`，柏林赫塔 `2029-06-10`）：
+  - 冷启动首次调用 `get_club_management(section="job_centre", view="vacancies")` 即返回全部 **16 个完整空缺职位**（含 `[00] 伯恩茅斯 英超 #20`、`[02] 贝加莫 意甲 #8`、`[05] AS罗马 意甲 #3 世界闻名`、`[06] 拜耳04勒沃库森 德甲 #6 誉满大洲` 等），无半绑定声望行。
+  - `propose_contract_offer(operation="start_renewal", player_name="塔雷克·布赫曼")` 纯姓名一次 `Applied`；贝内尔诊断清晰输出 `Player appears to have an agreed future transfer (PlayerCancelFutureTransfer present), so FM27 does not allow a renewal.`。
+  - 正式档无损恢复：`FM27-AUTO-2026-07-15.fm` SHA-256 `D5BE3EA71682CF8051F680F27262585A9408121B6F652F7D98C1396773A43E65` 前后完全一致，已恢复 `full_auto`（`autoCheckpointBeforeMatch=false`），临时副本与计划任务已清理。
+- 发行资产：`FM27AiAssistant-v2.2.1-win-x64-full.zip`（SHA-256 `d422f0792ee68f6c7487d2ab4a27242b7c11fb420ae24baa3abe7e26ec3885ef`）、`FM27AiAssistant-v2.2.1-hermes.zip`（`8e9e5b30052a6acd4523ed7fe39b38b7725ba7c0b6bb2222c27ace8a34931b80`）。
+
 ## 2026-12-08 v2.2.0 MCP 工具面精简重构（90 → 49 个高内聚域工具，Schema 体积压缩 51.5%）
 
 - 目标：在不丢失任何玩法能力、不改动 Plugin IL2CPP 运行时执行器、保持全部历史单测兼容的前提下，将 MCP `tools/list` 从 **90 工具 / 67,218 字节（~19,200 tokens）** 合并收敛为 **49 个高内聚域工具（38 Core + 11 Session）**，显著降低每轮 Agent 系统提示开销。

@@ -130,6 +130,19 @@ internal static class NativeFormAndPersonHelper
                 // so free agents and other external players can be opened without a squad row.
                 if (PinnedCandidateLookup.TryOpenPinnedProfileOnMainThread(id)) return true;
             }
+            if (!string.IsNullOrWhiteSpace(personName))
+            {
+                // Already on this player's profile page.
+                if (IsPlayerProfileOpenOnMainThread(personName)) return true;
+                var squadBound = false;
+                if (GameStateReader.FindVerifiedSquadPersonByName(personName, ref squadBound) is { } squadMatch &&
+                    BindingAccess.TryGetValue(squadMatch.Path) is { } squadVal &&
+                    squadVal.Get()?.TryCast<PersonReference>() is not null)
+                {
+                    BindingAccess.Events.SendEvent(new EmbeddedDataClickedEvent { Record = EmbeddedDataClickedEvent.PackValueInRecordForEvent(squadVal) });
+                    return true;
+                }
+            }
             var idStr = personId?.ToString();
             if (idStr is not null && TrySendProfileFromTreeOnMainThread(idStr, null)) return true;
             // Name fallback: an ID that is not bound anywhere still opens when the name is on screen.
@@ -138,6 +151,13 @@ internal static class NativeFormAndPersonHelper
         catch { }
         return false;
     }
+
+    private static bool IsPlayerProfileOpenOnMainThread(string name) =>
+        NativeUiTableHelper.AllElements().Any(element =>
+            element.name == "PlayerName" && NativeUiTableHelper.IsShown(element) &&
+            NativeUiTableHelper.ReadPlainText(element.TryCast<TextElement>()) is { } shown &&
+            (shown.Equals(name, StringComparison.OrdinalIgnoreCase) ||
+             shown.Contains(name, StringComparison.OrdinalIgnoreCase)));
 
     private static bool TrySendProfileFromTreeOnMainThread(string? idStr, string? personName)
     {
@@ -194,92 +214,192 @@ internal static class NativeFormAndPersonHelper
         int? personId = null,
         bool verifiedShortcut = false)
     {
-        var opened = false;
-        var attempts = personId.HasValue ? 12 : 1;
-        for (var attempt = 0; attempt < attempts && !opened; attempt++)
+        var menuCount = 1;
+        if (personId is { } targetPersonId)
         {
-            opened = await MainThreadDispatcher.RunAsync(() =>
+            for (var attempt = 0; attempt < 12; attempt++)
+            {
+                menuCount = await MainThreadDispatcher.RunAsync(() =>
+                    NativeContextMenuHelper.FindPersonMenusOnMainThread(targetPersonId).Count, ct);
+                if (menuCount > 0) break;
+                await Task.Delay(250, ct);
+            }
+            if (menuCount == 0)
+                return (false, "No context menu was bound to the requested record.");
+        }
+
+        string? lastDiagnostic = null;
+        string? disabledDiagnostic = null;
+        var maxMenus = Math.Min(menuCount, 6);
+        for (var menuIndex = 0; menuIndex < maxMenus; menuIndex++)
+        {
+            var idx = menuIndex;
+            var opened = await MainThreadDispatcher.RunAsync(() =>
             {
                 NativeContextMenuHelper.CloseMenu();
-                var menu = personId is { } id
-                    ? NativeContextMenuHelper.FindPersonMenuOnMainThread(id)
-                    : NativeContextMenuHelper.FindActionsMenu("ActionsDropdown") ??
-                      NativeContextMenuHelper.FindActionsMenu("FrameActions") ??
-                      NativeContextMenuHelper.FindActionsMenu("ActionsBar") ??
-                      FindAnyVisibleContextMenu();
+                PluginContextMenuBindings? menu;
+                if (personId is { } id)
+                {
+                    var menus = NativeContextMenuHelper.FindPersonMenusOnMainThread(id);
+                    menu = idx < menus.Count ? menus[idx] : null;
+                }
+                else
+                {
+                    menu = NativeContextMenuHelper.FindActionsMenu("ActionsDropdown") ??
+                           NativeContextMenuHelper.FindActionsMenu("FrameActions") ??
+                           NativeContextMenuHelper.FindActionsMenu("ActionsBar") ??
+                           FindAnyVisibleContextMenu();
+                }
                 return menu is not null && NativeContextMenuHelper.TryOpenMenu(menu, verifiedRecord: personId.HasValue && !verifiedShortcut);
             }, ct);
-            if (!opened) await Task.Delay(250, ct);
-        }
-
-        if (!opened) return (false, "No context menu was bound to the requested record.");
-        await Task.Delay(350, ct);
-        if (personId.HasValue)
-        {
-            for (var attempt = 0; attempt < 16; attempt++)
+            if (!opened)
             {
-                if (await MainThreadDispatcher.RunAsync(() => NativeContextMenuHelper.ReadOpenMenuEntries()
-                        .Any(entry => !entry.IsFolder && entry.Enabled && (matchEntry?.Invoke(entry) ?? true)), ct))
-                    break;
-                await Task.Delay(200, ct);
-            }
-        }
-
-        var (ok, matched) = await MainThreadDispatcher.RunAsync(() =>
-        {
-            var entries = NativeContextMenuHelper.ReadOpenMenuEntries();
-            NativeMenuEntry? hit = null;
-
-            if (matchEntry is not null)
-                hit = entries.FirstOrDefault(e => !e.IsFolder && e.Enabled && matchEntry(e));
-
-            // Exact/substring match on language-independent FM.GamePlugin.ActionID
-            foreach (var actionId in candidateActionIds)
-            {
-                hit = entries.FirstOrDefault(e =>
-                    !e.IsFolder && e.Enabled &&
-                    (e.Action.Equals(actionId, StringComparison.OrdinalIgnoreCase) ||
-                     e.Action.Contains(actionId, StringComparison.OrdinalIgnoreCase)));
-                if (hit is not null) break;
+                if (!personId.HasValue) return (false, "No context menu was bound to the requested record.");
+                continue;
             }
 
-            // 2. Fallback match on localized menu label/path
-            if (hit is null)
+            await Task.Delay(350, ct);
+            if (personId.HasValue)
             {
-                foreach (var kw in fallbackKeywords)
+                for (var attempt = 0; attempt < 12; attempt++)
                 {
-                    hit = entries.FirstOrDefault(e =>
-                        !e.IsFolder && e.Enabled &&
-                        (e.Shown.Contains(kw, StringComparison.OrdinalIgnoreCase) ||
-                         e.Path.Contains(kw, StringComparison.OrdinalIgnoreCase)));
-                    if (hit is not null) break;
+                    if (await MainThreadDispatcher.RunAsync(() => NativeContextMenuHelper.ReadOpenMenuEntries()
+                            .Any(entry => !entry.IsFolder && entry.Enabled && (matchEntry?.Invoke(entry) ?? true)), ct))
+                        break;
+                    await Task.Delay(200, ct);
                 }
             }
 
-            if (hit is null)
+            var (ok, matched, disabledMsg) = await MainThreadDispatcher.RunAsync(() =>
             {
+                var entries = NativeContextMenuHelper.ReadOpenMenuEntries();
+                var hit = FindMatchingMenuEntry(entries, candidateActionIds, fallbackKeywords, matchEntry, enabledOnly: true);
+                if (hit is not null)
+                {
+                    var invoked = NativeContextMenuHelper.TryInvokeEntry(hit.RawEntry, closeAfter: true);
+                    return (invoked, $"{hit.Path} [{hit.Action}]", (string?)null);
+                }
+
+                var disabledHit = FindMatchingMenuEntry(entries, candidateActionIds, fallbackKeywords, matchEntry, enabledOnly: false);
                 NativeContextMenuHelper.CloseMenu();
-                var sample = string.Join(", ", entries.Where(e => !e.IsFolder && e.Enabled).Take(12).Select(e => $"{e.Shown}({e.Action})"));
+
+                string? dMsg = null;
+                if (disabledHit is not null)
+                {
+                    dMsg = $"Matching action '{disabledHit.Path} [{disabledHit.Action}]' is DISABLED in FM27's menu (the player may already have an active/delegated contract offer, a recent refusal cooldown, or a club restriction).";
+                }
+
+                var enabledItems = entries.Where(e => !e.IsFolder && e.Enabled).ToList();
+                var unique = new List<string>();
+                var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var actionCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                // Surface contract actions first and cap repetitive status/reserves actions so contract items are never drowned out.
+                foreach (var e in enabledItems.OrderByDescending(DiagnosticPriority))
+                {
+                    var key = $"{e.Action}|{e.Shown}";
+                    if (!seenKeys.Add(key)) continue;
+                    var isBulkAction = e.Action.Equals("PersonSetPlayersTransferStatus", StringComparison.OrdinalIgnoreCase) ||
+                                       e.Action.Equals("PersonMakePlayersAvailableForReserves", StringComparison.OrdinalIgnoreCase);
+                    if (isBulkAction)
+                    {
+                        actionCounts.TryGetValue(e.Action, out var c);
+                        if (c >= 2) continue;
+                        actionCounts[e.Action] = c + 1;
+                    }
+                    unique.Add($"{e.Path}({e.Action})");
+                    if (unique.Count >= 18) break;
+                }
+                var disabledSummary = entries
+                    .Where(e => !e.IsFolder && !e.Enabled && DiagnosticPriority(e) >= 2)
+                    .Select(e => $"[DISABLED]{e.Path}({e.Action})")
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Take(6)
+                    .ToList();
+                var sample = string.Join(", ", unique);
+                if (disabledSummary.Count > 0)
+                    sample = string.IsNullOrEmpty(sample)
+                        ? string.Join(", ", disabledSummary)
+                        : $"{sample}; Disabled: {string.Join(", ", disabledSummary)}";
+
                 return (false, string.IsNullOrEmpty(sample)
                     ? "FM27 returned no enabled entries in the menu."
-                    : $"Action not found in menu. Available: {sample}");
+                    : $"Action not found in menu. Available: {sample}", dMsg);
+            }, ct);
+
+            if (ok)
+            {
+                if (confirmDialogAfter)
+                {
+                    await Task.Delay(450, ct);
+                    await MainThreadDispatcher.RunAsync(() =>
+                    {
+                        if (NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true })
+                            FMDialogHandler.Instance?.PressPrimaryButton(null);
+                    }, ct);
+                }
+                return (true, matched);
             }
 
-            var invoked = NativeContextMenuHelper.TryInvokeEntry(hit.RawEntry, closeAfter: true);
-            return (invoked, $"{hit.Path} [{hit.Action}]");
-        }, ct);
-
-        if (ok && confirmDialogAfter)
-        {
-            await Task.Delay(450, ct);
-            await MainThreadDispatcher.RunAsync(() =>
-            {
-                if (NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true })
-                    FMDialogHandler.Instance?.PressPrimaryButton(null);
-            }, ct);
+            if (disabledMsg is not null) disabledDiagnostic ??= disabledMsg;
+            if (!string.IsNullOrWhiteSpace(matched) &&
+                (lastDiagnostic is null || lastDiagnostic == "FM27 returned no enabled entries in the menu."))
+                lastDiagnostic = matched;
         }
 
-        return (ok, matched);
+        return (false, disabledDiagnostic ?? lastDiagnostic ?? "FM27 returned no enabled entries in the menu.");
+    }
+
+    private static NativeMenuEntry? FindMatchingMenuEntry(
+        List<NativeMenuEntry> entries,
+        string[] candidateActionIds,
+        string[] fallbackKeywords,
+        Func<NativeMenuEntry, bool>? matchEntry,
+        bool enabledOnly)
+    {
+        bool Eligible(NativeMenuEntry e) => !e.IsFolder && (enabledOnly ? e.Enabled : !e.Enabled);
+
+        if (matchEntry is not null)
+        {
+            var custom = entries.FirstOrDefault(e => Eligible(e) && matchEntry(e));
+            if (custom is not null) return custom;
+        }
+
+        foreach (var actionId in candidateActionIds)
+        {
+            var byId = entries.FirstOrDefault(e =>
+                Eligible(e) &&
+                (e.Action.Equals(actionId, StringComparison.OrdinalIgnoreCase) ||
+                 e.Action.Contains(actionId, StringComparison.OrdinalIgnoreCase)));
+            if (byId is not null) return byId;
+        }
+
+        foreach (var kw in fallbackKeywords)
+        {
+            var byKw = entries.FirstOrDefault(e =>
+                Eligible(e) &&
+                (e.Shown.Contains(kw, StringComparison.OrdinalIgnoreCase) ||
+                 e.Path.Contains(kw, StringComparison.OrdinalIgnoreCase)));
+            if (byKw is not null) return byKw;
+        }
+
+        return null;
+    }
+
+    private static int DiagnosticPriority(NativeMenuEntry e)
+    {
+        if (e.Action.Contains("Contract", StringComparison.OrdinalIgnoreCase) ||
+            e.Action.Contains("Offer", StringComparison.OrdinalIgnoreCase) ||
+            e.Action.Contains("Approach", StringComparison.OrdinalIgnoreCase) ||
+            e.Path.Contains("合同", StringComparison.OrdinalIgnoreCase) ||
+            e.Path.Contains("续约", StringComparison.OrdinalIgnoreCase))
+            return 3;
+        if (e.Action.Equals("PersonSetPlayersTransferStatus", StringComparison.OrdinalIgnoreCase) ||
+            e.Action.Equals("PersonMakePlayersAvailableForReserves", StringComparison.OrdinalIgnoreCase))
+            return 0;
+        if (e.Action.Contains("Transfer", StringComparison.OrdinalIgnoreCase) ||
+            e.Path.Contains("转会", StringComparison.OrdinalIgnoreCase))
+            return 2;
+        return 1;
     }
 
     private static PluginContextMenuBindings? FindAnyVisibleContextMenu()
