@@ -1,6 +1,7 @@
 using System.Text.Json;
 using FM.UI;
 using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 using SI.Bindable;
 using UnityEngine.UIElements;
@@ -772,11 +773,16 @@ internal static partial class NativeClubAndTransfers
         if (!await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, target.Player.Name, ct))
             return RejectRecruitment($"Could not open the verified profile for '{target.Player.Name}'.{freeAgentNote}");
 
+        // Best effort: give the opened profile a moment to bind its own action menus. A profile whose name element
+        // differs (external players, localized names) must not fail the bid, so the result is deliberately ignored.
+        await NativeFormAndPersonHelper.WaitForPlayerProfileAsync(target.Player.Name, ct);
+
         var (invoked, detail) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(
-            ["PersonMakeOfferForPlayer"], [], ct, personId: playerId);
+            RecruitmentMenuRules.TransferBidActionIds, RecruitmentMenuRules.TransferBidFallbackKeywords, ct, personId: playerId);
         if (!invoked && detail == "FM27 returned no enabled entries in the menu.")
             (invoked, detail) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(
-                ["PersonMakeOfferForPlayer"], [], ct, personId: playerId, verifiedShortcut: true);
+                RecruitmentMenuRules.TransferBidActionIds, RecruitmentMenuRules.TransferBidFallbackKeywords, ct,
+                personId: playerId, verifiedShortcut: true);
         if (!invoked)
             return RejectRecruitment($"FM27 did not expose an offer for '{target.Player.Name}'. {detail}{freeAgentNote}");
 

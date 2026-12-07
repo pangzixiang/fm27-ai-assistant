@@ -3,6 +3,20 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.36] - 2026-12-07
+
+### Fixed
+- `propose_transfer_or_loan_bid` no longer fails with `Rejected: No context menu was bound to the requested record.`
+  for contracted external players (Hermes issue `c394419b2c`). `FindPersonMenuOnMainThread` only resolved the person
+  through `GameStateReader.VerifiedSquadPersonPath`, which searches `Human.Team.Players` alone, so every transfer or
+  loan target found by `search_players`, a shortlist or the player database resolved to `null`.
+  `NativeContextMenuHelper.ResolvePersonReferenceOnMainThread` now resolves own-squad players, the rows pinned by
+  `search_players` (`fm27ai.g{PullGen}.playerSearch.verified.{playerId}`, `fm27ai.market.row0..199`) and any other
+  bound `PersonReference` whose `UniqueId` matches (an open profile or shortlist row), and menu selection is ranked by
+  the new pure `RecruitmentMenuRules.RankMenuContainer` (FrameActions > ActionsBar > ActionsDropdown > table row).
+- The bid now waits briefly for the opened profile before invoking the menu, and matches `PersonMakeOfferForPlayer`
+  plus localized labels (提出报价 / 转会报价 / 租借报价 / Make Offer / Make an Offer).
+
 ## [2.1.35] - 2026-12-07
 
 ### Fixed

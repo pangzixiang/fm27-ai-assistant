@@ -1,5 +1,6 @@
 using FM.GamePlugin;
 using FM.UI;
+using Fm27AiAssistant.Core.Domain;
 using SI.Core;
 using SI.UI;
 using UnityEngine;
@@ -72,14 +73,49 @@ internal static class NativeContextMenuHelper
         return null;
     }
 
+    /// <summary>
+    /// Resolves the <see cref="PersonReference"/> bound anywhere in FM27 for <paramref name="playerId"/>.
+    /// Own-squad players resolve through the verified squad path; external transfer / loan targets (players found by
+    /// search_players, market rows, shortlists) resolve through the rows pinned by search_players; anything else that
+    /// is already bound (an open profile, a shortlist row) is found by walking the binding tree.
+    /// Hermes issue c394419b2c: only the human squad was searched, so every external player resolved to null and
+    /// propose_transfer_or_loan_bid could never bind a context menu.
+    /// </summary>
+    internal static PersonReference? ResolvePersonReferenceOnMainThread(int playerId)
+    {
+        if (playerId <= 0) return null;
+        try
+        {
+            var bound = false;
+            if (PinnedCandidateLookup.FindPinnedPathOnMainThread(playerId, ref bound) is { } pinned &&
+                BindingAccess.TryGetValue(pinned)?.Get()?.TryCast<PersonReference>() is { } pinnedPerson)
+                return pinnedPerson;
+        }
+        catch { }
+
+        try
+        {
+            var idStr = playerId.ToString();
+            foreach (var (path, _) in BindingAccess.WalkTree(60000))
+            {
+                if (!path.EndsWith(".UniqueId", StringComparison.Ordinal)) continue;
+                if (!string.Equals(BindingAccess.TryReadString(path), idStr, StringComparison.Ordinal)) continue;
+                var personPath = path[..^".UniqueId".Length];
+                if (string.IsNullOrWhiteSpace(personPath)) continue;
+                if (BindingAccess.TryGetValue(personPath)?.Get()?.TryCast<PersonReference>() is { } person)
+                    return person;
+            }
+        }
+        catch { }
+        return null;
+    }
+
     internal static PluginContextMenuBindings? FindPersonMenuOnMainThread(int playerId)
     {
-        var bound = false;
-        var path = GameStateReader.VerifiedSquadPersonPath(playerId, ref bound);
-        if (path is null || BindingAccess.TryGetValue(path)?.Get()?.TryCast<PersonReference>() is not { } person)
-            return null;
+        if (ResolvePersonReferenceOnMainThread(playerId) is not { } person) return null;
 
-        PluginContextMenuBindings? matchingRow = null;
+        PluginContextMenuBindings? best = null;
+        var bestScore = -1;
         foreach (var element in NativeUiTableHelper.AllElements())
         {
             if (!NativeUiTableHelper.IsShown(element) || !element.enabledInHierarchy ||
@@ -95,13 +131,16 @@ internal static class NativeContextMenuHelper
                 if (target.CombinedIndexAndType == person.CombinedIndexAndType) hasTarget = true;
                 else hasOtherPerson = true;
             }
-            if (!hasTarget || hasOtherPerson) continue;
-            if (NativeUiTableHelper.HasAncestorNamed(element, "FrameActions") ||
-                NativeUiTableHelper.HasAncestorNamed(element, "ActionsBar"))
-                return menu;
-            matchingRow ??= menu;
+            if (!RecruitmentMenuRules.MatchesPersonContext(hasTarget, hasOtherPerson)) continue;
+            var score = RecruitmentMenuRules.RankMenuContainer(
+                NativeUiTableHelper.HasAncestorNamed(element, "FrameActions"),
+                NativeUiTableHelper.HasAncestorNamed(element, "ActionsBar"),
+                NativeUiTableHelper.HasAncestorNamed(element, "ActionsDropdown"));
+            if (score <= bestScore) continue;
+            best = menu;
+            bestScore = score;
         }
-        return matchingRow;
+        return best;
     }
 
     public static bool TryOpenMenu(PluginContextMenuBindings menu, bool verifiedRecord = false)

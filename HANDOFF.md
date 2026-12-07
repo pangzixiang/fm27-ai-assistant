@@ -1,5 +1,21 @@
 # 开发交接
 
+## 2026-12-07 v2.1.36 修复 Hermes 工单 `c394419b2c`（外部有合同球员转会报价菜单未绑定）
+
+- 根因：`NativeContextMenuHelper.FindPersonMenuOnMainThread(int playerId)` 仅通过 `GameStateReader.VerifiedSquadPersonPath(playerId)` 查找本队 `Human.Team.Players`，对任何外部有合同引援目标恒返回 `null`，导致 `propose_transfer_or_loan_bid` 一律 `Rejected`（「FM27 did not expose an offer for '<球员名>'. No context menu was bound to the requested record.」）。
+- 实现（`mcode` `minimax/MiniMax-M4` `--effort max` 编写 + 主 Agent Diff 审阅与实机验收）：
+  - 新增纯领域规则 `src/Fm27AiAssistant.Core/Domain/RecruitmentMenuRules.cs`（`RankMenuContainer` 排序 `FrameActions > ActionsBar > ActionsDropdown > 表格行`、`MatchesPersonContext`、`TransferBidActionIds` 与中英文 `TransferBidFallbackKeywords`）。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeContextMenuHelper.cs`：新增 `ResolvePersonReferenceOnMainThread(playerId)`，先经 `PinnedCandidateLookup.FindPinnedPathOnMainThread`（本队 + `search_players` 钉住行 + 市场行）解析，再回退扫描绑定树 `.UniqueId` 解析外部球员 `PersonReference`；`FindPersonMenuOnMainThread` 按 `RecruitmentMenuRules.RankMenuContainer` 择优选取目标球员唯一绑定的菜单。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeClubAndTransfers.FullAuto.cs`：`ExecuteRealTransferOrLoanBidAsync` 打开档案后增加尽力而为的 `WaitForPlayerProfileAsync` 等待，并传入共享的 `TransferBidActionIds` 与 `TransferBidFallbackKeywords`。
+  - 文档与版本：更新 `Directory.Build.props`、`Plugin.cs`、`CHANGELOG.md`、`skills/fm27-mcp-use/SKILL.md`，版本升至 `2.1.36`。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 411/411 通过（含新增 `V136TransferBidMenuTests` 20 项）。
+- 141 实机（独立副本 `FM27-BidQA-v2136.fm`，柏林赫塔 `2029-01-17`）：
+  - `navigate_to_screen(recruitment)` → `search_players(position="左后卫", max_age=30, limit=10)`（`totalMatches=343`）选中外部有合同球员 `阿比拉夫兹尔·贾拉利 (#29223847, 波斯波利斯)`。
+  - `propose_transfer_or_loan_bid(bid_type="transfer", fee=500000)` 返回 `Processing`（`e908bdc7b0`），经 `wait_for_proposal` 回读 `Applied`（`FM27 offer acknowledgment; fee=500000`）。
+- 正式档核对与收尾：`FM27-AUTO-2026-07-15.fm` 哈希 `A816445ED377F960DC3DD06D8A28E7887079CC7EEDBBA205B06BE7E80DF04E83` 在部署前后与回载后完全一致；已回载（2029-01-17 柏林赫塔、`full_auto`、关闭赛前自动存档）；`FM27-BidQA-v2136.fm`、`Downloads\fm27-v2136` 与计划任务 `FM27-Launch-v2136` 已清理。
+- 发行资产：`FM27AiAssistant-v2.1.36-win-x64-full.zip`（SHA-256 `48e093ed9373fdc6027fe01df916afaa765b4f96194b374a8ca74a4cdcf870cf`）、`FM27AiAssistant-v2.1.36-hermes.zip`（`98906684d1aee4ab66acd2c06c7df2c572246a4e972cf046b2f5616cc93e7197`）。
+- Hermes（Orange Pi）：`fm27` 与 `fm27-local` 的 `fm27-mcp-use/SKILL.md` 已同步到 v2.1.36（SHA-256 `269060e23befa924940161255244f7fee6a11a91baa8e2ecba5a651550a47927`，备份在 `backups/fm27-v2136.v2136/`）；`BUGS.md` 已补 v2.1.36 复验（备份 `BUGS.md.bak-v2136`）；`server-hermes` 已重启并从容器内复验 `version=2.1.36.0` 与正式档状态。
+
 ## 2026-12-07 v2.1.35 修复 Hermes 工单 `e317dffe88`（`propose_training_week_style` 首次 60s 超时）与 `player_training` 姓名冷绑定匹配
 
 - 根因：
