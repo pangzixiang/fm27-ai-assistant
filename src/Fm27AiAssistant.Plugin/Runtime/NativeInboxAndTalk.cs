@@ -1,5 +1,6 @@
 using FM.UI;
 using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 using SI.Bindable;
 using SI.Core;
@@ -447,8 +448,7 @@ internal static class NativeInboxAndTalk
                 }
             }
 
-            // Read StandardButton SpeakToAction options
-            var seenLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // Read StandardButton and SpeakToAction dropdown options in a single deterministic order.
             foreach (var el in NativeUiTableHelper.AllElements())
             {
                 if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
@@ -460,22 +460,9 @@ internal static class NativeInboxAndTalk
                         canEnd = true;
                         continue;
                     }
-                    if (el.name == "StandardButton" && ev.Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var text = NativeGameFlow.ReadButtonText(btn);
-                        if (string.IsNullOrWhiteSpace(text) || !seenLabels.Add(text)) continue;
-                        if (text.Contains("助教", StringComparison.OrdinalIgnoreCase) || text.Contains("Assistant", StringComparison.OrdinalIgnoreCase))
-                            canDelegate = true;
-                        options.Add(new ConversationOption
-                        {
-                            Index = options.Count,
-                            Text = text,
-                            IsEnabled = true
-                        });
-                    }
                 }
                 else if (el.TryCast<SIDropdown>() is { } dd &&
-                         (el.name?.Contains("Gesture", StringComparison.OrdinalIgnoreCase) ?? false))
+                         !ConversationOptionRules.IsSpeakToActionDropdownName(el.name))
                 {
                     try
                     {
@@ -488,6 +475,20 @@ internal static class NativeInboxAndTalk
                     }
                     catch { }
                 }
+            }
+
+            foreach (var item in CollectConversationOptionsOnMainThread())
+            {
+                if (item.Button is not null &&
+                    (item.Text.Contains("助教", StringComparison.OrdinalIgnoreCase) ||
+                     item.Text.Contains("Assistant", StringComparison.OrdinalIgnoreCase)))
+                    canDelegate = true;
+                options.Add(new ConversationOption
+                {
+                    Index = item.Index,
+                    Text = item.Text,
+                    IsEnabled = item.IsEnabled
+                });
             }
         }
         catch { }
@@ -515,6 +516,9 @@ internal static class NativeInboxAndTalk
         };
     }
 
+    private const int ConversationResponsePolls = 8;
+    private const int ConversationResponsePollMs = 250;
+
     public static async Task<GameActionApplyResult> ExecuteRespondConversationAsync(ActionStep step, CancellationToken ct)
     {
         var action = step.Parameters.GetValueOrDefault("action", "reply").Trim().ToLowerInvariant();
@@ -525,19 +529,58 @@ internal static class NativeInboxAndTalk
         if (!before.IsActive)
             return new GameActionApplyResult { Submitted = false, ObservedStatus = VerificationStatus.Failed, Message = "No active conversation in FM27." };
 
+        if (action == "reply")
+        {
+            if (optionIndex < 0 || optionIndex >= before.Options.Count)
+            {
+                return new GameActionApplyResult
+                {
+                    Submitted = false,
+                    ObservedStatus = VerificationStatus.Failed,
+                    Message = $"Conversation option_index {optionIndex} is out of range ({before.Options.Count} options available)."
+                };
+            }
+            if (!before.Options[optionIndex].IsEnabled)
+            {
+                return new GameActionApplyResult
+                {
+                    Submitted = false,
+                    ObservedStatus = VerificationStatus.Rejected,
+                    Message = $"Conversation option {optionIndex} ('{before.Options[optionIndex].Text}') is currently disabled in FM27."
+                };
+            }
+        }
+
         var ok = await MainThreadDispatcher.RunAsync(() => TryRespondConversationOnMainThread(action, optionIndex, gesture), ct);
         if (!ok)
             return new GameActionApplyResult { Submitted = false, ObservedStatus = VerificationStatus.Failed, Message = $"Could not execute conversation action '{action}'." };
 
-        await Task.Delay(500, ct);
-        var after = await MainThreadDispatcher.RunAsync(ReadActiveConversationOnMainThread, ct);
+        await Task.Delay(300, ct);
+        ConversationSnapshot after = before;
+        ActiveDialogSnapshot? afterDialog = null;
+        var (status, message) = (VerificationStatus.Unverified, string.Empty);
+        for (var poll = 0; poll < ConversationResponsePolls; poll++)
+        {
+            if (poll > 0)
+                await Task.Delay(ConversationResponsePollMs, ct);
+            (after, afterDialog) = await MainThreadDispatcher.RunAsync(() =>
+                (ReadActiveConversationOnMainThread(), NativeGameFlow.ReadActiveDialogOnMainThread()), ct);
+            (status, message) = ConversationOptionRules.EvaluateResponse(action, before, after, afterDialog);
+            if (status == VerificationStatus.Applied)
+                break;
+        }
+
+        var flow = await MainThreadDispatcher.RunAsync(NativeGameFlow.ReadGameFlowStateOnMainThread, ct);
         return new GameActionApplyResult
         {
             Submitted = true,
-            ObservedStatus = VerificationStatus.Applied,
-            Message = after.IsActive ? $"Submitted '{action}'; conversation continues ({after.Options.Count} options)." : $"Submitted '{action}'; conversation ended.",
+            ObservedStatus = status,
+            Message = message,
             ReadbackBefore = before.PromptText,
-            ReadbackAfter = after.IsActive ? after.PromptText : "ConversationEnded"
+            ReadbackAfter = afterDialog is { IsOpen: true } dialog
+                ? $"Dialog:{dialog.Title}"
+                : after.IsActive ? after.PromptText : "ConversationEnded",
+            FlowState = flow
         };
     }
 
@@ -782,7 +825,7 @@ internal static class NativeInboxAndTalk
     {
         dropdown = null;
         if (!el.enabledInHierarchy ||
-            (el.name?.Contains("Gesture", StringComparison.OrdinalIgnoreCase) ?? false))
+            !ConversationOptionRules.IsSpeakToActionDropdownName(el.name))
             return false;
         var dd = el.TryCast<SIDropdown>();
         if (dd?.m_choices is not { Count: > 0 }) return false;
@@ -792,8 +835,54 @@ internal static class NativeInboxAndTalk
         return true;
     }
 
+    private sealed record ConversationOptionBinding(
+        int Index,
+        string Text,
+        bool IsEnabled,
+        SIButton? Button,
+        SIDropdown? Dropdown,
+        int DropdownChoiceIndex);
+
+    private static List<ConversationOptionBinding> CollectConversationOptionsOnMainThread()
+    {
+        var result = new List<ConversationOptionBinding>();
+        var seenLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var elements = NativeUiTableHelper.AllElements();
+
+        // Pass 1: standard SpeakToAction reply buttons
+        foreach (var el in elements)
+        {
+            if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+            if (el.name != "StandardButton" || el.TryCast<SIButton>() is not { } btn) continue;
+            var ev = NativeGameFlow.DescribeButtonEvents(btn);
+            if (!ev.Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase)) continue;
+            var text = NativeGameFlow.ReadButtonText(btn);
+            if (string.IsNullOrWhiteSpace(text) || !seenLabels.Add(text)) continue;
+            result.Add(new ConversationOptionBinding(result.Count, text, true, btn, null, -1));
+        }
+
+        // Pass 2: SpeakToAction dropdown choices (e.g. press-conference "选择一支球队 >" questions)
+        foreach (var el in elements)
+        {
+            if (!NativeUiTableHelper.IsShown(el) || !IsInboxResponseDropdown(el, out var dd)) continue;
+            var dropdownLabel = NativeGameFlow.ReadButtonText(el);
+            var choices = dd!.m_choices!;
+            for (var i = 0; i < choices.Count; i++)
+            {
+                var choice = choices[i];
+                var choiceText = BindingAccess.CleanRichText(GameActionExecutor.ExtractChoiceText(choice)).Trim();
+                var optionLabel = ConversationOptionRules.FormatDropdownOptionLabel(dropdownLabel, choiceText);
+                if (string.IsNullOrWhiteSpace(optionLabel) || !seenLabels.Add(optionLabel)) continue;
+                var isEnabled = !GameActionExecutor.IsDropdownChoiceDisabled(choice);
+                result.Add(new ConversationOptionBinding(result.Count, optionLabel, isEnabled, null, dd, i));
+            }
+        }
+
+        return result;
+    }
+
     private static string FormatDropdownActionLabel(string dropdownLabel, string choiceText) =>
-        string.IsNullOrWhiteSpace(dropdownLabel) ? choiceText : $"{dropdownLabel}: {choiceText}";
+        ConversationOptionRules.FormatDropdownOptionLabel(dropdownLabel, choiceText);
 
     private static string StripDropdownPrefix(string actionId, string dropdownLabel)
     {
@@ -877,25 +966,31 @@ internal static class NativeInboxAndTalk
                 }
             }
 
-            var buttons = new List<SIButton>();
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var el in NativeUiTableHelper.AllElements())
+            var options = CollectConversationOptionsOnMainThread();
+            if (action == "delegate_assistant")
             {
-                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
-                if (el.name != "StandardButton" || el.TryCast<SIButton>() is not { } btn) continue;
-                var ev = NativeGameFlow.DescribeButtonEvents(btn);
-                if (!ev.Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase)) continue;
-                var text = NativeGameFlow.ReadButtonText(btn);
-                if (string.IsNullOrWhiteSpace(text) || !seen.Add(text)) continue;
-
-                if (action == "delegate_assistant" &&
-                    (text.Contains("助教", StringComparison.OrdinalIgnoreCase) || text.Contains("Assistant", StringComparison.OrdinalIgnoreCase)))
-                    return NativeUiTableHelper.ClickButton(btn);
-                buttons.Add(btn);
+                var delegateBtn = options.FirstOrDefault(o =>
+                    o.Button is not null && o.IsEnabled &&
+                    (o.Text.Contains("助教", StringComparison.OrdinalIgnoreCase) ||
+                     o.Text.Contains("Assistant", StringComparison.OrdinalIgnoreCase)));
+                if (delegateBtn?.Button is not null)
+                    return NativeUiTableHelper.ClickButton(delegateBtn.Button);
+                return false;
             }
 
-            if (action == "reply" && optionIndex >= 0 && optionIndex < buttons.Count)
-                return NativeUiTableHelper.ClickButton(buttons[optionIndex]);
+            if (action == "reply" && optionIndex >= 0 && optionIndex < options.Count)
+            {
+                var target = options[optionIndex];
+                if (!target.IsEnabled)
+                    return false;
+                if (target.Button is not null)
+                    return NativeUiTableHelper.ClickButton(target.Button);
+                if (target.Dropdown is not null && target.DropdownChoiceIndex >= 0)
+                {
+                    SelectInboxDropdownChoice(target.Dropdown, target.DropdownChoiceIndex);
+                    return true;
+                }
+            }
         }
         catch { }
         return false;

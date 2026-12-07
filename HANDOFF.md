@@ -1,5 +1,23 @@
 # 开发交接
 
+## 2026-12-07 v2.1.38 修复 Hermes 工单 `6aba35e0e2`（新闻发布会下拉框题无选项与 `end_talk` 假阳性回执）
+
+- 根因：
+  1. FM27 赛前新闻发布会的「选择一支球队 >」类问题渲染为带 `SpeakToActionEventContext` 的 `GenericDropdown`（13 个球队选项），`NativeInboxAndTalk.ReadActiveConversationOnMainThread` 与 `TryRespondConversationOnMainThread` 仅扫描 `StandardButton` 和 `Gesture` 下拉框，导致 `options` 为空、无法作答；且 `respond_conversation` schema 的 `option_index.maximum=20` 对大联赛下拉项偏紧。
+  2. `ExecuteRespondConversationAsync` 固定等 500ms 后无条件返回 `Applied`，未区分对话结束、弹出确认框或状态未变化。
+- 实现：
+  - 新增 `src/Fm27AiAssistant.Core/Domain/ConversationOptionRules.cs`（下拉排除 `Gesture`、标签格式化、选项签名与 `EvaluateResponse` 严格判定）。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeInboxAndTalk.cs`：抽取统一 `CollectConversationOptionsOnMainThread()`（按钮在前、非 Gesture 的 `SpeakToAction` 下拉项在后，读写完全同序）；`TryRespondConversationOnMainThread` 支持按 `option_index` 触发下拉选择；`ExecuteRespondConversationAsync` 改为 `300ms` + 最多 `8×250ms` 有界轮询并附带 `FlowState`，`end_talk` 仅在对话结束或弹出确认框时返回 `Applied`（否则 `Unverified`）。
+  - `src/Fm27AiAssistant.Core/Agent/AgentToolRegistry.cs`：`respond_conversation` 的 `option_index.maximum` 提高至 `100`；版本升至 `2.1.38`，同步更新 `CHANGELOG.md` 与 `skills/fm27-mcp-use/SKILL.md`。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 462/462 通过（新增 `V138ConversationDropdownTests` 17 项）。
+- 141 实机（独立副本 `FM27-PressDropdownQA-v2138.fm`，柏林赫塔 `2029-04-07` 对阵 VfL 波鸿 1848 赛前发布会）：
+  - `get_active_conversation` 完整读回第 6/6 问全部 **13 个下拉框选项**（`选择一支球队: 荷尔斯泰因基尔`、`杜塞尔多夫`、`FC圣保利` 等）。
+  - `respond_conversation(action="reply", option_index=0)` 返回 **`Applied`**，成功提交「荷尔斯泰因基尔」并推进到 5 个追问选项。
+  - `respond_conversation(action="end_talk")` 返回 **`Applied`**（`ConversationEnded`），退出发布会回到 `Inbox`。
+- 正式档核对与收尾：`FM27-AUTO-2026-07-15.fm` SHA-256 `EA5A6B278982749996D9E841A040F11D5790D22CDBFE2172494E09074CC96099` 在部署前后与回载后完全一致；已回载并恢复 `full_auto`、关闭赛前自动存档；已清理 `FM27-PressDropdownQA-v2138.fm`、`Downloads\fm27-v2138` 与 `FM27-Launch-v2138`。
+- 发行资产：`FM27AiAssistant-v2.1.38-win-x64-full.zip`（SHA-256 `e49691bd99fbbb97dd43b97d6bcb941dbf06428742d35f64fef1ec7dd393dc6d`）、`FM27AiAssistant-v2.1.38-hermes.zip`（`d8a8132e1b5e97abbf1093f5dc9c2f9d02545babeb4c5d0adbda75811c584d0e`）。
+- Hermes（Orange Pi）：`fm27` 与 `fm27-local` 的 `fm27-mcp-use/SKILL.md` 已同步到 v2.1.38（SHA-256 `0eeb79ffc084bb85bcea60445c03623e09200132ca24512a532f4e8465abc856`，备份在 `backups/fm27-v2138.v2138/`），`server-hermes` 已重启并从容器内复验 `version=2.1.38.0` 与正式档状态。
+
 ## 2026-12-07 修复 Hermes `objective: null` 停手时轮换出空会话
 
 - 根因：bot 在 `2029-04-07` 因赛前发布会下拉框阻塞（工单 `6aba35e0e2`）主动停手并发出 `FM27-HANDOFF`（`objective: null`）时，`handler.py` 仍调用 `_hmwa_rotate_exhausted_session` 结束了带最终汇报的会话 `20261207_101110_0003a0f1`（466 条消息）并切到全新的 0 消息空会话 `20261207_105338_7700868c`，导致手机端看不到刚发出的汇报且显示空会话。

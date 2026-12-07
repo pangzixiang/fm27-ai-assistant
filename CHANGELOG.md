@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.38] - 2026-12-07
+
+### Fixed
+- `get_active_conversation` and `respond_conversation` now read and submit `SpeakToAction` dropdown options (such as press-conference `"选择一支球队 >"` club pickers, Hermes issue `6aba35e0e2`). Both paths share one deterministic option collector (`StandardButton` options first, then enabled/disabled non-gesture `SIDropdown` choices formatted as `"<label>: <choice>"`), and `respond_conversation`'s `option_index` schema upper bound is raised from 20 to 100.
+- `respond_conversation` now polls with a bounded settle window (`300ms` + up to `8×250ms`) and verifies actual state changes via `ConversationOptionRules.EvaluateResponse`: `end_talk` returns `Applied` only when the conversation ends or FM27 opens a confirmation dialog (otherwise `Unverified` instead of false `Applied`), and `reply` verifies prompt/options/transcript change or dialog opening and returns `FlowState` in the receipt.
+
 ## [2.1.37] - 2026-12-07
 
 ### Fixed
