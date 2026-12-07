@@ -175,6 +175,12 @@ async def settle_checkpoint(authority, ref, key, entry, admission_id, run_genera
 
         # Consume before the next admission so an unknown outcome cannot replay the segment.
         path.unlink()
+        if objective is None:
+            LOG.info(
+                "FM27 checkpoint stopped without rotation (%s, session=%s)",
+                boundary, active.session_id,
+            )
+            return
         if reuse:
             target = active
             LOG.info("FM27 continuing in transcript %s after %d match(es), prompt tokens=%d",
@@ -187,8 +193,6 @@ async def settle_checkpoint(authority, ref, key, entry, admission_id, run_genera
                      active.session_id, target.session_id, boundary, matches, prompt_tokens)
             matches = 0
 
-        if objective is None:
-            return
         owner = ref.session_id if source.platform == Platform.LOCAL else authority.logical_owner(target.session_id)
         if await has_pending(owner) or not current(target.session_id):
             return

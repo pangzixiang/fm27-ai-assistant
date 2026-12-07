@@ -1,5 +1,14 @@
 # 开发交接
 
+## 2026-12-07 修复 Hermes `objective: null` 停手时轮换出空会话
+
+- 根因：bot 在 `2029-04-07` 因赛前发布会下拉框阻塞（工单 `6aba35e0e2`）主动停手并发出 `FM27-HANDOFF`（`objective: null`）时，`handler.py` 仍调用 `_hmwa_rotate_exhausted_session` 结束了带最终汇报的会话 `20261207_101110_0003a0f1`（466 条消息）并切到全新的 0 消息空会话 `20261207_105338_7700868c`，导致手机端看不到刚发出的汇报且显示空会话。
+- 改动：
+  - `integrations/hermes/fm27-career-rotation/handler.py`：`settle_checkpoint` 消费交接文件后，若 `objective is None`，记录日志并直接返回，不再调用 `_hmwa_rotate_exhausted_session` 创建 0 消息空会话。
+  - `integrations/hermes/fm27-career-rotation/SOUL-addendum.md` 与 `README.md`：明确遇到阻塞需要玩家介入时直接普通回复停下、不发轮换指令，且 `objective: null` 停手时保留当前汇报会话。
+- 验证：隔离 Python 单元测试覆盖 `objective=None`（消费文件、不轮换、不注入）、`week:` 带目标（轮换并注入）与 `match:` 低于 token 阈值（同会话复用并注入）三路径全部通过。
+- Orange Pi 部署：备份至 `profiles/fm27/backups/fm27-no-empty-rotation-20261207/`，部署新版 `handler.py`（SHA-256 `5a07be226256d8dd7be8467c399a5d7b9fd7f7d8a0ed0a52c292f6a030a4a468`）与 `SOUL.md`，重启 `server-hermes` 并刷新 `fm27` 会话提示。
+
 ## 2026-12-07 v2.1.37 修复 Hermes 工单 `fccb64ad41`（战术批首步 Unverified 中止）与 `9bc14e1be9`（`get_proposal_status` 挂死 60s）
 
 - 根因：
