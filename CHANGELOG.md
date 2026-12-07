@@ -3,6 +3,16 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.41] - 2026-12-07
+
+### Fixed
+- `propose_contract_offer(operation="start_renewal")` no longer stops at FM27's native 「开始合同协商？」 / "Enter Contract Negotiations?" modal confirmation (Hermes issue `6b7325a059`, MEDIUM / ui_mismatch). The action previously clicked `PersonOfferContract`, slept 500ms and blindly returned `Applied`, leaving FM27 waiting on the dialog (title 「开始合同协商？」, body 「你即将在未和球员经纪人沟通的情况下开始与球员进行合同协商…」, buttons 是/否) while `get_contract_negotiation` reported `isActive=false, stage=None` and `submit_offer` failed with an unhelpful "Could not execute contract 'submit_offer' on current screen.".
+- New pure `ContractNegotiationDialogRules` (`IsStartContractNegotiationConfirmDialog`, `FormatDialogBlockedNote`, `EvaluateStartRenewalOutcome`) recognises the confirmation dialog in Chinese and English and classifies the outcome.
+- `start_renewal` / `ask_agent` now: (a) return `Applied` immediately when a negotiation panel is already open (idempotent), (b) press primary on an already raised 「开始合同协商？」 dialog and skip straight to verification, (c) after invoking the context menu action poll up to 10s (every 250ms), auto-confirming the confirmation dialog via `NativeGameFlow.TryAnswerDialogOnMainThread("primary", null)` (FMDialogHandler plus UI Toolkit `[DIALOG]` button fallback) and breaking as soon as the negotiation panel or an active conversation opens, and (d) return `Applied` / `PendingInGame` / `Unverified` from `EvaluateStartRenewalOutcome` instead of a blind `Applied`.
+- `start_free_agent` uses the same rule instead of the hardcoded `Confirm1749837424` body match, so both localised dialogs are confirmed.
+- `get_contract_negotiation` now surfaces any blocking modal dialog in both `nextAction` and `note` (e.g. "FM27 modal dialog '开始合同协商？' is open (buttons: 是, 否). Call respond_dialog(action=\"primary\") to proceed or dismiss it.").
+- `submit_offer` / `set_promises` / `finalize` / `walk_away` failures now explain whether a modal dialog must be answered with `respond_dialog` or whether no negotiation panel is open (call `start_renewal` first, then read `get_contract_negotiation`).
+
 ## [2.1.40] - 2026-12-07
 
 ### Fixed

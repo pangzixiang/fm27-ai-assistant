@@ -1305,7 +1305,7 @@ internal static class NativeGameFlow
         catch { }
     }
 
-    private static bool TryAnswerDialogOnMainThread(string action, string? buttonLabel)
+    internal static bool TryAnswerDialogOnMainThread(string action, string? buttonLabel)
     {
         try
         {

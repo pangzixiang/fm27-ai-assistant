@@ -2041,6 +2041,13 @@ internal static partial class NativeClubAndTransfers
             PendingInboxMessageId = pendingMessageId
         });
 
+        // An open modal dialog (e.g. 「开始合同协商？」) blocks the negotiation panel; say so instead of
+        // reporting a bare "no negotiation panel".
+        var dialogNote = decision.IsActive
+            ? null
+            : Fm27AiAssistant.Core.Domain.ContractNegotiationDialogRules.FormatDialogBlockedNote(
+                NativeGameFlow.ReadActiveDialogOnMainThread());
+
         return new ContractNegotiationSnapshot
         {
             IsActive = decision.IsActive,
@@ -2052,9 +2059,9 @@ internal static partial class NativeClubAndTransfers
             LastProposalOperation = last?.Operation,
             SubmittedToGame = decision.SubmittedToGame,
             PendingInboxMessageId = decision.PendingInboxMessageId,
-            NextAction = decision.NextAction,
+            NextAction = dialogNote ?? decision.NextAction,
             PlayerMismatch = decision.PlayerMismatch,
-            Note = decision.IsActive ? null : "No open negotiation panel and no submitted contract offer for this player."
+            Note = dialogNote ?? (decision.IsActive ? null : "No open negotiation panel and no submitted contract offer for this player.")
         };
     }
 

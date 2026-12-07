@@ -1,5 +1,24 @@
 # 开发交接
 
+## 2026-12-07 v2.1.41 修复 Hermes 工单 `6b7325a059`（`start_renewal` 误报 `Applied` 与「开始合同协商？」弹窗阻塞）
+
+- 根因：
+  1. 对球员调用 `propose_contract_offer(operation="start_renewal")` 点击 `PersonOfferContract` 后，FM27 会弹出原生模态确认框「开始合同协商？」（`你即将在未和球员经纪人沟通的情况下开始与球员进行合同协商。确定现在要开始合同协商吗？`，按钮 `是/否`）。
+  2. 原 `start_renewal` 在点击后仅等待 500ms 即盲目返回 `Applied`，未自动确认该确认框、未轮询等待谈判面板真正打开；同时 `ReadContractNegotiationOnMainThread` 未检查模态弹窗，导致 `get_contract_negotiation` 报 `isActive=false, stage=None` 掩盖了弹窗阻塞，`submit_offer` 也只报泛化错误。
+- 实现（`mcode` `minimax/MiniMax-M4` `--effort max` 编写 + 主 Agent Diff 审阅、补 `IsNegotiationPanelOpen` 仅认 `Promises`/`Terms`/`Started` 面板与部署验收）：
+  - 新增 `src/Fm27AiAssistant.Core/Domain/ContractNegotiationDialogRules.cs`：纯规则识别中英文「开始合同协商？」/ `"Enter Contract Negotiations?"` 确认框（含 `Confirm1749837424`）、格式化阻塞弹窗指引 `FormatDialogBlockedNote`，以及 4 分支 `EvaluateStartRenewalOutcome`（面板已开 `Applied` / 对话已开 `Applied` / 其他弹窗阻塞 `PendingInGame` / 未出现面板 `Unverified`）。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeGameFlow.cs`：`TryAnswerDialogOnMainThread` 改为 `internal`，供合同流通过 `FMDialogHandler` 与 UI Toolkit `[DIALOG]` 双路径自动点主按钮。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeClubAndTransfers.FullAuto.cs`：`start_free_agent` 与 `start_renewal` 统一使用 `ContractNegotiationDialogRules`；`start_renewal` 支持幂等复用（仅当 `IsNegotiationPanelOpen` 即 `Promises`/`Terms`/`Started` 为真时）及对已弹出的「开始合同协商？」直接自动点「是」，触发后轮询最长 10s（250ms 步进）确认谈判面板或对话真正打开，永不盲目返回 `Applied`；`submit_offer` / `set_promises` / `finalize` / `walk_away` 失败路径明确指出阻塞弹窗或未开面板原因。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeClubAndTransfers.cs`：`ReadContractNegotiationOnMainThread` 在无打开面板但存在模态框时将 `NextAction` 与 `Note` 设为弹窗阻塞提示。
+  - 版本与文档：版本 `2.1.40` → `2.1.41`（`Directory.Build.props`、`Plugin.cs`），更新 `CHANGELOG.md` 与 `skills/fm27-mcp-use/SKILL.md`。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 **546/546** 通过（新增 `tests/Fm27AiAssistant.Core.Tests/V141ContractRenewalDialogTests.cs` 11 项）。
+- 141 实机复现与验收（独立副本 `FM27-RenewalQA-v2141.fm`，柏林赫塔 `2029-04-16`，托马斯·苏斯洛夫 `playerId=37076659`）：
+  - `propose_contract_offer(operation="start_renewal")` 自动确认「开始合同协商？」并打开 `Promises` 谈判界面，返回 **`Applied`**（`readbackAfter="Promises"`），`activeDialog` 已清空。
+  - 截图证实苏斯洛夫经纪人（加库·克里克尔）当场拒绝续约（「我的客户对加入你的俱乐部不感兴趣。他的合同就快要到期了，目前正在考虑之后的一切可能出路」），面板仅剩 `退出会谈` 按钮；经 `respond_conversation(action="reply", option_index=0)` 干净退出回到常规界面。
+  - 正式档核对与收尾：`FM27-AUTO-2026-07-15.fm` SHA-256 `C745357EE17098613683A7A20AA7057AF120471141B023FB6661E12344E02056` 在部署前后与回载后完全一致；已回载并恢复 `full_auto`、关闭赛前自动存档；已清理 `FM27-RenewalQA-v2141.fm`、`Downloads\fm27-v2141` 与 `FM27-Launch-v2141`。
+- 发行资产：`FM27AiAssistant-v2.1.41-win-x64-full.zip`（SHA-256 `d13d16ab2a52c6b69475f5e30fd2902a21d1baef897ff59dc89c38c9afe9875c`）、`FM27AiAssistant-v2.1.41-hermes.zip`（`257d0b569d167e93ab450a88e3ab1fc6025092ca825af2093a31f90efb23661e`）。
+- Hermes（Orange Pi）：`fm27` 与 `fm27-local` 的 `fm27-mcp-use/SKILL.md` 已同步到 v2.1.41（SHA-256 `3455aa464d54fc359304daf13bd8214e16c68616123fc3d339ddb3f95041d588`，备份在 `/opt/data/backups/fm27-v2141.v2141/`）；`BUGS.md` 已追加 v2.1.41 修复与验证记录（备份 `BUGS.md.bak-v2141`）；`server-hermes` 已重启并从容器内复验 `version=2.1.41.0` 与正式档状态。
+
 ## 2026-12-07 v2.1.40 修复 Hermes BLOCKER 工单 `bac4029648`（比赛精彩片段回放视图卡死，`leave_match` 无法退出）
 
 - 根因：

@@ -1010,12 +1010,10 @@ internal static partial class NativeClubAndTransfers
                 var state = await MainThreadDispatcher.RunAsync(() =>
                 {
                     var dialog = NativeGameFlow.ReadActiveDialogOnMainThread();
-                    const string approachConfirmation = "Confirm1749837424";
-                    if (dialog is { IsOpen: true } &&
-                        string.Equals(dialog.Body?.Trim(), approachConfirmation, StringComparison.Ordinal) &&
-                        !approachConfirmed && FMDialogHandler.Instance is { } dialogs)
+                    if (dialog is { IsOpen: true } && !approachConfirmed &&
+                        ContractNegotiationDialogRules.IsStartContractNegotiationConfirmDialog(dialog) &&
+                        NativeGameFlow.TryAnswerDialogOnMainThread("primary", null))
                     {
-                        dialogs.PressPrimaryButton(null);
                         approachConfirmed = true;
                         return (Negotiation: (ContractNegotiationSnapshot?)null, Dialog: (string?)null);
                     }
@@ -1048,35 +1046,117 @@ internal static partial class NativeClubAndTransfers
 
         if (op is "start_renewal" or "ask_agent")
         {
-            var opened = await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, playerName, ct);
-            if (!opened)
-                return Fail($"Could not open profile for '{playerName ?? playerId?.ToString()}'.");
+            var playerLabel = playerName ?? playerId?.ToString() ?? "the player";
+            var confirmPressed = false;
+            var detail = op == "ask_agent" ? "ask agent" : "start renewal";
 
-            var (ids, kws) = op == "ask_agent"
-                ? (new[] { "AskAgentAboutAvailability", "PersonAskAgent" }, new[] { "询问经纪人", "Ask Agent" })
-                : (new[] { "PersonOfferContract", "PersonApproachToSign" }, new[] { "开始合同协商", "提供新合同", "提供合同", "Offer New Contract", "Enter Contract Negotiations", "Approach to Sign" });
-
-            var verifiedSquadId = op == "start_renewal" && playerId is { } targetId &&
-                await MainThreadDispatcher.RunAsync(() =>
-                {
-                    var newlyBound = false;
-                    return GameStateReader.VerifiedSquadPersonPath(targetId, ref newlyBound) is not null;
-                }, ct)
-                ? playerId
-                : null;
-            var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(ids, kws, ct, personId: verifiedSquadId);
-            if (!ok && op == "start_renewal")
+            if (op == "start_renewal")
             {
-                var header = await MainThreadDispatcher.RunAsync(GameStateReader.CaptureLightHeaderOnMainThread, ct);
-                var scope = verifiedSquadId is not null ? "the requested player's verified menu" : "the visible profile menu";
-                return Fail($"FM27 did not expose an enabled renewal action in {scope} for '{playerName ?? playerId?.ToString()}' on {header.CurrentDate} ({header.ContinueFlowState}). {matched}");
+                // Idempotency / resume: an already open negotiation panel needs no new trigger, and an already
+                // raised 「开始合同协商？」 confirmation only needs its primary button pressed.
+                var pre = await MainThreadDispatcher.RunAsync(() =>
+                {
+                    var existing = ReadContractNegotiationOnMainThread(null);
+                    if (IsNegotiationPanelOpen(existing)) return (AlreadyActive: true, Stage: existing.Stage, ConfirmPressed: false);
+
+                    var dialog = NativeGameFlow.ReadActiveDialogOnMainThread();
+                    var pressed = ContractNegotiationDialogRules.IsStartContractNegotiationConfirmDialog(dialog) &&
+                                  NativeGameFlow.TryAnswerDialogOnMainThread("primary", null);
+                    return (AlreadyActive: false, Stage: (string?)null, ConfirmPressed: pressed);
+                }, ct);
+
+                if (pre.AlreadyActive)
+                    return new GameActionApplyResult
+                    {
+                        Submitted = true,
+                        ObservedStatus = VerificationStatus.Applied,
+                        ReadbackAfter = pre.Stage,
+                        Message = $"Contract negotiations are already open for '{playerLabel}' ({pre.Stage}). Call get_contract_negotiation to read terms before submit_offer/set_promises."
+                    };
+                confirmPressed = pre.ConfirmPressed;
             }
-            await Task.Delay(500, ct);
+
+            var skipTrigger = op == "start_renewal" && confirmPressed;
+            if (!skipTrigger)
+            {
+                var opened = await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, playerName, ct);
+                if (!opened)
+                    return Fail($"Could not open profile for '{playerName ?? playerId?.ToString()}'.");
+
+                var (ids, kws) = op == "ask_agent"
+                    ? (new[] { "AskAgentAboutAvailability", "PersonAskAgent" }, new[] { "询问经纪人", "Ask Agent" })
+                    : (new[] { "PersonOfferContract", "PersonApproachToSign" }, new[] { "开始合同协商", "提供新合同", "提供合同", "Offer New Contract", "Enter Contract Negotiations", "Approach to Sign" });
+
+                var verifiedSquadId = op == "start_renewal" && playerId is { } targetId &&
+                    await MainThreadDispatcher.RunAsync(() =>
+                    {
+                        var newlyBound = false;
+                        return GameStateReader.VerifiedSquadPersonPath(targetId, ref newlyBound) is not null;
+                    }, ct)
+                    ? playerId
+                    : null;
+                var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(ids, kws, ct, personId: verifiedSquadId);
+                if (!ok && op == "start_renewal")
+                {
+                    var header = await MainThreadDispatcher.RunAsync(GameStateReader.CaptureLightHeaderOnMainThread, ct);
+                    var scope = verifiedSquadId is not null ? "the requested player's verified menu" : "the visible profile menu";
+                    return Fail($"FM27 did not expose an enabled renewal action in {scope} for '{playerName ?? playerId?.ToString()}' on {header.CurrentDate} ({header.ContinueFlowState}). {matched}");
+                }
+                if (!ok)
+                    return Fail($"Could not start '{op}': {matched}");
+                detail = matched;
+            }
+
+            // Poll until FM27 really shows the negotiation panel or an active conversation, auto-confirming
+            // the native 「开始合同协商？」 modal on the way. Never report Applied blindly.
+            var negotiationActive = false;
+            string? negotiationStage = null;
+            var conversationActive = false;
+            string? conversationType = null;
+            ActiveDialogSnapshot? blockingDialog = null;
+
+            var deadline = Environment.TickCount64 + 10_000;
+            do
+            {
+                var state = await MainThreadDispatcher.RunAsync(() =>
+                {
+                    var dialog = NativeGameFlow.ReadActiveDialogOnMainThread();
+                    if (op == "start_renewal" && !confirmPressed &&
+                        ContractNegotiationDialogRules.IsStartContractNegotiationConfirmDialog(dialog) &&
+                        NativeGameFlow.TryAnswerDialogOnMainThread("primary", null))
+                    {
+                        confirmPressed = true;
+                        return (NegotiationActive: false, Stage: (string?)null, ConversationActive: false,
+                            ConversationType: (string?)null, Dialog: (ActiveDialogSnapshot?)null);
+                    }
+
+                    var negotiation = ReadContractNegotiationOnMainThread(null);
+                    var conv = NativeInboxAndTalk.ReadActiveConversationOnMainThread();
+                    return (NegotiationActive: IsNegotiationPanelOpen(negotiation), Stage: negotiation.Stage,
+                        ConversationActive: conv.IsActive, ConversationType: conv.ConversationType, Dialog: dialog);
+                }, ct);
+
+                negotiationActive = state.NegotiationActive;
+                negotiationStage = state.Stage;
+                conversationActive = state.ConversationActive;
+                conversationType = state.ConversationType;
+                blockingDialog = state.Dialog is { IsOpen: true } ? state.Dialog : null;
+
+                if (negotiationActive || conversationActive) break;
+                await Task.Delay(250, ct);
+            }
+            while (Environment.TickCount64 < deadline);
+
+            var outcome = ContractNegotiationDialogRules.EvaluateStartRenewalOutcome(
+                negotiationActive, negotiationStage, blockingDialog,
+                conversationActive, conversationType, playerLabel, detail);
+
             return new GameActionApplyResult
             {
-                Submitted = ok,
-                ObservedStatus = ok ? VerificationStatus.Applied : VerificationStatus.Failed,
-                Message = ok ? $"Started '{op}' via {matched}." : $"Could not start '{op}': {matched}"
+                Submitted = true,
+                ObservedStatus = outcome.Status,
+                ReadbackAfter = outcome.ReadbackAfter,
+                Message = outcome.Message
             };
         }
 
@@ -1094,13 +1174,31 @@ internal static partial class NativeClubAndTransfers
         }, ct);
 
         await Task.Delay(500, ct);
-        return new GameActionApplyResult
+        if (done)
+            return new GameActionApplyResult
+            {
+                Submitted = true,
+                ObservedStatus = VerificationStatus.Applied,
+                Message = $"Contract negotiation '{op}' executed."
+            };
+
+        var blocked = await MainThreadDispatcher.RunAsync(() =>
         {
-            Submitted = done,
-            ObservedStatus = done ? VerificationStatus.Applied : VerificationStatus.Failed,
-            Message = done ? $"Contract negotiation '{op}' executed." : $"Could not execute contract '{op}' on current screen."
-        };
+            var note = ContractNegotiationDialogRules.FormatDialogBlockedNote(NativeGameFlow.ReadActiveDialogOnMainThread());
+            return (DialogNote: note, NegotiationActive: IsNegotiationPanelOpen(ReadContractNegotiationOnMainThread(null)));
+        }, ct);
+
+        var reason = blocked.DialogNote is not null
+            ? blocked.DialogNote
+            : !blocked.NegotiationActive
+                ? "No contract negotiation panel is open for this player. Call propose_contract_offer(operation=\"start_renewal\") first, then read the terms with get_contract_negotiation before retrying."
+                : "The negotiation panel is open but exposes no control for this operation on the current stage. Read get_contract_negotiation for the available actions.";
+
+        return Fail($"Could not execute contract '{op}' on current screen. {reason}");
     }
+
+    private static bool IsNegotiationPanelOpen(ContractNegotiationSnapshot snapshot) =>
+        snapshot.IsActive && snapshot.Stage is "Promises" or "Terms" or "Started";
 
     public static async Task<GameActionApplyResult> ExecuteRealStaffActionAsync(ActionStep step, CancellationToken ct)
     {
