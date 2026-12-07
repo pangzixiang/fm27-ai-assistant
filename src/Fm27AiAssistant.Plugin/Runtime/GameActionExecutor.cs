@@ -1342,11 +1342,44 @@ internal static partial class GameActionExecutor
             ? "未初始化战术槽"
             : $"{beforeSnap.Tactic.TacticName} ({beforeSnap.Tactic.InPossessionFormation}/{beforeSnap.Tactic.OutOfPossessionFormation}) 首发={beforeSnap.Tactic.Starters.Count(s => !string.IsNullOrWhiteSpace(s.PlayerName))}";
 
-        // 1. Check if the Tactic Creator wizard is already open; if no tactic exists yet, try opening it.
-        var stage = await MainThreadDispatcher.RunAsync(ReadTacticCreatorStage, cancellationToken);
-        if (stage is null && beforeSnap.Tactic.ActiveSlot < 0)
+        var beforeValidCount = beforeSnap.Tactic.TacticSlots.Count > 0
+            ? beforeSnap.Tactic.TacticSlots.Count(s => s.Valid)
+            : beforeSnap.Tactic.TacticCount;
+        if (beforeValidCount >= 3)
         {
-            var opened = await MainThreadDispatcher.RunAsync(TryOpenTacticCreatorWizard, cancellationToken);
+            return Failed("3 个战术槽位均已有战术，请先使用 propose_tactic_change(operation=\"clear_slot\", slot=2|3) 清空槽位后再新建战术。");
+        }
+
+        var creatingInEmptySlot = beforeValidCount > 0;
+
+        // 1. Check if the Tactic Creator wizard is already open; if not, open it for the right context.
+        var stage = await MainThreadDispatcher.RunAsync(ReadTacticCreatorStage, cancellationToken);
+        if (stage is null && creatingInEmptySlot)
+        {
+            // A tactic already exists: navigate to tactics and open the wizard exclusively via the add-data menu.
+            await NativeScreenNavigation.NavigateAsync("tactics", null, cancellationToken);
+            var opened = false;
+            for (var navWait = 0; navWait < 12 && !opened; navWait++)
+            {
+                opened = await MainThreadDispatcher.RunAsync(() => TryOpenTacticCreatorWizard(preferAddMenu: true), cancellationToken);
+                if (!opened) await Task.Delay(250, cancellationToken);
+            }
+            for (var wait = 0; wait < 20 && stage is null; wait++)
+            {
+                await Task.Delay(250, cancellationToken);
+                stage = await MainThreadDispatcher.RunAsync(ReadTacticCreatorStage, cancellationToken);
+            }
+
+            if (stage is null)
+            {
+                return Failed(opened
+                    ? "已在战术页触发新建战术菜单（add-data），但未检测到战术创建向导；请确认当前存在空槽位并处于战术页后重试。"
+                    : "在战术页未找到可用的新建战术下拉（add-data）；请确认当前存在空槽位并处于战术页后重试。");
+            }
+        }
+        else if (stage is null && beforeSnap.Tactic.ActiveSlot < 0)
+        {
+            var opened = await MainThreadDispatcher.RunAsync(() => TryOpenTacticCreatorWizard(preferAddMenu: false), cancellationToken);
             if (opened)
             {
                 for (var wait = 0; wait < 20 && stage is null; wait++)
@@ -1364,22 +1397,46 @@ internal static partial class GameActionExecutor
             {
                 var wanted = s < picks.Length ? picks[s] : string.Empty;
                 string? pickedLabel = null;
+                string? optionError = null;
+                var switchedToAllTab = false;
                 for (var attempt = 0; attempt < 16 && pickedLabel is null; attempt++)
                 {
-                    pickedLabel = await MainThreadDispatcher.RunAsync(() => TrySelectTacticCreatorOption(wanted), cancellationToken);
+                    pickedLabel = await MainThreadDispatcher.RunAsync(() => TrySelectTacticCreatorOption(wanted, out optionError), cancellationToken);
                     if (pickedLabel is null)
                     {
+                        if (!string.IsNullOrWhiteSpace(optionError))
+                        {
+                            // Stages 1 & 2 default to the "建议" (Recommended) tab with only 3 formations;
+                            // switch to the "所有" (All) tab once so any formation (e.g. 3-5-2) can be selected.
+                            if (s >= 1 && !switchedToAllTab && !string.IsNullOrWhiteSpace(wanted))
+                            {
+                                switchedToAllTab = await MainThreadDispatcher.RunAsync(TrySwitchTacticCreatorToAllTab, cancellationToken);
+                                if (switchedToAllTab)
+                                {
+                                    optionError = null;
+                                    await Task.Delay(350, cancellationToken);
+                                    continue;
+                                }
+                            }
+                            break;
+                        }
                         await Task.Delay(250, cancellationToken);
                     }
                 }
 
                 if (pickedLabel is null)
                 {
+                    if (creatingInEmptySlot)
+                    {
+                        await MainThreadDispatcher.RunAsync(() => TryPressButtonByPluginEvent("EventFmxTacticCreatorCancel"), cancellationToken);
+                    }
                     return new GameActionApplyResult
                     {
                         Submitted = chosenSummary.Count > 0,
                         ObservedStatus = VerificationStatus.Failed,
-                        Message = $"战术向导第 {s + 1} 步未能找到可选项（请确认处于 FM27 战术创建向导页面）。",
+                        Message = !string.IsNullOrWhiteSpace(optionError)
+                            ? optionError
+                            : $"战术向导第 {s + 1} 步未能找到可选项（请确认处于 FM27 战术创建向导页面）。",
                         ReadbackBefore = beforeSummary
                     };
                 }
@@ -1476,9 +1533,14 @@ internal static partial class GameActionExecutor
 
         var namedStarters = afterSnap.Tactic.Starters.Count(s => !string.IsNullOrWhiteSpace(s.PlayerName));
         var hasTacticNow = afterSnap.Tactic.ActiveSlot >= 0 || !string.IsNullOrWhiteSpace(afterSnap.Tactic.InPossessionFormation);
-        var afterSummary = $"{afterSnap.Tactic.TacticName} | 风格:{afterSnap.Tactic.TacticalStyle} | 阵型:{afterSnap.Tactic.InPossessionFormation}/{afterSnap.Tactic.OutOfPossessionFormation} | 首发:{namedStarters}/11 替补:{afterSnap.Tactic.Bench.Count}";
+        var afterValidCount = afterSnap.Tactic.TacticSlots.Count > 0
+            ? afterSnap.Tactic.TacticSlots.Count(s => s.Valid)
+            : afterSnap.Tactic.TacticCount;
+        var afterSummary = $"槽位 {afterSnap.Tactic.ActiveSlot + 1} | {afterSnap.Tactic.TacticName} | 风格:{afterSnap.Tactic.TacticalStyle} | 阵型:{afterSnap.Tactic.InPossessionFormation}/{afterSnap.Tactic.OutOfPossessionFormation} | 首发:{namedStarters}/11 替补:{afterSnap.Tactic.Bench.Count}";
+        var verifiedNewTactic = Fm27AiAssistant.Core.Domain.TacticCreationRules.VerifyNewTacticCreated(
+            beforeValidCount, afterValidCount, chosenSummary.Count > 0, hasTacticNow, runQuickPick, namedStarters);
 
-        if (hasTacticNow && (!runQuickPick || namedStarters >= 11))
+        if (verifiedNewTactic)
         {
             var detail = chosenSummary.Count > 0 ? $"向导已选：{string.Join(" → ", chosenSummary)}；" : string.Empty;
             return new GameActionApplyResult
@@ -1538,7 +1600,7 @@ internal static partial class GameActionExecutor
         return isCreating ? stage : null;
     }
 
-    private static bool TryOpenTacticCreatorWizard()
+    private static bool TryOpenTacticCreatorWizard(bool preferAddMenu = false)
     {
         var queue = BindingAccess.UiEvents;
         if (queue is null)
@@ -1546,7 +1608,14 @@ internal static partial class GameActionExecutor
             return false;
         }
 
-        // First look for a visible "Create Tactic" tile button (layout-tile-interaction-button) or add-data dropdown.
+        // When a tactic already exists, only the add-data menu entry may open the creator wizard;
+        // never click a random layout-tile-interaction-button (that would edit the existing tactic).
+        if (preferAddMenu)
+        {
+            return TryOpenTacticCreatorFromAddMenu();
+        }
+
+        // First look for a visible "Create Tactic" tile button (layout-tile-interaction-button), then the add-data dropdown.
         foreach (var doc in Resources.FindObjectsOfTypeAll<UIDocument>())
         {
             if (doc?.rootVisualElement is null)
@@ -1577,42 +1646,69 @@ internal static partial class GameActionExecutor
                 }
                 catch { }
             }
-
-            foreach (var dd in FindElementsOfType<SIDropdown>(doc.rootVisualElement))
-            {
-                try
-                {
-                    if (dd.panel is null || !dd.enabledInHierarchy)
-                    {
-                        continue;
-                    }
-
-                    var binds = dd.SelectionValueBinding?.Path ?? string.Empty;
-                    if (!string.Equals(binds, "add-data", StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    if (dd.m_choices is { Count: > 0 })
-                    {
-                        dd.OnSelectionChangedInternal(0);
-                        if (dd.SelectionEvents is { Count: > 0 } evs)
-                        {
-                            queue.QueueEvents(evs);
-                        }
-
-                        return true;
-                    }
-                }
-                catch { }
-            }
         }
 
-        return false;
+        return TryOpenTacticCreatorFromAddMenu();
     }
 
-    private static string? TrySelectTacticCreatorOption(string wanted)
+    private static bool TryOpenTacticCreatorFromAddMenu()
     {
+        var queue = BindingAccess.UiEvents;
+        if (queue is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var dd = FindDropdownByBinding("add-data");
+            if (dd is null || !dd.enabledInHierarchy || dd.m_choices is not { Count: > 0 } choices)
+            {
+                return false;
+            }
+
+            var target = -1;
+            for (var i = 0; i < choices.Count; i++)
+            {
+                var kids = ChoiceChildren(choices[i]);
+                var hasChildren = kids is { Count: > 0 };
+                if (hasChildren) continue;
+                if (!Fm27AiAssistant.Core.Domain.TacticCreationRules.IsCreateNewTacticMenuItem(
+                        ExtractChoiceText(choices[i]), hasChildren)) continue;
+                target = i;
+                break;
+            }
+
+            if (target < 0 && ChoiceChildren(choices[0]) is not { Count: > 0 })
+            {
+                target = 0;
+            }
+
+            if (target < 0)
+            {
+                return false;
+            }
+
+            // add-data uses ModifyTacticEventContext reading SelectionValueBinding, so UpdateDropdownSelectionBinding
+            // must be invoked (matching ExecuteCopyTacticSlotAsync) before queuing SelectionEvents.
+            dd.UpdateDropdownSelectionBinding(choices[target]);
+            if (dd.SelectionEvents is { Count: > 0 } evs)
+            {
+                queue.QueueEvents(evs);
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string? TrySelectTacticCreatorOption(string wanted, out string? errorMessage)
+    {
+        errorMessage = null;
+
         // Prefer SIRadioGroup bound to tactic.TacticCreator... with Selected == -1 and the most choices.
         var radioCandidates = new List<(SIRadioGroup Group, List<string> Labels, int Selected)>();
         var dropdownCandidates = new List<(SIDropdown Dropdown, List<string> Labels, int Selected)>();
@@ -1650,7 +1746,7 @@ internal static partial class GameActionExecutor
                     var labels = new List<string>();
                     for (var i = 0; i < buttons.Count; i++)
                     {
-                        labels.Add(ReadVisualElementLabel(buttons[i]));
+                        labels.Add(ReadTacticCreatorOptionLabel(buttons[i]));
                     }
 
                     if (labels.All(string.IsNullOrWhiteSpace))
@@ -1700,7 +1796,12 @@ internal static partial class GameActionExecutor
         {
             var open = radioCandidates.Where(c => c.Selected < 0).OrderByDescending(c => c.Labels.Count).ToList();
             var chosenGroup = open.Count > 0 ? open[0] : radioCandidates.OrderByDescending(c => c.Labels.Count).First();
-            var idx = MatchOptionIndex(chosenGroup.Labels, wanted);
+            var idx = Fm27AiAssistant.Core.Domain.TacticCreationRules.MatchWizardOptionIndex(chosenGroup.Labels, wanted);
+            if (idx < 0)
+            {
+                errorMessage = $"向导未找到与「{wanted}」匹配的选项；当前可选项：{string.Join(" · ", chosenGroup.Labels.Where(l => !string.IsNullOrWhiteSpace(l)).Take(20))}";
+                return null;
+            }
             var rb = chosenGroup.Group.m_radioButtons[idx]?.TryCast<SIRadioButton>();
             if (rb is not null)
             {
@@ -1713,7 +1814,12 @@ internal static partial class GameActionExecutor
         {
             var open = dropdownCandidates.Where(c => c.Selected < 0).OrderByDescending(c => c.Labels.Count).ToList();
             var chosenDd = open.Count > 0 ? open[0] : dropdownCandidates.OrderByDescending(c => c.Labels.Count).First();
-            var idx = MatchOptionIndex(chosenDd.Labels, wanted);
+            var idx = Fm27AiAssistant.Core.Domain.TacticCreationRules.MatchWizardOptionIndex(chosenDd.Labels, wanted);
+            if (idx < 0)
+            {
+                errorMessage = $"向导未找到与「{wanted}」匹配的选项；当前可选项：{string.Join(" · ", chosenDd.Labels.Where(l => !string.IsNullOrWhiteSpace(l)).Take(20))}";
+                return null;
+            }
             chosenDd.Dropdown.OnSelectionChangedInternal(idx);
             return string.IsNullOrWhiteSpace(chosenDd.Labels[idx]) ? $"Option#{idx + 1}" : chosenDd.Labels[idx];
         }
@@ -1721,20 +1827,60 @@ internal static partial class GameActionExecutor
         return null;
     }
 
-    private static int MatchOptionIndex(List<string> labels, string wanted)
+    private static int MatchOptionIndex(List<string> labels, string wanted) =>
+        Fm27AiAssistant.Core.Domain.TacticCreationRules.MatchWizardOptionIndex(labels, wanted);
+
+    private static string ReadTacticCreatorOptionLabel(VisualElement? root)
     {
-        if (string.IsNullOrWhiteSpace(wanted) || labels.Count == 0)
+        if (root is null) return string.Empty;
+        var parts = new List<string>();
+        foreach (var te in FindElementsOfType<UnityEngine.UIElements.TextElement>(root))
         {
-            return 0;
+            try
+            {
+                var txt = BindingAccess.CleanRichText(te.text ?? string.Empty).Trim();
+                if (!string.IsNullOrWhiteSpace(txt)) parts.Add(txt);
+            }
+            catch { }
         }
 
-        var exact = labels.FindIndex(l => string.Equals(l.Trim(), wanted, StringComparison.OrdinalIgnoreCase));
-        if (exact >= 0) return exact;
+        if (parts.Count == 0) return string.Empty;
+        var nonBadge = parts.FirstOrDefault(p =>
+            !string.Equals(p, "建议", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(p, "推荐", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(p, "Recommended", StringComparison.OrdinalIgnoreCase));
+        return nonBadge ?? parts[0];
+    }
 
-        var contains = labels.FindIndex(l => l.Contains(wanted, StringComparison.OrdinalIgnoreCase));
-        if (contains >= 0) return contains;
+    private static bool TrySwitchTacticCreatorToAllTab()
+    {
+        foreach (var doc in Resources.FindObjectsOfTypeAll<UIDocument>())
+        {
+            if (doc?.rootVisualElement is null) continue;
+            foreach (var btn in FindElementsOfType<SIButton>(doc.rootVisualElement))
+            {
+                try
+                {
+                    if (btn.panel is null || !btn.enabledInHierarchy || btn.worldBound.width <= 0) continue;
+                    if (btn.name is null || !btn.name.Contains("navigation-tab", StringComparison.OrdinalIgnoreCase)) continue;
+                    var text = ReadVisualElementLabel(btn).Trim();
+                    if (!string.Equals(text, "所有", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(text, "All", StringComparison.OrdinalIgnoreCase))
+                        continue;
 
-        return 0;
+                    if (btn.TryCast<SIRadioButton>() is { } rb)
+                    {
+                        rb.OnClickedOrSubmitted();
+                        return true;
+                    }
+                    btn.SimulateButtonClick(false);
+                    return true;
+                }
+                catch { }
+            }
+        }
+
+        return false;
     }
 
     internal static string ReadVisualElementLabel(VisualElement? root)

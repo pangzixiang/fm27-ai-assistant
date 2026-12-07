@@ -1,0 +1,124 @@
+using System.Text.RegularExpressions;
+using Fm27AiAssistant.Core.Models;
+
+namespace Fm27AiAssistant.Core.Domain;
+
+/// <summary>
+/// Pure rules for creating a NEW tactic through FM27's native Tactic Creator wizard.
+/// A save that already owns a tactic in slot 1 may still create another tactic in an empty
+/// slot 2 or 3; only a save with all 3 slots occupied must clear a slot first.
+/// No game runtime dependency, so it is fully unit testable.
+/// </summary>
+public static class TacticCreationRules
+{
+    private static readonly string[] CreateNewTacticLabels =
+    [
+        "创建新战术",
+        "新建战术",
+        "Create New Tactic",
+        "New Tactic",
+        "Create Tactic"
+    ];
+
+    private static readonly Regex FormationPattern = new(@"\d-\d(-\d)+", RegexOptions.Compiled);
+
+    /// <summary>
+    /// Decides whether the Tactic Creator wizard may run, and which slot the new tactic will land in.
+    /// </summary>
+    public static (bool Allowed, int TargetSlot, string? RejectReason) CanCreateNewTacticInEmptySlot(TacticSnapshot? tactic)
+    {
+        if (tactic is null) return (true, 1, null);
+        if (tactic.Starters.Count == 0 || string.IsNullOrWhiteSpace(tactic.InPossessionFormation)) return (true, 1, null);
+
+        var validSlots = tactic.TacticSlots.Where(s => s.Valid).ToList();
+        var validCount = tactic.TacticSlots.Count > 0 ? validSlots.Count : tactic.TacticCount;
+
+        if (validCount < 3)
+        {
+            var emptySlot = tactic.TacticSlots.FirstOrDefault(s => !s.Valid)?.Slot ?? Math.Clamp(validCount + 1, 1, 3);
+            return (true, emptySlot, null);
+        }
+
+        return (false, 0,
+            "All 3 tactic slots are already occupied. Clear a slot with propose_tactic_change(operation=\"clear_slot\", slot=2|3) before creating a new tactic.");
+    }
+
+    /// <summary>True when the add-data menu item is the leaf "create new tactic" entry.</summary>
+    public static bool IsCreateNewTacticMenuItem(string? label, bool hasChildren)
+    {
+        if (hasChildren) return false;
+        if (string.IsNullOrWhiteSpace(label)) return false;
+        var trimmed = label.Trim();
+        foreach (var candidate in CreateNewTacticLabels)
+        {
+            if (trimmed.Equals(candidate, StringComparison.OrdinalIgnoreCase)) return true;
+            if (trimmed.Contains(candidate, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Matches a wanted wizard option against the labels FM27 actually offers.
+    /// Returns -1 when nothing matches, so the caller can report the real options instead of
+    /// silently picking option 0.
+    /// </summary>
+    public static int MatchWizardOptionIndex(IReadOnlyList<string> labels, string? wanted)
+    {
+        if (labels is null || labels.Count == 0) return -1;
+        if (string.IsNullOrWhiteSpace(wanted)) return 0;
+        var wantedTrimmed = wanted.Trim();
+
+        for (var i = 0; i < labels.Count; i++)
+        {
+            if (string.Equals((labels[i] ?? string.Empty).Trim(), wantedTrimmed, StringComparison.OrdinalIgnoreCase)) return i;
+        }
+
+        for (var i = 0; i < labels.Count; i++)
+        {
+            var label = (labels[i] ?? string.Empty).Trim();
+            if (label.Length == 0) continue;
+            if (label.Contains(wantedTrimmed, StringComparison.OrdinalIgnoreCase)) return i;
+            if (label.Length >= 3 && wantedTrimmed.Contains(label, StringComparison.OrdinalIgnoreCase)) return i;
+        }
+
+        var tokens = wantedTrimmed
+            .Split([' ', '\t', '/', '\\', '·', ',', '，'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(t => t.Length > 0)
+            .ToList();
+        if (tokens.Count == 0) return -1;
+
+        var formationMatch = FormationPattern.Match(wantedTrimmed);
+        var formation = formationMatch.Success ? formationMatch.Value : null;
+
+        var best = -1;
+        var bestScore = 0;
+        for (var i = 0; i < labels.Count; i++)
+        {
+            var label = (labels[i] ?? string.Empty).Trim();
+            if (label.Length == 0) continue;
+            // When the caller requested an explicit formation shape (e.g. "3-5-2"), never match a different
+            // formation (e.g. "4-3-3 后腰 拉开") merely because they share a modifier word like "后腰".
+            if (formation is not null && !label.Contains(formation, StringComparison.OrdinalIgnoreCase)) continue;
+            var score = tokens.Count(t => label.Contains(t, StringComparison.OrdinalIgnoreCase));
+            if (formation is not null) score += 100;
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = i;
+            }
+        }
+
+        return bestScore > 0 ? best : -1;
+    }
+
+    /// <summary>Verifies that a new tactic really landed in a previously empty slot.</summary>
+    public static bool VerifyNewTacticCreated(int beforeValidCount, int afterValidCount, bool wizardCompleted,
+        bool hasTacticNow, bool runQuickPick, int namedStarters)
+    {
+        if (beforeValidCount > 0)
+            return wizardCompleted && afterValidCount > beforeValidCount && (!runQuickPick || namedStarters >= 11);
+
+        return hasTacticNow && (!runQuickPick || namedStarters >= 11);
+    }
+}

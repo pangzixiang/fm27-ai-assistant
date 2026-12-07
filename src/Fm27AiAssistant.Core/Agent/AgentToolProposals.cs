@@ -102,11 +102,20 @@ internal sealed partial class AgentToolExecutor
                 setup["quickPick"] = Flag(args, "quick_pick", true) ? "true" : "false";
             }
             var rationale = _english ? "Complete the setup through FM27's wizard." : "使用 FM27 原生向导完成当前设置。";
+            var beforeSummary = _english ? "Setup required" : "待初始化";
+            if (tactics && live.Tactic.TacticSlots.Any(s => s.Valid))
+            {
+                var creation = TacticCreationRules.CanCreateNewTacticInEmptySlot(live.Tactic);
+                if (creation.Allowed && creation.TargetSlot > 1)
+                {
+                    title = _english ? $"Create new tactic in slot {creation.TargetSlot}" : $"在空槽位 {creation.TargetSlot} 新建战术";
+                    beforeSummary = _english ? $"Slot {creation.TargetSlot} empty" : $"槽位 {creation.TargetSlot} 为空";
+                }
+            }
             var after = string.Join(" / ", setup.Where(pair => pair.Key != "quickPick" && pair.Value.Length > 0).Select(pair => pair.Value));
             if (after.Length == 0) after = _english ? "Use wizard defaults" : "使用向导默认选项";
             if (tactics && setup["quickPick"] == "true") after += _english ? " · Quick Pick" : " · 快速选人";
-            return Single(live, kind, title, rationale, setup, null,
-                _english ? "Setup required" : "待初始化", after);
+            return Single(live, kind, title, rationale, setup, null, beforeSummary, after);
         }
 
         var proposedKind = Required(args, "action_kind");
@@ -967,9 +976,12 @@ internal sealed partial class AgentToolExecutor
                         string.IsNullOrWhiteSpace(parameters.GetValueOrDefault("operation")))
                         throw new ArgumentException("kind and operation are required.");
                     break;
-                case AssistantActionKind.InitializeTacticAndLineup when live.Tactic.Starters.Count > 0 &&
-                    !string.IsNullOrWhiteSpace(live.Tactic.InPossessionFormation):
-                    throw new InvalidOperationException("This save already has a tactic.");
+                case AssistantActionKind.InitializeTacticAndLineup:
+                {
+                    var creation = TacticCreationRules.CanCreateNewTacticInEmptySlot(live.Tactic);
+                    if (!creation.Allowed) throw new InvalidOperationException(creation.RejectReason);
+                    break;
+                }
                 case AssistantActionKind.InitializeSetPieces when !live.Tactic.NeedsSetPieceSetup:
                     throw new InvalidOperationException("FM27 does not indicate that set-piece setup is needed.");
             }

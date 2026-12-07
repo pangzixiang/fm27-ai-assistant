@@ -1,5 +1,27 @@
 # 开发交接
 
+## 2026-12-07 v2.1.42 修复 Hermes 工单 `9a9b1176f1`（空槽位新建不同阵型战术）+ Hermes 文档与上下文全量瘦身自维护机制
+
+- 根因（`9a9b1176f1`）：
+  1. `AgentToolProposals.cs` 对 `InitializeTacticAndLineup` 在已有战术时无条件抛 `"This save already has a tactic."`，即使槽位 2/3 为空也无法调用 `propose_setup_wizard(target="tactics")` 新建三中卫等不同阵型。
+  2. `GameActionExecutor.cs` 的 `ExecuteInitializeTacticAndLineupAsync` 未对已有战术走战术页 `add-data` 下拉（需 `FindDropdownByBinding("add-data")` + `UpdateDropdownSelectionBinding` + `SelectionEvents`）；向导卡片标签只读 `parts[0]` 误读角标「建议」；且第 2/3 步默认在「建议」标签页（仅 3 套推荐阵型），未在未命中时自动切到 `navigation-tab-default-default[所有]` 标签页。
+- 实现（`mcode` `minimax/MiniMax-M4` `--effort max` 编写初版 + 主 Agent 实机 UI 探针/截图定位修复 `UpdateDropdownSelectionBinding`、角标过滤、自动切「所有」页、正则转义修复与验收）：
+  - 新增 `src/Fm27AiAssistant.Core/Domain/TacticCreationRules.cs`：`CanCreateNewTacticInEmptySlot`（仅 3 槽全满才拒绝）、`IsCreateNewTacticMenuItem`、严格阵型数字匹配 `MatchWizardOptionIndex`（指定如 `3-5-2` 时严禁误匹配 `4-3-3 后腰`；未命中返回 `-1` 报出真实可选项）与 `VerifyNewTacticCreated`。
+  - `src/Fm27AiAssistant.Core/Agent/AgentToolProposals.cs` & `AgentToolRegistry.cs`：放开空槽位 2/3 建战术，预览标明 `在空槽位 N 新建战术`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/GameActionExecutor.cs`：`NavigateAsync("tactics")` 后用 `FindDropdownByBinding("add-data")` + `UpdateDropdownSelectionBinding` 触发新建向导；新增 `ReadTacticCreatorOptionLabel` 跳过「建议/推荐/Recommended」角标与 `TrySwitchTacticCreatorToAllTab` 自动切「所有」标签页；未命中时触发 `EventFmxTacticCreatorCancel` 干净取消向导，不留半开界面。
+  - **Hermes 文档瘦身与自维护机制**：
+    - `skills/fm27-mcp-use/SKILL.md` 去重重构为现态手册（`33.6 KB → 9.6 KB`，-71%）。
+    - `integrations/hermes/fm27-career-rotation/handler.py` 新增 `maintain_workspace_hygiene()`：每次交接自动保留最近 5 场赛报、清理旧俱乐部赛报目录与 stray `.bak*` 文件，并对超预算文件在续接提示中自动注入 `【文档瘦身提醒】`。
+    - `integrations/hermes/fm27-career-rotation/SOUL-addendum.md` 新增 `## 文档精简与自维护铁律`（已修 bug 立刻删除、换队/换季即时清前俱乐部资料、单文件硬预算）。
+    - Orange Pi `server-hermes` 已全量备份至 `/opt/data/backups/fm-hygiene-20261207/` 后执行瘦身：`/opt/data/workspace/fm/` 从 **2.60 MB → ~34 KB（-98.7%）**（`STATE.json` 250KB→5KB、`BRAIN.md` 275KB→2.5KB、`BUGS.md` 110KB→0.3KB 清空已修历史、`PROGRESS.md` 240KB→1.1KB、清理奥尔良前俱乐部 44 份赛报与 15+ 份 `.bak`、`README.md` 修正旧错 `secondary` 口径）；`/opt/data/profiles/fm27/skills/` 中 `fm27-play-notes/SKILL.md` 从 **181.8 KB → 2.3 KB（-98.7%）**、`fm27-career-project/SKILL.md` 从 **13.2 KB → 2.1 KB（-84%）**，并移除 6 份已过时参考文件。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 **569/569** 通过（新增 `V142CreateTacticInEmptySlotTests` 23 项）；`handler.py` 独立 Python 清理与预算告警单测通过。
+- 141 实机复现与验收（独立副本 `FM27-TacticSlotQA-v2142.fm`，柏林赫塔 `2029-04-20`）：
+  - 调用不存在的 `3-5-2 后腰 拉边`：自动切「所有」标签页、返回全部 12 个真实 FM27 阵型选项、自动取消向导（槽位数维持 1，无脏战术）。
+  - 调用「所有」标签页独有的三中卫阵型 `propose_setup_wizard(target="tactics", style="控制球权", ip_formation="5-2-1-2 后腰 边翼卫", oop_formation="5-2-1-2 后腰 边翼卫", quick_pick=true)`：返回 **`Applied`**，成功在 **槽位 2** 建出 `积极进取5-2-1-2 后腰 前腰 - 控制球权`（IP/OOP=`5-2-1-2 后腰 翼卫`，首发 11/11，`tacticCount: 1 → 2`）。
+- 正式档核对与收尾：`FM27-AUTO-2026-07-15.fm` SHA-256 `2924D66D1890884AAC07505E1D9C3FCF316308352661B21DAAD3108E6BB7281A` 在部署前后与回载后完全一致；已回载并恢复 `full_auto`、关闭赛前自动存档；已清理 `FM27-TacticSlotQA-v2142.fm`、`Downloads\fm27-v2142` 与 `FM27-Launch-v2142`。
+- 发行资产：`FM27AiAssistant-v2.1.42-win-x64-full.zip`（SHA-256 `53eda5f019cda3855216c7edd50bd719cd46e2d7e74e2a256ef2f208ccea18b7`）、`FM27AiAssistant-v2.1.42-hermes.zip`（`9761a35e026c3749317a0f3ea1aabecb3c386dea63800cb4f57774d4b652d91c`）。
+- Hermes（Orange Pi）：`SKILL.md`（SHA-256 `6efe573b02208e0aaf6727e320bd4bb5583fc7a9272157dfb68d94a7c964e85c`）、`handler.py`（`90a2b911f7eaa88e12f9094b6018aaa5b24282b875e69ff9d69cad5115425367`）、`SOUL.md` 及瘦身后工作区已落盘并重启 `server-hermes`，容器内复验 `version=2.1.42.0` 与正式档正常。
+
 ## 2026-12-07 v2.1.41 修复 Hermes 工单 `6b7325a059`（`start_renewal` 误报 `Applied` 与「开始合同协商？」弹窗阻塞）
 
 - 根因：

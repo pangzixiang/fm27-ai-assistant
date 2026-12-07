@@ -17,6 +17,14 @@ MAX_STATE_SIZE = 4 * 1024 * 1024
 MAX_OBJECTIVE_LENGTH = 4000
 MATCH_CONTINUATION_TOKEN_LIMIT = 500_000
 MAX_MATCHES_PER_TRANSCRIPT = 3
+KEEP_RECENT_MATCH_REPORTS = 5
+HYGIENE_LIMITS = {
+    "STATE.json": 12 * 1024,
+    "BRAIN.md": 12 * 1024,
+    "PROGRESS.md": 10 * 1024,
+    "BUGS.md": 4 * 1024,
+}
+PLAY_NOTES_LIMIT = 12 * 1024
 
 
 def read_json(path, max_size):
@@ -77,12 +85,74 @@ def read_checkpoint(home, token):
     return path, project, branch, game_date, boundary, objective
 
 
-def continuation(project, branch, game_date, boundary, objective, *, transcript_id=None, matches=0):
+def maintain_workspace_hygiene(project, active_branch, home=None):
+    """Prune stale match reports/backups and return budget warnings for oversized docs."""
+    warnings = []
+    matches_root = project / "reports" / "matches"
+    if matches_root.is_dir():
+        for child in list(matches_root.iterdir()):
+            if not child.is_dir() or child.is_symlink():
+                continue
+            if child.name == active_branch:
+                reports = sorted(
+                    (p for p in child.iterdir() if p.is_file() and p.suffix == ".md"),
+                    key=lambda p: p.name,
+                    reverse=True,
+                )
+                for stale in reports[KEEP_RECENT_MATCH_REPORTS:]:
+                    try:
+                        stale.unlink()
+                    except OSError:
+                        pass
+            else:
+                for stale in child.rglob("*"):
+                    if stale.is_file():
+                        try:
+                            stale.unlink()
+                        except OSError:
+                            pass
+                try:
+                    child.rmdir()
+                except OSError:
+                    pass
+
+    for bak in project.glob("*.bak*"):
+        if bak.is_file() and not bak.is_symlink():
+            try:
+                bak.unlink()
+            except OSError:
+                pass
+
+    for name, limit in HYGIENE_LIMITS.items():
+        path = project / name
+        try:
+            if path.is_file() and (size := path.stat().st_size) > limit:
+                warnings.append(f"{name} ({size // 1024}KB>{limit // 1024}KB)")
+        except OSError:
+            pass
+
+    if home is not None:
+        play_notes = home / "skills" / "fm27-play-notes" / "SKILL.md"
+        try:
+            if play_notes.is_file() and (size := play_notes.stat().st_size) > PLAY_NOTES_LIMIT:
+                warnings.append(f"fm27-play-notes/SKILL.md ({size // 1024}KB>{PLAY_NOTES_LIMIT // 1024}KB)")
+        except OSError:
+            pass
+
+    return warnings
+
+
+def continuation(project, branch, game_date, boundary, objective, *, transcript_id=None, matches=0, hygiene_warnings=None):
     payload = json.dumps(
         {"project": str(project), "save_branch_key": branch, "game_date": game_date,
          "boundary": boundary, "objective": objective,
          "transcript_id": transcript_id, "matches_in_transcript": matches},
         ensure_ascii=False,
+    )
+    hygiene_note = (
+        f"【文档瘦身提醒】以下文件超出上下文预算：{', '.join(hygiene_warnings)}；本回合收尾写盘前先删掉已修 bug、前俱乐部/旧赛季资料并压缩至预算内。"
+        if hygiene_warnings
+        else ""
     )
     return (
         f"{CONTINUATION}\n{payload}\n"
@@ -91,6 +161,7 @@ def continuation(project, branch, game_date, boundary, objective, *, transcript_
         "有分支或日期冲突、未知写入结果、待确认或已达到目标时停下。"
         "目标仍未达到时最多完成下一场比赛或无比赛时推进七个游戏日，先到目标则立即停止。"
         "下一次交接必须有新比赛或游戏日期进展，遵守本 profile 的会话轮换规则。"
+        f"{hygiene_note}"
     )
 
 
@@ -175,6 +246,7 @@ async def settle_checkpoint(authority, ref, key, entry, admission_id, run_genera
 
         # Consume before the next admission so an unknown outcome cannot replay the segment.
         path.unlink()
+        hygiene_warnings = await asyncio.to_thread(maintain_workspace_hygiene, project, branch, home)
         if objective is None:
             LOG.info(
                 "FM27 checkpoint stopped without rotation (%s, session=%s)",
@@ -200,7 +272,8 @@ async def settle_checkpoint(authority, ref, key, entry, admission_id, run_genera
             runner._adapter_for_source(source), source, session_key=key,
             session_id=target.session_id,
             content=continuation(project, branch, game_date, boundary, objective,
-                                 transcript_id=target.session_id, matches=matches),
+                                 transcript_id=target.session_id, matches=matches,
+                                 hygiene_warnings=hygiene_warnings),
             plugin_id=HOOK,
         )
         if not admitted:

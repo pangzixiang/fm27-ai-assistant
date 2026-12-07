@@ -3,6 +3,13 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.1.42] - 2026-12-07
+
+### Fixed
+- `propose_setup_wizard(target="tactics", style=..., ip_formation=..., oop_formation=..., quick_pick=true)` no longer fails with `{"ok":false,"error":"This save already has a tactic."}` when the save already owns a tactic in slot 1 (Hermes issue `9a9b1176f1`, MEDIUM / feature_request). It now creates a NEW tactic with a custom style / formations in an empty tactic slot 2 or 3, and is rejected only when all 3 slots are occupied (clear one with `propose_tactic_change(operation="clear_slot", slot=2|3)`).
+- New pure `TacticCreationRules` (`CanCreateNewTacticInEmptySlot`, `IsCreateNewTacticMenuItem`, `MatchWizardOptionIndex`, `VerifyNewTacticCreated`) decides the target slot, matches the add-data 「创建新战术」/ "Create New Tactic" leaf menu item, matches wizard options (exact → substring → token/formation overlap, `-1` when nothing matches so the real options are reported instead of silently picking option 0), and verifies that a new slot really gained a tactic.
+- The executor opens the wizard through the add-data menu only (never a random `layout-tile-interaction-button`) when a tactic already exists, returns a clear failure instead of falling through to Quick Pick when the wizard does not appear, and reports `槽位 N` plus the valid-slot count in the readback.
+
 ## [2.1.41] - 2026-12-07
 
 ### Fixed
