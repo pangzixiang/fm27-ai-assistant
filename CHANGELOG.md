@@ -3,6 +3,13 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.11] - 2026-12-09
+
+### Fixed
+
+- Resolve external recruitment candidates by verified ID or exact name in player details and IGE hidden profiles. Name-only lookups can use the native person search, and the standard player tool accepts `player_name` on its own (issue `5aa648aacd`).
+- Keep an empty attribute read during native binding warmup out of the profile cache.
+
 ## [2.2.10] - 2026-12-08
 
 ### Fixed

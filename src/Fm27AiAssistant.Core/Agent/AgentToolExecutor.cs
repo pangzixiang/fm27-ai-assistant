@@ -274,6 +274,7 @@ internal sealed partial class AgentToolExecutor
                 var playerIdArg = args.TryGetProperty("player_id", out var pid) && pid.ValueKind == JsonValueKind.Number
                     ? pid.GetInt32()
                     : 0;
+                if (string.IsNullOrWhiteSpace(query) && playerIdArg <= 0) query = Read(args, "player_name");
                 if (string.IsNullOrWhiteSpace(query) && playerIdArg <= 0)
                     throw new ArgumentException("Provide query (name or ID) or player_id.");
                 return await PlayerAsync(query ?? string.Empty, Read(args, "player_name"), playerIdArg > 0 ? playerIdArg : null, ct);

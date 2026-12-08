@@ -195,7 +195,7 @@ internal static partial class NativeClubAndTransfers
                     continue;
                 }
                 if (criteria.Statuses.GetValueOrDefault("free_agent") && row.IsRetired == true) continue;
-                GameStateReader.PinRecruitmentPerson(path, row.PlayerId);
+                GameStateReader.PinRecruitmentPerson(path, row);
                 rows.Add(row);
                 if (rows.Count >= limit && !criteria.MaxValue.HasValue &&
                     criteria.Statuses.Keys.All(key => applied.Contains(key))) break;
@@ -210,7 +210,7 @@ internal static partial class NativeClubAndTransfers
                     node.Value?.Get()?.TryCast<PersonReference>() is null) continue;
                 if (ReadMarketPlayer(path.TrimStart('.'), ref bound) is { } row)
                 {
-                    GameStateReader.PinRecruitmentPerson(path.TrimStart('.'), row.PlayerId);
+                    GameStateReader.PinRecruitmentPerson(path.TrimStart('.'), row);
                     rows.Add(row);
                 }
                 if (rows.Count >= limit) break;

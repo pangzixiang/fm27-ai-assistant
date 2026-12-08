@@ -50,7 +50,7 @@ internal sealed class Fm27GameGateway : IGameGateway
                 if (player is not null)
                 {
                     found = player;
-                    if (!bound) return found;
+                    if (!bound && found.Attributes.Count > 0) return found;
                 }
             }
             while (Environment.TickCount64 < stopAt);
@@ -82,13 +82,12 @@ internal sealed class Fm27GameGateway : IGameGateway
             PlayerSnapshot? best = null;
             for (var attempt = 0; attempt < 8; attempt++)
             {
-                var opened = await ReadWithBindingWarmupAsync((out bool bound) =>
-                    GameStateReader.QueryPlayerDetailOnMainThread(id, out bound), cancellationToken);
+                var opened = await ReadPlayerDetailWithWarmupAsync(id, cancellationToken);
                 if (opened is not null && opened.PlayerId == playerId)
                 {
                     best = opened;
                     // The card can report its id before its fields are populated; keep polling until it has loaded.
-                    if (!string.IsNullOrWhiteSpace(opened.Position)) break;
+                    if (opened.Attributes.Count > 0) break;
                 }
                 await Task.Delay(250, cancellationToken);
             }
@@ -192,18 +191,34 @@ internal sealed class Fm27GameGateway : IGameGateway
     public Task<GameSnapshot> CaptureLightHeaderAsync(CancellationToken cancellationToken = default) =>
         MainThreadDispatcher.RunAsync(GameStateReader.CaptureLightHeaderOnMainThread, cancellationToken);
 
+    private static Task<PlayerSnapshot?> ReadPlayerDetailWithWarmupAsync(string query, CancellationToken ct) =>
+        ReadWithBindingWarmupAsync((out bool bound) =>
+        {
+            var player = GameStateReader.QueryPlayerDetailOnMainThread(query, out bound);
+            // Across save loads the person can resolve a few frames before their attribute values arrive,
+            // even when all dynamic paths already exist and no new bindings were created on this pass.
+            if (player is { Attributes.Count: 0 }) bound = true;
+            return player;
+        }, ct);
+
     public async Task<PlayerSnapshot?> QueryPlayerDetailAsync(string nameOrId, CancellationToken cancellationToken = default)
     {
-        var player = await ReadWithBindingWarmupAsync((out bool bound) =>
-            GameStateReader.QueryPlayerDetailOnMainThread(nameOrId, out bound), cancellationToken);
+        var player = await ReadPlayerDetailWithWarmupAsync(nameOrId, cancellationToken);
         if (player is not null)
             return player with { Source = string.IsNullOrWhiteSpace(player.Source) ? "profile" : player.Source };
 
         // Resolution order: squad list, open player card, visible recruitment rows and the binding-tree walk above,
         // then the rows pinned by search_players (fm27ai.g*.playerSearch.verified.*, fm27ai.market.rowN).
-        return int.TryParse(nameOrId, out var id) && id > 0
-            ? await ReadPinnedCandidateAsync(id, cancellationToken)
-            : null;
+        if (int.TryParse(nameOrId, out var id))
+            return id > 0 ? await ReadPinnedCandidateAsync(id, cancellationToken) : null;
+
+        var branch = (await CaptureLightHeaderAsync(cancellationToken)).Save.SaveBranchKey;
+        var rows = await QueryRecruitmentNameAsync(nameOrId, cancellationToken);
+        var exact = rows.Where(row => string.Equals(row.Name.Trim(), nameOrId.Trim(), StringComparison.OrdinalIgnoreCase))
+            .DistinctBy(row => row.PlayerId).Take(2).ToArray();
+        if (exact.Length != 1 || (await CaptureLightHeaderAsync(cancellationToken)).Save.SaveBranchKey != branch)
+            return null;
+        return await QueryPlayerDetailByIdAsync(exact[0].PlayerId, exact[0].Name, cancellationToken);
     }
 
     public Task<(List<TrainingSessionSlot> UpcomingFixtures, string? LeagueStandingSummary, PostMatchReportSnapshot? LastMatch)>

@@ -60,6 +60,22 @@ public sealed class V040AcceptanceTests : IDisposable
     }
 
     [Fact]
+    public async Task PlayerNameAloneResolvesDetailAndWrongNameCannotReadHiddenProfile()
+    {
+        var player = OmniscientPlayer("Candidate", 123);
+        var gateway = new TestGateway { Snapshot = SquadSnapshot([player]), Player = player };
+        var executor = Executor(gateway, gateway.Snapshot);
+        var detail = await executor.ExecuteAsync(
+            new LlmToolCall("detail", "get_player_detail", """{"player_name":"Candidate"}"""), CancellationToken.None);
+        using var result = JsonDocument.Parse(detail.Json);
+        Assert.Equal(123, result.RootElement.GetProperty("data").GetProperty("id").GetInt32());
+        var mismatch = await executor.ExecuteAsync(new LlmToolCall(
+            "hidden", "get_ige_player_hidden_profile", """{"query":"123","player_name":"Different player"}"""), CancellationToken.None);
+        using var rejected = JsonDocument.Parse(mismatch.Json);
+        Assert.False(rejected.RootElement.GetProperty("ok").GetBoolean());
+    }
+
+    [Fact]
     public async Task OmniscientPlayerProfile_DegradesGracefully_WhenIgeCaPaUnavailable()
     {
         var player = OmniscientPlayer("侯森", 23221071) with

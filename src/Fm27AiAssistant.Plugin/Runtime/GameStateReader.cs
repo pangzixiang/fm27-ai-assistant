@@ -33,6 +33,7 @@ internal static class GameStateReader
     private static readonly OmniscientProfileCache OmniscientCache = new(TimeSpan.FromMinutes(10));
 
     internal static void ClearOmniscientCache() => OmniscientCache.Clear();
+    private static readonly Dictionary<int, string> RecruitmentNames = new();
     private static readonly Dictionary<int, string> SquadRowPaths = new();
     private static readonly Dictionary<int, int> SquadPlayerIdsByNativeIndex = new();
     private static List<PlayerSnapshot> _cachedSquad = new();
@@ -326,6 +327,28 @@ internal static class GameStateReader
         {
             if (card is not null && Matches(card))
                 return EnrichWithOmniscientProfile(card, ref newlyBound);
+            var candidateId = numeric ? id : RecruitmentNames
+                .Where(pair => SamePlayerName(pair.Value, query)).Select(pair => pair.Key).Take(2).ToArray() switch
+                {
+                    [var unique] => unique,
+                    _ => 0
+                };
+            if (candidateId > 0 && RecruitmentNames.ContainsKey(candidateId))
+            {
+                var pinned = $"{SearchScope}.verified.{candidateId}";
+                if (ParseInt(BindingAccess.TryReadOrBindString($"{pinned}.UniqueId", ref newlyBound)) == candidateId &&
+                    NativeClubAndTransfers.ReadMarketPlayer(pinned, ref newlyBound) is { } row &&
+                    (numeric || SamePlayerName(row.Name, query)))
+                {
+                    SquadRowPaths[candidateId] = pinned;
+                    return EnrichWithOmniscientProfile(new PlayerSnapshot
+                    {
+                        PlayerId = candidateId, Name = row.Name, Age = row.Age, Position = row.Position,
+                        ContractExpiry = row.ContractExpiry, WageText = row.WageText, ScoutGrade = row.ScoutGrade,
+                        TransferValueRange = row.ValueText, Source = "recruitment_row", ProfileOpened = false
+                    }, ref newlyBound);
+                }
+            }
             var visible = ReadVisibleRecruitmentPlayers(squad, ref newlyBound).FirstOrDefault(Matches);
             if (visible is not null)
                 return EnrichWithOmniscientProfile(visible, ref newlyBound);
@@ -421,7 +444,7 @@ internal static class GameStateReader
             var path = $"{row["_row"]}.RowData";
             if (NativeClubAndTransfers.ReadMarketPlayer(path, ref bound) is { } player)
             {
-                PinRecruitmentPerson(path, player.PlayerId);
+                PinRecruitmentPerson(path, player);
                 matches.Add(player);
             }
         }
@@ -752,7 +775,7 @@ internal static class GameStateReader
         // already retries after 220 ms.
         var completeEnough = explicitAttributes.Count >= 10 || positionalAbilities.Count >= 5 ||
                              hiddenAttributes.Count >= 3 || !newlyBound;
-        if (completeEnough)
+        if (completeEnough && explicitAttributes.Count > 0)
         {
             OmniscientCache.Set(_lastSaveBranchKey, player.PlayerId, _lastKnownDate, enriched);
         }
@@ -760,8 +783,10 @@ internal static class GameStateReader
         return enriched;
     }
 
-    internal static void PinRecruitmentPerson(string path, int playerId)
+    internal static void PinRecruitmentPerson(string path, PlayerSearchResultEntry row)
     {
+        var playerId = row.PlayerId;
+        RecruitmentNames[playerId] = row.Name;
         if (BindingAccess.TryGetValue(path)?.Get()?.TryCast<FM.UI.PersonReference>() is not { } reference)
             return;
         var pinned = $"{SearchScope}.verified.{playerId}";
@@ -867,6 +892,7 @@ internal static class GameStateReader
         _pullGen++;
         MatchFieldPaths.Clear();
         SquadRowPaths.Clear();
+        RecruitmentNames.Clear();
         SquadPlayerIdsByNativeIndex.Clear();
         OmniscientCache.Clear();
         BindingAccess.ResetBoundTracking();

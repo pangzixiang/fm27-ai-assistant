@@ -128,12 +128,11 @@ internal sealed partial class AgentToolExecutor
                     ? await _gateway.QueryPlayerDetailByIdAsync(pid, playerName, ct)
                     : await _gateway.QueryPlayerDetailAsync(query, ct);
                 VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
-                if (player is null)
+                if (player is null && !(int.TryParse(query, out _) && !string.IsNullOrWhiteSpace(playerName)))
                 {
                     var s = await SnapshotAsync();
-                    player = s.Squad.FirstOrDefault(p =>
-                        (int.TryParse(query, out var id) && p.PlayerId == id) ||
-                        p.Name.Contains(query, StringComparison.OrdinalIgnoreCase));
+                    player = s.Squad.FirstOrDefault(p => int.TryParse(query, out var id)
+                        ? p.PlayerId == id : p.Name.Equals(query, StringComparison.OrdinalIgnoreCase));
                 }
                 if (player is null)
                     return new ToolValue(new { ok = false, error = $"Player '{query}' not found." }, "Player not found", Success: false);
