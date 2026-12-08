@@ -53,4 +53,200 @@ public static class TransferOfferRules
             .OrderByDescending(o => o.MustRespond)
             .ThenByDescending(o => o.AvailableActions.Count > 0)
             .ToList();
+
+    private static readonly HashSet<string> StatusSubtitles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "合同", "合同被拒", "合同谈判", "已提供合同", "开出报价", "报价被拒", "已接受", "等待回应", "等待回复",
+        "转会中", "体检", "即将完成", "等待工作许可", "已拒绝", "已撤回", "已取消",
+        "Contract", "Contract Offered", "Contract Rejected", "Contract Talks", "Offer Made",
+        "Offer Accepted", "Offer Rejected", "Accepted", "Rejected", "Withdrawn", "Cancelled",
+        "Awaiting Reply", "Awaiting Response", "Medical", "Work Permit", "In Progress"
+    };
+
+    private static readonly HashSet<string> OutgoingSubtitles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "合同", "合同被拒", "合同谈判", "已提供合同", "开出报价", "报价被拒", "体检", "即将完成", "等待工作许可",
+        "Contract", "Contract Offered", "Contract Rejected", "Contract Talks", "Offer Made",
+        "Offer Rejected", "Medical", "Work Permit"
+    };
+
+    private static readonly string[] ClauseOrNonClubMarkers =
+    [
+        "分期", "出场后", "价值", "工资", "每月", "赛季结束", "自由转会", "合同", "转会", "租借", "跳转到顶部",
+        "Installment", "Instalment", "After ", "Fee", "Wage", "Per Month", "End of Season",
+        "Free Transfer", "Contract", "Transfer", "Loan", "Jump to top"
+    ];
+
+    public static bool IsTransferActivityStatusSubtitle(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return true;
+        var trimmed = text.Trim();
+        return StatusSubtitles.Contains(trimmed) ||
+               trimmed.EndsWith("份报价", StringComparison.Ordinal) ||
+               trimmed.EndsWith("份合同", StringComparison.Ordinal) ||
+               trimmed.EndsWith(" Offers", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.EndsWith(" Offer", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public sealed record TransferActivityRowClassification(
+        string Direction,
+        string Status,
+        bool MustRespond,
+        List<string> AvailableActions,
+        string FeeSummary,
+        string CounterpartyClub);
+
+    public static TransferActivityRowClassification ClassifyTransferActivityRow(
+        string? leftSubtitle,
+        IReadOnlyList<string> rowTexts,
+        string? feeLinkText,
+        IReadOnlyList<string> enabledActions,
+        bool hasOutgoingHeaderBadge,
+        string? playerName = null)
+    {
+        var subtitle = (leftSubtitle ?? string.Empty).Trim();
+        var texts = rowTexts ?? Array.Empty<string>();
+        var rawActions = enabledActions ?? Array.Empty<string>();
+
+        var hasAcceptOrNegotiate = rawActions.Any(a =>
+            string.Equals(a, "accept", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(a, "negotiate", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(a, "stall", StringComparison.OrdinalIgnoreCase));
+        var onlyCancelReject = rawActions.Count > 0 && !hasAcceptOrNegotiate &&
+                               rawActions.All(a => string.Equals(a, "reject", StringComparison.OrdinalIgnoreCase) ||
+                                                   string.Equals(a, "withdraw", StringComparison.OrdinalIgnoreCase));
+
+        var hasFreeTransferText = texts.Any(t =>
+            t.Contains("自由转会", StringComparison.OrdinalIgnoreCase) ||
+            t.Contains("Free Transfer", StringComparison.OrdinalIgnoreCase));
+        var hasContractText = string.Equals(subtitle, "合同", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(subtitle, "已提供合同", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(subtitle, "Contract", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(subtitle, "Contract Offered", StringComparison.OrdinalIgnoreCase) ||
+                              texts.Any(t => string.Equals(t.Trim(), "合同", StringComparison.OrdinalIgnoreCase) ||
+                                             string.Equals(t.Trim(), "Contract", StringComparison.OrdinalIgnoreCase) ||
+                                             t.Contains("已提供合同", StringComparison.OrdinalIgnoreCase));
+        var isContractRejected = subtitle.Contains("合同被拒", StringComparison.OrdinalIgnoreCase) ||
+                                 subtitle.Contains("Contract Rejected", StringComparison.OrdinalIgnoreCase) ||
+                                 (feeLinkText?.Contains("合同被拒", StringComparison.OrdinalIgnoreCase) ?? false) ||
+                                 (feeLinkText?.Contains("Contract Rejected", StringComparison.OrdinalIgnoreCase) ?? false);
+
+        var isOutgoing = hasOutgoingHeaderBadge ||
+                         (!string.IsNullOrEmpty(subtitle) && OutgoingSubtitles.Contains(subtitle)) ||
+                         hasFreeTransferText ||
+                         hasContractText ||
+                         onlyCancelReject;
+
+        var direction = isOutgoing ? "Outgoing" : "Incoming";
+
+        var feeSummary = !string.IsNullOrWhiteSpace(feeLinkText)
+            ? feeLinkText.Trim()
+            : ExtractFeeAndWageSummary(texts);
+
+        var club = ExtractCounterpartyClub(texts, feeSummary, playerName, hasFreeTransferText);
+
+        var normalizedActions = isOutgoing
+            ? rawActions.Select(a => string.Equals(a, "reject", StringComparison.OrdinalIgnoreCase) ? "withdraw" : a)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(a => a, StringComparer.OrdinalIgnoreCase)
+                .ToList()
+            : rawActions.OrderBy(a => a, StringComparer.OrdinalIgnoreCase).ToList();
+
+        var mustRespond = !isOutgoing && normalizedActions.Count > 0;
+
+        string status;
+        if (isOutgoing)
+        {
+            if (isContractRejected)
+            {
+                status = string.IsNullOrWhiteSpace(feeSummary) ? "ContractRejected" : $"ContractRejected ({feeSummary})";
+            }
+            else if (hasContractText)
+            {
+                status = string.IsNullOrWhiteSpace(feeSummary)
+                    ? "ContractOffered (awaiting player decision)"
+                    : $"ContractOffered (awaiting player decision; {feeSummary})";
+            }
+            else if (subtitle.Contains("开出报价", StringComparison.OrdinalIgnoreCase) ||
+                     subtitle.Contains("Offer Made", StringComparison.OrdinalIgnoreCase) ||
+                     onlyCancelReject)
+            {
+                status = string.IsNullOrWhiteSpace(feeSummary)
+                    ? "OfferMade (awaiting reply)"
+                    : $"OfferMade (awaiting reply; {feeSummary})";
+            }
+            else
+            {
+                status = !string.IsNullOrWhiteSpace(feeSummary)
+                    ? feeSummary
+                    : (!string.IsNullOrWhiteSpace(subtitle) ? subtitle : "Pending");
+            }
+        }
+        else
+        {
+            status = !string.IsNullOrWhiteSpace(feeSummary)
+                ? feeSummary
+                : (mustRespond ? "MustRespond" : (!string.IsNullOrWhiteSpace(subtitle) ? subtitle : "Pending"));
+        }
+
+        return new TransferActivityRowClassification(direction, status, mustRespond, normalizedActions, feeSummary, club);
+    }
+
+    public static string BuildTransferActivityNote(IReadOnlyList<TransferOfferEntry> offers)
+    {
+        if (offers.Count == 0) return string.Empty;
+        var hasOutgoingPending = offers.Any(o =>
+            string.Equals(o.Direction, "Outgoing", StringComparison.OrdinalIgnoreCase) &&
+            o.Status.Contains("awaiting", StringComparison.OrdinalIgnoreCase));
+        var baseNote = "Transfer Activity offers use ta:p<playerIndex>:r<rowIndex> IDs. Pass offer_id and expected_player to propose_transfer_action(section=\"respond_offer\") with accept, reject, stall, negotiate, or withdraw.";
+        if (!hasOutgoingPending) return baseNote;
+        return baseNote + " Outgoing entries with status 'ContractOffered (awaiting player decision)' or 'OfferMade (awaiting reply)' are pending signings waiting asynchronously for the player/selling club (mustRespond=false); advance in-game days for their reply—do NOT call withdraw unless you want to cancel the signing.";
+    }
+
+    private static string ExtractFeeAndWageSummary(IReadOnlyList<string> texts)
+    {
+        var parts = new List<string>();
+        foreach (var raw in texts)
+        {
+            var t = raw.Trim();
+            if (string.IsNullOrEmpty(t)) continue;
+            var isMoneyOrWage = t.Contains('€') || t.Contains('£') || t.Contains('$') ||
+                                t.Contains("/周", StringComparison.Ordinal) ||
+                                t.Contains("/wk", StringComparison.OrdinalIgnoreCase) ||
+                                t.Contains("/w", StringComparison.OrdinalIgnoreCase) ||
+                                t.Contains("每周", StringComparison.Ordinal) ||
+                                t.Contains("自由转会", StringComparison.Ordinal) ||
+                                t.Contains("Free Transfer", StringComparison.OrdinalIgnoreCase);
+            if (!isMoneyOrWage) continue;
+            // Skip clause descriptions when we want the main fee/wage summary unless nothing else exists
+            if (t.Contains("分期", StringComparison.Ordinal) || t.Contains("出场后", StringComparison.Ordinal) ||
+                t.Contains("Installment", StringComparison.OrdinalIgnoreCase) || t.Contains("After ", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (!parts.Contains(t, StringComparer.OrdinalIgnoreCase))
+                parts.Add(t);
+        }
+
+        return string.Join(" · ", parts);
+    }
+
+    private static string ExtractCounterpartyClub(
+        IReadOnlyList<string> texts,
+        string feeSummary,
+        string? playerName,
+        bool hasFreeTransferText)
+    {
+        foreach (var raw in texts)
+        {
+            var t = raw.Trim();
+            if (string.IsNullOrEmpty(t)) continue;
+            if (!string.IsNullOrEmpty(feeSummary) && feeSummary.Contains(t, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!string.IsNullOrEmpty(playerName) && string.Equals(t, playerName, StringComparison.OrdinalIgnoreCase)) continue;
+            if (t.StartsWith("+", StringComparison.Ordinal) || t.Contains('€') || t.Contains('£') || t.Contains('$')) continue;
+            if (IsTransferActivityStatusSubtitle(t)) continue;
+            if (ClauseOrNonClubMarkers.Any(m => t.Contains(m, StringComparison.OrdinalIgnoreCase))) continue;
+            return t;
+        }
+
+        return hasFreeTransferText ? "自由转会" : string.Empty;
+    }
 }

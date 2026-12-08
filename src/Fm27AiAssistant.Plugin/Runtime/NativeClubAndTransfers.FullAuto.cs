@@ -90,13 +90,19 @@ internal static partial class NativeClubAndTransfers
             if (!openedBookmark)
                 await NativeScreenNavigation.NavigateAsync("transfers", null, ct);
 
-            await Task.Delay(650, ct);
-            onTransferPage = await MainThreadDispatcher.RunAsync(IsTransferActivityPageOpenOnMainThread, ct);
+            for (var wait = 0; wait < 6 && !onTransferPage; wait++)
+            {
+                await Task.Delay(250, ct);
+                onTransferPage = await MainThreadDispatcher.RunAsync(IsTransferActivityPageOpenOnMainThread, ct);
+            }
             if (openedBookmark && !onTransferPage)
             {
                 await NativeScreenNavigation.NavigateAsync("transfers", null, ct);
-                await Task.Delay(650, ct);
-                onTransferPage = await MainThreadDispatcher.RunAsync(IsTransferActivityPageOpenOnMainThread, ct);
+                for (var wait = 0; wait < 6 && !onTransferPage; wait++)
+                {
+                    await Task.Delay(250, ct);
+                    onTransferPage = await MainThreadDispatcher.RunAsync(IsTransferActivityPageOpenOnMainThread, ct);
+                }
             }
         }
 
@@ -334,7 +340,7 @@ internal static partial class NativeClubAndTransfers
                 {
                     await Task.Delay(150, ct);
                     playerRows = await MainThreadDispatcher.RunAsync(() =>
-                        ReadTransferActivityRightPaneRowsOnMainThread(pIdx, selected.Value.Name), ct);
+                        ReadTransferActivityRightPaneRowsOnMainThread(pIdx, selected.Value.Name, selected.Value.Summary), ct);
                     if (playerRows.Any(r => r.AvailableActions.Count > 0) ||
                         (wait >= 1 && playerRows.Count > 0 && !string.IsNullOrWhiteSpace(playerRows[0].FeeText)))
                         break;
@@ -345,7 +351,7 @@ internal static partial class NativeClubAndTransfers
         else
         {
             allOffers.AddRange(await MainThreadDispatcher.RunAsync(() =>
-                ReadTransferActivityRightPaneRowsOnMainThread(-1, null), ct));
+                ReadTransferActivityRightPaneRowsOnMainThread(-1, null, null), ct));
         }
 
         var ordered = TransferOfferRules.OrderOffersForDisplay(allOffers);
@@ -354,7 +360,7 @@ internal static partial class NativeClubAndTransfers
             Offers = ordered,
             Note = ordered.Count == 0
                 ? budgetSnap.Note
-                : "Transfer Activity offers use ta:p<playerIndex>:r<rowIndex> IDs. Pass offer_id and expected_player to propose_transfer_offer_response with accept, reject, stall, or negotiate."
+                : TransferOfferRules.BuildTransferActivityNote(ordered)
         };
     }
 
@@ -418,14 +424,8 @@ internal static partial class NativeClubAndTransfers
         return texts;
     }
 
-    private static bool IsTransferActivityStatusSubtitle(string text)
-    {
-        if (string.IsNullOrWhiteSpace(text)) return true;
-        return text is "合同被拒" or "开出报价" or "报价被拒" or "已接受" or "等待回应" or "Offer Made" or "Contract Rejected" or "Accepted" or "Rejected" ||
-               text.EndsWith("份报价", StringComparison.Ordinal) ||
-               text.EndsWith(" Offers", StringComparison.OrdinalIgnoreCase) ||
-               text.EndsWith(" Offer", StringComparison.OrdinalIgnoreCase);
-    }
+    private static bool IsTransferActivityStatusSubtitle(string text) =>
+        TransferOfferRules.IsTransferActivityStatusSubtitle(text);
 
     private static int CountRadioButtonsUnder(VisualElement root, int stopAt)
     {
@@ -515,15 +515,36 @@ internal static partial class NativeClubAndTransfers
     }
 
     private static List<TransferOfferEntry> ReadVisibleTransferOfferUiOnMainThread() =>
-        ReadTransferActivityRightPaneRowsOnMainThread(-1, null)
+        ReadTransferActivityRightPaneRowsOnMainThread(-1, null, null)
             .Where(TransferOfferRules.IsActionable)
             .ToList();
 
-    private static List<TransferOfferEntry> ReadTransferActivityRightPaneRowsOnMainThread(int playerIndex, string? playerNameOverride)
+    private static bool HasOutgoingTransferHeaderBadgeOnMainThread()
+    {
+        try
+        {
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el)) continue;
+                var bound = el.worldBound;
+                if (bound.y < 180f || bound.y > 360f || bound.x < 450f) continue;
+                if (el.TryCast<TextElement>() is not { } te) continue;
+                var text = BindingAccess.CleanRichText(te.text ?? string.Empty).Trim();
+                if (text is "出价" or "已出价" or "Offer Made" or "Bid Made" or "Contract Offered")
+                    return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static List<TransferOfferEntry> ReadTransferActivityRightPaneRowsOnMainThread(
+        int playerIndex, string? playerNameOverride, string? leftSubtitle)
     {
         var results = new List<TransferOfferEntry>();
         try
         {
+            var hasOutgoingBadge = HasOutgoingTransferHeaderBadgeOnMainThread();
             var rows = CollectTransferOfferUiRowsOnMainThread();
             for (var rowIdx = 0; rowIdx < rows.Count; rowIdx++)
             {
@@ -531,28 +552,32 @@ internal static partial class NativeClubAndTransfers
                 var summary = string.Join(" · ", row.Texts);
                 var isLoan = summary.Contains("租", StringComparison.OrdinalIgnoreCase) ||
                              summary.Contains("Loan", StringComparison.OrdinalIgnoreCase);
-                var actions = row.EnabledButtons.Keys.OrderBy(a => a, StringComparer.OrdinalIgnoreCase).ToList();
-                var club = ExtractCounterpartyClub(row.Texts, row.FeeText, playerNameOverride);
+                var enabledActions = row.EnabledButtons.Keys.ToList();
                 var playerName = !string.IsNullOrWhiteSpace(playerNameOverride)
                     ? playerNameOverride
-                    : row.Texts.FirstOrDefault() ?? "Pending Transfer/Loan Offer";
-                var status = !string.IsNullOrWhiteSpace(row.FeeText)
-                    ? row.FeeText
-                    : (actions.Count > 0 ? "MustRespond" : (string.IsNullOrWhiteSpace(summary) ? "Pending" : summary));
+                    : row.Texts.FirstOrDefault(t => !TransferOfferRules.IsTransferActivityStatusSubtitle(t)) ?? "Pending Transfer/Loan Offer";
+
+                var classified = TransferOfferRules.ClassifyTransferActivityRow(
+                    leftSubtitle,
+                    row.Texts,
+                    row.FeeText,
+                    enabledActions,
+                    hasOutgoingBadge,
+                    playerName);
 
                 results.Add(new TransferOfferEntry
                 {
                     OfferId = playerIndex >= 0
                         ? TransferOfferRules.BuildTransferActivityOfferId(playerIndex, rowIdx)
                         : $"ui-offer-{rowIdx}",
-                    Direction = "Incoming",
+                    Direction = classified.Direction,
                     OfferType = isLoan ? "Loan" : "Transfer",
                     PlayerName = playerName,
-                    CounterpartyClub = club,
-                    FeeText = row.FeeText,
-                    Status = status,
-                    MustRespond = actions.Count > 0,
-                    AvailableActions = actions
+                    CounterpartyClub = classified.CounterpartyClub,
+                    FeeText = classified.FeeSummary,
+                    Status = classified.Status,
+                    MustRespond = classified.MustRespond,
+                    AvailableActions = classified.AvailableActions
                 });
             }
         }
@@ -600,7 +625,7 @@ internal static partial class NativeClubAndTransfers
         foreach (var (_, (container, topY, enabledButtons, hasAny)) in groups.OrderBy(kv => kv.Value.TopY))
         {
             var feeText = FindTransferLinkText(container);
-            var texts = CollectReadableTexts(container, maxCount: 10);
+            var texts = CollectReadableTexts(container, maxCount: 16);
             rows.Add(new TransferOfferUiRow(container, topY, enabledButtons, hasAny, feeText, texts));
         }
         return rows;
@@ -663,20 +688,6 @@ internal static partial class NativeClubAndTransfers
                 return NativeGameFlow.ReadButtonText(cur);
             for (var i = 0; i < cur.childCount; i++)
                 stack.Push(cur[i]);
-        }
-        return string.Empty;
-    }
-
-    private static string ExtractCounterpartyClub(List<string> texts, string feeText, string? playerName)
-    {
-        foreach (var raw in texts)
-        {
-            var t = raw.Trim();
-            if (string.IsNullOrEmpty(t)) continue;
-            if (!string.IsNullOrEmpty(feeText) && feeText.Contains(t, StringComparison.OrdinalIgnoreCase)) continue;
-            if (!string.IsNullOrEmpty(playerName) && string.Equals(t, playerName, StringComparison.OrdinalIgnoreCase)) continue;
-            if (t is "租借" or "转会" or "Loan" or "Transfer" or "跳转到顶部" or "Jump to top" || t.StartsWith("+", StringComparison.Ordinal)) continue;
-            return t;
         }
         return string.Empty;
     }

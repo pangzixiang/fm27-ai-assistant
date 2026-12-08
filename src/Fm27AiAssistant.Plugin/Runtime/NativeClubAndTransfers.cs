@@ -1809,15 +1809,16 @@ internal static partial class NativeClubAndTransfers
     public static async Task<GameActionApplyResult> ExecuteRespondTransferOfferAsync(ActionStep step, CancellationToken ct)
     {
         var op = step.Parameters.GetValueOrDefault("operation", string.Empty).Trim().ToLowerInvariant();
-        if (op is not ("accept" or "reject" or "stall" or "negotiate"))
+        if (op is not ("accept" or "reject" or "stall" or "negotiate" or "withdraw"))
         {
             return new GameActionApplyResult
             {
                 Submitted = false,
                 ObservedStatus = VerificationStatus.Failed,
-                Message = $"Unsupported transfer offer operation '{op}'. Expected accept, reject, stall, or negotiate."
+                Message = $"Unsupported transfer offer operation '{op}'. Expected accept, reject, stall, negotiate, or withdraw."
             };
         }
+        var uiActionKey = op == "withdraw" ? "reject" : op;
 
         var requestedId = step.Parameters.GetValueOrDefault("offerId", string.Empty);
         var expectedPlayer = step.Parameters.GetValueOrDefault("expectedPlayer", string.Empty).Trim();
@@ -1893,9 +1894,9 @@ internal static partial class NativeClubAndTransfers
         {
             if (attempt > 0 || !string.IsNullOrWhiteSpace(matchedPlayerName))
                 await Task.Delay(180, ct);
-            ok = await MainThreadDispatcher.RunAsync(() => TryClickTransferOfferActionRowOnMainThread(op, targetRowIdx), ct);
+            ok = await MainThreadDispatcher.RunAsync(() => TryClickTransferOfferActionRowOnMainThread(uiActionKey, targetRowIdx), ct);
             if (!ok && !targetRowIdx.HasValue)
-                ok = await MainThreadDispatcher.RunAsync(() => TryClickTransferOfferActionOnMainThread(op), ct);
+                ok = await MainThreadDispatcher.RunAsync(() => TryClickTransferOfferActionOnMainThread(uiActionKey), ct);
             if (ok) break;
         }
 
@@ -1936,7 +1937,7 @@ internal static partial class NativeClubAndTransfers
         {
             "accept" => "EventFmxTransferCentreResponseAccept",
             "stall" => "EventFmxTransferCentreResponseStall",
-            "reject" => "EventFmxTransferCentreResponseCancelReject",
+            "reject" or "withdraw" => "EventFmxTransferCentreResponseCancelReject",
             "negotiate" => "EventFmxTransferCentreResponseNegotiate",
             _ => string.Empty
         };

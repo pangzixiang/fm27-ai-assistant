@@ -1,5 +1,24 @@
 # 开发交接
 
+## 2026-12-08 v2.2.8 修复转会活动页将己方待回复签约误报为 `Incoming` / `MustRespond` / 球员名 `"合同"` / 仅 `["reject"]`（issue `0adee5bbc9`）
+
+- 根因（issue `0adee5bbc9` 与 141 `Transfers` 实机截图及收件箱 `726102`/`726103` 证实）：
+  1. 柏林赫塔提交的三笔引援（本·戈德弗雷自由身 `€1.15万/周`、布鲁诺·昂耶马齐自由身 `€1万/周`、达乌达·古因多转会兰斯 `€120万/€160万` + `€2.15万/周` 合同，合计潜在工资影响 `€4.3万/周`）在 FM27 中属于正常的**己方转出报价/已提供合同，正在异步等待球员本人答复**，并未卡死。
+  2. 旧 `NativeClubAndTransfers.FullAuto.cs` 存在三处误读：
+     - `IsTransferActivityStatusSubtitle` 遗漏 `"合同"` / `"Contract"`，导致 `CollectPlayerRadioTexts` 停在左侧卡片副标题，把三人 `playerName` 全部读成 `"合同"`；
+     - `ReadTransferActivityRightPaneRowsOnMainThread` 硬编码 `Direction="Incoming"` 且 `MustRespond = actions.Count > 0`，把己方待答复合同上唯一启用的红色撤回按钮 `×`（`EventFmxTransferCentreResponseCancelReject`）误报为 `Incoming + MustRespond=true + ["reject"]`；
+     - `QueryTransferOffersAutoNavAsync` 切屏等待固定 650ms 过短，从 `Portal`/`Messages` 首次调用容易返回空数组。
+- 实现：
+  - `src/Fm27AiAssistant.Core/Models/TransferOfferRules.cs`：新增 `IsTransferActivityStatusSubtitle`、`ClassifyTransferActivityRow`（精准区分 `Outgoing`/`Incoming`、`mustRespond=false`、将己方撤回动作映射为 `"withdraw"`、输出 `ContractOffered (awaiting player decision; ...)` 状态并过滤条款片段提取俱乐部与费用）及 `BuildTransferActivityNote`（使用 v2.2 工具名 `propose_transfer_action(section="respond_offer")` 并明确提示不要对等待答复的己方签约调用 `withdraw`）。
+  - `src/Fm27AiAssistant.Core/Agent/AgentToolRegistry.cs`、`McpToolConsolidation.cs`、`NativeClubAndTransfers.cs`、`NativeClubAndTransfers.FullAuto.cs`：在 `respond_offer` schema 与执行器中支持 `"withdraw"`；检测右侧顶部 `"出价"` 标记并传入左侧卡片副标题；将 `QueryTransferOffersAutoNavAsync` 挂载等待升级为最多 6×250ms 轮询。
+  - 版本升至 `2.2.8`（`Directory.Build.props`、`Plugin.cs`），更新 `CHANGELOG.md`。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 **660/660** 通过（新增 `V228TransferActivityRulesTests` 5 项）。
+- 141 实机验收（`v2.2.8.0`，正式档 `FM27-AUTO-2026-07-15.fm`，`2029-09-01` 纯只读验收）：
+  - 直接从 `Portal` 首次调用 `get_transfers_and_contracts(section="offers")` 即完整返回全部 4 条：
+    - `本·戈德弗雷`、`布鲁诺·昂耶马齐`、`达乌达·古因多` 全部显示真实姓名（零 `"合同"`）、`direction="Outgoing"`、`mustRespond=false`、`availableActions=["withdraw"]`、`status="ContractOffered (awaiting player decision; ...)"`；`阿德里安·阿塔纳索夫斯基` 显示 `direction="Outgoing"`、`status="ContractRejected (...)"`、`availableActions=[]`；`note` 明确给出不要误点 `withdraw` 的异步等待说明。
+  - 正式档无损核验：`FM27-AUTO-2026-07-15.fm`（`2029-09-01`，柏林赫塔，`full_auto`，`autoCheckpointBeforeMatch=false`）SHA-256 `DFCA185AC0534C61CF2CF88E3D176ECC4A57ADD9B54B0DDF422AE441A1A736CB` 前后完全一致，临时下载目录与计划任务已清理。
+- 发行资产：`FM27AiAssistant-v2.2.8-win-x64-full.zip`（SHA-256 `5a6447a609d2f38fa517b1849b3c55b18f680eccaf7a25e902b6eaa7b023dff4`）、`FM27AiAssistant-v2.2.8-hermes.zip`（`b563642cbce3cea7f6bf997fc3fd9ff97ea2200f1a612dad687eba42a5c9346c`）。
+
 ## 2026-12-08 v2.2.7 修复赛前 `submit_team` 延迟弹窗漏报、`SquadNumbers`「清除」按钮伪 `PlayerChat` 及球衣号码可用范围/回读缺失（issue `7e6d177849`）
 
 - 根因（issue `7e6d177849`、Hermes `#70` 调用轨迹与 141 实机核查证实）：

@@ -3,6 +3,15 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.8] - 2026-12-08
+
+### Fixed
+- **Transfer Activity (`get_transfers_and_contracts(section="offers")`) no longer misreports outgoing pending contract offers as `Incoming` / `MustRespond` rows named `"合同"` with `["reject"]` (issue `0adee5bbc9`)**:
+  - Added `"合同"`, `"已提供合同"`, `"合同谈判"`, `"体检"`, `"Contract"`, `"Contract Offered"`, `"Medical"`, etc. to `TransferOfferRules.IsTransferActivityStatusSubtitle`, so left-column player card text walking always reads the actual player name (`本·戈德弗雷`, `布鲁诺·昂耶马齐`, `达乌达·古因多`) instead of stopping on the `"合同"` subtitle.
+  - Introduced `TransferOfferRules.ClassifyTransferActivityRow` and `BuildTransferActivityNote`: outgoing signing offers (detected via `"出价"` header badge, outgoing status subtitles, free-transfer/contract markers, or only the red cancel/withdraw `×` button being enabled while `accept`/`negotiate` are disabled) are now accurately reported as `direction="Outgoing"`, `mustRespond=false`, `availableActions=["withdraw"]`, and `status="ContractOffered (awaiting player decision; ...)"` / `"OfferMade (awaiting reply; ...)"`, with explicit note guidance that these are normal asynchronous signings waiting on the player/selling club (advance days; do not call `withdraw` unless cancelling).
+  - Added `"withdraw"` to the `propose_transfer_action(section="respond_offer")` / `propose_transfer_offer_response` operation enum and runtime mapping to `EventFmxTransferCentreResponseCancelReject`.
+  - Updated `QueryTransferOffersAutoNavAsync` to poll up to 1.5s while FM27 mounts the Transfer Activity screen so first-call `get_transfers_and_contracts(section="offers")` works reliably from `Portal` / `Messages`.
+
 ## [2.2.7] - 2026-12-08
 
 ### Fixed
