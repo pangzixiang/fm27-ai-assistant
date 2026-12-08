@@ -1,5 +1,25 @@
 # 开发交接
 
+## 2026-12-08 v2.2.10 修复收件箱 `mustRespond=true` 邀请消息异步挂载过早返回与重点击撕裂导致 `respond_inbox_message` 误报「无可用回应」（issue `77b7848d93`）
+
+- 根因（issue `77b7848d93` 与 141 门兴格拉德巴赫 `2029-12-15` 独立副本实机复现证实）：
+  1. 赛后 `PlayerChat` 为球员通道快采，收件箱 `789884`（`赛后新闻发布会即将开始`）是完全正常可交互的赛后新闻发布会邀请（`SIButton[委派给简·莫瑞兹·利希特 / 派遣助教 / 出席新闻发布会](SpeakToActionEventContext)` 全部启用）。
+  2. 旧 `NativeInboxAndTalk.ReadInboxMessageAsync` 存在两处竞态缺陷：
+     - 仅在 `poll >= 5`（`750ms`）即提前返回 `detail`，而 FM27 刚切至收件箱选中该邮件时往往仅渲染出 17 字标题头（`赛后新闻发布会即将开始 17:22`），3 个 `SpeakToAction` 按钮约在 `1.0–2.5s` 才异步挂载完成（实机复现 `get_inbox(789884)` 首调返回 `actions=[], body_len=17`）；
+     - 即使 `789884` 已选中且 3 个按钮已挂载，`poll == 0` 仍无条件重新点击 `NewsItemButton`（触发 `SetNewsActionDataOnPanelEventContext` 销毁重建右栏），同时在同帧返回点击前的旧快照，导致下一帧 `ExecuteRespondInboxMessageAsync` 恰好在按钮被销毁重建的空窗期读到 `actions=[]` 并误报 `Rejected: FM27 exposes no enabled response`。
+- 实现：
+  - 新增 `src/Fm27AiAssistant.Core/Domain/InboxMessageReadRules.cs`：纯规则 `ShouldClickInboxRow`（已由 `NewsActionHandlerModule` 选中或当前内容已就绪时严禁重点击）、`IsReadyToReturn`（点击行同帧绝不直接返回旧快照；`mustRespond` 邮件轮询最多 20×150ms = 3.0s 等待启用按钮挂载；非必答邮件短暂等待正文超越标题头）、`DecideAfterPoll` 与 `ShouldStopAfterAttempt`（`attempt 0` 若仅见无按钮的标题头，允许 `attempt 1` 导航至完整收件箱）。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeInboxAndTalk.cs`：`ReadInboxMessageAsync` 接入 `InboxMessageReadRules`；`ExecuteRespondInboxMessageAsync` 在触发按钮前新增最多 8×150ms（1.2s）等待启用按钮稳定的短轮询，杜绝跨帧误拒单。
+  - 版本升至 `2.2.10`（`Directory.Build.props`、`Plugin.cs`），更新 `CHANGELOG.md`。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 **681/681** 通过（新增 `V2210InboxMessageMountRaceTests` 5 项）。
+- 141 实机验收（`v2.2.10.0`，独立副本 `FM27-V2210QA.fm`，门兴格拉德巴赫 `2029-12-15 -> 2029-12-16`）：
+  - `Portal` 冷启动首次 `get_inbox(mode="message", message_id="789884")`：`4.41s` 一次返回完整 459 字正文与全部 3 个启用动作（对比 v2.2.9 返回 `actions=[], body_len=17`）。
+  - 已选中态再次 `get_inbox(789884)`：`0.30s` 瞬时返回且零撕裂。
+  - 精确复现工单路径（先切 `Job Centre`，再直接调用 `respond_inbox_message(789884, "派遣助教")`）：一次 `Applied`（`mustRespond 1->0`、`blockers=[]`）。
+  - `advance_game(mode="until_date", target_date="2029-12-16")`：顺利推进至 `2029-12-16 (Daily / Messages)`。
+  - 正式档无损恢复：`FM27-AUTO-2026-07-15.fm`（`2029-12-15`，门兴格拉德巴赫，`full_auto`，`autoCheckpointBeforeMatch=false`）SHA-256 `D992A75CDD119F6C8B3FB07BFA813077D4251BDF594E1708090A54343A9DCCEB` 前后完全一致，已清理 `FM27-V2210QA.fm`、`Downloads\fm27-v2210` 与计划任务 `FM27-Launch-v2210`。
+- 发行资产：`FM27AiAssistant-v2.2.10-win-x64-full.zip`（SHA-256 `ec649c56f95f6bee11e844a7658b61d03ea2fb27fbcc436c402e35729c6e34f0`）、`FM27AiAssistant-v2.2.10-hermes.zip`（`ee1ea62ac04d16904e0bfb0218f3e37943efc9fc4b0f61665f6cda1cd62a3a83`）。
+
 ## 2026-12-08 v2.2.9 修复 `NeedAction` 之外残留 `ContinueButtonMustRespondGrouping` 触发幽灵 `MustRespondMessage (0)` 阻塞（issue `f88de386b4`）
 
 - 根因（issue `f88de386b4` 与 141 门兴格拉德巴赫 `2029-12-14` 实机探针证实）：

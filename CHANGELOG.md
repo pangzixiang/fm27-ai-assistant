@@ -3,6 +3,14 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.10] - 2026-12-08
+
+### Fixed
+- **Fixed `get_inbox(mode="message")` / `respond_inbox_message` failing with `"FM27 exposes no enabled response"` on valid `mustRespond=true` invitations (e.g. post-match press conference `789884`, issue `77b7848d93`)**:
+  - Previously `ReadInboxMessageAsync` blindly re-clicked `NewsItemButton` on `poll == 0` even when FM27 already had the message selected with enabled `SpeakToAction` buttons (triggering `SetNewsActionDataOnPanelEventContext` teardown right before `ExecuteRespondInboxMessageAsync` tried to click the button on the next frame), AND gave up after `poll >= 5` (750ms) when FM27 had only rendered the short title/time header before asynchronously mounting the action buttons.
+  - Added pure `InboxMessageReadRules` (`ShouldClickInboxRow`, `IsReadyToReturn`, `DecideAfterPoll`, `ShouldStopAfterAttempt`): skips re-clicking already-selected/ready rows, never returns a same-frame pre-teardown snapshot right after clicking a row, polls up to 20 × 150ms (3.0s) for `mustRespond` action buttons to mount, and allows attempt 1 (`NavigateAsync("inbox")`) if attempt 0 only saw a header-only `mustRespond` view.
+  - Added a brief settle retry (up to 8 × 150ms) in `ExecuteRespondInboxMessageAsync` before rejecting with `"no enabled response"` so transient UI mount frames never cause false rejections.
+
 ## [2.2.9] - 2026-12-08
 
 ### Fixed

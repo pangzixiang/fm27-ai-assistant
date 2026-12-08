@@ -100,34 +100,45 @@ internal static class NativeInboxAndTalk
             }
 
             var clickedOnAttempt = false;
-            for (var poll = 0; poll < 12; poll++)
+            for (var poll = 0; poll < InboxMessageReadRules.MaxPollsPerAttempt; poll++)
             {
-                var shouldClick = poll == 0 || (poll == 2 && !clickedOnAttempt);
                 var (detail, clicked) = await MainThreadDispatcher.RunAsync(
                     () =>
                     {
-                        var didClick = false;
-                        var snap = TrySelectAndReadInboxMessageOnMainThread(messageId, clickRow: shouldClick, out didClick);
-                        return (snap, didClick);
+                        var alreadySelected = IsNewsItemSelectedInHandlerOnMainThread(messageId);
+                        var current = TrySelectAndReadInboxMessageOnMainThread(messageId, clickRow: false, out _);
+                        var currentlyReady = InboxMessageReadRules.IsReadyToReturn(current, poll, clickedThisPoll: false);
+                        if (InboxMessageReadRules.ShouldClickInboxRow(alreadySelected, currentlyReady, poll, clickedOnAttempt))
+                        {
+                            var didClick = false;
+                            var afterClick = TrySelectAndReadInboxMessageOnMainThread(messageId, clickRow: true, out didClick);
+                            return (afterClick, didClick);
+                        }
+                        return (current, false);
                     }, ct);
                 if (clicked) clickedOnAttempt = true;
 
-                // If the message row isn't even visible on screen yet (e.g. a covering screen like Fixtures is open),
-                // don't burn all 12 polls on attempt 0 — jump straight to NavigateAsync("inbox") on attempt 1.
-                if (attempt == 0 && !clickedOnAttempt && !detail.Found && poll >= 1)
-                    break;
-
-                if (detail.Found)
+                if (detail.Found &&
+                    (lastFound is null ||
+                     !InboxMessageReadRules.HasEnabledAction(lastFound) ||
+                     InboxMessageReadRules.HasEnabledAction(detail)))
                 {
                     lastFound = detail;
-                    if (!detail.MustRespond || detail.Actions.Count > 0 || poll >= 5)
-                        return detail;
                 }
+
+                var decision = InboxMessageReadRules.DecideAfterPoll(attempt, poll, clickedOnAttempt, clicked, detail);
+                if (decision == InboxReadPollDecision.ReturnNow)
+                    return detail;
+                if (decision == InboxReadPollDecision.JumpToInboxNavigation)
+                    break;
+
                 await Task.Delay(150, ct);
             }
-            if (lastFound is not null) return lastFound;
+
+            if (InboxMessageReadRules.ShouldStopAfterAttempt(attempt, lastFound))
+                return lastFound!;
         }
-        return new InboxMessageDetailSnapshot { MessageId = messageId, Note = "FM27 did not display the requested message." };
+        return lastFound ?? new InboxMessageDetailSnapshot { MessageId = messageId, Note = "FM27 did not display the requested message." };
     }
 
     internal static InboxMessageDetailSnapshot? ReadSelectedResponseOnMainThread()
@@ -227,14 +238,26 @@ internal static class NativeInboxAndTalk
             };
         }
 
-        var (selection, triggered, before) = await MainThreadDispatcher.RunAsync(() =>
+        InboxMessageDetailSnapshot selection = detail;
+        bool triggered = false;
+        InboxResponseState before = null!;
+        for (var invokePoll = 0; invokePoll < 8; invokePoll++)
         {
-            var selected = ReadSelectedInboxMessageOnMainThread(messageId);
-            var state = ReadInboxResponseStateOnMainThread(messageId);
-            return (selected, selected.Found && selected.Actions.Any(action => action.IsEnabled) &&
-                              TryInvokeInboxActionOnMainThread(actionId), state);
-        }, ct);
-        if (selection.Found && !selection.Actions.Any(action => action.IsEnabled))
+            if (invokePoll > 0)
+                await Task.Delay(150, ct);
+
+            (selection, triggered, before) = await MainThreadDispatcher.RunAsync(() =>
+            {
+                var selected = ReadSelectedInboxMessageOnMainThread(messageId);
+                var state = ReadInboxResponseStateOnMainThread(messageId);
+                var hasEnabled = selected.Found && InboxMessageReadRules.HasEnabledAction(selected);
+                return (selected, hasEnabled && TryInvokeInboxActionOnMainThread(actionId), state);
+            }, ct);
+
+            if (triggered || !selection.Found || InboxMessageReadRules.HasEnabledAction(selection))
+                break;
+        }
+        if (selection.Found && !InboxMessageReadRules.HasEnabledAction(selection))
         {
             return new GameActionApplyResult
             {
