@@ -273,7 +273,8 @@ internal static class NativeFormAndPersonHelper
         bool confirmDialogAfter = false,
         Func<NativeMenuEntry, bool>? matchEntry = null,
         int? personId = null,
-        bool verifiedShortcut = false)
+        bool verifiedShortcut = false,
+        bool readSelectedOnly = false)
     {
         var menuCount = 1;
         if (personId is { } targetPersonId)
@@ -335,6 +336,13 @@ internal static class NativeFormAndPersonHelper
             {
                 var entries = NativeContextMenuHelper.ReadOpenMenuEntries();
                 var hit = FindMatchingMenuEntry(entries, candidateActionIds, fallbackKeywords, matchEntry, enabledOnly: true);
+                if (readSelectedOnly)
+                {
+                    var entry = hit ?? FindMatchingMenuEntry(entries, candidateActionIds, fallbackKeywords, matchEntry, enabledOnly: false);
+                    var selected = entry is not null && (entry.RawEntry.Flags & SI.UI.MenuDescription.EntryFlags.Selected) != 0;
+                    NativeContextMenuHelper.CloseMenu();
+                    return (selected, $"Menu selection: {entry?.Path}, selected={selected}", (string?)null);
+                }
                 if (hit is not null)
                 {
                     var invoked = NativeContextMenuHelper.TryInvokeEntry(hit.RawEntry, closeAfter: true);

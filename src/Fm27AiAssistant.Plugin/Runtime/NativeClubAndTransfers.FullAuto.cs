@@ -936,6 +936,13 @@ internal static partial class NativeClubAndTransfers
         int? playerId = int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var pid) ? pid : null;
         var expectedName = step.Parameters.GetValueOrDefault("expectedCurrent");
 
+        if (op is "transfer_list" or "unlist" or "loan_list" or "offer_to_clubs")
+        {
+            if (playerId is not > 0) return Fail("A positive player ID is required.");
+            long? price = long.TryParse(step.Parameters.GetValueOrDefault("askingPrice"), out var amount) ? amount : null;
+            return await ChangePlayerMarketStatusAsync(playerId.Value, op, price, ct);
+        }
+
         var opened = await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, expectedName, ct);
         if (!opened)
             return Fail($"Could not open player profile for playerId={playerId}.");
@@ -944,10 +951,6 @@ internal static partial class NativeClubAndTransfers
         {
             "release_free" => (new[] { "PersonReleaseClubFreeTransfer" }, new[] { "解约", "免费解约", "Release on a Free" }, true),
             "mutual_termination" => (new[] { "PersonMutualTerminationContract" }, new[] { "协商解约", "Mutual Termination" }, true),
-            "offer_to_clubs" => (new[] { "PersonOfferToClubs", "OfferToClubs" }, new[] { "推荐给俱乐部", "TransferRoom", "Offer via TransferRoom", "Offer to Clubs" }, false),
-            "transfer_list" => (new[] { "PersonSetTransferList", "TransferList" }, new[] { "挂牌出售", "列入转会名单", "Add to Transfer List", "Transfer Status" }, false),
-            "unlist" => (new[] { "PersonRemoveTransferList", "TransferStatus" }, new[] { "移出转会名单", "Remove from Transfer List", "Transfer Status" }, false),
-            "loan_list" => (new[] { "PersonSetLoanList", "LoanList" }, new[] { "挂牌外租", "列入租借名单", "Add to Loan List", "Available for Loan" }, false),
             "recall_loan" => (new[] { "PersonRecallFromLoan", "RecallFromLoan" }, new[] { "召回", "Recall from Loan" }, true),
             "terminate_loan" => (new[] { "PersonTerminateLoan", "TerminateLoan" }, new[] { "终止租借", "Terminate Loan" }, true),
             _ => (Array.Empty<string>(), Array.Empty<string>(), false)

@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.12] - 2026-12-09
+
+### Fixed
+
+- Resolve transfer listing, loan listing, and TransferRoom offers through the requested squad player's native menu. Listing changes select the matching status submenu and check the player's status flags. TransferRoom offers check the requested fee before sending (issue `d547085822`).
+
 ## [2.2.11] - 2026-12-09
 
 ### Fixed
