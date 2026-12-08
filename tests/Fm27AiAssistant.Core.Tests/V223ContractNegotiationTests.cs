@@ -1,0 +1,151 @@
+using Fm27AiAssistant.Core.Domain;
+using Fm27AiAssistant.Core.Models;
+using Xunit;
+
+namespace Fm27AiAssistant.Core.Tests;
+
+public sealed class V223ContractNegotiationTests
+{
+    [Fact]
+    public void ClassifiesChineseAndEnglishContractActionButtonsAccurately()
+    {
+        Assert.Equal(ContractActionKind.ConfirmPromises, ContractNegotiationRules.ClassifyActionButton("确定承诺"));
+        Assert.Equal(ContractActionKind.ConfirmPromises, ContractNegotiationRules.ClassifyActionButton("合同谈判"));
+        Assert.Equal(ContractActionKind.ConfirmPromises, ContractNegotiationRules.ClassifyActionButton("Contract Negotiations"));
+        Assert.Equal(ContractActionKind.ConfirmPromises, ContractNegotiationRules.ClassifyActionButton("Proceed to Contract Negotiations"));
+        Assert.Equal(ContractActionKind.SuggestTerms, ContractNegotiationRules.ClassifyActionButton("推荐条款"));
+        Assert.Equal(ContractActionKind.SuggestTerms, ContractNegotiationRules.ClassifyActionButton("Suggest Terms"));
+        Assert.Equal(ContractActionKind.ConfirmDeal, ContractNegotiationRules.ClassifyActionButton("确认协议"));
+        Assert.Equal(ContractActionKind.ConfirmDeal, ContractNegotiationRules.ClassifyActionButton("Finalize Deal"));
+        Assert.Equal(ContractActionKind.CancelNegotiation, ContractNegotiationRules.ClassifyActionButton("取消协商"));
+        Assert.Equal(ContractActionKind.ExitTalks, ContractNegotiationRules.ClassifyActionButton("退出会谈"));
+        Assert.Equal(ContractActionKind.ExitTalks, ContractNegotiationRules.ClassifyActionButton("Exit Talks"));
+        Assert.Equal(ContractActionKind.AdjustBudget, ContractNegotiationRules.ClassifyActionButton("调整预算"));
+    }
+
+    [Fact]
+    public void StrictOperationButtonTargetingPreventsMisclickingWrongSpeakToActionButton()
+    {
+        // submit_offer must NEVER match 确认协议, 退出会谈, 取消协商, or 调整预算
+        Assert.True(ContractNegotiationRules.IsTargetButtonForOperation("submit_offer", "推荐条款"));
+        Assert.False(ContractNegotiationRules.IsTargetButtonForOperation("submit_offer", "确认协议"));
+        Assert.False(ContractNegotiationRules.IsTargetButtonForOperation("submit_offer", "退出会谈"));
+        Assert.False(ContractNegotiationRules.IsTargetButtonForOperation("submit_offer", "取消协商"));
+        Assert.False(ContractNegotiationRules.IsTargetButtonForOperation("submit_offer", "调整预算"));
+
+        // finalize must ONLY match 确认协议 / Finalize Deal
+        Assert.True(ContractNegotiationRules.IsTargetButtonForOperation("finalize", "确认协议"));
+        Assert.False(ContractNegotiationRules.IsTargetButtonForOperation("finalize", "推荐条款"));
+        Assert.False(ContractNegotiationRules.IsTargetButtonForOperation("finalize", "退出会谈"));
+        Assert.False(ContractNegotiationRules.IsTargetButtonForOperation("finalize", "取消协商"));
+        Assert.False(ContractNegotiationRules.IsTargetButtonForOperation("finalize", "调整预算"));
+
+        // set_promises must ONLY match 确定承诺 / Confirm Promises
+        Assert.True(ContractNegotiationRules.IsTargetButtonForOperation("set_promises", "确定承诺"));
+        Assert.False(ContractNegotiationRules.IsTargetButtonForOperation("set_promises", "推荐条款"));
+        Assert.False(ContractNegotiationRules.IsTargetButtonForOperation("set_promises", "取消协商"));
+
+        // walk_away matches 退出会谈 / 取消协商 but NEVER 调整预算 or 确认协议
+        Assert.True(ContractNegotiationRules.IsTargetButtonForOperation("walk_away", "退出会谈"));
+        Assert.True(ContractNegotiationRules.IsTargetButtonForOperation("walk_away", "取消协商"));
+        Assert.False(ContractNegotiationRules.IsTargetButtonForOperation("walk_away", "调整预算"));
+        Assert.False(ContractNegotiationRules.IsTargetButtonForOperation("walk_away", "确认协议"));
+    }
+
+    [Fact]
+    public void ClassifiesReadyToFinalizeSubmittedAndBrokenDownPanels()
+    {
+        // Agent accepted terms -> 确认协议 visible -> ReadyToFinalize
+        var ready = NegotiationStageMapper.Evaluate(new ContractNegotiationInputs
+        {
+            PanelVisible = true,
+            TermsVisible = true,
+            AvailableActions = ["确认协议", "取消协商", "调整预算"],
+            AgentComment = "杰尼克·林德曼 经纪人 推荐条款 我的客户对合同条款很满意，不过我希望你可以理解，我们还需要再好好考虑一下，做出最后决定时我们会通知你的。"
+        });
+        Assert.True(ready.IsActive);
+        Assert.Equal(ContractNegotiationStage.ReadyToFinalize, ready.Stage);
+        Assert.False(ready.SubmittedToGame);
+        Assert.Contains("finalize", ready.NextAction, StringComparison.OrdinalIgnoreCase);
+
+        // After clicking 确认协议 -> green screen with 退出会谈 + constructive comment -> Submitted
+        var submitted = NegotiationStageMapper.Evaluate(new ContractNegotiationInputs
+        {
+            PanelVisible = true,
+            TermsVisible = true,
+            AvailableActions = ["退出会谈", "调整预算"],
+            AgentComment = "杰尼克·林德曼 经纪人 确认协议 我认为这些谈判相当具有建设性。 我的球员会尽快做出决定，在此之前我会随时保持联系。"
+        });
+        Assert.True(submitted.IsActive);
+        Assert.Equal(ContractNegotiationStage.Submitted, submitted.Stage);
+        Assert.True(submitted.SubmittedToGame);
+        Assert.Contains("1-4", submitted.NextAction, StringComparison.OrdinalIgnoreCase);
+
+        // Breakdown -> 退出会谈 + breakdown comment -> BrokenDown
+        var broken = NegotiationStageMapper.Evaluate(new ContractNegotiationInputs
+        {
+            PanelVisible = true,
+            TermsVisible = true,
+            AvailableActions = ["退出会谈", "调整预算"],
+            AgentComment = "杰尼克·林德曼 经纪人 我的客户失去耐心，我们决定终止谈判。"
+        });
+        Assert.True(broken.IsActive);
+        Assert.Equal(ContractNegotiationStage.BrokenDown, broken.Stage);
+        Assert.False(broken.SubmittedToGame);
+        Assert.Contains("walk_away", broken.NextAction, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ExtractsCleanAgentCommentWithoutAssistantBudgetAdviceOrButtons()
+    {
+        var raw = "杰尼克·林德曼 经纪人 确认协议 我认为这些谈判相当具有建设性。 我的球员会尽快做出决定，在此之前我会随时保持联系。 退出会谈 西鲁斯·莫特卡勒米 助理教练 建议 俱乐部目前的工资预算高于我们实际的工资花销，可以考虑调整预算把多出来的预算投在转会预算里。 调整预算";
+        var cleaned = ContractNegotiationRules.ExtractAgentComment(raw, ["退出会谈", "调整预算"]);
+
+        Assert.NotNull(cleaned);
+        Assert.Contains("具有建设性", cleaned);
+        Assert.Contains("尽快做出决定", cleaned);
+        Assert.DoesNotContain("西鲁斯", cleaned);
+        Assert.DoesNotContain("调整预算", cleaned);
+        Assert.DoesNotContain("退出会谈", cleaned);
+    }
+
+    [Fact]
+    public void ExtractsPlayerNameFromReportTileAndMatchesLengthAndPlayingTimeChoices()
+    {
+        var tileZh = "球员报告 塔雷克·布赫曼 后卫 (中) 多哥 24岁 柏林赫塔 转会身价 €5万 - €8万";
+        Assert.Equal("塔雷克·布赫曼", ContractNegotiationRules.ExtractPlayerNameFromReportTile(tileZh));
+
+        var tileGk = "球员报告 蒂姆·戈勒尔 门将 德国 24岁 柏林赫塔";
+        Assert.Equal("蒂姆·戈勒尔", ContractNegotiationRules.ExtractPlayerNameFromReportTile(tileGk));
+
+        var lengthChoices = new[] { "1 年 (2029年6月 - 2030年6月)", "2 年 (2029年6月 - 2031年6月)", "3 年 (2029年6月 - 2032年6月)" };
+        Assert.Equal(0, ContractNegotiationRules.MatchContractLengthChoiceIndex(lengthChoices, 1));
+        Assert.Equal(2, ContractNegotiationRules.MatchContractLengthChoiceIndex(lengthChoices, 3));
+        Assert.Equal(-1, ContractNegotiationRules.MatchContractLengthChoiceIndex(lengthChoices, 5));
+
+        var ptChoices = new[] { "明星球员", "重要球员", "常规首发", "有用一员", "应急替补" };
+        Assert.Equal(3, ContractNegotiationRules.MatchPlayingTimeChoiceIndex(ptChoices, "有用一员"));
+        Assert.Equal(1, ContractNegotiationRules.MatchPlayingTimeChoiceIndex(ptChoices, "重要球员"));
+    }
+
+    [Fact]
+    public void DetectsStopNegotiationWithdrawPreviousOfferDialog()
+    {
+        var modal = new ActiveDialogSnapshot
+        {
+            IsOpen = true,
+            Title = "停止谈判",
+            Body = "你是否也想撤回之前的报价?",
+            Buttons = ["是", "否"]
+        };
+        Assert.True(ContractNegotiationRules.IsStopNegotiationWithdrawDialog(modal));
+
+        var other = new ActiveDialogSnapshot
+        {
+            IsOpen = true,
+            Title = "开始合同协商？",
+            Body = "你即将在未和球员经纪人沟通的情况下开始与球员进行合同协商。"
+        };
+        Assert.False(ContractNegotiationRules.IsStopNegotiationWithdrawDialog(other));
+    }
+}

@@ -1,5 +1,29 @@
 # 开发交接
 
+## 2026-12-08 v2.2.3 修复续约谈判误判失败（`SpeakToAction` 误点 + 异步签约回读缺失 + 阶段/球员串台）
+
+- 根因（issue `6cabe593e1` 实机截图与 UI Probe 证实）：
+  1. **FM27 续约本身是异步签约（1–4 天后收件箱生效），但 MCP 回读与反馈严重误导**：
+     - 实机验证塔利布（`2000280742`）此前续约**其实已经成功签约**（`2033-06-30`，`€7500/周`）；布赫曼（`2000171001`）在点击 `确认协议` 后界面全部变绿、经纪人回复「我认为这些谈判相当具有建设性。我的球员会尽快做出决定…」，合同报价已正式提交。
+     - 但 `ExecuteRealContractOfferAsync` 从未调用 `RecordContractProposal`，`ReadContractNegotiationOnMainThread` 也从未读取经纪人反馈、实时周薪、合同年限和球员姓名，导致即使在已敲定的绿屏上仍返回 `stage="Terms", submittedToGame=false, nextAction="propose_contract_offer(submit_offer)"`。
+  2. **危险的裸 `ClickButtonWithEvent("SpeakToAction")` 兜底**：
+     - 谈判页右侧全部按钮（`确定承诺`/`合同谈判`/`推荐条款`/`确认协议`/`取消协商`/`退出会谈`/`调整预算`）共用同一事件 `SpeakToActionEventContext`。当 Agent 误在绿屏再次调用 `submit_offer` 或提前调用 `finalize` 时，裸兜底会盲点第一个 `SpeakToAction` 按钮（即 `退出会谈` 或 `取消协商`）还谎报 `Applied`。
+  3. **多处关联缺口**：`set_promises` 点击 `确定承诺` 后 FM27 还会出现中间按钮 `合同谈判` 才进入条款页；`start_renewal` 未校验已打开面板是否属于同一球员，且可能将谈判按钮误识别为 `PlayerChat`；`length_years` 与 `playing_time` 参数未真正写入下拉框；`walk_away` 点击 `取消协商` 若触发 `停止谈判 — 你是否也想撤回之前的报价?` 未上报 `PendingInGame`。
+- 实现：
+  - 新增 `src/Fm27AiAssistant.Core/Domain/ContractNegotiationRules.cs`：纯规则覆盖中英文按钮分类、操作白名单、面板阶段分类（新增 `ReadyToFinalize` / `BrokenDown`）、经纪人发言提取、球员报告姓名提取、年限/出场时间下拉匹配及「撤回之前报价」弹窗识别。
+  - 更新 `src/Fm27AiAssistant.Core/Models/NegotiationStage.cs`：新增 `ReadyToFinalize` / `BrokenDown` 阶段并在有 `AvailableActions`/`AgentComment` 时走精准分类，保持全部历史单测 100% 兼容。
+  - 更新 `src/Fm27AiAssistant.Plugin/Runtime/NativeFormAndPersonHelper.cs`、`NativeClubAndTransfers.cs`、`NativeClubAndTransfers.FullAuto.cs`：
+    - 彻底移除裸 `ClickButtonWithEvent("SpeakToAction")` 兜底，改为按 `ContractActionKind` 精准点击并严格拦截跨阶段/跨球员误操作。
+    - `ReadContractNegotiationOnMainThread` 完整回读球员名、周薪、年限、出场时间与经纪人回复。
+    - `set_promises` 接入 `playing_time` 并自动连续穿过 `确定承诺 -> 合同谈判`；`submit_offer` 接入本地化周薪关键词（`工资`/`薪资`/`Wage`）与 `length_years`；`finalize` 等待绿屏确认、记录 `SubmittedToGame=true`、自动点 `退出会谈` 收口，并明确告知 FM27 续约需推进 1–4 个游戏日等待签约邮件；`walk_away` 遇到「撤回之前报价」弹窗时返回 `PendingInGame`。
+  - 版本升至 `2.2.3`（`Directory.Build.props`、`Plugin.cs`），更新 `CHANGELOG.md`。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 **643/643** 通过（新增 `V223ContractNegotiationTests` 6 项）。
+- 141 实机验收（独立副本 `FM27-ContractQA.fm`，柏林赫塔 `2029-06-23`）：
+  - 蒂姆·戈勒尔（`2000180805`）：`start_renewal` 打开 `Promises`；跨球员 `start_renewal(布赫曼)` 与跨阶段 `submit_offer` 均精准返回 `Rejected`；`set_promises(playing_time="重要球员")` 顺利穿过 `确定承诺 -> 合同谈判`；`finalize` 敲定 `€12,250/周, 3 年` 并自动退出绿屏，回读 `stage="Submitted", submittedToGame=true`。
+  - 紧接背靠背塔雷克·布赫曼（`2000171001`）：`start_renewal` 完整读回 `wage=€8,250/周, length=1 年` 与经纪人原话；`submit_offer(wage=9000, length_years=1)` 精准识别经纪人接受并返回 `ReadyToFinalize`；`finalize` 点击 `确认协议` 返回 `Submitted` 并提示推进 1–4 天等签约邮件。
+  - 正式档无损恢复：`FM27-AUTO-2026-07-15.fm` SHA-256 `ABC4AB8848AD53F1793A7FC4FCCFDE05923140161D74802D42E7BF3612110708` 前后完全一致，已恢复 `full_auto`（`autoCheckpointBeforeMatch=false`），临时文件与计划任务已清理。
+- 发行资产：`FM27AiAssistant-v2.2.3-win-x64-full.zip`（SHA-256 `2a38f61e50171a7c7b08da71e8b469a8ca656856af74073d5ee4f5cf5cc41836`）、`FM27AiAssistant-v2.2.3-hermes.zip`（`81affb9e5d320a2c1fbda2f86493db52d2ca8d9d9f52e0b7d3608eb6de1fc8af`）。
+
 ## 2026-12-08 v2.2.2 修复 Job Centre 职位申请误投/禁用按钮/多级确认弹窗与 `工作申请中` 状态识别 + 关闭 Hermes `tool_search` 根除 `report_issue` JSON 解析失败
 
 - 根因：

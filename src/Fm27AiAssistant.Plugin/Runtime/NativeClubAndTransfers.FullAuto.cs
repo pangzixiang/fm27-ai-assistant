@@ -954,12 +954,14 @@ internal static partial class NativeClubAndTransfers
         int? playerId = int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var pid) ? pid : null;
         var playerName = step.Parameters.GetValueOrDefault("playerName");
         long? wage = long.TryParse(step.Parameters.GetValueOrDefault("wage"), out var w) ? w : null;
+        int? lengthYears = int.TryParse(step.Parameters.GetValueOrDefault("lengthYears"), out var ly) ? ly : null;
+        var playingTime = step.Parameters.GetValueOrDefault("playingTime");
 
         if (op == "start_free_agent")
         {
             if (await MainThreadDispatcher.RunAsync(() => NativeGameFlow.ReadActiveDialogOnMainThread()?.IsOpen == true ||
-                ReadContractNegotiationOnMainThread(null).IsActive, ct))
-                return RejectRecruitment("Resolve the active FM27 dialog or contract negotiation before opening another.");
+                IsNegotiationPanelOpen(ReadContractNegotiationOnMainThread(null)), ct))
+                return RejectRecruitment("Resolve the active FM27 dialog or open contract negotiation panel before opening another.");
 
             var target = await VerifyRecruitmentTargetAsync(playerId, playerName, ct);
             if (target.Player is null)
@@ -1052,27 +1054,46 @@ internal static partial class NativeClubAndTransfers
 
             if (op == "start_renewal")
             {
-                // Idempotency / resume: an already open negotiation panel needs no new trigger, and an already
-                // raised 「开始合同协商？」 confirmation only needs its primary button pressed.
+                // Idempotency / resume: an already open negotiation panel for THIS player needs no new trigger,
+                // whereas a panel open for ANOTHER player must be rejected instead of misreported.
                 var pre = await MainThreadDispatcher.RunAsync(() =>
                 {
-                    var existing = ReadContractNegotiationOnMainThread(null);
-                    if (IsNegotiationPanelOpen(existing)) return (AlreadyActive: true, Stage: existing.Stage, ConfirmPressed: false);
+                    var existing = ReadContractNegotiationOnMainThread(playerName);
+                    var openAny = ReadContractNegotiationOnMainThread(null);
+                    if (IsNegotiationPanelOpen(openAny))
+                    {
+                        if (existing.PlayerMismatch)
+                            return (AlreadyActive: false, OtherPlayer: openAny.PlayerName, Existing: (ContractNegotiationSnapshot?)openAny, ConfirmPressed: false);
+                        return (AlreadyActive: true, OtherPlayer: (string?)null, Existing: (ContractNegotiationSnapshot?)existing, ConfirmPressed: false);
+                    }
 
                     var dialog = NativeGameFlow.ReadActiveDialogOnMainThread();
                     var pressed = ContractNegotiationDialogRules.IsStartContractNegotiationConfirmDialog(dialog) &&
                                   NativeGameFlow.TryAnswerDialogOnMainThread("primary", null);
-                    return (AlreadyActive: false, Stage: (string?)null, ConfirmPressed: pressed);
+                    return (AlreadyActive: false, OtherPlayer: (string?)null, Existing: (ContractNegotiationSnapshot?)null, ConfirmPressed: pressed);
                 }, ct);
 
-                if (pre.AlreadyActive)
+                if (!string.IsNullOrWhiteSpace(pre.OtherPlayer))
+                {
+                    return new GameActionApplyResult
+                    {
+                        Submitted = false,
+                        ObservedStatus = VerificationStatus.Rejected,
+                        ReadbackAfter = pre.Existing?.Stage,
+                        Message = $"Cannot start renewal for '{playerLabel}': another contract negotiation panel is currently open for '{pre.OtherPlayer}' ({pre.Existing?.Stage}, actions: [{string.Join(", ", pre.Existing?.AvailableActions ?? new List<string>())}]). Finish or walk_away from that negotiation first."
+                    };
+                }
+
+                if (pre.AlreadyActive && pre.Existing is not null)
+                {
                     return new GameActionApplyResult
                     {
                         Submitted = true,
                         ObservedStatus = VerificationStatus.Applied,
-                        ReadbackAfter = pre.Stage,
-                        Message = $"Contract negotiations are already open for '{playerLabel}' ({pre.Stage}). Call get_contract_negotiation to read terms before submit_offer/set_promises."
+                        ReadbackAfter = pre.Existing.Stage,
+                        Message = $"Contract negotiations are already open for '{playerLabel}' ({pre.Existing.Stage}{FormatContractDetailsSuffix(pre.Existing)}). {pre.Existing.NextAction}"
                     };
+                }
                 confirmPressed = pre.ConfirmPressed;
             }
 
@@ -1155,6 +1176,7 @@ internal static partial class NativeClubAndTransfers
 
             // Poll until FM27 really shows the negotiation panel or an active conversation, auto-confirming
             // the native 「开始合同协商？」 modal on the way. Never report Applied blindly.
+            ContractNegotiationSnapshot? openedNegotiation = null;
             var negotiationActive = false;
             string? negotiationStage = null;
             var conversationActive = false;
@@ -1172,16 +1194,35 @@ internal static partial class NativeClubAndTransfers
                         NativeGameFlow.TryAnswerDialogOnMainThread("primary", null))
                     {
                         confirmPressed = true;
-                        return (NegotiationActive: false, Stage: (string?)null, ConversationActive: false,
-                            ConversationType: (string?)null, Dialog: (ActiveDialogSnapshot?)null);
+                        return (Negotiation: (ContractNegotiationSnapshot?)null, NegotiationActive: false, Stage: (string?)null,
+                            ConversationActive: false, ConversationType: (string?)null, Dialog: (ActiveDialogSnapshot?)null);
                     }
 
                     var negotiation = ReadContractNegotiationOnMainThread(null);
-                    var conv = NativeInboxAndTalk.ReadActiveConversationOnMainThread();
-                    return (NegotiationActive: IsNegotiationPanelOpen(negotiation), Stage: negotiation.Stage,
-                        ConversationActive: conv.IsActive, ConversationType: conv.ConversationType, Dialog: dialog);
+                    var isNegOpen = IsNegotiationPanelOpen(negotiation);
+                    var convActive = false;
+                    string? convType = null;
+                    if (!isNegOpen)
+                    {
+                        var conv = NativeInboxAndTalk.ReadActiveConversationOnMainThread();
+                        // Never misclassify contract negotiation SpeakToAction buttons as a generic PlayerChat.
+                        var convIsContractPanel = conv.IsActive && conv.Options.Count > 0 &&
+                            conv.Options.Any(o => ContractNegotiationRules.IsContractActionLabel(o.Text));
+                        if (convIsContractPanel)
+                        {
+                            isNegOpen = true;
+                        }
+                        else if (conv.IsActive)
+                        {
+                            convActive = true;
+                            convType = conv.ConversationType;
+                        }
+                    }
+                    return (Negotiation: negotiation, NegotiationActive: isNegOpen, Stage: negotiation.Stage,
+                        ConversationActive: convActive, ConversationType: convType, Dialog: dialog);
                 }, ct);
 
+                openedNegotiation = state.Negotiation;
                 negotiationActive = state.NegotiationActive;
                 negotiationStage = state.Stage;
                 conversationActive = state.ConversationActive;
@@ -1193,70 +1234,520 @@ internal static partial class NativeClubAndTransfers
             }
             while (Environment.TickCount64 < deadline);
 
+            if (negotiationActive && openedNegotiation is not null)
+            {
+                RecordContractProposal(step, op, submitted: false, finalizedOverride: false,
+                    observedPlayerName: string.IsNullOrWhiteSpace(openedNegotiation.PlayerName) ? playerName : openedNegotiation.PlayerName,
+                    wageText: openedNegotiation.WageText,
+                    contractLength: openedNegotiation.ContractLength,
+                    agentComment: openedNegotiation.AgentComment);
+            }
+
             var outcome = ContractNegotiationDialogRules.EvaluateStartRenewalOutcome(
                 negotiationActive, negotiationStage, blockingDialog,
                 conversationActive, conversationType, playerLabel, detail);
+
+            var enrichedMessage = negotiationActive && openedNegotiation is not null
+                ? $"Opened contract negotiations for '{(string.IsNullOrWhiteSpace(openedNegotiation.PlayerName) ? playerLabel : openedNegotiation.PlayerName)}' ({openedNegotiation.Stage}{FormatContractDetailsSuffix(openedNegotiation)}). {openedNegotiation.NextAction}"
+                : outcome.Message;
 
             return new GameActionApplyResult
             {
                 Submitted = true,
                 ObservedStatus = outcome.Status,
                 ReadbackAfter = outcome.ReadbackAfter,
-                Message = outcome.Message
+                Message = enrichedMessage
             };
         }
 
-        var done = await MainThreadDispatcher.RunAsync(() =>
+        // Operations on an already-open contract negotiation panel: set_promises, submit_offer, finalize, walk_away.
+        // Never fall back to bare ClickButtonWithEvent("SpeakToAction"), because FM27 assigns SpeakToActionEventContext
+        // to every right-hand negotiation button (推荐条款, 确认协议, 取消协商, 退出会谈, 调整预算).
+        var preState = await MainThreadDispatcher.RunAsync(() =>
         {
-            if (wage.HasValue)
-                NativeFormAndPersonHelper.SetFirstVisibleComboboxLongOnMainThread(wage.Value, "wage");
-            if (op == "walk_away")
-                return ClickButtonWithEvent("EventFmxExitNegotiations") ||
-                       ClickButtonWithEvent("EventFmxWithdrawContractNegotiationProcess") ||
-                       ClickButtonWithLabel("取消协商", "退出谈判", "退出会谈", "退出协商", "Cancel Negotiation", "Walk Away", "Exit Talks");
-            if (op == "finalize")
-                return ClickButtonWithEvent("EventFmxConfirmTerms") || ClickButtonWithEvent("SpeakToAction");
-            if (op == "set_promises")
-                return ClickButtonWithEvent("EventFmxProceedToContractNegotiations") || ClickButtonWithEvent("EventFmxConfirmTerms") || ClickButtonWithEvent("SpeakToAction");
-            return ClickButtonWithEvent("EventFmxSuggestTerms") || ClickButtonWithEvent("SpeakToAction");
+            var dialog = NativeGameFlow.ReadActiveDialogOnMainThread();
+            var snapAny = ReadContractNegotiationOnMainThread(null);
+            var snapForPlayer = ReadContractNegotiationOnMainThread(playerName);
+            return (Dialog: dialog, Any: snapAny, ForPlayer: snapForPlayer);
         }, ct);
 
-        await Task.Delay(500, ct);
-        if (done && op == "walk_away")
+        if (preState.Dialog is { IsOpen: true })
         {
-            // Auto-confirm a follow-up "确定退出/取消协商？" modal if FM27 raises one.
-            await MainThreadDispatcher.RunAsync(() =>
+            var note = ContractNegotiationDialogRules.FormatDialogBlockedNote(preState.Dialog);
+            return new GameActionApplyResult
             {
-                if (NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true })
-                    NativeGameFlow.TryAnswerDialogOnMainThread("primary", null);
-            }, ct);
-            await Task.Delay(300, ct);
+                Submitted = false,
+                ObservedStatus = VerificationStatus.PendingInGame,
+                ReadbackAfter = preState.Dialog.Title,
+                Message = $"Cannot execute contract '{op}' while modal dialog '{preState.Dialog.Title}' is open. {note}"
+            };
         }
-        if (done)
+
+        if (!IsNegotiationPanelOpen(preState.Any))
+        {
+            if (op == "finalize" && preState.ForPlayer.Stage == "Submitted")
+            {
+                return new GameActionApplyResult
+                {
+                    Submitted = true,
+                    ObservedStatus = VerificationStatus.Applied,
+                    ReadbackAfter = "Submitted",
+                    Message = preState.ForPlayer.Note ?? "Contract offer was already finalized and submitted. Advance 1-4 in-game days to receive the player's signing confirmation in inbox."
+                };
+            }
+
+            return Fail($"Could not execute contract '{op}' on current screen. No contract negotiation panel is open. Call propose_contract_offer(operation=\"start_renewal\") first, then read get_transfers_and_contracts(section=\"contract_negotiation\") before retrying.");
+        }
+
+        if (op != "walk_away" && !string.IsNullOrWhiteSpace(playerName) && preState.ForPlayer.PlayerMismatch)
+        {
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Rejected,
+                ReadbackAfter = preState.Any.Stage,
+                Message = $"Cannot execute contract '{op}' for '{playerName}': the open negotiation panel belongs to '{preState.Any.PlayerName}' ({preState.Any.Stage})."
+            };
+        }
+
+        var activePlayer = !string.IsNullOrWhiteSpace(preState.Any.PlayerName) ? preState.Any.PlayerName : (playerName ?? "the player");
+
+        if (op == "walk_away")
+        {
+            var clickedExit = await MainThreadDispatcher.RunAsync(() =>
+            {
+                if (ClickContractActionButtonOnMainThread(ContractActionKind.ExitTalks, out var label) ||
+                    ClickContractActionButtonOnMainThread(ContractActionKind.CancelNegotiation, out label))
+                    return (Ok: true, Label: label);
+                if (ClickButtonWithEvent("EventFmxExitNegotiations")) return (Ok: true, Label: "EventFmxExitNegotiations");
+                if (ClickButtonWithEvent("EventFmxWithdrawContractNegotiationProcess")) return (Ok: true, Label: "EventFmxWithdrawContractNegotiationProcess");
+                return (Ok: false, Label: (string?)null);
+            }, ct);
+
+            if (!clickedExit.Ok)
+                return Fail($"Could not find an exit/cancel button on the contract negotiation panel (available actions: [{string.Join(", ", preState.Any.AvailableActions)}]).");
+
+            ActiveDialogSnapshot? modalAfterExit = null;
+            var stillOpen = true;
+            var exitDeadline = Environment.TickCount64 + 2_500;
+            do
+            {
+                await Task.Delay(250, ct);
+                var check = await MainThreadDispatcher.RunAsync(() =>
+                {
+                    var d = NativeGameFlow.ReadActiveDialogOnMainThread();
+                    var still = IsNegotiationPanelOpen(ReadContractNegotiationOnMainThread(null));
+                    return (Dialog: d, StillOpen: still);
+                }, ct);
+
+                modalAfterExit = check.Dialog is { IsOpen: true } ? check.Dialog : null;
+                stillOpen = check.StillOpen;
+
+                if (modalAfterExit is not null)
+                {
+                    // Do NOT silently destroy an existing pending offer when FM27 asks "你是否也想撤回之前的报价?".
+                    if (ContractNegotiationRules.IsStopNegotiationWithdrawDialog(modalAfterExit))
+                    {
+                        var buttons = modalAfterExit.Buttons is { Count: > 0 } ? string.Join("/", modalAfterExit.Buttons) : "是/否";
+                        return new GameActionApplyResult
+                        {
+                            Submitted = true,
+                            ObservedStatus = VerificationStatus.PendingInGame,
+                            ReadbackAfter = modalAfterExit.Title,
+                            Message = $"Clicked '{clickedExit.Label}', and FM27 opened '{modalAfterExit.Title}' ({modalAfterExit.Body}; buttons: {buttons}). Call respond_dialog(action=\"primary\") to withdraw the previous offer or respond_dialog(action=\"secondary\") to exit while keeping the previous offer."
+                        };
+                    }
+
+                    // Simple confirmation dialog: confirm exit.
+                    await MainThreadDispatcher.RunAsync(() => NativeGameFlow.TryAnswerDialogOnMainThread("primary", null), ct);
+                    continue;
+                }
+
+                if (!stillOpen) break;
+            }
+            while (Environment.TickCount64 < exitDeadline);
+
+            // Preserve pending-submission tracking if we merely exited a green finalized screen ("退出会谈").
+            var wasAlreadySubmitted = preState.Any.Stage == "Submitted";
+            RecordContractProposal(step, wasAlreadySubmitted ? "finalize" : "walk_away",
+                submitted: wasAlreadySubmitted,
+                finalizedOverride: !wasAlreadySubmitted,
+                observedPlayerName: activePlayer,
+                wageText: preState.Any.WageText,
+                contractLength: preState.Any.ContractLength,
+                agentComment: preState.Any.AgentComment);
+
+            return new GameActionApplyResult
+            {
+                Submitted = true,
+                ObservedStatus = stillOpen ? VerificationStatus.Unverified : VerificationStatus.Applied,
+                ReadbackAfter = stillOpen ? "PanelStillOpen" : (wasAlreadySubmitted ? "Submitted" : "Closed"),
+                Message = stillOpen
+                    ? $"Clicked '{clickedExit.Label}', but the negotiation panel is still visible. Inspect get_transfers_and_contracts(section=\"contract_negotiation\")."
+                    : wasAlreadySubmitted
+                        ? $"Exited finalized talks for '{activePlayer}' via '{clickedExit.Label}'. The agreed offer remains submitted; advance 1-4 in-game days for signing confirmation."
+                        : $"Exited contract negotiation for '{activePlayer}' via '{clickedExit.Label}'."
+            };
+        }
+
+        if (op == "set_promises")
+        {
+            if (preState.Any.Stage is "Terms" or "ReadyToFinalize" or "Submitted" or "BrokenDown")
+            {
+                return new GameActionApplyResult
+                {
+                    Submitted = false,
+                    ObservedStatus = VerificationStatus.Rejected,
+                    ReadbackAfter = preState.Any.Stage,
+                    Message = $"Cannot execute 'set_promises': negotiation for '{activePlayer}' is already in stage '{preState.Any.Stage}' (actions: [{string.Join(", ", preState.Any.AvailableActions)}]). {preState.Any.NextAction}"
+                };
+            }
+
+            var promiseResult = await MainThreadDispatcher.RunAsync(() =>
+            {
+                string? appliedPlayingTime = null;
+                if (!string.IsNullOrWhiteSpace(playingTime))
+                {
+                    NativeFormAndPersonHelper.TrySelectVisibleDropdownChoiceOnMainThread(
+                        new[] { "出场时间", "上场时间", "Playing Time" },
+                        choices => ContractNegotiationRules.MatchPlayingTimeChoiceIndex(choices, playingTime),
+                        out appliedPlayingTime,
+                        out _);
+                }
+
+                if (ClickContractActionButtonOnMainThread(ContractActionKind.ConfirmPromises, out var label))
+                    return (Ok: true, Label: label, PlayingTime: appliedPlayingTime);
+                if (ClickButtonWithEvent("EventFmxProceedToContractNegotiations"))
+                    return (Ok: true, Label: "EventFmxProceedToContractNegotiations", PlayingTime: appliedPlayingTime);
+                return (Ok: false, Label: (string?)null, PlayingTime: appliedPlayingTime);
+            }, ct);
+
+            if (!promiseResult.Ok)
+                return Fail($"Could not find a Confirm Promises button on the current Promises screen (available actions: [{string.Join(", ", preState.Any.AvailableActions)}]).");
+
+            var afterPromises = await PollContractPanelTransitionAsync(
+                preState.Any.Stage, preState.Any.AvailableActions, preState.Any.AgentComment, 3_000, ct);
+
+            // After clicking 「确定承诺」, FM27 shows an intermediate 「合同谈判」 ("Contract Negotiations") button
+            // before opening the Terms form. Advance through it automatically so set_promises lands directly on Terms.
+            string? secondStepLabel = null;
+            if (afterPromises.Stage == "Promises" &&
+                afterPromises.AvailableActions.Any(a => ContractNegotiationRules.ClassifyActionButton(a) == ContractActionKind.ConfirmPromises &&
+                    !string.Equals(a, promiseResult.Label, StringComparison.OrdinalIgnoreCase)))
+            {
+                var step2 = await MainThreadDispatcher.RunAsync(() =>
+                    ClickContractActionButtonOnMainThread(ContractActionKind.ConfirmPromises, out var lbl)
+                        ? (Ok: true, Label: lbl)
+                        : (Ok: false, Label: (string?)null), ct);
+                if (step2.Ok)
+                {
+                    secondStepLabel = step2.Label;
+                    afterPromises = await PollContractPanelTransitionAsync(
+                        afterPromises.Stage, afterPromises.AvailableActions, afterPromises.AgentComment, 5_000, ct, waitForPanelVisible: true);
+                }
+            }
+
+            RecordContractProposal(step, "set_promises", submitted: false, finalizedOverride: false,
+                observedPlayerName: activePlayer,
+                wageText: afterPromises.WageText,
+                contractLength: afterPromises.ContractLength,
+                agentComment: afterPromises.AgentComment);
+
+            var ptNote = !string.IsNullOrWhiteSpace(promiseResult.PlayingTime) ? $" (playing_time='{promiseResult.PlayingTime}')" : string.Empty;
+            var viaPath = secondStepLabel is not null ? $"{promiseResult.Label} -> {secondStepLabel}" : promiseResult.Label;
+            return new GameActionApplyResult
+            {
+                Submitted = true,
+                ObservedStatus = afterPromises.Stage == "BrokenDown" ? VerificationStatus.Rejected : VerificationStatus.Applied,
+                ReadbackAfter = afterPromises.Stage,
+                Message = $"Confirmed promises for '{activePlayer}' via '{viaPath}'{ptNote}. Stage is now '{afterPromises.Stage}'{FormatContractDetailsSuffix(afterPromises)}. {afterPromises.NextAction}"
+            };
+        }
+
+        if (op == "submit_offer")
+        {
+            if (preState.Any.Stage == "Submitted")
+            {
+                return new GameActionApplyResult
+                {
+                    Submitted = false,
+                    ObservedStatus = VerificationStatus.Rejected,
+                    ReadbackAfter = "Submitted",
+                    Message = $"Cannot submit_offer: contract offer for '{activePlayer}' is ALREADY finalized and submitted{FormatContractDetailsSuffix(preState.Any)}. Do NOT resubmit; exit talks (if still open) and advance 1-4 in-game days to receive the signing confirmation in inbox."
+                };
+            }
+
+            if (preState.Any.Stage == "BrokenDown")
+            {
+                return new GameActionApplyResult
+                {
+                    Submitted = false,
+                    ObservedStatus = VerificationStatus.Rejected,
+                    ReadbackAfter = "BrokenDown",
+                    Message = $"Cannot submit_offer: negotiations with '{activePlayer}' have broken down{FormatContractDetailsSuffix(preState.Any)}. Call propose_contract_offer(operation=\"walk_away\") to close the panel."
+                };
+            }
+
+            if (preState.Any.Stage == "Promises")
+            {
+                return new GameActionApplyResult
+                {
+                    Submitted = false,
+                    ObservedStatus = VerificationStatus.Rejected,
+                    ReadbackAfter = "Promises",
+                    Message = $"Cannot submit_offer while still on the Promises stage for '{activePlayer}'. Call propose_contract_offer(operation=\"set_promises\") first."
+                };
+            }
+
+            // Apply requested wage and/or length_years first, then wait briefly so FM27 updates the action button
+            // (e.g. changing 确认协议 back to 推荐条款 if terms were modified).
+            var edits = await MainThreadDispatcher.RunAsync(() =>
+            {
+                var wageSet = false;
+                if (wage.HasValue)
+                    wageSet = NativeFormAndPersonHelper.SetVisibleComboboxLongByKeywordsOnMainThread(
+                        wage.Value, "工资", "薪资", "Basic Wage", "Wage");
+
+                string? selectedLength = null;
+                if (lengthYears.HasValue)
+                {
+                    NativeFormAndPersonHelper.TrySelectVisibleDropdownChoiceOnMainThread(
+                        new[] { "合同长度", "Contract Length", "长度" },
+                        choices => ContractNegotiationRules.MatchContractLengthChoiceIndex(choices, lengthYears.Value),
+                        out selectedLength,
+                        out _);
+                }
+
+                return (WageSet: wageSet, SelectedLength: selectedLength);
+            }, ct);
+
+            if (wage.HasValue || lengthYears.HasValue)
+                await Task.Delay(300, ct);
+
+            var submitClick = await MainThreadDispatcher.RunAsync(() =>
+            {
+                if (ClickContractActionButtonOnMainThread(ContractActionKind.SuggestTerms, out var label))
+                    return (Ok: true, Label: label, ReadyToFinalizeAlready: false, Snap: (ContractNegotiationSnapshot?)null);
+                if (ClickButtonWithEvent("EventFmxSuggestTerms"))
+                    return (Ok: true, Label: "EventFmxSuggestTerms", ReadyToFinalizeAlready: false, Snap: (ContractNegotiationSnapshot?)null);
+
+                var current = ReadContractNegotiationOnMainThread(null);
+                var hasConfirm = current.AvailableActions.Any(a => ContractNegotiationRules.ClassifyActionButton(a) == ContractActionKind.ConfirmDeal);
+                return (Ok: false, Label: (string?)null, ReadyToFinalizeAlready: hasConfirm, Snap: current);
+            }, ct);
+
+            if (!submitClick.Ok)
+            {
+                var snap = submitClick.Snap ?? preState.Any;
+                if (submitClick.ReadyToFinalizeAlready)
+                {
+                    return new GameActionApplyResult
+                    {
+                        Submitted = false,
+                        ObservedStatus = VerificationStatus.Rejected,
+                        ReadbackAfter = "ReadyToFinalize",
+                        Message = $"Agent already accepted the current terms for '{activePlayer}'{FormatContractDetailsSuffix(snap)} (button '确认协议' is active). Call propose_contract_offer(operation=\"finalize\") to confirm and submit the offer."
+                    };
+                }
+
+                return new GameActionApplyResult
+                {
+                    Submitted = false,
+                    ObservedStatus = VerificationStatus.Rejected,
+                    ReadbackAfter = snap.Stage,
+                    Message = $"No Suggest Terms ('推荐条款') button is available for '{activePlayer}' in stage '{snap.Stage}' (available actions: [{string.Join(", ", snap.AvailableActions)}]){FormatContractDetailsSuffix(snap)}. {snap.NextAction}"
+                };
+            }
+
+            var afterSubmit = await PollContractPanelTransitionAsync(
+                preState.Any.Stage, preState.Any.AvailableActions, preState.Any.AgentComment, 3_500, ct);
+
+            RecordContractProposal(step, "submit_offer", submitted: false, finalizedOverride: false,
+                observedPlayerName: activePlayer,
+                wageText: afterSubmit.WageText,
+                contractLength: afterSubmit.ContractLength,
+                agentComment: afterSubmit.AgentComment);
+
+            if (afterSubmit.Stage == "BrokenDown")
+            {
+                return new GameActionApplyResult
+                {
+                    Submitted = true,
+                    ObservedStatus = VerificationStatus.Rejected,
+                    ReadbackAfter = "BrokenDown",
+                    Message = $"Agent rejected the offer and ended talks for '{activePlayer}'{FormatContractDetailsSuffix(afterSubmit)}. Call walk_away to close the panel."
+                };
+            }
+
+            if (afterSubmit.Stage == "ReadyToFinalize")
+            {
+                return new GameActionApplyResult
+                {
+                    Submitted = true,
+                    ObservedStatus = VerificationStatus.Applied,
+                    ReadbackAfter = "ReadyToFinalize",
+                    Message = $"Agent accepted the proposed terms for '{activePlayer}'{FormatContractDetailsSuffix(afterSubmit)}. Call propose_contract_offer(operation=\"finalize\") next to confirm and submit the offer."
+                };
+            }
+
             return new GameActionApplyResult
             {
                 Submitted = true,
                 ObservedStatus = VerificationStatus.Applied,
-                Message = $"Contract negotiation '{op}' executed."
+                ReadbackAfter = afterSubmit.Stage,
+                Message = $"Submitted terms for '{activePlayer}' via '{submitClick.Label}'{FormatContractDetailsSuffix(afterSubmit)}. {afterSubmit.NextAction}"
             };
+        }
 
-        var blocked = await MainThreadDispatcher.RunAsync(() =>
+        if (op == "finalize")
         {
-            var note = ContractNegotiationDialogRules.FormatDialogBlockedNote(NativeGameFlow.ReadActiveDialogOnMainThread());
-            return (DialogNote: note, NegotiationActive: IsNegotiationPanelOpen(ReadContractNegotiationOnMainThread(null)));
-        }, ct);
+            if (preState.Any.Stage == "Submitted")
+            {
+                // Already finalized on screen: exit the green screen cleanly and report Submitted.
+                await MainThreadDispatcher.RunAsync(() =>
+                    ClickContractActionButtonOnMainThread(ContractActionKind.ExitTalks, out _), ct);
+                await Task.Delay(350, ct);
+                RecordContractProposal(step, "finalize", submitted: true, finalizedOverride: false,
+                    observedPlayerName: activePlayer,
+                    wageText: preState.Any.WageText,
+                    contractLength: preState.Any.ContractLength,
+                    agentComment: preState.Any.AgentComment);
+                return new GameActionApplyResult
+                {
+                    Submitted = true,
+                    ObservedStatus = VerificationStatus.Applied,
+                    ReadbackAfter = "Submitted",
+                    Message = $"Contract offer for '{activePlayer}' was already finalized and submitted{FormatContractDetailsSuffix(preState.Any)}. FM27 renewals are asynchronous: advance 1-4 in-game days for the signing confirmation in inbox (profile contractExpiry/wage updates only after signing)."
+                };
+            }
 
-        var reason = blocked.DialogNote is not null
-            ? blocked.DialogNote
-            : !blocked.NegotiationActive
-                ? "No contract negotiation panel is open for this player. Call propose_contract_offer(operation=\"start_renewal\") first, then read the terms with get_contract_negotiation before retrying."
-                : "The negotiation panel is open but exposes no control for this operation on the current stage. Read get_contract_negotiation for the available actions.";
+            var finalizeClick = await MainThreadDispatcher.RunAsync(() =>
+            {
+                if (ClickContractActionButtonOnMainThread(ContractActionKind.ConfirmDeal, out var label))
+                    return (Ok: true, Label: label);
+                if (ClickButtonWithEvent("EventFmxConfirmTerms"))
+                    return (Ok: true, Label: "EventFmxConfirmTerms");
+                return (Ok: false, Label: (string?)null);
+            }, ct);
 
-        return Fail($"Could not execute contract '{op}' on current screen. {reason}");
+            if (!finalizeClick.Ok)
+            {
+                return new GameActionApplyResult
+                {
+                    Submitted = false,
+                    ObservedStatus = VerificationStatus.Rejected,
+                    ReadbackAfter = preState.Any.Stage,
+                    Message = $"Cannot finalize: FM27 is not showing Confirm Terms ('确认协议') for '{activePlayer}' (stage='{preState.Any.Stage}', actions=[{string.Join(", ", preState.Any.AvailableActions)}]){FormatContractDetailsSuffix(preState.Any)}. {preState.Any.NextAction}"
+                };
+            }
+
+            // Poll until FM27 confirms the offer (green finalized screen with 退出会谈 or panel closed).
+            ContractNegotiationSnapshot afterFinalize = preState.Any;
+            var panelClosed = false;
+            var finDeadline = Environment.TickCount64 + 3_500;
+            do
+            {
+                await Task.Delay(300, ct);
+                var poll = await MainThreadDispatcher.RunAsync(() =>
+                {
+                    var snap = ReadContractNegotiationOnMainThread(null);
+                    return (Snap: snap, Open: IsNegotiationPanelOpen(snap));
+                }, ct);
+                afterFinalize = poll.Snap;
+                panelClosed = !poll.Open;
+                if (panelClosed || afterFinalize.Stage is "Submitted" or "BrokenDown")
+                    break;
+            }
+            while (Environment.TickCount64 < finDeadline);
+
+            if (!panelClosed && afterFinalize.Stage == "BrokenDown")
+            {
+                return new GameActionApplyResult
+                {
+                    Submitted = true,
+                    ObservedStatus = VerificationStatus.Rejected,
+                    ReadbackAfter = "BrokenDown",
+                    Message = $"Finalize failed: talks broke down for '{activePlayer}'{FormatContractDetailsSuffix(afterFinalize)}."
+                };
+            }
+
+            var finalWage = afterFinalize.WageText ?? preState.Any.WageText;
+            var finalLength = afterFinalize.ContractLength ?? preState.Any.ContractLength;
+            var finalComment = afterFinalize.AgentComment ?? preState.Any.AgentComment;
+
+            // Cleanly close the green finalized overlay ("退出会谈") so the next tool doesn't mistake it for an active negotiation.
+            if (!panelClosed && afterFinalize.AvailableActions.Any(a => ContractNegotiationRules.ClassifyActionButton(a) == ContractActionKind.ExitTalks))
+            {
+                await MainThreadDispatcher.RunAsync(() =>
+                    ClickContractActionButtonOnMainThread(ContractActionKind.ExitTalks, out _), ct);
+                await Task.Delay(400, ct);
+            }
+
+            RecordContractProposal(step, "finalize", submitted: true, finalizedOverride: false,
+                observedPlayerName: activePlayer,
+                wageText: finalWage,
+                contractLength: finalLength,
+                agentComment: finalComment);
+
+            var details = new List<string>();
+            if (!string.IsNullOrWhiteSpace(finalWage)) details.Add($"wage={finalWage}");
+            if (!string.IsNullOrWhiteSpace(finalLength)) details.Add($"length={finalLength}");
+            if (!string.IsNullOrWhiteSpace(finalComment)) details.Add($"agent='{finalComment}'");
+            var detailStr = details.Count > 0 ? $" ({string.Join("; ", details)})" : string.Empty;
+
+            return new GameActionApplyResult
+            {
+                Submitted = true,
+                ObservedStatus = VerificationStatus.Applied,
+                ReadbackAfter = "Submitted",
+                Message = $"Contract offer finalized and submitted to '{activePlayer}' via '{finalizeClick.Label}'{detailStr}. FM27 renewals are asynchronous: advance 1-4 in-game days to receive the player's signing confirmation in inbox; player profile contractExpiry/wage will update only after the player accepts."
+            };
+        }
+
+        return Fail($"Unsupported contract negotiation operation '{op}'.");
+    }
+
+    private static async Task<ContractNegotiationSnapshot> PollContractPanelTransitionAsync(
+        string previousStage,
+        List<string> previousActions,
+        string? previousComment,
+        int timeoutMs,
+        CancellationToken ct,
+        bool waitForPanelVisible = false)
+    {
+        var prevActionsKey = string.Join("|", previousActions);
+        ContractNegotiationSnapshot latest = new();
+        var deadline = Environment.TickCount64 + timeoutMs;
+        do
+        {
+            await Task.Delay(300, ct);
+            latest = await MainThreadDispatcher.RunAsync(() => ReadContractNegotiationOnMainThread(null), ct);
+            var panelOpen = IsNegotiationPanelOpen(latest);
+            if (waitForPanelVisible && !panelOpen) continue;
+            var actionsChanged = !string.Equals(string.Join("|", latest.AvailableActions), prevActionsKey, StringComparison.Ordinal);
+            var stageChanged = !string.Equals(latest.Stage, previousStage, StringComparison.Ordinal);
+            var commentChanged = !string.Equals(latest.AgentComment ?? string.Empty, previousComment ?? string.Empty, StringComparison.Ordinal);
+            if ((!waitForPanelVisible && !panelOpen) || actionsChanged || stageChanged || commentChanged)
+                break;
+        }
+        while (Environment.TickCount64 < deadline);
+        return latest;
+    }
+
+    private static string FormatContractDetailsSuffix(ContractNegotiationSnapshot snap)
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(snap.WageText)) parts.Add($"wage={snap.WageText}");
+        if (!string.IsNullOrWhiteSpace(snap.ContractLength)) parts.Add($"length={snap.ContractLength}");
+        if (!string.IsNullOrWhiteSpace(snap.PlayingTime)) parts.Add($"playingTime={snap.PlayingTime}");
+        if (!string.IsNullOrWhiteSpace(snap.AgentComment)) parts.Add($"agent='{snap.AgentComment}'");
+        return parts.Count > 0 ? $"; {string.Join(", ", parts)}" : string.Empty;
     }
 
     private static bool IsNegotiationPanelOpen(ContractNegotiationSnapshot snapshot) =>
-        snapshot.IsActive && snapshot.Stage is "Promises" or "Terms" or "Started";
+        snapshot.IsActive &&
+        snapshot.Stage is "Promises" or "Terms" or "ReadyToFinalize" or "Started" or "BrokenDown" ||
+        (snapshot.IsActive && snapshot.Stage == "Submitted" && snapshot.AvailableActions.Count > 0);
 
     public static async Task<GameActionApplyResult> ExecuteRealStaffActionAsync(ActionStep step, CancellationToken ct)
     {

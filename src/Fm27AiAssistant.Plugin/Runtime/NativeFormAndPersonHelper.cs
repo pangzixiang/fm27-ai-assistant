@@ -61,29 +61,90 @@ internal static class NativeFormAndPersonHelper
         catch { return false; }
     }
 
-    public static bool SetFirstVisibleComboboxLongOnMainThread(long value, string? rowKeyword = null)
+    public static bool SetFirstVisibleComboboxLongOnMainThread(long value, string? rowKeyword = null) =>
+        string.IsNullOrWhiteSpace(rowKeyword)
+            ? SetVisibleComboboxLongByKeywordsOnMainThread(value)
+            : SetVisibleComboboxLongByKeywordsOnMainThread(value, rowKeyword);
+
+    public static bool SetVisibleComboboxLongByKeywordsOnMainThread(long value, params string[] rowKeywords)
     {
         try
         {
             FMCombobox? fallback = null;
+            var hasKeywords = rowKeywords is { Length: > 0 } && rowKeywords.Any(k => !string.IsNullOrWhiteSpace(k));
             foreach (var el in NativeUiTableHelper.AllElements())
             {
                 if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
                 if (el.TryCast<FMCombobox>() is not { m_numericInput: not null } box) continue;
                 fallback ??= box;
-                if (!string.IsNullOrWhiteSpace(rowKeyword))
-                {
-                    var ancestorText = el.parent?.parent is not null ? NativeGameFlow.ReadButtonText(el.parent.parent) : string.Empty;
-                    if (!ancestorText.Contains(rowKeyword, StringComparison.OrdinalIgnoreCase) &&
-                        !(el.name?.Contains(rowKeyword, StringComparison.OrdinalIgnoreCase) ?? false))
-                        continue;
-                }
+                if (hasKeywords && !MatchesAncestorOrName(el, rowKeywords))
+                    continue;
                 return SetComboboxLongOnMainThread(box, value);
             }
             if (fallback is not null)
                 return SetComboboxLongOnMainThread(fallback, value);
         }
         catch { }
+        return false;
+    }
+
+    public static bool TrySelectVisibleDropdownChoiceOnMainThread(
+        string[] rowKeywords,
+        Func<IReadOnlyList<string>, int> matchChoice,
+        out string? selectedLabel,
+        out List<string> availableChoices)
+    {
+        selectedLabel = null;
+        availableChoices = new List<string>();
+        try
+        {
+            var hasKeywords = rowKeywords is { Length: > 0 } && rowKeywords.Any(k => !string.IsNullOrWhiteSpace(k));
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (el.TryCast<SIDropdown>() is not { m_choices: { Count: > 0 } choices } dd) continue;
+
+                var labels = new List<string>(choices.Count);
+                for (var i = 0; i < choices.Count; i++)
+                    labels.Add(GameActionExecutor.ExtractChoiceText(choices[i]).Trim());
+
+                if (hasKeywords && !MatchesAncestorOrName(el, rowKeywords))
+                {
+                    // Also allow matching when the choice labels themselves match the selector
+                    // (e.g. "1 年 (2029年6月 - 2030年6月)" on contract length dropdowns).
+                    if (matchChoice(labels) < 0)
+                        continue;
+                }
+
+                availableChoices = labels;
+                var idx = matchChoice(labels);
+                if (idx < 0 || idx >= choices.Count) continue;
+
+                dd.OnSelectionChangedInternal(idx);
+                if (dd.SelectionEvents is { Count: > 0 } events)
+                    BindingAccess.UiEvents?.QueueEvents(events);
+                selectedLabel = labels[idx];
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool MatchesAncestorOrName(VisualElement el, string[] keywords)
+    {
+        var name = el.name ?? string.Empty;
+        if (keywords.Any(k => !string.IsNullOrWhiteSpace(k) && name.Contains(k, StringComparison.OrdinalIgnoreCase)))
+            return true;
+
+        VisualElement? cur = el.parent;
+        for (var depth = 0; depth < 4 && cur is not null; depth++, cur = cur.parent)
+        {
+            var text = NativeGameFlow.ReadButtonText(cur);
+            if (!string.IsNullOrWhiteSpace(text) &&
+                keywords.Any(k => !string.IsNullOrWhiteSpace(k) && text.Contains(k, StringComparison.OrdinalIgnoreCase)))
+                return true;
+        }
         return false;
     }
 

@@ -1,3 +1,5 @@
+using Fm27AiAssistant.Core.Domain;
+
 namespace Fm27AiAssistant.Core.Models;
 
 public enum ContractNegotiationStage
@@ -6,8 +8,10 @@ public enum ContractNegotiationStage
     Started,
     Terms,
     Promises,
+    ReadyToFinalize,
     Submitted,
-    AwaitingResponse
+    AwaitingResponse,
+    BrokenDown
 }
 
 public sealed record ContractNegotiationInputs
@@ -21,6 +25,8 @@ public sealed record ContractNegotiationInputs
     public bool ProposalFinalized { get; init; }
     public string? LastProposalId { get; init; }
     public string? PendingInboxMessageId { get; init; }
+    public IReadOnlyList<string>? AvailableActions { get; init; }
+    public string? AgentComment { get; init; }
 }
 
 public sealed record ContractNegotiationDecision
@@ -58,6 +64,25 @@ public static class NegotiationStageMapper
 
         if (input.PanelVisible)
         {
+            var hasRichSignals = (input.AvailableActions is { Count: > 0 }) || !string.IsNullOrWhiteSpace(input.AgentComment);
+            if (hasRichSignals)
+            {
+                var panel = ContractNegotiationRules.ClassifyPanel(
+                    input.PromisesVisible,
+                    input.TermsVisible,
+                    input.AvailableActions,
+                    input.AgentComment);
+                return new ContractNegotiationDecision
+                {
+                    Stage = panel.Stage,
+                    IsActive = true,
+                    LastProposalId = input.LastProposalId,
+                    SubmittedToGame = input.ProposalSubmittedToGame || panel.IsOfferSubmitted,
+                    PendingInboxMessageId = input.PendingInboxMessageId,
+                    NextAction = panel.NextAction
+                };
+            }
+
             var stage = input.PromisesVisible
                 ? ContractNegotiationStage.Promises
                 : input.TermsVisible ? ContractNegotiationStage.Terms : ContractNegotiationStage.Started;

@@ -1,0 +1,394 @@
+using System.Text.RegularExpressions;
+using Fm27AiAssistant.Core.Models;
+
+namespace Fm27AiAssistant.Core.Domain;
+
+public enum ContractActionKind
+{
+    Unknown,
+    ConfirmPromises,
+    SuggestTerms,
+    ConfirmDeal,
+    CancelNegotiation,
+    ExitTalks,
+    AdjustBudget
+}
+
+public sealed record ContractPanelClassification
+{
+    public ContractNegotiationStage Stage { get; init; } = ContractNegotiationStage.Started;
+    public bool IsOfferSubmitted { get; init; }
+    public bool IsBrokenDown { get; init; }
+    public string NextAction { get; init; } = string.Empty;
+}
+
+/// <summary>
+/// Pure, unit-testable rules for classifying FM27 contract negotiation buttons, agent feedback,
+/// panel stages, and form controls across zh/en UI without relying on bare SpeakToAction fallback.
+/// </summary>
+public static class ContractNegotiationRules
+{
+    private static readonly string[] ConfirmPromisesLabels =
+    [
+        "确定承诺", "确认承诺", "进入合同谈判", "进行合同谈判", "合同谈判", "建议承诺", "提供承诺",
+        "Confirm Promises", "Finalize Promises", "Suggest Promises", "Proceed to Contract Negotiations",
+        "Proceed to Contract", "Start Contract Negotiations", "Contract Negotiations"
+    ];
+
+    private static readonly string[] SuggestTermsLabels =
+    [
+        "推荐条款", "提交报价", "提供条款", "建议条款", "提出报价",
+        "Suggest Terms", "Submit Offer", "Make Offer", "Propose Terms"
+    ];
+
+    private static readonly string[] ConfirmDealLabels =
+    [
+        "确认协议", "确定条款", "确认条款", "敲定协议", "敲定合同", "接受条款",
+        "Finalize Deal", "Confirm Terms", "Confirm Deal", "Accept Terms", "Agree Terms", "Finalise Deal"
+    ];
+
+    private static readonly string[] CancelNegotiationLabels =
+    [
+        "取消协商", "取消谈判", "取消合同谈判",
+        "Cancel Negotiation", "Cancel Negotiations", "Cancel Talks"
+    ];
+
+    private static readonly string[] ExitTalksLabels =
+    [
+        "退出会谈", "退出谈判", "退出协商", "结束会谈", "离开会谈",
+        "Exit Talks", "Walk Away", "Leave Talks", "End Talks"
+    ];
+
+    private static readonly string[] AdjustBudgetLabels =
+    [
+        "调整预算", "Adjust Budget"
+    ];
+
+    private static readonly string[] PositiveSubmissionMarkers =
+    [
+        "具有建设性", "建设性", "尽快做出决定", "随时保持联系", "保持联系",
+        "对合同条款很满意", "条款很满意", "接受这份", "达成协议", "考虑这份报价",
+        "constructive", "decision soon", "keep in touch", "in touch",
+        "happy with the terms", "pleased with the terms", "happy with", "consider the offer"
+    ];
+
+    private static readonly string[] BreakdownMarkers =
+    [
+        "谈判破裂", "终止谈判", "结束谈判", "不再谈判", "失去耐心", "没有诚意",
+        "无法接受", "不能接受", "不感兴趣", "拒绝", "不想继续", "不会接受", "谈崩",
+        "broken down", "walked away", "ended talks", "lost patience",
+        "no longer interested", "not interested", "unacceptable", "refuse", "unwilling"
+    ];
+
+    private static readonly string[] WithdrawOfferDialogMarkers =
+    [
+        "停止谈判", "撤回之前的报价", "撤回现有报价", "撤回报价",
+        "Withdraw Offer", "withdraw your previous offer", "withdraw the previous offer",
+        "withdraw existing offer", "Stop Negotiations"
+    ];
+
+    private static readonly string[] AdviceSplitMarkers =
+    [
+        "助理教练", "足球总监", "技术总监", "建议 俱乐部", "调整预算",
+        "Assistant Manager", "Director of Football", "Adjust Budget"
+    ];
+
+    public static ContractActionKind ClassifyActionButton(string? label)
+    {
+        if (string.IsNullOrWhiteSpace(label)) return ContractActionKind.Unknown;
+        var text = label.Trim();
+
+        if (MatchesAny(text, ConfirmDealLabels)) return ContractActionKind.ConfirmDeal;
+        if (MatchesAny(text, SuggestTermsLabels)) return ContractActionKind.SuggestTerms;
+        if (MatchesAny(text, ConfirmPromisesLabels)) return ContractActionKind.ConfirmPromises;
+        if (MatchesAny(text, ExitTalksLabels)) return ContractActionKind.ExitTalks;
+        if (MatchesAny(text, CancelNegotiationLabels)) return ContractActionKind.CancelNegotiation;
+        if (MatchesAny(text, AdjustBudgetLabels)) return ContractActionKind.AdjustBudget;
+        return ContractActionKind.Unknown;
+    }
+
+    public static bool IsContractActionLabel(string? label) =>
+        ClassifyActionButton(label) != ContractActionKind.Unknown;
+
+    public static bool IsTargetButtonForOperation(string operation, string? label)
+    {
+        var kind = ClassifyActionButton(label);
+        return operation.Trim().ToLowerInvariant() switch
+        {
+            "set_promises" => kind == ContractActionKind.ConfirmPromises,
+            "submit_offer" => kind == ContractActionKind.SuggestTerms,
+            "finalize" => kind == ContractActionKind.ConfirmDeal,
+            "walk_away" => kind is ContractActionKind.ExitTalks or ContractActionKind.CancelNegotiation,
+            _ => false
+        };
+    }
+
+    public static bool IsPositiveSubmissionComment(string? comment) =>
+        ContainsAny(comment, PositiveSubmissionMarkers);
+
+    public static bool IsBreakdownComment(string? comment) =>
+        ContainsAny(comment, BreakdownMarkers);
+
+    public static bool IsStopNegotiationWithdrawDialog(ActiveDialogSnapshot? dialog) =>
+        dialog is { IsOpen: true } &&
+        (ContainsAny(dialog.Title, WithdrawOfferDialogMarkers) || ContainsAny(dialog.Body, WithdrawOfferDialogMarkers));
+
+    public static ContractPanelClassification ClassifyPanel(
+        bool promisesVisible,
+        bool termsVisible,
+        IReadOnlyList<string>? availableActions,
+        string? agentComment)
+    {
+        var actions = availableActions ?? Array.Empty<string>();
+        var kinds = actions.Select(ClassifyActionButton).ToList();
+
+        var hasConfirmPromises = kinds.Contains(ContractActionKind.ConfirmPromises);
+        var hasSuggestTerms = kinds.Contains(ContractActionKind.SuggestTerms);
+        var hasConfirmDeal = kinds.Contains(ContractActionKind.ConfirmDeal);
+        var hasExitTalks = kinds.Contains(ContractActionKind.ExitTalks);
+        var hasCancel = kinds.Contains(ContractActionKind.CancelNegotiation);
+
+        if (hasConfirmDeal)
+        {
+            return new ContractPanelClassification
+            {
+                Stage = ContractNegotiationStage.ReadyToFinalize,
+                NextAction = "propose_contract_offer(finalize) — agent accepted the terms; click Confirm Terms (确认协议) to submit the offer."
+            };
+        }
+
+        if (hasConfirmPromises || (promisesVisible && !termsVisible && !hasSuggestTerms && !hasExitTalks))
+        {
+            return new ContractPanelClassification
+            {
+                Stage = ContractNegotiationStage.Promises,
+                NextAction = "propose_contract_offer(set_promises)"
+            };
+        }
+
+        if (hasSuggestTerms)
+        {
+            return new ContractPanelClassification
+            {
+                Stage = ContractNegotiationStage.Terms,
+                NextAction = "propose_contract_offer(submit_offer)"
+            };
+        }
+
+        // Terminal states on the negotiation screen: no forward negotiation button remains.
+        if (hasExitTalks || (!hasCancel && !string.IsNullOrWhiteSpace(agentComment)))
+        {
+            if (IsBreakdownComment(agentComment))
+            {
+                return new ContractPanelClassification
+                {
+                    Stage = ContractNegotiationStage.BrokenDown,
+                    IsBrokenDown = true,
+                    NextAction = "Talks broke down; call propose_contract_offer(walk_away) to close the panel."
+                };
+            }
+
+            if (IsPositiveSubmissionComment(agentComment) || (hasExitTalks && !hasCancel))
+            {
+                return new ContractPanelClassification
+                {
+                    Stage = ContractNegotiationStage.Submitted,
+                    IsOfferSubmitted = true,
+                    NextAction = "Offer finalized and submitted to the player. Exit talks and advance 1-4 in-game days to receive the signing confirmation in inbox (profile contractExpiry/wage updates only after signing)."
+                };
+            }
+        }
+
+        if (termsVisible)
+        {
+            return new ContractPanelClassification
+            {
+                Stage = ContractNegotiationStage.Terms,
+                NextAction = "propose_contract_offer(submit_offer)"
+            };
+        }
+
+        return new ContractPanelClassification
+        {
+            Stage = ContractNegotiationStage.Started,
+            NextAction = "Read the negotiation panel again or check get_transfers_and_contracts(section=\"contract_negotiation\")."
+        };
+    }
+
+    /// <summary>
+    /// Cleans the concatenated right-hand agent panel text into concise agent feedback by trimming
+    /// trailing action buttons and assistant-manager budget advice.
+    /// </summary>
+    public static string? ExtractAgentComment(string? rawText, IReadOnlyList<string>? actionLabels = null)
+    {
+        if (string.IsNullOrWhiteSpace(rawText)) return null;
+        var text = Regex.Replace(rawText.Trim(), @"\s+", " ");
+
+        // Cut off assistant manager / budget advice appended inside the same sidebar container.
+        foreach (var marker in AdviceSplitMarkers)
+        {
+            var idx = text.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (idx > 0)
+            {
+                // Back up to remove the advisor's name right before "助理教练" / "Assistant Manager".
+                var prefix = text[..idx].TrimEnd();
+                var lastSpace = prefix.LastIndexOf(' ');
+                if (lastSpace > 8 && prefix.Length - lastSpace <= 22)
+                    prefix = prefix[..lastSpace].TrimEnd();
+                text = prefix;
+            }
+        }
+
+        // Strip trailing button labels (e.g., "推荐条款 取消协商" / "确认协议 取消协商" / "退出会谈").
+        var stripList = new List<string>(actionLabels ?? Array.Empty<string>());
+        stripList.AddRange(ConfirmDealLabels);
+        stripList.AddRange(SuggestTermsLabels);
+        stripList.AddRange(ConfirmPromisesLabels);
+        stripList.AddRange(CancelNegotiationLabels);
+        stripList.AddRange(ExitTalksLabels);
+        stripList.AddRange(AdjustBudgetLabels);
+
+        bool trimmedAny;
+        do
+        {
+            trimmedAny = false;
+            foreach (var label in stripList)
+            {
+                if (string.IsNullOrWhiteSpace(label)) continue;
+                var candidate = label.Trim();
+                if (text.EndsWith(" " + candidate, StringComparison.OrdinalIgnoreCase))
+                {
+                    text = text[..^(candidate.Length + 1)].TrimEnd();
+                    trimmedAny = true;
+                }
+                else if (text.Equals(candidate, StringComparison.OrdinalIgnoreCase))
+                {
+                    text = string.Empty;
+                    trimmedAny = true;
+                }
+            }
+        }
+        while (trimmedAny && text.Length > 0);
+
+        return string.IsNullOrWhiteSpace(text) ? null : text;
+    }
+
+    /// <summary>
+    /// Extracts the player's name from the left-hand "球员报告 <Name> <Pos> ..." or "Player Report <Name> ..." tile.
+    /// </summary>
+    public static string? ExtractPlayerNameFromReportTile(string? tileText)
+    {
+        if (string.IsNullOrWhiteSpace(tileText)) return null;
+        var normalized = Regex.Replace(tileText.Trim(), @"\s+", " ");
+
+        foreach (var prefix in new[] { "球员报告 ", "Player Report " })
+        {
+            if (normalized.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                var rest = normalized[prefix.Length..].Trim();
+                if (rest.Length == 0) return null;
+                // Stop before position/age/metadata markers.
+                var tokens = rest.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var nameParts = new List<string>();
+                foreach (var token in tokens)
+                {
+                    if (IsReportMetadataToken(token)) break;
+                    nameParts.Add(token);
+                    // Chinese localized names are usually a single token ("塔雷克·布赫曼"), English 2-3 tokens.
+                    if (token.Contains('·') || nameParts.Count >= 3) break;
+                }
+                if (nameParts.Count > 0) return string.Join(" ", nameParts);
+            }
+        }
+
+        // Also handle header form: "当前报价 柏林赫塔 (塔雷克·布赫曼)"
+        var parenStart = normalized.LastIndexOf('(');
+        var parenEnd = normalized.LastIndexOf(')');
+        if (parenStart >= 0 && parenEnd > parenStart + 1)
+        {
+            var inside = normalized[(parenStart + 1)..parenEnd].Trim();
+            if (inside.Length is >= 2 and <= 40 && !inside.Any(char.IsDigit))
+                return inside;
+        }
+
+        return null;
+    }
+
+    public static int MatchContractLengthChoiceIndex(IReadOnlyList<string> choices, int lengthYears)
+    {
+        if (choices.Count == 0 || lengthYears <= 0) return -1;
+
+        var zhPrefix = $"{lengthYears} 年";
+        var zhCompact = $"{lengthYears}年";
+        var enSingle = $"{lengthYears} year";
+
+        for (var i = 0; i < choices.Count; i++)
+        {
+            var c = choices[i]?.Trim() ?? string.Empty;
+            if (c.StartsWith(zhPrefix, StringComparison.OrdinalIgnoreCase) ||
+                c.StartsWith(zhCompact, StringComparison.OrdinalIgnoreCase) ||
+                c.StartsWith(enSingle, StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+
+        for (var i = 0; i < choices.Count; i++)
+        {
+            var c = choices[i]?.Trim() ?? string.Empty;
+            if (c.Contains(zhPrefix, StringComparison.OrdinalIgnoreCase) ||
+                c.Contains(zhCompact, StringComparison.OrdinalIgnoreCase) ||
+                c.Contains(enSingle, StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+
+        return -1;
+    }
+
+    public static int MatchPlayingTimeChoiceIndex(IReadOnlyList<string> choices, string playingTime)
+    {
+        if (choices.Count == 0 || string.IsNullOrWhiteSpace(playingTime)) return -1;
+        var wanted = playingTime.Trim();
+
+        for (var i = 0; i < choices.Count; i++)
+        {
+            var c = choices[i]?.Trim() ?? string.Empty;
+            if (c.Equals(wanted, StringComparison.OrdinalIgnoreCase)) return i;
+        }
+
+        for (var i = 0; i < choices.Count; i++)
+        {
+            var c = choices[i]?.Trim() ?? string.Empty;
+            if (c.Contains(wanted, StringComparison.OrdinalIgnoreCase) ||
+                wanted.Contains(c, StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+
+        return -1;
+    }
+
+    private static bool IsReportMetadataToken(string token) =>
+        token is "门将" or "后卫" or "中场" or "前锋" or "边锋" or "后腰" or "前腰"
+            or "GK" or "D" or "DC" or "DL" or "DR" or "DM" or "MC" or "AM" or "ST"
+            or "转会身价" or "薪资" or "合同到期" ||
+        token.EndsWith("岁", StringComparison.Ordinal) ||
+        token.StartsWith("(", StringComparison.Ordinal);
+
+    private static bool MatchesAny(string text, string[] candidates)
+    {
+        foreach (var candidate in candidates)
+            if (text.Equals(candidate, StringComparison.OrdinalIgnoreCase))
+                return true;
+        foreach (var candidate in candidates)
+            if (text.Contains(candidate, StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
+    }
+
+    private static bool ContainsAny(string? text, string[] markers)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        foreach (var marker in markers)
+            if (text.Contains(marker, StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
+    }
+}

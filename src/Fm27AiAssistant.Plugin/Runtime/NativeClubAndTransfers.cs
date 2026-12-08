@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using FM.UI;
 using Fm27AiAssistant.Core.Actions;
 using Fm27AiAssistant.Core.Agent;
+using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 using SI.Bindable;
 using SI.Core;
@@ -1943,6 +1944,9 @@ internal static partial class NativeClubAndTransfers
         public int? PlayerId { get; init; }
         public string? PlayerName { get; init; }
         public string? ProposalId { get; init; }
+        public string? WageText { get; init; }
+        public string? ContractLength { get; init; }
+        public string? AgentComment { get; init; }
         public bool SubmittedToGame { get; init; }
         public bool Finalized { get; init; }
         public DateTimeOffset AtUtc { get; init; } = DateTimeOffset.UtcNow;
@@ -1952,26 +1956,53 @@ internal static partial class NativeClubAndTransfers
     // player's reply has no open panel, so element names alone cannot tell whether a negotiation is active.
     private static LastContractProposal? _lastContractProposal;
 
-    private static void RecordContractProposal(ActionStep step, string op, bool submitted)
+    private static void RecordContractProposal(
+        ActionStep step,
+        string op,
+        bool submitted,
+        bool? finalizedOverride = null,
+        string? observedPlayerName = null,
+        string? wageText = null,
+        string? contractLength = null,
+        string? agentComment = null)
     {
-        var playerName = step.Parameters.GetValueOrDefault("playerName");
+        var playerName = !string.IsNullOrWhiteSpace(observedPlayerName)
+            ? observedPlayerName
+            : step.Parameters.GetValueOrDefault("playerName");
         _lastContractProposal = new LastContractProposal
         {
             Operation = op,
-            PlayerId = step.TargetPlayerId,
+            PlayerId = step.TargetPlayerId ?? (int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var pid) ? pid : null),
             PlayerName = string.IsNullOrWhiteSpace(playerName) ? null : playerName,
             ProposalId = step.Parameters.GetValueOrDefault("proposalId"),
+            WageText = string.IsNullOrWhiteSpace(wageText) ? null : wageText,
+            ContractLength = string.IsNullOrWhiteSpace(contractLength) ? null : contractLength,
+            AgentComment = string.IsNullOrWhiteSpace(agentComment) ? null : agentComment,
             SubmittedToGame = submitted,
-            Finalized = op is "finalize" or "walk_away",
+            Finalized = finalizedOverride ?? (op == "walk_away"),
             AtUtc = DateTimeOffset.UtcNow
         };
     }
 
-    private static bool ContractPlayerMatches(string? query, LastContractProposal? last)
+    private static bool ContractPlayerMatches(string? query, string? livePlayerName, LastContractProposal? last)
     {
-        if (last is null || string.IsNullOrWhiteSpace(query)) return true;
+        if (string.IsNullOrWhiteSpace(query)) return true;
         var trimmed = query.Trim();
-        if (int.TryParse(trimmed, out var id) && last.PlayerId is { } lastId) return lastId == id;
+
+        if (!string.IsNullOrWhiteSpace(livePlayerName))
+        {
+            if (int.TryParse(trimmed, out var qid) && last?.PlayerId is { } lastId &&
+                !string.IsNullOrWhiteSpace(last.PlayerName) &&
+                (livePlayerName.Contains(last.PlayerName, StringComparison.OrdinalIgnoreCase) ||
+                 last.PlayerName.Contains(livePlayerName, StringComparison.OrdinalIgnoreCase)))
+                return lastId == qid;
+
+            return livePlayerName.Contains(trimmed, StringComparison.OrdinalIgnoreCase) ||
+                   trimmed.Contains(livePlayerName, StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (last is null) return true;
+        if (int.TryParse(trimmed, out var id) && last.PlayerId is { } lid) return lid == id;
         if (string.IsNullOrWhiteSpace(last.PlayerName)) return true;
         return last.PlayerName.Contains(trimmed, StringComparison.OrdinalIgnoreCase) ||
                trimmed.Contains(last.PlayerName, StringComparison.OrdinalIgnoreCase);
@@ -2006,63 +2037,216 @@ internal static partial class NativeClubAndTransfers
     {
         var termsVisible = false;
         var promisesVisible = false;
+        var contractControlsVisible = false;
         var actions = new List<string>();
+        string? livePlayerName = null;
+        string? rawAgentText = null;
+        string? wageText = null;
+        string? contractLength = null;
+        string? playingTime = null;
+        var clauses = new List<string>();
+
         try
         {
             foreach (var el in NativeUiTableHelper.AllElements())
             {
                 if (!NativeUiTableHelper.IsShown(el)) continue;
+
                 if (el.name?.EndsWith("-promise", StringComparison.OrdinalIgnoreCase) ?? false) promisesVisible = true;
                 else if (el.name?.EndsWith("-term", StringComparison.OrdinalIgnoreCase) ?? false) termsVisible = true;
-                if (el.name == "StandardButton" && el.enabledInHierarchy && el.TryCast<SIButton>() is { } btn &&
-                    NativeGameFlow.DescribeButtonEvents(btn).Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase))
+
+                if (el.TryCast<SIButton>() is { } btn)
                 {
-                    var label = NativeGameFlow.ReadButtonText(btn);
-                    if (!string.IsNullOrWhiteSpace(label)) actions.Add(label);
+                    var events = NativeGameFlow.DescribeButtonEvents(btn);
+                    if (events.Contains("EventFmxResetTerms", StringComparison.OrdinalIgnoreCase) ||
+                        events.Contains("EventFmxUseExistingContract", StringComparison.OrdinalIgnoreCase) ||
+                        events.Contains("EventFmxDecrementCashValue", StringComparison.OrdinalIgnoreCase) ||
+                        events.Contains("EventFmxIncrementCashValue", StringComparison.OrdinalIgnoreCase))
+                    {
+                        contractControlsVisible = true;
+                        termsVisible = true;
+                    }
+
+                    if (el.name == "StandardButton" && el.enabledInHierarchy &&
+                        events.Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var label = NativeGameFlow.ReadButtonText(btn).Trim();
+                        if (!string.IsNullOrWhiteSpace(label) && !actions.Contains(label, StringComparer.OrdinalIgnoreCase))
+                            actions.Add(label);
+                    }
+                    else if (el.name == "layout-tile-interaction-button")
+                    {
+                        var tileText = NativeGameFlow.ReadButtonText(btn).Trim();
+                        if (livePlayerName is null &&
+                            (tileText.StartsWith("球员报告", StringComparison.OrdinalIgnoreCase) ||
+                             tileText.StartsWith("Player Report", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            livePlayerName = ContractNegotiationRules.ExtractPlayerNameFromReportTile(tileText);
+                        }
+                        else if (playingTime is null &&
+                                 (tileText.StartsWith("出场时间", StringComparison.OrdinalIgnoreCase) ||
+                                  tileText.StartsWith("Playing Time", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            playingTime = tileText;
+                        }
+                    }
+                    else if (el.name != "NewsItemButton" && el.name != "layout-tile-interaction-button")
+                    {
+                        var btnText = NativeGameFlow.ReadButtonText(btn).Trim();
+                        if (rawAgentText is null && btnText.Length >= 8 &&
+                            (btnText.Contains("经纪人", StringComparison.OrdinalIgnoreCase) ||
+                             btnText.Contains("Agent", StringComparison.OrdinalIgnoreCase)) &&
+                            !btnText.Contains("经纪人中介费", StringComparison.OrdinalIgnoreCase) &&
+                            !btnText.Contains("Agent Fee", StringComparison.OrdinalIgnoreCase))
+                        {
+                            rawAgentText = btnText;
+                        }
+                        else if (wageText is null &&
+                                 (btnText.Contains("/周", StringComparison.OrdinalIgnoreCase) ||
+                                  btnText.Contains("p/w", StringComparison.OrdinalIgnoreCase) ||
+                                  btnText.Contains("/w", StringComparison.OrdinalIgnoreCase)) &&
+                                 btnText.Length <= 24 &&
+                                 (btnText.Contains('€') || btnText.Contains('£') || btnText.Contains('$')))
+                        {
+                            wageText = btnText;
+                        }
+                    }
+                }
+
+                if (el.TryCast<SIDropdown>() is { } dd)
+                {
+                    var ddEvents = NativeGameFlow.DescribeDropdownEvents(dd);
+                    if (ddEvents.Contains("EventFmxAddPreContractPromise", StringComparison.OrdinalIgnoreCase))
+                    {
+                        contractControlsVisible = true;
+                        promisesVisible = true;
+                    }
+                    else if (ddEvents.Contains("EventFmxAddContractBonus", StringComparison.OrdinalIgnoreCase) ||
+                             ddEvents.Contains("EventFmxAddContractClause", StringComparison.OrdinalIgnoreCase))
+                    {
+                        contractControlsVisible = true;
+                        termsVisible = true;
+                    }
+
+                    if (el.name == "inputs-combobox-default-default")
+                    {
+                        var ddText = NativeGameFlow.ReadButtonText(dd).Trim();
+                        if (contractLength is null &&
+                            (ddText.Contains("年 (", StringComparison.OrdinalIgnoreCase) ||
+                             ddText.Contains("year", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            contractLength = ddText;
+                        }
+                        else if (playingTime is null && !string.IsNullOrWhiteSpace(ddText) &&
+                                 !ddText.StartsWith("立即", StringComparison.OrdinalIgnoreCase) &&
+                                 !ddText.StartsWith("Immediate", StringComparison.OrdinalIgnoreCase) &&
+                                 !ddText.Contains("年 (", StringComparison.OrdinalIgnoreCase))
+                        {
+                            playingTime = ddText;
+                        }
+                    }
                 }
             }
         }
         catch { }
 
+        var hasContractActionButton = actions.Any(ContractNegotiationRules.IsContractActionLabel);
+        var panelVisible = termsVisible || promisesVisible || contractControlsVisible || hasContractActionButton;
+        var agentComment = panelVisible ? ContractNegotiationRules.ExtractAgentComment(rawAgentText, actions) : null;
+
         var last = _lastContractProposal;
-        var playerMatches = ContractPlayerMatches(playerQuery, last);
-        var pendingMessageId = FindPendingOfferMessageIdOnMainThread(last?.PlayerName ?? playerQuery);
+        var effectiveLast = last;
+        if (!panelVisible && effectiveLast is not null && !ContractPlayerMatches(playerQuery, null, effectiveLast))
+            effectiveLast = null;
+
+        var playerMatches = panelVisible
+            ? ContractPlayerMatches(playerQuery, livePlayerName, effectiveLast)
+            : true;
+        var effectivePlayerName = livePlayerName ?? effectiveLast?.PlayerName ?? playerQuery ?? string.Empty;
+        var pendingMessageId = FindPendingOfferMessageIdOnMainThread(effectivePlayerName);
 
         var decision = NegotiationStageMapper.Evaluate(new ContractNegotiationInputs
         {
-            PanelVisible = termsVisible || promisesVisible,
+            PanelVisible = panelVisible,
             TermsVisible = termsVisible,
             PromisesVisible = promisesVisible,
             PlayerMatches = playerMatches,
-            HasRecentProposal = last is not null,
-            ProposalSubmittedToGame = last?.SubmittedToGame ?? false,
-            ProposalFinalized = last?.Finalized ?? false,
-            LastProposalId = last?.ProposalId,
-            PendingInboxMessageId = pendingMessageId
+            HasRecentProposal = effectiveLast is not null,
+            ProposalSubmittedToGame = effectiveLast?.SubmittedToGame ?? false,
+            ProposalFinalized = effectiveLast?.Finalized ?? false,
+            LastProposalId = effectiveLast?.ProposalId,
+            PendingInboxMessageId = pendingMessageId,
+            AvailableActions = panelVisible ? actions : null,
+            AgentComment = agentComment
         });
 
-        // An open modal dialog (e.g. 「开始合同协商？」) blocks the negotiation panel; say so instead of
-        // reporting a bare "no negotiation panel".
-        var dialogNote = decision.IsActive
-            ? null
-            : Fm27AiAssistant.Core.Domain.ContractNegotiationDialogRules.FormatDialogBlockedNote(
-                NativeGameFlow.ReadActiveDialogOnMainThread());
+        // An open modal dialog (e.g. 「开始合同协商？」 or 「停止谈判」) blocks the negotiation panel; say so.
+        var dialogNote = ContractNegotiationDialogRules.FormatDialogBlockedNote(
+            NativeGameFlow.ReadActiveDialogOnMainThread());
+
+        string? note = dialogNote;
+        if (note is null)
+        {
+            if (decision.Stage == ContractNegotiationStage.Submitted && !panelVisible && effectiveLast is not null)
+            {
+                note = $"Offer for '{effectivePlayerName}' ({effectiveLast.WageText ?? "agreed wage"}, {effectiveLast.ContractLength ?? "agreed length"}) was finalized and submitted. " +
+                       "FM27 renewals are asynchronous: advance 1-4 in-game days to receive the signing confirmation in inbox (profile contractExpiry/wage updates only after signing).";
+            }
+            else if (!decision.IsActive)
+            {
+                note = "No open negotiation panel and no submitted contract offer for this player.";
+            }
+        }
 
         return new ContractNegotiationSnapshot
         {
             IsActive = decision.IsActive,
             Stage = decision.Stage.ToString(),
-            PlayerId = last?.PlayerId,
-            PlayerName = last?.PlayerName ?? playerQuery ?? string.Empty,
-            AvailableActions = actions,
+            PlayerId = effectiveLast?.PlayerId,
+            PlayerName = effectivePlayerName,
+            PlayingTime = panelVisible ? playingTime : null,
+            WageText = (panelVisible ? wageText : null) ?? (!panelVisible ? effectiveLast?.WageText : null),
+            ContractLength = (panelVisible ? contractLength : null) ?? (!panelVisible ? effectiveLast?.ContractLength : null),
+            AgentComment = agentComment ?? (!panelVisible ? effectiveLast?.AgentComment : null),
+            Clauses = clauses,
+            AvailableActions = panelVisible ? actions : new List<string>(),
             LastProposalId = decision.LastProposalId,
-            LastProposalOperation = last?.Operation,
+            LastProposalOperation = effectiveLast?.Operation,
             SubmittedToGame = decision.SubmittedToGame,
             PendingInboxMessageId = decision.PendingInboxMessageId,
             NextAction = dialogNote ?? decision.NextAction,
             PlayerMismatch = decision.PlayerMismatch,
-            Note = dialogNote ?? (decision.IsActive ? null : "No open negotiation panel and no submitted contract offer for this player.")
+            Note = note
         };
+    }
+
+    private static bool ClickContractActionButtonOnMainThread(ContractActionKind targetKind, out string? clickedLabel)
+    {
+        clickedLabel = null;
+        try
+        {
+            foreach (var el in NativeUiTableHelper.AllElements())
+            {
+                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
+                if (el.TryCast<SIButton>() is not { } btn) continue;
+                var label = NativeGameFlow.ReadButtonText(btn).Trim();
+                if (string.IsNullOrEmpty(label)) continue;
+                if (ContractNegotiationRules.ClassifyActionButton(label) != targetKind) continue;
+
+                var events = NativeGameFlow.DescribeButtonEvents(btn);
+                if (el.name == "StandardButton" || events.Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase) ||
+                    events.Contains("EventFmx", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (PressButton(btn))
+                    {
+                        clickedLabel = label;
+                        return true;
+                    }
+                }
+            }
+        }
+        catch { }
+        return false;
     }
 
     public static async Task<GameActionApplyResult> ExecuteManageContractOfferAsync(ActionStep step, CancellationToken ct)

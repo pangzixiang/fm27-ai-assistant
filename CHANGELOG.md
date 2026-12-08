@@ -3,6 +3,15 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.3] - 2026-12-08
+
+### Fixed
+- **Contract negotiation (`propose_contract_offer` & `get_transfers_and_contracts(section="contract_negotiation")`) accuracy, button safety, and async-renewal feedback (issue `6cabe593e1`)**:
+  - Removed the unsafe bare `ClickButtonWithEvent("SpeakToAction")` fallback in `ExecuteRealContractOfferAsync`. All right-hand negotiation buttons (`确定承诺`, `合同谈判`, `推荐条款`, `确认协议`, `取消协商`, `退出会谈`, `调整预算`) share `SpeakToActionEventContext`, so previously calling `submit_offer` on an already-finalized green screen or `finalize` on a non-ready screen blindly clicked the first available button (e.g., exiting talks or cancelling) while reporting `Applied`. Introduced pure `ContractNegotiationRules` (`ClassifyActionButton`, `IsTargetButtonForOperation`, `ClassifyPanel`, `ExtractAgentComment`, `ExtractPlayerNameFromReportTile`, `MatchContractLengthChoiceIndex`, `MatchPlayingTimeChoiceIndex`, `IsStopNegotiationWithdrawDialog`) to strictly target the matching localized action button per operation and reject wrong-stage calls.
+  - `ReadContractNegotiationOnMainThread` now reads the live player name (`球员报告`/`Player Report`), agent feedback (`AgentComment`, stripped of buttons and assistant budget advice), current `WageText`, `ContractLength`, and `PlayingTime`, distinguishes `Promises`, `Terms`, `ReadyToFinalize` (`确认协议` active), `Submitted` (green finalized screen / submitted pending player decision), and `BrokenDown`, and prevents `start_renewal` from misclassifying contract `SpeakToAction` panels as `PlayerChat` or claiming another player's open panel belongs to the requested player.
+  - `set_promises` now applies `playing_time` and automatically advances through FM27's intermediate `合同谈判` (`Contract Negotiations`) button into `Terms`; `submit_offer` now targets the localized wage combobox (`工资`/`薪资`/`Wage`) and applies `length_years`; `finalize` waits for FM27's green confirmation, records `SubmittedToGame = true`, cleanly exits `退出会谈`, and explicitly informs callers that FM27 renewals are asynchronous (advance 1–4 in-game days for the signing confirmation in inbox; `contractExpiry`/`wage` do not update on the same day).
+  - `walk_away` now detects FM27's `停止谈判 — 你是否也想撤回之前的报价?` modal and returns `PendingInGame` so an existing accepted offer is never silently withdrawn.
+
 ## [2.2.2] - 2026-12-08
 
 ### Fixed
