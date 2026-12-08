@@ -3,6 +3,18 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.5] - 2026-12-08
+
+### Fixed
+- **`StepOntoThePitch` (`前往场边`), `TeamTalk` (`和球队讲话`), and `WarmUp` (`开球`) are now actionable pre-match stages instead of being trapped under `KickoffTransition` (issue `31d529767f`)**:
+  - Removed `"StepOntoThePitch"` from `MatchKickoffRules.TransitionContinueStates` and added `IsActionablePreMatchContinueState` (`TeamTalk`, `StepOntoThePitch`, `KickOff`, `KickOffReady`).
+  - `ReadMatchDayFlowOnMainThread` and `ReadReadinessOnMainThread` now classify enabled non-transition `continue-button` states (`和球队讲话`, `前往场边`, `开球`, `下半场`) as `readiness="ActionRequired"` (with `phase="PreMatchTeamTalk"` / `"KickOffReady"` and `availableFlowActions` advertising both `"kick_off"` and `"proceed_stage"`), while keeping passive `"准备中"` / `"Preparing"` / `"Loading"` strictly as `KickoffTransition`.
+  - `ExecuteControlMatchFlowAsync` now tracks `continueState` transitions in `HasMatchFlowProgressed`, polls up to 2.5s after pressing pre-match kickoff buttons, uses a robust multi-fallback button press (`TryPressMatchButton`), and allows `resume` on `KickOffReady`/`PreMatchTeamTalk` to click the actionable continue button.
+- **Eliminated pre-match `Tactics` Quick Pick dropdown ghost `PlayerChat` (issue `31d529767f`)**:
+  - `NativeInboxAndTalk.ReadActiveConversationOnMainThread` now immediately returns inactive on pre-match lineup screens (`Tactics`, `SubmitTeam`, `TeamNews`), and `IsInboxResponseDropdown` / `CollectConversationOptionsOnMainThread` filter out Quick Pick dropdown items (`快速挑选`, `没有选择限制`, `挑选轮换阵容`, `包括希望之星`, `管理球队阵容`, `挑选角色`, etc.).
+- **Direct MCP flow tools now also keep wire `isError=false` on game-state rejections**:
+  - `GameToolSession.ReadOrStageAsync` no longer sets MCP wire `IsError=true` when a direct tool returns a structured `{"ok": false, ...}` (e.g. `manage_save_game` returning `CanSave=false` during a match), completing the Hermes circuit-breaker protection across all direct and proposal tools.
+
 ## [2.2.4] - 2026-12-08
 
 ### Fixed

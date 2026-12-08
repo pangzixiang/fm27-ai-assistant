@@ -494,10 +494,16 @@ internal static class NativeInboxAndTalk
         catch { }
 
         var continueState = BindingAccess.TryReadString("continue.State") ?? string.Empty;
+        // Pre-match lineup/tactics screens never host a PlayerChat conversation; suppress Quick Pick dropdowns
+        // and ClosePanel/bubble artifacts so get_game_flow_state stays on MatchDay.
+        if (MatchKickoffRules.IsPreMatchLineupContinueState(continueState))
+        {
+            return new ConversationSnapshot { IsActive = false, ConversationType = "None", Title = "None" };
+        }
+
         var isPrepNonConversation = MatchKickoffRules.IsMatchPrepNonConversationState(continueState);
-        // On match-prep screens (PreMatchLineup / Tactics / StepOntoThePitch / MatchLoading), a ClosePanel
-        // continue-button or stale cached speech bubble must not synthesize a ghost PlayerChat when no reply
-        // options are visible.
+        // On transition screens (MatchLoading / PreparingMatch), a ClosePanel continue-button or stale cached
+        // speech bubble must not synthesize a ghost PlayerChat when no reply options are visible.
         var isActive = isPrepNonConversation
             ? options.Count > 0
             : GameFlowRules.IsConversationUiActive(options.Count, canEnd, transcript.Count);
@@ -835,7 +841,11 @@ internal static class NativeInboxAndTalk
             return false;
         var dd = el.TryCast<SIDropdown>();
         if (dd?.m_choices is not { Count: > 0 }) return false;
-        if (!NativeGameFlow.DescribeDropdownEvents(dd).Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase))
+        var ddEvents = NativeGameFlow.DescribeDropdownEvents(dd);
+        if (!ddEvents.Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (ddEvents.Contains("QuickPick", StringComparison.OrdinalIgnoreCase) ||
+            MatchKickoffRules.IsNonConversationDropdownOption(NativeGameFlow.ReadButtonText(el)))
             return false;
         dropdown = dd;
         return true;
@@ -877,6 +887,7 @@ internal static class NativeInboxAndTalk
             {
                 var choice = choices[i];
                 var choiceText = BindingAccess.CleanRichText(GameActionExecutor.ExtractChoiceText(choice)).Trim();
+                if (MatchKickoffRules.IsNonConversationDropdownOption(choiceText)) continue;
                 var optionLabel = ConversationOptionRules.FormatDropdownOptionLabel(dropdownLabel, choiceText);
                 if (string.IsNullOrWhiteSpace(optionLabel) || !seenLabels.Add(optionLabel)) continue;
                 var isEnabled = !GameActionExecutor.IsDropdownChoiceDisabled(choice);

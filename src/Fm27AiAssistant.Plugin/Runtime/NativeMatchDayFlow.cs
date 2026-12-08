@@ -33,16 +33,19 @@ internal static class NativeMatchDayFlow
         var period = header.Match.Period;
         var isPaused = isDuringMatch && header.Match.IsPaused;
 
+        var isPreMatchKickoffPeriod = isDuringMatch && period.Contains("KickOff", StringComparison.OrdinalIgnoreCase);
         var phase = !isMatchDay ? "NotMatchDay"
             : isMatchReplay ? "MatchReplay"
-            : continueState == "TeamTalk" && !isDuringMatch ? "PreMatchTeamTalk"
+            : continueState == "TeamTalk" && (!isDuringMatch || isPreMatchKickoffPeriod) ? "PreMatchTeamTalk"
             : continueState is "Tactics" or "SubmitTeam" or "TeamNews" ? "PreMatchLineup"
+            : isPreMatchKickoffPeriod && continueState == "StepOntoThePitch" ? "KickOffReady"
             : period.Contains("HalfTime", StringComparison.OrdinalIgnoreCase) ? "HalfTime"
             : period.Contains("FullTime", StringComparison.OrdinalIgnoreCase) ? "FullTime"
             : period.Contains("Penalties", StringComparison.OrdinalIgnoreCase) ? "Penalties"
             : period.Contains("ExtraTime", StringComparison.OrdinalIgnoreCase) ? "ExtraTime"
             : period.Contains("SecondHalf", StringComparison.OrdinalIgnoreCase) ? "SecondHalf"
             : period.Contains("FirstHalf", StringComparison.OrdinalIgnoreCase) ? "FirstHalf"
+            : isPreMatchKickoffPeriod ? "KickOffReady"
             : isDuringMatch ? "FirstHalf"
             : "KickOffReady";
 
@@ -56,6 +59,7 @@ internal static class NativeMatchDayFlow
         var panelCloseAvailable = false;
         string? continueButtonText = null;
         var continueButtonIsTransition = false;
+        var hasActionableContinueButton = false;
 
         if (dialog is not { IsOpen: true })
         {
@@ -90,10 +94,18 @@ internal static class NativeMatchDayFlow
                         {
                             continueButtonIsTransition = true;
                         }
-                        else if (phase == "PreMatchLineup") AddUnique(available, "submit_team");
-                        else if (phase is "KickOffReady" or "PreMatchTeamTalk") AddUnique(available, "kick_off");
-                        else if (phase is "FullTime" or "PostMatchTalk") AddUnique(available, "leave_match");
-                        else AddUnique(available, "proceed_stage");
+                        else
+                        {
+                            hasActionableContinueButton = true;
+                            if (phase == "PreMatchLineup") AddUnique(available, "submit_team");
+                            else if (phase is "KickOffReady" or "PreMatchTeamTalk")
+                            {
+                                AddUnique(available, "kick_off");
+                                AddUnique(available, "proceed_stage");
+                            }
+                            else if (phase is "FullTime" or "PostMatchTalk") AddUnique(available, "leave_match");
+                            else AddUnique(available, "proceed_stage");
+                        }
                     }
                     if (el.name == "DoItDugoutEvent" || (el.name is not null && DugoutEventRegex.IsMatch(el.name)))
                     {
@@ -130,13 +142,15 @@ internal static class NativeMatchDayFlow
             if (isPanelOpen) AddUnique(available, "close_panel");
         }
 
-        var readiness = ReadReadinessOnMainThread(header, isMatchDay, dialog, continueState, continueButtonIsTransition);
+        var readiness = ReadReadinessOnMainThread(header, isMatchDay, dialog, continueState, continueButtonIsTransition, hasActionableContinueButton);
         // Game processing must not hide the dialog/panel actions of a running match.
         if (readiness == "Loading" && !(isDuringMatch && dialog is { IsOpen: true }))
             available.Clear();
 
-        // During KickoffTransition ("准备中" / StepOntoThePitch), never advertise a bogus proceed_stage that does nothing.
-        if (readiness == "KickoffTransition" && (continueButtonIsTransition || MatchKickoffRules.IsKickoffTransitionContinueState(continueState)))
+        // During genuine KickoffTransition ("准备中" / MatchLoading without an actionable button), never advertise
+        // a bogus proceed_stage that does nothing.
+        if (readiness == "KickoffTransition" && !hasActionableContinueButton &&
+            (continueButtonIsTransition || MatchKickoffRules.IsKickoffTransitionContinueState(continueState)))
         {
             available.Remove("proceed_stage");
             available.Remove("kick_off");
@@ -155,9 +169,11 @@ internal static class NativeMatchDayFlow
             ? "Match highlights/replay viewer is open (blocking Continue and Save). Call control_match_flow(action=\"leave_match\") to exit."
             : readiness == "KickoffTransition"
                 ? MatchKickoffRules.FormatKickoffTransitionNote(continueState, continueButtonText)
-                : phase == "HalfTime" && !isPanelOpen
-                    ? "Half-time dressing room screen: the pitch lineup bar is not mounted here, so propose_match_substitution cannot run until the second half starts. Finish team talk (if active) and call control_match_flow(action=\"proceed_stage\") to begin the second half, then make substitutions once paused with hasLiveLineupReadback=true."
-                    : null;
+                : hasActionableContinueButton && phase is "KickOffReady" or "PreMatchTeamTalk"
+                    ? MatchKickoffRules.FormatActionablePreMatchNote(continueState, continueButtonText)
+                    : phase == "HalfTime" && !isPanelOpen
+                        ? "Half-time dressing room screen: the pitch lineup bar is not mounted here, so propose_match_substitution cannot run until the second half starts. Finish team talk (if active) and call control_match_flow(action=\"proceed_stage\") to begin the second half, then make substitutions once paused with hasLiveLineupReadback=true."
+                        : null;
 
         return new MatchDayFlowSnapshot
         {
@@ -182,24 +198,33 @@ internal static class NativeMatchDayFlow
     }
 
     internal static string ReadReadinessOnMainThread(GameSnapshot header, bool isMatchDay, ActiveDialogSnapshot? dialog) =>
-        ReadReadinessOnMainThread(header, isMatchDay, dialog, BindingAccess.TryReadString("continue.State") ?? string.Empty, false);
+        ReadReadinessOnMainThread(header, isMatchDay, dialog, BindingAccess.TryReadString("continue.State") ?? string.Empty, false, false);
 
     internal static string ReadReadinessOnMainThread(
         GameSnapshot header,
         bool isMatchDay,
         ActiveDialogSnapshot? dialog,
         string? continueState,
-        bool continueButtonIsTransition)
+        bool continueButtonIsTransition,
+        bool hasActionableContinueButton = false)
     {
         if (dialog?.IsOpen == true) return "ActionRequired";
         if (!isMatchDay) return "NotMatchDay";
         if (NativeGameFlow.IsProcessingOnMainThread()) return "Loading";
         if (!header.Match.IsDuringMatch) return "ActionRequired";
+        if (continueButtonIsTransition) return "KickoffTransition";
+        // An enabled non-transition continue-button (e.g. "和球队讲话" / "前往场边" / "开球" / "下半场")
+        // is waiting for a manager click and must be reported as ActionRequired, never buried under KickoffTransition.
+        if (hasActionableContinueButton &&
+            (MatchKickoffRules.IsActionablePreMatchContinueState(continueState) ||
+             header.Match.Period.Contains("KickOff", StringComparison.OrdinalIgnoreCase) ||
+             header.Match.Period.Contains("HalfTime", StringComparison.OrdinalIgnoreCase)))
+            return "ActionRequired";
         var kickoff = header.Match.Period.Contains("KickOff", StringComparison.OrdinalIgnoreCase);
         if (kickoff && GameMatchPlayback.GetActiveUi() is null) return "Loading";
         if (KickoffPauseGuard.IsHeld(header)) return "ReadyPaused";
         if (KickoffPauseGuard.IsPending(header)) return "KickoffTransition";
-        if (continueButtonIsTransition || (header.Match.IsPaused && MatchKickoffRules.IsKickoffTransitionContinueState(continueState)))
+        if (header.Match.IsPaused && MatchKickoffRules.IsKickoffTransitionContinueState(continueState))
             return "KickoffTransition";
         if (!header.Match.IsPaused) return "Playing";
         return kickoff ? "KickoffTransition" : "ActionRequired";
@@ -211,7 +236,10 @@ internal static class NativeMatchDayFlow
         if (action == "set_playback")
             return await ExecuteSetPlaybackAsync(step, ct);
 
-        var before = await MainThreadDispatcher.RunAsync(ReadMatchDayFlowOnMainThread, ct);
+        var beforeState = await MainThreadDispatcher.RunAsync(() =>
+            (Flow: ReadMatchDayFlowOnMainThread(), ContinueState: BindingAccess.TryReadString("continue.State") ?? string.Empty), ct);
+        var before = beforeState.Flow;
+        var continueStateBefore = beforeState.ContinueState;
         if (before.Readiness == "Loading")
         {
             // The replay viewer stays open while FM27 loads the 3D scene: leaving it must remain possible.
@@ -371,7 +399,26 @@ internal static class NativeMatchDayFlow
         }
 
         await Task.Delay(550, ct);
-        var after = await MainThreadDispatcher.RunAsync(ReadMatchDayFlowOnMainThread, ct);
+        var afterState = await MainThreadDispatcher.RunAsync(() =>
+            (Flow: ReadMatchDayFlowOnMainThread(), ContinueState: BindingAccess.TryReadString("continue.State") ?? string.Empty), ct);
+        var after = afterState.Flow;
+        var continueStateAfter = afterState.ContinueState;
+
+        if (action is "proceed_stage" or "kick_off" &&
+            before.Phase is "PreMatchTeamTalk" or "KickOffReady" &&
+            !MatchKickoffRules.HasMatchFlowProgressed(before, after, continueStateBefore, continueStateAfter))
+        {
+            for (var attempt = 0; attempt < 5; attempt++)
+            {
+                await Task.Delay(500, ct);
+                afterState = await MainThreadDispatcher.RunAsync(() =>
+                    (Flow: ReadMatchDayFlowOnMainThread(), ContinueState: BindingAccess.TryReadString("continue.State") ?? string.Empty), ct);
+                after = afterState.Flow;
+                continueStateAfter = afterState.ContinueState;
+                if (MatchKickoffRules.HasMatchFlowProgressed(before, after, continueStateBefore, continueStateAfter))
+                    break;
+            }
+        }
 
         if (action == "leave_match" && before.Phase == "MatchReplay")
         {
@@ -425,7 +472,7 @@ internal static class NativeMatchDayFlow
         }
 
         if (action is "proceed_stage" or "kick_off" &&
-            !MatchKickoffRules.HasMatchFlowProgressed(before, after) &&
+            !MatchKickoffRules.HasMatchFlowProgressed(before, after, continueStateBefore, continueStateAfter) &&
             after.Readiness is "KickoffTransition" or "Loading")
         {
             return new GameActionApplyResult
@@ -585,7 +632,10 @@ internal static class NativeMatchDayFlow
                 var match = action switch
                 {
                     "quick_pick_lineup" => ev.Contains("EventFmxQuickPick", StringComparison.OrdinalIgnoreCase),
-                    "pause" or "resume" => ev.Contains("MatchTogglePlayPause", StringComparison.OrdinalIgnoreCase),
+                    "pause" or "resume" => ev.Contains("MatchTogglePlayPause", StringComparison.OrdinalIgnoreCase) ||
+                        (action == "resume" && currentPhase is "KickOffReady" or "PreMatchTeamTalk" &&
+                         el.name == "continue-button" && !ev.Contains("ClosePanel", StringComparison.OrdinalIgnoreCase) &&
+                         !MatchKickoffRules.IsTransitionContinueLabel(NativeGameFlow.ReadButtonText(btn))),
                     "skip_replay" => ev.Contains("MatchSkipReplay", StringComparison.OrdinalIgnoreCase),
                     "submit_team" or "kick_off" or "proceed_stage" =>
                         el.name == "continue-button" && !ev.Contains("ClosePanel", StringComparison.OrdinalIgnoreCase) &&
@@ -597,8 +647,8 @@ internal static class NativeMatchDayFlow
 
                 if (match)
                 {
-                    btn.SimulateButtonClick(false);
-                    return true;
+                    if (TryPressMatchButton(btn))
+                        return true;
                 }
             }
         }
@@ -609,6 +659,22 @@ internal static class NativeMatchDayFlow
         if (action == "leave_match" && !isReplayOrNotMatchDay)
             return NativeGameFlow.TryTriggerContinueOnMainThread();
 
+        return false;
+    }
+
+    private static bool TryPressMatchButton(SIButton btn)
+    {
+        try { btn.SimulateButtonClick(false); return true; } catch { }
+        try { btn.SimulateButtonClick(true); return true; } catch { }
+        try
+        {
+            if (btn.Events is { Count: > 0 } evs && BindingAccess.UiEvents is { } q)
+            {
+                q.QueueEvents(evs);
+                return true;
+            }
+        }
+        catch { }
         return false;
     }
 

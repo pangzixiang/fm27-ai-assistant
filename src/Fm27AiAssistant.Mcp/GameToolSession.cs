@@ -200,7 +200,9 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             {
                 var data = invocation.Data!.Value;
                 if (identity is not null) data = WithRequestId(data, identity.Id);
-                var result = (data, data.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.False);
+                // Direct game-state rejections (e.g. CanSave=false during a match) are valid reachable responses
+                // and must keep MCP wire IsError=false so client circuit breakers do not trip.
+                var result = (data, false);
                 if (identity is not null)
                 {
                     _directReceipts[identity.Id] = result;

@@ -16,11 +16,16 @@ public sealed class V224MatchFlowAndCircuitBreakerTests
         Assert.True(MatchKickoffRules.IsTransitionContinueLabel("Loading..."));
 
         Assert.False(MatchKickoffRules.IsTransitionContinueLabel("开球"));
+        Assert.False(MatchKickoffRules.IsTransitionContinueLabel("前往场边"));
+        Assert.False(MatchKickoffRules.IsTransitionContinueLabel("和球队讲话"));
         Assert.False(MatchKickoffRules.IsTransitionContinueLabel("下半场"));
         Assert.False(MatchKickoffRules.IsTransitionContinueLabel("提交阵容"));
         Assert.False(MatchKickoffRules.IsTransitionContinueLabel("Kick Off"));
 
-        Assert.True(MatchKickoffRules.IsKickoffTransitionContinueState("StepOntoThePitch"));
+        // StepOntoThePitch ("前往场边") and TeamTalk ("和球队讲话") are actionable user screens, NOT passive loading.
+        Assert.False(MatchKickoffRules.IsKickoffTransitionContinueState("StepOntoThePitch"));
+        Assert.True(MatchKickoffRules.IsActionablePreMatchContinueState("StepOntoThePitch"));
+        Assert.True(MatchKickoffRules.IsActionablePreMatchContinueState("TeamTalk"));
         Assert.True(MatchKickoffRules.IsKickoffTransitionContinueState("MatchLoading"));
         Assert.False(MatchKickoffRules.IsKickoffTransitionContinueState("SecondHalf"));
         Assert.False(MatchKickoffRules.IsKickoffTransitionContinueState("TeamTalk"));
@@ -110,9 +115,33 @@ public sealed class V224MatchFlowAndCircuitBreakerTests
     {
         Assert.True(MatchKickoffRules.IsMatchPrepNonConversationState("Tactics"));
         Assert.True(MatchKickoffRules.IsMatchPrepNonConversationState("SubmitTeam"));
-        Assert.True(MatchKickoffRules.IsMatchPrepNonConversationState("StepOntoThePitch"));
+        Assert.True(MatchKickoffRules.IsPreMatchLineupContinueState("Tactics"));
+        Assert.False(MatchKickoffRules.IsPreMatchLineupContinueState("TeamTalk"));
+        Assert.False(MatchKickoffRules.IsPreMatchLineupContinueState("StepOntoThePitch"));
         Assert.False(MatchKickoffRules.IsMatchPrepNonConversationState("TeamTalk"));
         Assert.False(MatchKickoffRules.IsMatchPrepNonConversationState("PressConference"));
         Assert.False(MatchKickoffRules.IsMatchPrepNonConversationState("Messages"));
+
+        // Quick Pick dropdown options must never synthesize a ghost PlayerChat conversation.
+        Assert.True(MatchKickoffRules.IsNonConversationDropdownOption("快速挑选"));
+        Assert.True(MatchKickoffRules.IsNonConversationDropdownOption("挑选轮换阵容"));
+        Assert.True(MatchKickoffRules.IsNonConversationDropdownOption("管理球队阵容"));
+        Assert.True(MatchKickoffRules.IsNonConversationDropdownOption("Quick Pick"));
+        Assert.False(MatchKickoffRules.IsNonConversationDropdownOption("我希望大家全情投入"));
+    }
+
+    [Fact]
+    public void ContinueStateTransitionCountsAsRealMatchFlowProgress()
+    {
+        var same = new MatchDayFlowSnapshot
+        {
+            IsDuringMatch = true,
+            Phase = "KickOffReady",
+            Readiness = "ActionRequired",
+            IsPaused = true,
+            Minute = 1
+        };
+        Assert.False(MatchKickoffRules.HasMatchFlowProgressed(same, same, "TeamTalk", "TeamTalk"));
+        Assert.True(MatchKickoffRules.HasMatchFlowProgressed(same, same, "TeamTalk", "StepOntoThePitch"));
     }
 }

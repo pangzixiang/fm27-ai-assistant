@@ -1,5 +1,25 @@
 # 开发交接
 
+## 2026-12-08 v2.2.5 修复 `StepOntoThePitch`（「前往场边」）无法触发开球、赛前 `Tactics` 快速挑选下拉伪 `PlayerChat` 及直调工具 `isError` 遗漏
+
+- 根因（issue `31d529767f` 与 141 实机 UI Probe 证实）：
+  1. **`StepOntoThePitch` 被误归类为被动过渡态并移除可执行按钮**：`v2.2.4` 将 `StepOntoThePitch` 放入 `TransitionContinueStates`，导致 FM27 赛前更衣室讲话结束、等待点击启用按钮 `continue-button[前往场边](EventFmxTeamTalkProcessTalk, MatchContinueEventContext)` 时，`ReadMatchDayFlowOnMainThread` 反而把 `proceed_stage`/`kick_off` 从 `availableFlowActions` 移除并拒绝点击，比赛永久停在 `KickoffTransition` 1′。
+  2. **赛前 `Tactics` 页伪 `PlayerChat`（7 项下拉）**：`NativeInboxAndTalk.IsInboxResponseDropdown` 捕获了战术页的「快速挑选」下拉框（`快速挑选`/`没有选择限制`/`挑选轮换阵容`/`包括希望之星`/`管理球队阵容`/`挑选角色`/`清除`），使 `options.Count == 7` 触发伪 `Conversation (PlayerChat)` 阻塞。
+  3. **直调工具 `isError=true` 遗漏**：`GameToolSession.ReadOrStageAsync:203` 对返回 `ok=false` 的直调工具（如比赛中 `manage_save_game` 报 `CanSave=false`）仍设置了 MCP wire `isError=true`。
+- 实现：
+  - `src/Fm27AiAssistant.Core/Domain/MatchKickoffRules.cs`：将 `StepOntoThePitch` 移出被动过渡态并新增 `IsActionablePreMatchContinueState`、`IsPreMatchLineupContinueState`、`IsNonConversationDropdownOption`、`FormatActionablePreMatchNote`；`HasMatchFlowProgressed` 纳入 `continueState` 变化判定。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeMatchDayFlow.cs`：存在启用且非「准备中/Loading」的 `continue-button`（`和球队讲话`/`前往场边`/`开球`/`下半场`）时统一报 `readiness="ActionRequired"`（`phase="PreMatchTeamTalk"`/`"KickOffReady"`），同时提供 `kick_off` 与 `proceed_stage`；新增 `TryPressMatchButton` 与赛前推进后最多 2.5s 状态变化轮询；仅在真正的「准备中 / Preparing / Loading」期间报 `KickoffTransition`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeInboxAndTalk.cs`：在 `Tactics`/`SubmitTeam`/`TeamNews` 画面直接返回非会话状态，并在下拉收集时过滤「快速挑选」选项。
+  - `src/Fm27AiAssistant.Mcp/GameToolSession.cs`：直调工具结构化拒单统一返回 wire `isError=false`。
+  - 版本升至 `2.2.5`（`Directory.Build.props`、`Plugin.cs`），更新 `CHANGELOG.md`。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 **650/650** 通过（扩展 `V224MatchFlowAndCircuitBreakerTests` 覆盖 `StepOntoThePitch`/`前往场边`/快速挑选过滤/`continueState` 推进判定）。
+- 141 实机端到端验收（`v2.2.5.0`，独立副本 `FM27-KickoffQA.fm`，推进 `2029-07-14 -> 2029-07-18` 友谊赛开球）：
+  - `Tactics` 画面：`stage=MatchDay, activeConversationType=None, conv_active=False`，彻底消除伪 `PlayerChat`（零 workaround）。
+  - 完整赛前链路全自动跑通（零截图）：`submit_team` → `respond_dialog(阵容选择)` → `PreMatchTeamTalk (和球队讲话, ActionRequired)` → `proceed_stage` → `KickOffReady (前往场边, StepOntoThePitch, ActionRequired)` → `respond_conv` + `proceed_stage` → `KickoffTransition (准备中)` → `KickOffReady (开球, WarmUp, ActionRequired)` → `proceed_stage` → **`FirstHalf (Playing, paused=False)` 实机开球成功**！
+  - 比赛中调用 `manage_save_game(save)` 实测 `wire_isError=False`、`ok=false`。
+  - 正式档无损恢复：`FM27-AUTO-2026-07-15.fm`（`2029-07-14`，柏林赫塔，`full_auto`）SHA-256 `801270B63FBE1D458D8F25079E7CE3E6DD1EBBD2A8F8A3FB3DF03D58485CF352` 前后完全一致，清理全部临时文件与计划任务。
+- 发行资产：`FM27AiAssistant-v2.2.5-win-x64-full.zip`（SHA-256 `a8877cbcfaa006fb3699f8fdba53486185a3b2c6844e3c675928c59e327b9047`）、`FM27AiAssistant-v2.2.5-hermes.zip`（`501139231f773323f30eb41df05bf518ffdf0543d22aee738920cf477a005ca8`）。
+
 ## 2026-12-08 v2.2.4 修复 `KickoffTransition` 伪 `Applied` 卡死、半场换人提示与 MCP 业务拒单触发 Hermes 60s 熔断
 
 - 根因（issues `c7f3be3b1d`、`aaddec4002` 与 Hermes `mcp_tool_handlers.py` 实机取证）：
