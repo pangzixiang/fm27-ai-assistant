@@ -144,4 +144,70 @@ public sealed class V224MatchFlowAndCircuitBreakerTests
         Assert.False(MatchKickoffRules.HasMatchFlowProgressed(same, same, "TeamTalk", "TeamTalk"));
         Assert.True(MatchKickoffRules.HasMatchFlowProgressed(same, same, "TeamTalk", "StepOntoThePitch"));
     }
+
+    [Fact]
+    public void MidMatchPauseWithMatchLoadingContinueStateIsActionRequiredNotKickoffTransition()
+    {
+        // Regression test for issue ea532e179c: FM27 keeps continue.State="MatchLoading" during FirstHalf/SecondHalf.
+        // At 10' minute-checkpoint pause with playpause button visible, readiness MUST be ActionRequired so resume works!
+        var midMatchPaused = MatchKickoffRules.ClassifyMatchReadiness(
+            isDialogOpen: false,
+            isMatchDay: true,
+            isProcessing: false,
+            isDuringMatch: true,
+            period: "FirstHalf",
+            isPaused: true,
+            hasActiveMatchUi: true,
+            isKickoffPauseHeld: false,
+            isKickoffPausePending: false,
+            continueState: "MatchLoading",
+            continueButtonIsTransition: false,
+            hasActionableContinueButton: false,
+            hasPlayPauseButton: true);
+        Assert.Equal("ActionRequired", midMatchPaused);
+
+        // Pre-match "准备中" button is still KickoffTransition.
+        var preparing = MatchKickoffRules.ClassifyMatchReadiness(
+            isDialogOpen: false,
+            isMatchDay: true,
+            isProcessing: false,
+            isDuringMatch: true,
+            period: "KickOff",
+            isPaused: true,
+            hasActiveMatchUi: true,
+            isKickoffPauseHeld: false,
+            isKickoffPausePending: false,
+            continueState: "Match",
+            continueButtonIsTransition: true,
+            hasActionableContinueButton: false,
+            hasPlayPauseButton: false);
+        Assert.Equal("KickoffTransition", preparing);
+
+        // Pre-match "前往场边" (StepOntoThePitch) is ActionRequired.
+        var stepOntoPitch = MatchKickoffRules.ClassifyMatchReadiness(
+            isDialogOpen: false,
+            isMatchDay: true,
+            isProcessing: false,
+            isDuringMatch: true,
+            period: "KickOff",
+            isPaused: true,
+            hasActiveMatchUi: true,
+            isKickoffPauseHeld: false,
+            isKickoffPausePending: false,
+            continueState: "StepOntoThePitch",
+            continueButtonIsTransition: false,
+            hasActionableContinueButton: true,
+            hasPlayPauseButton: false);
+        Assert.Equal("ActionRequired", stepOntoPitch);
+    }
+
+    [Fact]
+    public void WatchHighlightsDropdownIsFilteredAsNonConversationOption()
+    {
+        Assert.True(MatchKickoffRules.IsNonConversationDropdownOption("观看精彩片段"));
+        Assert.True(MatchKickoffRules.IsNonConversationDropdownOption("观看精彩片段: 进球"));
+        Assert.True(MatchKickoffRules.IsNonConversationDropdownOption("Watch Highlights: Key"));
+        Assert.False(MatchKickoffRules.IsNonConversationDropdownOption("选择一支球队"));
+        Assert.False(MatchKickoffRules.IsNonConversationDropdownOption("拜仁慕尼黑"));
+    }
 }

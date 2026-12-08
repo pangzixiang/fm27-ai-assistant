@@ -27,11 +27,12 @@ public static class MatchKickoffRules
         "TeamTalk", "StepOntoThePitch", "KickOff", "KickOffReady"
     ];
 
-    private static readonly string[] QuickPickDropdownMarkers =
+    private static readonly string[] NonConversationDropdownMarkers =
     [
         "快速挑选", "没有选择限制", "挑选轮换阵容", "包括希望之星", "管理球队阵容", "挑选角色",
         "Quick Pick", "No Selection Restrictions", "Pick Rotated", "Include Youth", "Manage Team Selection",
-        "Pick Roles", "Clear Selection"
+        "Pick Roles", "Clear Selection",
+        "观看精彩片段", "精彩片段", "Watch Highlights", "Match Highlights"
     ];
 
     public static bool IsTransitionContinueLabel(string? label)
@@ -79,7 +80,7 @@ public static class MatchKickoffRules
     {
         if (string.IsNullOrWhiteSpace(text)) return false;
         var trimmed = text.Trim();
-        foreach (var marker in QuickPickDropdownMarkers)
+        foreach (var marker in NonConversationDropdownMarkers)
             if (trimmed.Contains(marker, StringComparison.OrdinalIgnoreCase))
                 return true;
         return false;
@@ -105,6 +106,58 @@ public static class MatchKickoffRules
         if ((before.ActiveDialog?.IsOpen ?? false) != (after.ActiveDialog?.IsOpen ?? false))
             return true;
         return false;
+    }
+
+    /// <summary>
+    /// Classifies live match readiness so mid-match pauses (where FM27 keeps continue.State="MatchLoading"
+    /// throughout FirstHalf/SecondHalf while the live play/pause button is visible) are NEVER misclassified
+    /// as KickoffTransition.
+    /// </summary>
+    public static string ClassifyMatchReadiness(
+        bool isDialogOpen,
+        bool isMatchDay,
+        bool isProcessing,
+        bool isDuringMatch,
+        string? period,
+        bool isPaused,
+        bool hasActiveMatchUi,
+        bool isKickoffPauseHeld,
+        bool isKickoffPausePending,
+        string? continueState,
+        bool continueButtonIsTransition,
+        bool hasActionableContinueButton,
+        bool hasPlayPauseButton)
+    {
+        if (isDialogOpen) return "ActionRequired";
+        if (!isMatchDay) return "NotMatchDay";
+        if (isProcessing) return "Loading";
+        if (!isDuringMatch) return "ActionRequired";
+        if (continueButtonIsTransition) return "KickoffTransition";
+
+        var isKickoffPeriod = !string.IsNullOrWhiteSpace(period) &&
+                              period.Contains("KickOff", StringComparison.OrdinalIgnoreCase);
+        var isHalfTimePeriod = !string.IsNullOrWhiteSpace(period) &&
+                               period.Contains("HalfTime", StringComparison.OrdinalIgnoreCase);
+
+        if (hasActionableContinueButton &&
+            (IsActionablePreMatchContinueState(continueState) || isKickoffPeriod || isHalfTimePeriod))
+            return "ActionRequired";
+
+        if (isKickoffPeriod && !hasActiveMatchUi) return "Loading";
+        if (isKickoffPauseHeld) return "ReadyPaused";
+        if (isKickoffPausePending) return "KickoffTransition";
+        if (!isPaused) return "Playing";
+
+        // Mid-match pause: when the live match play/pause button is visible or period has already left KickOff
+        // (FirstHalf/SecondHalf/ExtraTime), FM27 often leaves continue.State="MatchLoading" — this is a normal
+        // paused match requiring resume, NEVER KickoffTransition.
+        if (hasPlayPauseButton || (!isKickoffPeriod && !string.IsNullOrWhiteSpace(period)))
+            return "ActionRequired";
+
+        if (isKickoffPeriod || IsKickoffTransitionContinueState(continueState))
+            return "KickoffTransition";
+
+        return "ActionRequired";
     }
 
     public static string FormatKickoffTransitionNote(string? continueState, string? continueButtonText)

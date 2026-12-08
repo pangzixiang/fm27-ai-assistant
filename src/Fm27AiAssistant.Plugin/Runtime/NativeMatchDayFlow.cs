@@ -60,6 +60,7 @@ internal static class NativeMatchDayFlow
         string? continueButtonText = null;
         var continueButtonIsTransition = false;
         var hasActionableContinueButton = false;
+        var hasPlayPauseButton = false;
 
         if (dialog is not { IsOpen: true })
         {
@@ -74,7 +75,10 @@ internal static class NativeMatchDayFlow
                     if (ev.Contains("EventFmxQuickPick", StringComparison.OrdinalIgnoreCase))
                         AddUnique(available, "quick_pick_lineup");
                     if (ev.Contains("MatchTogglePlayPause", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasPlayPauseButton = true;
                         AddUnique(available, isPaused ? "resume" : "pause");
+                    }
                     if (ev.Contains("MatchCloseTacticalPanel", StringComparison.OrdinalIgnoreCase))
                     {
                         panelCloseAvailable = true;
@@ -142,7 +146,7 @@ internal static class NativeMatchDayFlow
             if (isPanelOpen) AddUnique(available, "close_panel");
         }
 
-        var readiness = ReadReadinessOnMainThread(header, isMatchDay, dialog, continueState, continueButtonIsTransition, hasActionableContinueButton);
+        var readiness = ReadReadinessOnMainThread(header, isMatchDay, dialog, continueState, continueButtonIsTransition, hasActionableContinueButton, hasPlayPauseButton);
         // Game processing must not hide the dialog/panel actions of a running match.
         if (readiness == "Loading" && !(isDuringMatch && dialog is { IsOpen: true }))
             available.Clear();
@@ -198,7 +202,7 @@ internal static class NativeMatchDayFlow
     }
 
     internal static string ReadReadinessOnMainThread(GameSnapshot header, bool isMatchDay, ActiveDialogSnapshot? dialog) =>
-        ReadReadinessOnMainThread(header, isMatchDay, dialog, BindingAccess.TryReadString("continue.State") ?? string.Empty, false, false);
+        ReadReadinessOnMainThread(header, isMatchDay, dialog, BindingAccess.TryReadString("continue.State") ?? string.Empty, false, false, false);
 
     internal static string ReadReadinessOnMainThread(
         GameSnapshot header,
@@ -206,29 +210,22 @@ internal static class NativeMatchDayFlow
         ActiveDialogSnapshot? dialog,
         string? continueState,
         bool continueButtonIsTransition,
-        bool hasActionableContinueButton = false)
-    {
-        if (dialog?.IsOpen == true) return "ActionRequired";
-        if (!isMatchDay) return "NotMatchDay";
-        if (NativeGameFlow.IsProcessingOnMainThread()) return "Loading";
-        if (!header.Match.IsDuringMatch) return "ActionRequired";
-        if (continueButtonIsTransition) return "KickoffTransition";
-        // An enabled non-transition continue-button (e.g. "和球队讲话" / "前往场边" / "开球" / "下半场")
-        // is waiting for a manager click and must be reported as ActionRequired, never buried under KickoffTransition.
-        if (hasActionableContinueButton &&
-            (MatchKickoffRules.IsActionablePreMatchContinueState(continueState) ||
-             header.Match.Period.Contains("KickOff", StringComparison.OrdinalIgnoreCase) ||
-             header.Match.Period.Contains("HalfTime", StringComparison.OrdinalIgnoreCase)))
-            return "ActionRequired";
-        var kickoff = header.Match.Period.Contains("KickOff", StringComparison.OrdinalIgnoreCase);
-        if (kickoff && GameMatchPlayback.GetActiveUi() is null) return "Loading";
-        if (KickoffPauseGuard.IsHeld(header)) return "ReadyPaused";
-        if (KickoffPauseGuard.IsPending(header)) return "KickoffTransition";
-        if (header.Match.IsPaused && MatchKickoffRules.IsKickoffTransitionContinueState(continueState))
-            return "KickoffTransition";
-        if (!header.Match.IsPaused) return "Playing";
-        return kickoff ? "KickoffTransition" : "ActionRequired";
-    }
+        bool hasActionableContinueButton = false,
+        bool hasPlayPauseButton = false) =>
+        MatchKickoffRules.ClassifyMatchReadiness(
+            isDialogOpen: dialog?.IsOpen == true,
+            isMatchDay: isMatchDay,
+            isProcessing: NativeGameFlow.IsProcessingOnMainThread(),
+            isDuringMatch: header.Match.IsDuringMatch,
+            period: header.Match.Period,
+            isPaused: header.Match.IsPaused,
+            hasActiveMatchUi: GameMatchPlayback.GetActiveUi() is not null,
+            isKickoffPauseHeld: KickoffPauseGuard.IsHeld(header),
+            isKickoffPausePending: KickoffPauseGuard.IsPending(header),
+            continueState: continueState,
+            continueButtonIsTransition: continueButtonIsTransition,
+            hasActionableContinueButton: hasActionableContinueButton,
+            hasPlayPauseButton: hasPlayPauseButton);
 
     public static async Task<GameActionApplyResult> ExecuteControlMatchFlowAsync(ActionStep step, CancellationToken ct)
     {
@@ -307,10 +304,12 @@ internal static class NativeMatchDayFlow
             };
         }
 
-        // During KickoffTransition ("准备中" / StepOntoThePitch), never blindly click a non-actionable transition
-        // button and report a false Applied. Wait briefly for FM27 to settle onto the pitch; if an actionable
-        // kickoff/play control appears, trigger it; otherwise report PendingInGame with wait_for_state_change guidance.
-        if (before.Readiness == "KickoffTransition" && action is "proceed_stage" or "kick_off" or "resume")
+        // During KickoffTransition ("准备中" / pre-kickoff loading without a live play/pause button), never blindly
+        // click a non-actionable transition button and report a false Applied. If a live play/pause button IS
+        // already available ("resume" in AvailableFlowActions), fall through to toggle play/pause directly.
+        if (before.Readiness == "KickoffTransition" &&
+            action is "proceed_stage" or "kick_off" or "resume" &&
+            !(action == "resume" && before.AvailableFlowActions.Contains("resume")))
         {
             var settled = before;
             var deadline = Environment.TickCount64 + 6_000;

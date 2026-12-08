@@ -3,6 +3,17 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.6] - 2026-12-08
+
+### Fixed
+- **Mid-match pauses (e.g. `wait_for_match_event` minute-checkpoint auto-pause) are no longer trapped under `KickoffTransition` / `reason="match_loading"` (issue `ea532e179c`)**:
+  - FM27 keeps `continue.State == "MatchLoading"` throughout the entire live match (`FirstHalf` / `SecondHalf`) while the live play/pause button (`MatchTogglePlayPauseEventContext`) is mounted and enabled. Previously `ReadReadinessOnMainThread` checked `IsKickoffTransitionContinueState(continueState)` unconditionally whenever `IsPaused == true`, turning any mid-match pause into `readiness="KickoffTransition"` so `control_match_flow(action="resume")` looped into `PendingInGame` and `wait_for_match_event(resume_first=true)` aborted with `reason="match_loading"`.
+  - Introduced pure `MatchKickoffRules.ClassifyMatchReadiness(...)`: when `hasPlayPauseButton` is true or `period` has already left `KickOff` (`FirstHalf`, `SecondHalf`, `ExtraTime`) and no transition continue-button (`准备中`/`Loading`) is shown, a paused live match always returns `readiness="ActionRequired"`.
+  - `NativeMatchDayFlow.ReadMatchDayFlowOnMainThread` now tracks `hasPlayPauseButton` (`MatchTogglePlayPause`) and delegates readiness classification to `MatchKickoffRules.ClassifyMatchReadiness`; `ExecuteControlMatchFlowAsync` also falls through directly to toggle play/pause whenever `action == "resume"` and `"resume"` is in `AvailableFlowActions`.
+- **Eliminated Inbox post-match `"观看精彩片段"` (`Watch Highlights`) dropdown ghost `PlayerChat` blocker**:
+  - `NativeInboxAndTalk.CollectConversationOptionsOnMainThread` previously reused `IsInboxResponseDropdown` without excluding dropdowns inside `MessagesTool` / `MessagesToolBlockMessageContent`, so reading a post-match report with a `"观看精彩片段: 进球 / 关键 / 加长 / 综合"` dropdown fabricated an active `PlayerChat` conversation on `Inbox` and blocked `advance_game`.
+  - Pass 2 of `CollectConversationOptionsOnMainThread` now skips dropdowns inside `MessagesTool` / `MessagesToolBlockMessageContent` and filters Watch Highlights markers (`观看精彩片段`, `精彩片段`, `Watch Highlights`, `Match Highlights`) via `MatchKickoffRules.IsNonConversationDropdownOption`, while preserving them as normal Inbox actions on `get_inbox(mode="message")`.
+
 ## [2.2.5] - 2026-12-08
 
 ### Fixed

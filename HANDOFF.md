@@ -1,5 +1,24 @@
 # 开发交接
 
+## 2026-12-08 v2.2.6 修复比赛中暂停被误判为 `KickoffTransition` 导致无法恢复（issue `ea532e179c`）及收件箱「观看精彩片段」下拉伪 `PlayerChat` 阻塞
+
+- 根因（issue `ea532e179c` 与 141 实机 QA 证实）：
+  1. **比赛中暂停永久卡死在 `KickoffTransition`**：FM27 在整个直播比赛期间（`FirstHalf` / `SecondHalf`）持续保留 `continue.State == "MatchLoading"`，而右上/底栏实际已挂载启用的 `playpause[](MatchTogglePlayPauseEventContext)`。旧版 `ReadReadinessOnMainThread` 在 `IsPaused == true` 时只要见到 `continueState == "MatchLoading"` 就直接返回 `KickoffTransition`，导致 `wait_for_match_event(auto_pause_on_event=true)` 到达 10' 暂停后，`control_match_flow(action="resume")` 反复进过渡等待循环报 `PendingInGame`，`wait_for_match_event(resume_first=true)` 直接报 `reason="match_loading"`。
+  2. **收件箱赛后新闻「观看精彩片段」下拉伪 `PlayerChat`（141 实机 QA 现场捕获）**：`NativeInboxAndTalk.CollectConversationOptionsOnMainThread` 复用 `IsInboxResponseDropdown` 时未排除 `MessagesTool` / `MessagesToolBlockMessageContent` 内部的下拉框，导致停留在 `Inbox` 浏览赛后新闻（含 `观看精彩片段: 进球/关键/加长/综合`）时合成伪 `PlayerChat` 阻塞 `advance_game`。
+- 实现：
+  - `src/Fm27AiAssistant.Core/Domain/MatchKickoffRules.cs`：新增纯规则 `ClassifyMatchReadiness(...)`，当 `hasPlayPauseButton == true` 或 `period` 已进入 `FirstHalf`/`SecondHalf`/`ExtraTime`（非 `KickOff`）且无过渡按钮（「准备中」）时，比赛中暂停一律返回 `ActionRequired`（绝不误判为 `KickoffTransition`）；扩展 `NonConversationDropdownMarkers` 过滤「观看精彩片段」/「Watch Highlights」。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeMatchDayFlow.cs`：追踪 `hasPlayPauseButton`（`MatchTogglePlayPause`）并委托 `MatchKickoffRules.ClassifyMatchReadiness`；`ExecuteControlMatchFlowAsync` 在 `action == "resume"` 且 `AvailableFlowActions` 含 `"resume"` 时直接执行播放/暂停切换。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeInboxAndTalk.cs`：新增 `IsInsideInboxMessagePanel(el)` 并在 `CollectConversationOptionsOnMainThread` Pass 2 中跳过 `MessagesTool`/`MessagesToolBlockMessageContent` 内下拉框与非会话下拉项（同时保留其作为 `get_inbox` 消息动作的正常可见性）。
+  - 版本升至 `2.2.6`（`Directory.Build.props`、`Plugin.cs`），更新 `CHANGELOG.md`。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 **652/652** 通过（新增 `MidMatchPauseWithMatchLoadingContinueStateIsActionRequiredNotKickoffTransition` 与 `WatchHighlightsDropdownIsFilteredAsNonConversationOption`）。
+- 141 实机端到端验收（`v2.2.6.0`，独立副本 `FM27-PauseQA.fm`，推进 `2029-07-14 -> 2029-07-18` 友谊赛开球至 18'）：
+  - `2029-07-14` 收件箱赛后新闻（「观看精彩片段」下拉）零伪 `PlayerChat` 顺畅推进。
+  - 精确复现 `ea532e179c`：`wait_for_match_event(auto_pause_on_event=true, minute_interval=5, until_minute=12)` 在 12' 触发暂停后，`get_match_day_flow` 返回 `readiness="ActionRequired", isPaused=true, availableFlowActions=["resume", "set_playback"]`（非 `KickoffTransition`）。
+  - `control_match_flow(action="resume")` 立即返回 `Applied`（`FirstHalf (paused=True) -> FirstHalf (paused=False)`, `readiness="Playing"`）。
+  - 13' 手动 `pause` 后调用 `wait_for_match_event(resume_first=true, auto_pause_on_event=true, until_minute=18)`：`resumedBeforeWait=true`、未出现 `match_loading`，顺利推进至 18'（`reason="checkpoint"`, `pausedByTrigger=true`，完整 11+6 阵容/替补与 `subsRemaining=15` 回读）。
+  - 正式档无损恢复：`FM27-AUTO-2026-07-15.fm`（`2029-07-14`，柏林赫塔，`full_auto`，`autoCheckpointBeforeMatch=false`）SHA-256 `801270B63FBE1D458D8F25079E7CE3E6DD1EBBD2A8F8A3FB3DF03D58485CF352` 前后完全一致，清理全部临时文件与计划任务。
+- 发行资产：`FM27AiAssistant-v2.2.6-win-x64-full.zip`（SHA-256 `c22ed830fb425c376002aed5ba442bac731595fdd7281ad8272d411a5c7b8b5c`）、`FM27AiAssistant-v2.2.6-hermes.zip`（`dc114a33a34a6c8fdad9de4757d2154a085c6996f6c44a9fecf3769485a2cfae`）。
+
 ## 2026-12-08 v2.2.5 修复 `StepOntoThePitch`（「前往场边」）无法触发开球、赛前 `Tactics` 快速挑选下拉伪 `PlayerChat` 及直调工具 `isError` 遗漏
 
 - 根因（issue `31d529767f` 与 141 实机 UI Probe 证实）：

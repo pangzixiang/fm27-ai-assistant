@@ -826,12 +826,15 @@ internal static class NativeInboxAndTalk
         return false;
     }
 
+    private static bool IsInsideInboxMessagePanel(VisualElement element) =>
+        NativeUiTableHelper.HasAncestorNamed(element, "MessagesToolBlockMessageContent", 30) ||
+        NativeUiTableHelper.HasAncestorNamed(element, "MessagesTool", 30);
+
     private static bool IsInboxActionEvent(VisualElement element, string eventsText) =>
         eventsText.Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase) ||
         ((eventsText.Contains("NewsResponseAction", StringComparison.OrdinalIgnoreCase) ||
           eventsText.Contains("RunNewsAction", StringComparison.OrdinalIgnoreCase)) &&
-         (NativeUiTableHelper.HasAncestorNamed(element, "MessagesToolBlockMessageContent", 30) ||
-          NativeUiTableHelper.HasAncestorNamed(element, "MessagesTool", 30)));
+         IsInsideInboxMessagePanel(element));
 
     private static bool IsInboxResponseDropdown(VisualElement el, out SIDropdown? dropdown)
     {
@@ -844,8 +847,7 @@ internal static class NativeInboxAndTalk
         var ddEvents = NativeGameFlow.DescribeDropdownEvents(dd);
         if (!ddEvents.Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase))
             return false;
-        if (ddEvents.Contains("QuickPick", StringComparison.OrdinalIgnoreCase) ||
-            MatchKickoffRules.IsNonConversationDropdownOption(NativeGameFlow.ReadButtonText(el)))
+        if (ddEvents.Contains("QuickPick", StringComparison.OrdinalIgnoreCase))
             return false;
         dropdown = dd;
         return true;
@@ -877,11 +879,17 @@ internal static class NativeInboxAndTalk
             result.Add(new ConversationOptionBinding(result.Count, text, true, btn, null, -1));
         }
 
-        // Pass 2: SpeakToAction dropdown choices (e.g. press-conference "选择一支球队 >" questions)
+        // Pass 2: SpeakToAction dropdown choices (e.g. press-conference "选择一支球队 >" questions).
+        // Never collect dropdowns living inside the Inbox message viewer (e.g. post-match "观看精彩片段" dropdowns)
+        // or Quick Pick / Watch Highlights dropdowns as an active PlayerChat conversation.
         foreach (var el in elements)
         {
-            if (!NativeUiTableHelper.IsShown(el) || !IsInboxResponseDropdown(el, out var dd)) continue;
+            if (!NativeUiTableHelper.IsShown(el) ||
+                IsInsideInboxMessagePanel(el) ||
+                !IsInboxResponseDropdown(el, out var dd))
+                continue;
             var dropdownLabel = NativeGameFlow.ReadButtonText(el);
+            if (MatchKickoffRules.IsNonConversationDropdownOption(dropdownLabel)) continue;
             var choices = dd!.m_choices!;
             for (var i = 0; i < choices.Count; i++)
             {
@@ -889,7 +897,10 @@ internal static class NativeInboxAndTalk
                 var choiceText = BindingAccess.CleanRichText(GameActionExecutor.ExtractChoiceText(choice)).Trim();
                 if (MatchKickoffRules.IsNonConversationDropdownOption(choiceText)) continue;
                 var optionLabel = ConversationOptionRules.FormatDropdownOptionLabel(dropdownLabel, choiceText);
-                if (string.IsNullOrWhiteSpace(optionLabel) || !seenLabels.Add(optionLabel)) continue;
+                if (string.IsNullOrWhiteSpace(optionLabel) ||
+                    MatchKickoffRules.IsNonConversationDropdownOption(optionLabel) ||
+                    !seenLabels.Add(optionLabel))
+                    continue;
                 var isEnabled = !GameActionExecutor.IsDropdownChoiceDisabled(choice);
                 result.Add(new ConversationOptionBinding(result.Count, optionLabel, isEnabled, null, dd, i));
             }
