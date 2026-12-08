@@ -1996,7 +1996,7 @@ internal static class GameStateReader
             SubsAllowed = allowed,
             SubstitutionStoppagesRemaining = stoppages,
             NativeSubsRemaining = nativeRemaining,
-            CanMakeSubstitution = nativeRemaining is null ? null : nativeRemaining > 0,
+            CanMakeSubstitution = lineupSource == "none" ? false : (nativeRemaining is null ? null : nativeRemaining > 0),
             HasLiveLineupReadback = lineupSource != "none",
             HasBindingLineupReadback = liveStarters is not null,
             LineupSource = lineupSource,

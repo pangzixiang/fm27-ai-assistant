@@ -106,10 +106,11 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
                                    ex is ArgumentException or InvalidOperationException or IOException or InvalidDataException or TimeoutException or JsonException or OperationCanceledException)
         {
-            var message = ex is OperationCanceledException or TimeoutException or IOException
+            var isTransportError = Fm27AiAssistant.Core.Domain.McpErrorClassification.IsTransportOrHostFailure(ex);
+            var message = isTransportError
                 ? "The FM27 interface did not respond. Check that the game is running."
                 : ex.Message;
-            outcome = Reply(new { ok = false, error = message }, error: true);
+            outcome = Reply(new { ok = false, status = isTransportError ? "TransportError" : "Rejected", error = message }, error: isTransportError);
         }
         finally
         {
@@ -674,7 +675,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             timing = ProposalTiming(entry),
             steps = result.StepOutcomes.Select(step => new { step.StepId, step.Title, status = step.Status.ToString(),
                 step.Message, step.ReadbackBefore, step.ReadbackAfter, step.SubmittedToGame }) },
-            error: result.OverallStatus is VerificationStatus.Failed or VerificationStatus.PartialStopped);
+            error: Fm27AiAssistant.Core.Domain.McpErrorClassification.ShouldSetProposalWireIsError(result.OverallStatus));
     }
 
     private static object ProposalTiming(ProposalRecord entry) => new
@@ -1104,7 +1105,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             activeDialog = result.ActiveDialog,
             liveState = compactLive,
             result.Note
-        }, error: !result.Ok);
+        }, error: false);
     }
 
     private async Task<(JsonElement, bool)> GetMatchEventsAsync(JsonElement arguments, CancellationToken ct)
@@ -1120,7 +1121,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             result.CursorSeq,
             total = result.Events.Count,
             events = result.Events
-        }, error: !result.Ok);
+        }, error: false);
     }
 
     private static object?[] FormatCompactMatchPlayer(PlayerSnapshot p) =>

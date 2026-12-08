@@ -1,5 +1,25 @@
 # 开发交接
 
+## 2026-12-08 v2.2.4 修复 `KickoffTransition` 伪 `Applied` 卡死、半场换人提示与 MCP 业务拒单触发 Hermes 60s 熔断
+
+- 根因（issues `c7f3be3b1d`、`aaddec4002` 与 Hermes `mcp_tool_handlers.py` 实机取证）：
+  1. **连续 3 次业务拒单触发 Hermes 60s 全局熔断（连只读工具一起被封）**：Hermes `tools/mcp_tool_handlers.py:801` 会将任何 `CallToolResult.isError = true` 包装为 `{"error": ...}` 并计入 `_server_error_counts`；3 次后直接打开 60s 熔断器封锁整个 `fm27` 服务（含只读 `get_live_match_state`）。旧版 `GameToolSession` 对普通参数/游戏状态拒单（`InvalidOperationException` / `ArgumentException` / `VerificationStatus.Failed`）也设置了 `isError = true`。
+  2. **`KickoffTransition`（`StepOntoThePitch` / 按钮「准备中」）误推 `proceed_stage` 并谎报 `Applied`**：FM27 球员入场过渡期右上角按钮仍叫 `continue-button` 但文案为「准备中」，`ReadMatchDayFlowOnMainThread` 仍宣传 `availableFlowActions=["proceed_stage"]`，而 `ExecuteControlMatchFlowAsync` 未校验状态是否推进即返回 `Applied (FirstHalf -> FirstHalf)`，迫使 Agent 截屏猜状态。
+  3. **半场换人误导提示 & `canMakeSubstitution` 口径**：半场更衣室画面（`HalfTime`）不挂载球场底栏（`lineupSource=none`），但旧 `DescribeMissingLineupReadback` 在 `dialog=none, panel=None` 时仍提示「调用 `close_panel` 或 `respond_dialog`」，且 `get_live_match_state` 仍可能返回 `canMakeSubstitution=true`。
+  4. **赛前阵型页关闭对话框后残留伪 `PlayerChat`**：`Tactics`/`SubmitTeam`/`StepOntoThePitch` 画面上 `continue-button` 的 `ClosePanel` 或缓存 `.bubble.Text` 在 `options.Count == 0` 时被误判为活跃会话。
+- 实现：
+  - 新增 `src/Fm27AiAssistant.Core/Domain/McpErrorClassification.cs` 与 `MatchKickoffRules.cs`。
+  - `src/Fm27AiAssistant.Mcp/GameToolSession.cs`：仅真正 IPC/传输/超时/坏图异常设置 MCP wire `isError=true`；所有游戏状态/参数/提案拒单返回 `isError=false` + `{"ok":false,"status":"Rejected"|"Failed",...}`，彻底避免触发客户端熔断。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeMatchDayFlow.cs`：识别「准备中 / Preparing / Loading」及 `StepOntoThePitch`，不再在 `KickoffTransition` 宣传/盲点 `proceed_stage`；`Note` 直接给出 `continueState` 与按钮文案并指引 `wait_for_state_change(until="match_ready")`；若在 `KickoffTransition` 调用 `proceed_stage`/`kick_off`/`resume` 则先轮询等待最多 6s，未推进时返回 `PendingInGame`（绝不谎报 `Applied`）；`HalfTime` 更衣室画面也在 `Note` 中给出明确指引。
+  - `src/Fm27AiAssistant.Core/Actions/ActionExecutionEngine.cs` 与 `GameStateReader.cs`：`DescribeMissingLineupReadback` 改为分阶段精准指引（半场提示先 `proceed_stage` 进下半场再换人，不再误导 `close_panel`）；`lineupSource=="none"` 时 `CanMakeSubstitution=false`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeInboxAndTalk.cs`：过滤谈判按钮，且在赛前/过渡态 `options.Count==0` 时不合成伪 `PlayerChat`。
+  - 版本升至 `2.2.4`（`Directory.Build.props`、`Plugin.cs`），更新 `CHANGELOG.md`。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 **649/649** 通过（新增 `V224MatchFlowAndCircuitBreakerTests` 6 项）。
+- 141 实机验收（`v2.2.4.0`，正式档 `FM27-AUTO-2026-07-15.fm`，`2029-07-14`）：
+  - 连续 4 次发送被拒的 `propose_match_substitution` 实机 wire 验证：`isError` 全部为 `false`、`ok=false, status="Rejected"`，紧接 `get_status` / `get_game_flow_state` 零熔断瞬时返回。
+  - 正式档 SHA-256 `801270B63FBE1D458D8F25079E7CE3E6DD1EBBD2A8F8A3FB3DF03D58485CF352` 前后完全一致（无损），恢复 `full_auto`（`autoCheckpointBeforeMatch=false`），清理全部临时文件与计划任务。
+- 发行资产：`FM27AiAssistant-v2.2.4-win-x64-full.zip`（SHA-256 `f27b1919cf8fca99e7c3ab4265056f4e80b12aeafba86a4d64350828f9bef1c9`）、`FM27AiAssistant-v2.2.4-hermes.zip`（`b58af3f9e1c5b4e3223e4c0d22bd158a5683b3d844c48da5d98597054df40985`）。
+
 ## 2026-12-08 v2.2.3 修复续约谈判误判失败（`SpeakToAction` 误点 + 异步签约回读缺失 + 阶段/球员串台）
 
 - 根因（issue `6cabe593e1` 实机截图与 UI Probe 证实）：

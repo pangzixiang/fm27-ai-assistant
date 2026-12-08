@@ -494,7 +494,13 @@ internal static class NativeInboxAndTalk
         catch { }
 
         var continueState = BindingAccess.TryReadString("continue.State") ?? string.Empty;
-        var isActive = GameFlowRules.IsConversationUiActive(options.Count, canEnd, transcript.Count);
+        var isPrepNonConversation = MatchKickoffRules.IsMatchPrepNonConversationState(continueState);
+        // On match-prep screens (PreMatchLineup / Tactics / StepOntoThePitch / MatchLoading), a ClosePanel
+        // continue-button or stale cached speech bubble must not synthesize a ghost PlayerChat when no reply
+        // options are visible.
+        var isActive = isPrepNonConversation
+            ? options.Count > 0
+            : GameFlowRules.IsConversationUiActive(options.Count, canEnd, transcript.Count);
 
         var convType = !isActive ? "None"
             : continueState == "PressConference" || continueState == "TunnelInterview" ? "PressConference"
@@ -857,7 +863,7 @@ internal static class NativeInboxAndTalk
             var ev = NativeGameFlow.DescribeButtonEvents(btn);
             if (!ev.Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase)) continue;
             var text = NativeGameFlow.ReadButtonText(btn);
-            if (string.IsNullOrWhiteSpace(text) || !seenLabels.Add(text)) continue;
+            if (string.IsNullOrWhiteSpace(text) || ContractNegotiationRules.IsContractActionLabel(text) || !seenLabels.Add(text)) continue;
             result.Add(new ConversationOptionBinding(result.Count, text, true, btn, null, -1));
         }
 

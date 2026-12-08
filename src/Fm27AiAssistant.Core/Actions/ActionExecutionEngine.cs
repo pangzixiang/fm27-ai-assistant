@@ -543,7 +543,7 @@ public sealed class ActionExecutionEngine
         return null;
     }
 
-    private static string DescribeMissingLineupReadback(MatchSnapshot match, MatchDayFlowSnapshot? flow)
+    internal static string DescribeMissingLineupReadback(MatchSnapshot match, MatchDayFlowSnapshot? flow)
     {
         var dialog = flow?.ActiveDialog is { IsOpen: true } open
             ? $"dialog='{open.Title}' (body={open.Body})"
@@ -551,10 +551,34 @@ public sealed class ActionExecutionEngine
         var panel = flow is null
             ? "panel=unknown"
             : $"panel={(flow.IsPanelOpen ? flow.PanelKind : "None")} (panelCloseAvailable={flow.PanelCloseAvailable})";
+
+        var isHalfTime = match.Period.Contains("HalfTime", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(flow?.Phase, "HalfTime", StringComparison.OrdinalIgnoreCase);
+
+        string guidance;
+        if (flow?.ActiveDialog is { IsOpen: true })
+        {
+            guidance = "请先调用 respond_dialog 处理当前弹窗，再重新读取 get_live_match_state 后重试。";
+        }
+        else if (flow?.IsPanelOpen == true)
+        {
+            guidance = "请先调用 control_match_flow(action=\"close_panel\") 关闭战术面板，再重新读取 get_live_match_state 后重试。";
+        }
+        else if (isHalfTime)
+        {
+            guidance = "中场更衣室画面不挂载球场底栏阵容，无法在此直接执行底栏换人。请先完成中场讲话并调用 control_match_flow(action=\"proceed_stage\") 进入下半场，待下半场暂停且 get_live_match_state 返回 hasLiveLineupReadback=true 后再提交换人（请勿在中场画面重复重试）。";
+        }
+        else if (flow?.Readiness is "Loading" or "KickoffTransition")
+        {
+            guidance = "比赛正在开球/加载过渡中，请先调用 wait_for_state_change(until=\"match_ready\") 等待进入可操作比赛画面后再重试。";
+        }
+        else
+        {
+            guidance = "当前画面未挂载球场底栏阵容。请先检查 get_match_day_flow（若在过渡或讲话画面先推进至比赛暂停态），待 get_live_match_state 返回 hasLiveLineupReadback=true 后再提交换人。";
+        }
+
         return $"当前比赛画面（{match.Period}，screen={match.ActiveMatchScreen}）既没有绑定阵容底栏也没有可见阵容条" +
-               $"（lineupSource={match.LineupSource}，hasLiveLineupReadback=false）；当前 {dialog}，{panel}。" +
-               "请先调用 respond_dialog 处理弹窗、或 control_match_flow(close_panel) 关闭战术面板，" +
-               "再重新读取 get_live_match_state 后重试 propose_match_substitution。";
+               $"（lineupSource={match.LineupSource}，hasLiveLineupReadback=false）；当前 {dialog}，{panel}。{guidance}";
     }
 
     private static string DescribeMatchDrift(ActionProposal proposal, MatchSnapshot liveMatch)

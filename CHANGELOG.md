@@ -3,6 +3,21 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.4] - 2026-12-08
+
+### Fixed
+- **MCP wire `isError` policy no longer trips Hermes's 60-second circuit breaker on normal game/validation rejections (issue `aaddec4002`)**:
+  - Introduced `McpErrorClassification` so `GameToolSession` sets MCP `CallToolResult.IsError = true` ONLY for real host/transport/IPC errors (`IOException`, `TimeoutException`, `OperationCanceledException`, `InvalidDataException`, or corrupt screenshot files), while returning `IsError = false` with structured `{"ok": false, "status": "Rejected" | "Failed", ...}` for normal game-state, argument, or proposal rejections. Read-only and recovery tools are no longer locked out for 54–60 seconds after 3 consecutive rejected writes.
+- **`KickoffTransition` (`StepOntoThePitch` / `"准备中"`) no longer loops on bogus `proceed_stage` or returns false `Applied` (issue `c7f3be3b1d`)**:
+  - Introduced `MatchKickoffRules` to detect non-actionable kickoff/loading `continue-button` labels (`准备中`, `正在加载`, `Preparing`, `Loading`, etc.) and transition `continueState`s (`StepOntoThePitch`, `MatchLoading`, `PreparingMatch`).
+  - `ReadMatchDayFlowOnMainThread` no longer advertises `proceed_stage`/`kick_off` during non-actionable `KickoffTransition` and populates `Note` with the live `continueState` and `continueButtonText` directing callers to `wait_for_state_change(until="match_ready")` (eliminating screenshot guesswork).
+  - `ExecuteControlMatchFlowAsync` polls up to 6 seconds during `KickoffTransition` for kickoff completion (or an actionable kickoff control) and returns `PendingInGame` instead of a false `Applied (FirstHalf -> FirstHalf)` when FM27 has not moved.
+- **Half-time substitution guidance and live readback clarity (issue `aaddec4002`)**:
+  - `ActionExecutionEngine.DescribeMissingLineupReadback` is now phase- and blocker-aware: during `HalfTime` dressing room screen (where FM27 does not mount the pitch bottom squad bar and `lineupSource=none`), it directs callers to `control_match_flow(action="proceed_stage")` to start the second half instead of misleadingly asking for `close_panel`/`respond_dialog`.
+  - `GameStateReader` now reports `canMakeSubstitution = false` whenever `lineupSource == "none"`, and `ReadMatchDayFlowOnMainThread` includes clear half-time guidance in `Note`.
+- **Eliminated ghost `PlayerChat` blocker on match-prep screens (secondary finding in `c7f3be3b1d`)**:
+  - `NativeInboxAndTalk.ReadActiveConversationOnMainThread` now ignores contract negotiation `SpeakToAction` buttons and no longer synthesizes a ghost `PlayerChat` from `ClosePanel` or stale speech bubbles when `options.Count == 0` on `Tactics`/`SubmitTeam`/`TeamNews`/`StepOntoThePitch`/`MatchLoading` screens.
+
 ## [2.2.3] - 2026-12-08
 
 ### Fixed
