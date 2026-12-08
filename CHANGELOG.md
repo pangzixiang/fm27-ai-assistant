@@ -3,6 +3,14 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.9] - 2026-12-08
+
+### Fixed
+- **Eliminated ghost `MustRespondMessage (0)` blocker when FM27 retains stale `ContinueButtonMustRespondGrouping` outside `NeedAction` (issue `f88de386b4`)**:
+  - FM27's `continue.ContinueButtonMustRespondGrouping` is only meaningful while `continue.State == "NeedAction"`, and can keep a stale value (e.g. `"1"`) after transitioning to `CanContinue`, `Messages`, or `NextUnreadMessage` even when `mustRespondCount == 0` and the native button literally shows `继续`. Previously `GameFlowRules.IsInboxMessageBlocker` matched `mustRespondGroup is "1" or "14"` unconditionally, and `NativeGameFlow` / `GameStateReader` / `NativeClubAndTransfers` checked grouping `"3"` / `"14"` without checking `NeedAction`, permanently blocking `advance_game` with `Stopped at blocker: Must-respond inbox item(s) pending (0).`.
+  - Added `GameFlowRules.IsNeedActionState`, `IsTransferOfferBlocker`, and `IsSetPieceGroupingActive`, and gated `IsInboxMessageBlocker` so non-zero groupings only trigger when `continue.State == "NeedAction"` (while positive `mustRespondCount > 0` continues to block in any state).
+  - Added `"NextUnreadMessage"` to `NativeGameFlow.PassableContinueStates` and message-continue recovery, preferred `Human.HumanPortalUnreadMessages` (`ReadHumanPortalUnreadCountOnMainThread`) for `GameFlowStateSnapshot.UnreadInboxCount` so Portal media news cards do not inflate `unreadInboxCount` or trigger needless inbox navigation on every `advance_game` press, and updated remaining v2.1 blocker tool hints in `NativeGameFlow.cs` (`get_inbox`, `get_transfers_and_contracts`).
+
 ## [2.2.8] - 2026-12-08
 
 ### Fixed

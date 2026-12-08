@@ -1,5 +1,22 @@
 # 开发交接
 
+## 2026-12-08 v2.2.9 修复 `NeedAction` 之外残留 `ContinueButtonMustRespondGrouping` 触发幽灵 `MustRespondMessage (0)` 阻塞（issue `f88de386b4`）
+
+- 根因（issue `f88de386b4` 与 141 门兴格拉德巴赫 `2029-12-14` 实机探针证实）：
+  1. FM27 的 `continue.ContinueButtonMustRespondGrouping` 仅在 `continue.State == "NeedAction"` 时有效；当状态已切至 `CanContinue`（按钮文案「继续」）、`Messages` 或 `NextUnreadMessage` 且 `mustRespondCount == 0`（界面显示 `必须 (0)`、`未读 (0)`）时，FM27 仍可能保留旧值 `"1"`。
+  2. 旧 `GameFlowRules.IsInboxMessageBlocker` 无条件匹配 `mustRespondGroup is "1" or "14"`，且 `NativeGameFlow` / `GameStateReader` / `NativeClubAndTransfers` 对 `"3"` / `"14"` 同样未校验 `continueState == "NeedAction"`，导致 `advance_game` 被幽灵阻塞 `Stopped at blocker: Must-respond inbox item(s) pending (0).` 永久拒绝。
+  3. 此外 `PassableContinueStates` 与消息卡死恢复缺少 `"NextUnreadMessage"`；`NativeGameFlow` 的 `UnreadInboxCount` 复用 `ReadInboxListOnMainThread` 将 Portal 媒体新闻卡计入未读（常驻 `5`），导致 `mark_read_before_continue=true` 每次推进都空转跳转收件箱；`NativeGameFlow` 内残留 5 处 v2.1 旧工具名提示。
+- 实现：
+  - `src/Fm27AiAssistant.Core/Models/AutonomousModels.cs`：新增 `GameFlowRules.IsNeedActionState`、`IsTransferOfferBlocker`、`IsSetPieceGroupingActive`，收紧 `IsInboxMessageBlocker` 仅在 `mustRespondCount > 0` 或 `continueState == "NeedAction"`（且非 `"0"`/`"1"+0`/`"3"`/`"8"+0`）时返回 `true`。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeGameFlow.cs`、`NativeInboxAndTalk.cs`、`GameStateReader.cs`、`NativeClubAndTransfers.FullAuto.cs`、`NativeClubAndTransfers.cs`：全部 `ContinueButtonMustRespondGrouping` 判定统一经由 `GameFlowRules` 校验 `NeedAction`；`PassableContinueStates` 与消息恢复补齐 `"NextUnreadMessage"`；`UnreadInboxCount` 优先读取原生 `Human.HumanPortalUnreadMessages`；清理 `NativeGameFlow` 中 `list_inbox_messages` / `get_inbox_message` / `get_transfer_offers` 旧提示。
+  - 版本升至 `2.2.9`（`Directory.Build.props`、`Plugin.cs`），更新 `CHANGELOG.md`。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 **676/676** 通过（新增 `V229GhostMustRespondBlockerTests` 16 项用例）。
+- 141 实机验收（`v2.2.9.0`，独立副本 `FM27-V229QA.fm`，门兴格拉德巴赫 `2029-12-14 -> 2029-12-15`）：
+  - 载入 `FM27-V229QA`：`continueState="CanContinue"`、`unreadInboxCount=0`（消除媒体新闻卡伪未读）、`blockers=[]`、`canContinue=true`。
+  - 完整推进链路零幽灵阻塞：`CanContinue` → `PressConference`（`789036` 提示已更新为 `get_inbox(mode="message")`）→ 派助教 → 真实必答 `789094`（`赫罗尔德想谈谈个人方面的问题`，`suggestedTool="get_inbox"`）→ `PlayerChat` → 真实 `NeedAction (grouping=1, mustRespondCount=0)` 正确报 `NativeResponseRequired` → `step` 打开并回复「谢绝」→ `NextUnreadMessage (canContinue=true, blockers=[])` → **`advance_game(until_match)` 顺利进入 `2029-12-15 (MatchDay / Tactics)` vs 汉诺威96**！
+  - 正式档无损恢复：`FM27-AUTO-2026-07-15.fm`（`2029-12-14`，门兴格拉德巴赫，`full_auto`，`autoCheckpointBeforeMatch=false`）SHA-256 `B44DA2F8869E59F839EACA6F7807E8B85E39730C3F5CE82A381EC040B54E4BAE` 前后完全一致，已回载并清理 `FM27-V229QA.fm`、`Downloads\fm27-v229` 与计划任务 `FM27-Launch-v229`。
+- 发行资产：`FM27AiAssistant-v2.2.9-win-x64-full.zip`（SHA-256 `11f15d152c628227d71cc7fdb92703b110b38917593703775c526f5a9e465d5e`）、`FM27AiAssistant-v2.2.9-hermes.zip`（`d0aff4584f2c387292cce5326306630632e30ceb484992fffdc369354aae6ce0`）。
+
 ## 2026-12-08 v2.2.8 修复转会活动页将己方待回复签约误报为 `Incoming` / `MustRespond` / 球员名 `"合同"` / 仅 `["reject"]`（issue `0adee5bbc9`）
 
 - 根因（issue `0adee5bbc9` 与 141 `Transfers` 实机截图及收件箱 `726102`/`726103` 证实）：

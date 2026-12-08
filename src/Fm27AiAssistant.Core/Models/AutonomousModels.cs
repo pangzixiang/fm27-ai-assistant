@@ -67,9 +67,28 @@ public sealed record GameFlowStateSnapshot
 
 public static class GameFlowRules
 {
+    public static bool IsNeedActionState(string? continueState) =>
+        string.Equals(continueState, "NeedAction", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// FM27 only requires a transfer/loan offer response (grouping "3") while continue.State is NeedAction.
+    /// Outside NeedAction (e.g. CanContinue / Messages / NextUnreadMessage), ContinueButtonMustRespondGrouping
+    /// may retain a stale non-zero value and must not fabricate a ghost TransferOffer blocker.
+    /// </summary>
+    public static bool IsTransferOfferBlocker(string? continueState, string? mustRespondGroup) =>
+        IsNeedActionState(continueState) &&
+        string.Equals(mustRespondGroup, "3", StringComparison.Ordinal);
+
+    /// <summary>
+    /// FM27 grouping "14" (onboarding / set-piece setup) is only active while continue.State is NeedAction.
+    /// </summary>
+    public static bool IsSetPieceGroupingActive(string? continueState, string? mustRespondGroup) =>
+        IsNeedActionState(continueState) &&
+        string.Equals(mustRespondGroup, "14", StringComparison.Ordinal);
+
     public static bool NeedsNativeResponsePrompt(string? continueState, string? mustRespondGroup, int mustRespondCount) =>
         mustRespondGroup == "1" && mustRespondCount == 0 &&
-        string.Equals(continueState, "NeedAction", StringComparison.OrdinalIgnoreCase);
+        IsNeedActionState(continueState);
 
     public static bool CanCheckUnavailableInboxResponse(GameFlowStateSnapshot state) =>
         state.IsLoaded && state.Stage == "Daily" && state.CanContinue &&
@@ -81,15 +100,18 @@ public static class GameFlowRules
 
     /// <summary>
     /// FM27 sets continue.State=NeedAction with ContinueButtonMustRespondGrouping="0" and 0 must-respond items
-    /// when a message only needs to be opened/continued past; only non-zero groupings or positive counts block Continue.
+    /// when a message only needs to be opened/continued past; only non-zero groupings while continue.State is
+    /// NeedAction, or positive must-respond counts, block Continue. When continue.State has already left
+    /// NeedAction (e.g. CanContinue / Messages / NextUnreadMessage), FM27 can retain a stale grouping such as
+    /// "1" or "14" even though mustRespondCount=0; that stale value must not fabricate a ghost blocker.
     /// </summary>
     public static bool IsInboxMessageBlocker(string? continueState, string? mustRespondGroup, int mustRespondCount) =>
         !NeedsNativeResponsePrompt(continueState, mustRespondGroup, mustRespondCount) &&
         !IsTransferConfirmationBlocker(continueState, mustRespondGroup, mustRespondCount) &&
-        (mustRespondGroup is "1" or "14" ||
-        mustRespondCount > 0 ||
-        (string.Equals(continueState, "NeedAction", StringComparison.OrdinalIgnoreCase) &&
-         !string.Equals(mustRespondGroup, "0", StringComparison.Ordinal)));
+        !IsTransferOfferBlocker(continueState, mustRespondGroup) &&
+        (mustRespondCount > 0 ||
+         (IsNeedActionState(continueState) &&
+          !string.Equals(mustRespondGroup, "0", StringComparison.Ordinal)));
 
     /// <summary>
     /// FM27 sets continue.State=NeedAction with ContinueButtonMustRespondGrouping="8" and 0 must-respond items
@@ -97,7 +119,7 @@ public static class GameFlowRules
     /// </summary>
     public static bool IsTransferConfirmationBlocker(string? continueState, string? mustRespondGroup, int mustRespondCount) =>
         mustRespondGroup == "8" && mustRespondCount == 0 &&
-        string.Equals(continueState, "NeedAction", StringComparison.OrdinalIgnoreCase);
+        IsNeedActionState(continueState);
 
     /// <summary>
     /// A conversation is only active when its native UI controls or transcript are actually open,

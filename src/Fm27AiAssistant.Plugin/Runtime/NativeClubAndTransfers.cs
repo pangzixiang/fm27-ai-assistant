@@ -1858,7 +1858,9 @@ internal static partial class NativeClubAndTransfers
             if (!onTransferPage)
             {
                 var isTransferBlocker = await MainThreadDispatcher.RunAsync(() =>
-                    string.Equals(BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping"), "3", StringComparison.Ordinal), ct);
+                    GameFlowRules.IsTransferOfferBlocker(
+                        BindingAccess.TryReadString("continue.State"),
+                        BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping")), ct);
                 if (isTransferBlocker && await MainThreadDispatcher.RunAsync(NativeGameFlow.TryOpenTransferResponseOnMainThread, ct))
                 {
                     await Task.Delay(750, ct);

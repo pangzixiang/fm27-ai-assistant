@@ -596,7 +596,7 @@ internal static class NativeInboxAndTalk
         };
     }
 
-    private static int? ReadHumanPortalUnreadCountOnMainThread()
+    internal static int? ReadHumanPortalUnreadCountOnMainThread()
     {
         var newlyBound = false;
         var messages = BindingAccess.TryGetOrBindValue("Human.HumanPortalUnreadMessages", ref newlyBound);

@@ -19,7 +19,7 @@ internal static class NativeGameFlow
     private static readonly HashSet<string> PassableContinueStates = new(StringComparer.OrdinalIgnoreCase)
     {
         "CanContinue", "NewsAggregator", "Portal", "LatestScores", "Fixtures", "Results",
-        "Messages", "AroundTheWorld", "CompetitionHub", "ManagerVacancies", "TransferHub",
+        "Messages", "NextUnreadMessage", "AroundTheWorld", "CompetitionHub", "ManagerVacancies", "TransferHub",
         "NewsForYou", "CompetitionOverview", "DataHub", "YouthSetup"
     };
 
@@ -56,7 +56,7 @@ internal static class NativeGameFlow
         if (header.Save.IsLoaded)
         {
             var inbox = NativeInboxAndTalk.ReadInboxListOnMainThread("all", 50);
-            unreadCount = inbox.TotalUnread;
+            unreadCount = NativeInboxAndTalk.ReadHumanPortalUnreadCountOnMainThread() ?? inbox.TotalUnread;
             mustRespondCount = inbox.MustRespondCount;
         }
 
@@ -130,7 +130,7 @@ internal static class NativeGameFlow
                 SuggestedTool = "get_registration_and_numbers"
             });
         }
-        if (string.Equals(mustRespondGroup, "3", StringComparison.Ordinal))
+        if (GameFlowRules.IsTransferOfferBlocker(continueState, mustRespondGroup))
         {
             var label = BindingAccess.CleanRichText(continueText);
             blockers.Add(new PendingBlockerSnapshot
@@ -143,7 +143,8 @@ internal static class NativeGameFlow
                 SuggestedTool = "get_transfers_and_contracts"
             });
         }
-        else if ((mustRespondGroup == "14" || mustRespondCount > 0) && GameActionExecutor.IsSetPieceCreatorVisible())
+        else if ((GameFlowRules.IsSetPieceGroupingActive(continueState, mustRespondGroup) || mustRespondCount > 0) &&
+                 GameActionExecutor.IsSetPieceCreatorVisible())
         {
             blockers.Add(new PendingBlockerSnapshot
             {
@@ -153,7 +154,7 @@ internal static class NativeGameFlow
                 SuggestedTool = "propose_setup_wizard"
             });
         }
-        else if (mustRespondGroup == "12" && continueState == "NeedAction" && mustRespondCount == 0)
+        else if (GameFlowRules.IsNeedActionState(continueState) && mustRespondGroup == "12" && mustRespondCount == 0)
         {
             blockers.Add(new PendingBlockerSnapshot
             {
@@ -170,8 +171,8 @@ internal static class NativeGameFlow
             {
                 Kind = "TransferConfirmation",
                 Summary = string.IsNullOrWhiteSpace(confirmLabel)
-                    ? "FM27 requires confirming pending transfers. Call advance_game in step mode to open the native transfer confirmation, then read it with get_transfer_offers."
-                    : $"FM27 requires confirming pending transfers ({confirmLabel}). Call advance_game in step mode to open the native transfer confirmation, then read it with get_transfer_offers.",
+                    ? "FM27 requires confirming pending transfers. Call advance_game in step mode to open the native transfer confirmation, then read it with get_transfers_and_contracts(section=\"offers\")."
+                    : $"FM27 requires confirming pending transfers ({confirmLabel}). Call advance_game in step mode to open the native transfer confirmation, then read it with get_transfers_and_contracts(section=\"offers\").",
                 GroupingCode = mustRespondGroup,
                 SuggestedTool = "advance_game"
             });
@@ -193,7 +194,7 @@ internal static class NativeGameFlow
                 Kind = "MustRespondMessage",
                 Summary = $"Must-respond inbox item(s) pending ({mustRespondCount}).",
                 GroupingCode = mustRespondGroup,
-                SuggestedTool = "list_inbox_messages"
+                SuggestedTool = "get_inbox"
             });
         }
 
@@ -628,7 +629,7 @@ internal static class NativeGameFlow
                 // Overlay panels (e.g. Squad Registration) or non-dismissed Messages state can swallow continue-button clicks.
                 var recoveredProcessed = false;
                 var recoveredStillProcessing = false;
-                var recovered = current.ContinueState == "Messages"
+                var recovered = current.ContinueState is "Messages" or "NextUnreadMessage"
                     ? await RecoverMessagesContinueAsync(current, markRead, ct)
                     : await MainThreadDispatcher.RunAsync(() => TryRecoverStuckContinueOnMainThread(current, markRead), ct);
                 if (recovered)
@@ -653,7 +654,7 @@ internal static class NativeGameFlow
                     string.IsNullOrWhiteSpace(afterStep.ActiveConversationType))
                 {
                     stopReason = $"Continue was triggered at {afterStep.CurrentDate} ({afterStep.ContinueState}), but state did not advance.";
-                    if (current.ContinueState == "Messages")
+                    if (current.ContinueState is "Messages" or "NextUnreadMessage")
                     {
                         // FM27 holds Continue until these messages are read and handled; never read them for the caller.
                         var pending = await MainThreadDispatcher.RunAsync(GameStateReader.ReadPendingHumanUnreadMessagesOnMainThread, ct);
@@ -662,7 +663,7 @@ internal static class NativeGameFlow
                             pendingMessagesHold = true;
                             var parts = pending.Take(6).Select(message =>
                                 $"'{message.Subject}' (id {message.MessageId}{(message.CanRespond ? ", response actions available" : string.Empty)})");
-                            pendingMessagesNote = $" FM27 holds Continue until these unread messages are read and handled: {string.Join("; ", parts)}. Read each with get_inbox_message, answer with respond_inbox_message where a response is offered, then call advance_game again.";
+                            pendingMessagesNote = $" FM27 holds Continue until these unread messages are read and handled: {string.Join("; ", parts)}. Read each with get_inbox(mode=\"message\"), answer with respond_inbox_message where a response is offered, then call advance_game again.";
                         }
                     }
                     break;
@@ -803,7 +804,7 @@ internal static class NativeGameFlow
             Message = !submitted
                 ? "The native response state changed or its enabled Continue button was not available."
                 : response is not null
-                    ? $"FM27 opened '{response.Subject}'. Call get_inbox_message with message_id='{response.MessageId}' and choose a response."
+                    ? $"FM27 opened '{response.Subject}'. Call get_inbox(mode=\"message\", message_id='{response.MessageId}') and choose a response."
                 : changed
                     ? "Opened the native response once. Inspect the returned flow state before continuing."
                     : "Pressed the native response button once, but FM27 still reports a required response without an inbox item. Inspect the in-game panel before retrying.",
@@ -1263,7 +1264,7 @@ internal static class NativeGameFlow
                 : conv.IsActive
                     ? $"Entered press conference ({conv.Options.Count} options, canEndTalk={conv.CanEndTalk}, canDelegate={conv.CanDelegateToAssistant}). Call get_active_conversation and respond_conversation."
                 : response is not null
-                    ? $"FM27 opened press-conference invitation '{response.Subject}' (message_id='{response.MessageId}'). Call get_inbox_message and respond_inbox_message with one of: {string.Join(", ", enabledResponseActions)}."
+                    ? $"FM27 opened press-conference invitation '{response.Subject}' (message_id='{response.MessageId}'). Call get_inbox(mode=\"message\") and respond_inbox_message with one of: {string.Join(", ", enabledResponseActions)}."
                 : dialog is not null
                     ? $"Pressed native Continue to enter the press conference and opened dialog '{dialog.Title}'. Call respond_dialog."
                 : !stillPending

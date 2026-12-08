@@ -118,7 +118,8 @@ internal static class GameStateReader
             Tactic = tactic with
             {
                 NeedsSetPieceSetup = save.IsLoaded && !duringMatch &&
-                    string.Equals(BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping"), "14", StringComparison.Ordinal)
+                    (GameFlowRules.IsSetPieceGroupingActive(flow, BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping")) ||
+                     GameActionExecutor.IsSetPieceCreatorVisible())
             },
             NextOpponent = string.IsNullOrWhiteSpace(next) ? null : new OpponentIntelSnapshot { OpponentName = next },
             Match = duringMatch ? ReadLightMatch(date, ref bound) : new MatchSnapshot()
@@ -917,7 +918,7 @@ internal static class GameStateReader
         if (saveIdentity.IsLoaded && !duringMatch)
         {
             var respondGroup = BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping");
-            var needsSetPieces = string.Equals(respondGroup, "14", StringComparison.Ordinal) ||
+            var needsSetPieces = GameFlowRules.IsSetPieceGroupingActive(flowState, respondGroup) ||
                                  GameActionExecutor.IsSetPieceCreatorVisible();
             if (needsSetPieces && !tactic.NeedsSetPieceSetup)
             {

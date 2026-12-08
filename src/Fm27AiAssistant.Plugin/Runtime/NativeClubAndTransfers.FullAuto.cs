@@ -48,9 +48,10 @@ internal static partial class NativeClubAndTransfers
 
     public static async Task<TransferOffersSnapshot> QueryTransferOffersAutoNavAsync(CancellationToken ct)
     {
-        var grouping = await MainThreadDispatcher.RunAsync(() =>
-            BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping"), ct);
-        var isTransferBlocker = grouping is "3" or "8";
+        var (continueState, grouping) = await MainThreadDispatcher.RunAsync(() =>
+            (BindingAccess.TryReadString("continue.State"),
+             BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping")), ct);
+        var isTransferBlocker = GameFlowRules.IsNeedActionState(continueState) && grouping is "3" or "8";
 
         // 0. If the inbox already exposes a must-respond transfer message, prefer it immediately
         //    (e.g. multi-bid inbox summary mail where respond_inbox_message is required).
@@ -490,7 +491,9 @@ internal static partial class NativeClubAndTransfers
     private static List<TransferOfferEntry> ReadTransferOfferInboxEntriesOnMainThread()
     {
         // Inbox message IDs identify correspondence and can cover several individual bids.
-        var requiresTransferResponse = BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping") == "3";
+        var requiresTransferResponse = GameFlowRules.IsTransferOfferBlocker(
+            BindingAccess.TryReadString("continue.State"),
+            BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping"));
         return NativeInboxAndTalk.ReadInboxListOnMainThread("tasks", 100).Messages
             .Where(m => (requiresTransferResponse && m.MustRespond) ||
                         m.Subject.Contains("报价", StringComparison.OrdinalIgnoreCase) ||
