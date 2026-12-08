@@ -3,6 +3,18 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.7] - 2026-12-08
+
+### Fixed
+- **Pre-match `submit_team` now polls for modal dialogs (`阵容选择`) and `SquadNumbers` transitions instead of returning a premature `Applied (PreMatchLineup -> PreMatchLineup)` (issue `7e6d177849`)**:
+  - Extended the post-click polling loop in `NativeMatchDayFlow.ExecuteControlMatchFlowAsync` to cover `action == "submit_team"` on `PreMatchLineup` (up to 6 × 400ms), and introduced `MatchKickoffRules.FormatSubmitTeamOutcome` to explicitly report opened modal dialogs (title + buttons + `respond_dialog`), `SquadNumbers` transitions (`get_registration_and_numbers(section="shirt_numbers")`), or `PendingInGame` when FM27 did not advance.
+- **Eliminated `"清除"` (`Clear`) ghost `PlayerChat` blocker on `SquadNumbers` / `SquadRegistration` screens (issue `7e6d177849`)**:
+  - Added `MatchKickoffRules.IsNonConversationContinueState` (`SquadNumbers`, `SquadRegistration`, `Registration`, `SquadSelection`, plus pre-match lineup states) and `MatchKickoffRules.IsNonConversationActionLabel` (`清除`, `清空`, `重置`, `自动选择`, `自动分配`, `Clear`, `Reset`, `Auto Select`, etc.) so `NativeInboxAndTalk` never misclassifies Squad Numbers toolbar buttons as an active `PlayerChat` conversation.
+  - Updated `NativeGameFlow` blocker `SuggestedTool` hints for `SquadNumbers` (`get_registration_and_numbers`) and `TransferOffer` (`get_transfers_and_contracts`) to match the `v2.2` consolidated tool catalog.
+- **Improved `shirt_numbers` availability reporting, multi-dropdown scanning, session selection, and `auto_assign`/`confirm` readback (issue `7e6d177849`)**:
+  - Extended `ShirtNumberAvailability` with `MinOffered`, `MaxOffered`, `DisabledNumbers`, and `FormatAvailabilityHint()`, scanning up to 6 visible dropdowns so position-restricted numbers (e.g. `#1` GK-only when `#2..#49` are all taken) and offered ranges (`1..49`) are explicitly reported in `get_registration_and_numbers(section="shirt_numbers")`, `assign` rejections, and `confirm` failures — eliminating blind number guessing.
+  - `FindSquadNumbersSessionBaseOnMainThread` now prefers the newest mounted `.SquadNumbers.Players` session with active visible row bindings (preventing stale cached sessions); `auto_assign` now reads back `canConfirm` / `needsNumber` / availability; `confirm` retries briefly while FM27 finishes mounting the button.
+
 ## [2.2.6] - 2026-12-08
 
 ### Fixed

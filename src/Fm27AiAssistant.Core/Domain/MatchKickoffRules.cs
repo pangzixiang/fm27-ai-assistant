@@ -66,15 +66,39 @@ public static class MatchKickoffRules
         return false;
     }
 
+    private static readonly string[] NonConversationActionLabels =
+    [
+        "清除", "清空", "重置", "自动选择", "自动分配", "确认更改", "取消更改",
+        "Clear", "Clear All", "Clear Selection", "Reset", "Auto Pick", "Auto Number", "Auto Select"
+    ];
+
     public static bool IsPreMatchLineupContinueState(string? continueState) =>
         continueState is not null &&
         (continueState.Equals("Tactics", StringComparison.OrdinalIgnoreCase) ||
          continueState.Equals("SubmitTeam", StringComparison.OrdinalIgnoreCase) ||
          continueState.Equals("TeamNews", StringComparison.OrdinalIgnoreCase));
 
-    public static bool IsMatchPrepNonConversationState(string? continueState) =>
+    public static bool IsNonConversationContinueState(string? continueState) =>
         IsPreMatchLineupContinueState(continueState) ||
+        (continueState is not null &&
+         (continueState.Equals("SquadNumbers", StringComparison.OrdinalIgnoreCase) ||
+          continueState.Equals("SquadRegistration", StringComparison.OrdinalIgnoreCase) ||
+          continueState.Equals("Registration", StringComparison.OrdinalIgnoreCase) ||
+          continueState.Equals("SquadSelection", StringComparison.OrdinalIgnoreCase)));
+
+    public static bool IsMatchPrepNonConversationState(string? continueState) =>
+        IsNonConversationContinueState(continueState) ||
         IsKickoffTransitionContinueState(continueState);
+
+    public static bool IsNonConversationActionLabel(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var trimmed = text.Trim();
+        foreach (var label in NonConversationActionLabels)
+            if (trimmed.Equals(label, StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
+    }
 
     public static bool IsNonConversationDropdownOption(string? text)
     {
@@ -158,6 +182,39 @@ public static class MatchKickoffRules
             return "KickoffTransition";
 
         return "ActionRequired";
+    }
+
+    public static (VerificationStatus Status, string Message) FormatSubmitTeamOutcome(
+        MatchDayFlowSnapshot before,
+        MatchDayFlowSnapshot after,
+        string? continueStateBefore,
+        string? continueStateAfter)
+    {
+        if (after.ActiveDialog is { IsOpen: true } dialog)
+        {
+            var buttons = dialog.Buttons is { Count: > 0 }
+                ? $" (buttons: {string.Join(", ", dialog.Buttons)})"
+                : string.Empty;
+            var title = string.IsNullOrWhiteSpace(dialog.Title) ? "confirmation" : dialog.Title.Trim();
+            return (VerificationStatus.Applied,
+                $"Executed 'submit_team'; FM27 opened modal dialog '{title}'{buttons}. Call respond_dialog to confirm.");
+        }
+
+        if (string.Equals(continueStateAfter, "SquadNumbers", StringComparison.OrdinalIgnoreCase))
+        {
+            return (VerificationStatus.Applied,
+                "Executed 'submit_team'; FM27 opened Squad Numbers (continueState=SquadNumbers). Call get_registration_and_numbers(section=\"shirt_numbers\") to review, assign/auto_assign, and confirm numbers.");
+        }
+
+        if (HasMatchFlowProgressed(before, after, continueStateBefore, continueStateAfter))
+        {
+            return (VerificationStatus.Applied,
+                $"Executed match flow action 'submit_team' ({before.Phase} -> {after.Phase}).");
+        }
+
+        var statePart = string.IsNullOrWhiteSpace(continueStateAfter) ? "unknown" : continueStateAfter.Trim();
+        return (VerificationStatus.PendingInGame,
+            $"Clicked 'submit_team', but FM27 remained on {after.Phase} (continueState={statePart}). Call get_match_day_flow or get_game_flow_state to check for a pending dialog or squad-number screen before retrying.");
     }
 
     public static string FormatKickoffTransitionNote(string? continueState, string? continueButtonText)

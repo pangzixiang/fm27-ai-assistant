@@ -126,8 +126,8 @@ internal static class NativeGameFlow
             blockers.Add(new PendingBlockerSnapshot
             {
                 Kind = "ShirtNumbers",
-                Summary = "Squad shirt numbers must be confirmed.",
-                SuggestedTool = "get_shirt_numbers"
+                Summary = "Squad shirt numbers must be confirmed. Call get_registration_and_numbers(section=\"shirt_numbers\") and propose_registration_and_numbers(section=\"shirt_numbers\", ...).",
+                SuggestedTool = "get_registration_and_numbers"
             });
         }
         if (string.Equals(mustRespondGroup, "3", StringComparison.Ordinal))
@@ -138,9 +138,9 @@ internal static class NativeGameFlow
                 Kind = "TransferOffer",
                 Summary = string.IsNullOrWhiteSpace(label)
                     ? "A transfer or loan offer requires a response."
-                    : $"A transfer or loan offer requires a response ({label}). Call get_transfer_offers and propose_transfer_offer_response.",
+                    : $"A transfer or loan offer requires a response ({label}). Call get_transfers_and_contracts(section=\"offers\") and propose_transfer_action(section=\"respond_offer\", ...).",
                 GroupingCode = "3",
-                SuggestedTool = "get_transfer_offers"
+                SuggestedTool = "get_transfers_and_contracts"
             });
         }
         else if ((mustRespondGroup == "14" || mustRespondCount > 0) && GameActionExecutor.IsSetPieceCreatorVisible())

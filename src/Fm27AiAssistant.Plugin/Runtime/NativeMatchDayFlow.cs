@@ -403,13 +403,15 @@ internal static class NativeMatchDayFlow
         var after = afterState.Flow;
         var continueStateAfter = afterState.ContinueState;
 
-        if (action is "proceed_stage" or "kick_off" &&
-            before.Phase is "PreMatchTeamTalk" or "KickOffReady" &&
+        if (((action is "proceed_stage" or "kick_off" && before.Phase is "PreMatchTeamTalk" or "KickOffReady") ||
+             (action == "submit_team" && before.Phase == "PreMatchLineup")) &&
             !MatchKickoffRules.HasMatchFlowProgressed(before, after, continueStateBefore, continueStateAfter))
         {
-            for (var attempt = 0; attempt < 5; attempt++)
+            var maxAttempts = action == "submit_team" ? 6 : 5;
+            var delayMs = action == "submit_team" ? 400 : 500;
+            for (var attempt = 0; attempt < maxAttempts; attempt++)
             {
-                await Task.Delay(500, ct);
+                await Task.Delay(delayMs, ct);
                 afterState = await MainThreadDispatcher.RunAsync(() =>
                     (Flow: ReadMatchDayFlowOnMainThread(), ContinueState: BindingAccess.TryReadString("continue.State") ?? string.Empty), ct);
                 after = afterState.Flow;
@@ -481,6 +483,23 @@ internal static class NativeMatchDayFlow
                 Message = after.Note ?? $"FM27 is still transitioning ({after.Phase}, readiness={after.Readiness}). Call wait_for_state_change(until=\"match_ready\") to wait for kickoff.",
                 ReadbackBefore = $"{before.Phase} (readiness={before.Readiness}, paused={before.IsPaused})",
                 ReadbackAfter = $"{after.Phase} (readiness={after.Readiness}, paused={after.IsPaused}, minute={after.Minute})"
+            };
+        }
+
+        if (action == "submit_team")
+        {
+            var (submitStatus, submitMessage) = MatchKickoffRules.FormatSubmitTeamOutcome(
+                before, after, continueStateBefore, continueStateAfter);
+            var afterDetail = after.ActiveDialog is { IsOpen: true } dlg
+                ? $"{after.Phase} (dialog={dlg.Title})"
+                : $"{after.Phase} (continueState={continueStateAfter}, paused={after.IsPaused})";
+            return new GameActionApplyResult
+            {
+                Submitted = true,
+                ObservedStatus = submitStatus,
+                Message = submitMessage,
+                ReadbackBefore = $"{before.Phase} (continueState={continueStateBefore}, paused={before.IsPaused})",
+                ReadbackAfter = afterDetail
             };
         }
 

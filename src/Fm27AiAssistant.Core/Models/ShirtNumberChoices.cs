@@ -46,6 +46,9 @@ public sealed record ShirtNumberAvailability
 {
     public List<int> FreeNumbers { get; init; } = new();
     public Dictionary<int, string> TakenBy { get; init; } = new();
+    public List<int> DisabledNumbers { get; init; } = new();
+    public int? MinOffered { get; init; }
+    public int? MaxOffered { get; init; }
 
     public int? NumberFor(string? playerName)
     {
@@ -57,6 +60,25 @@ public sealed record ShirtNumberAvailability
     }
 
     public bool TryGetOwner(int number, out string? owner) => TakenBy.TryGetValue(number, out owner);
+
+    public string FormatAvailabilityHint()
+    {
+        var rangeText = MinOffered is > 0 && MaxOffered is > 0
+            ? $"range {MinOffered}..{MaxOffered}"
+            : "no range detected";
+        var disabledText = DisabledNumbers.Count > 0
+            ? $"; restricted/disabled (e.g. GK-only): [{string.Join(", ", DisabledNumbers.Take(10))}]"
+            : string.Empty;
+        if (FreeNumbers.Count > 0)
+        {
+            var preview = string.Join(", ", FreeNumbers.Take(15));
+            var more = FreeNumbers.Count > 15 ? $", ... (+{FreeNumbers.Count - 15})" : string.Empty;
+            return $"{rangeText}, {TakenBy.Count} taken, {FreeNumbers.Count} free ([{preview}{more}]){disabledText}";
+        }
+
+        return $"{rangeText}, {TakenBy.Count} taken, 0 free{disabledText}. " +
+               "All selectable numbers in this range are already taken; use propose_registration_and_numbers(section=\"shirt_numbers\", operation=\"auto_assign\") or reassign a number from another player first.";
+    }
 }
 
 public static class ShirtNumberAvailabilityBuilder
@@ -67,10 +89,17 @@ public static class ShirtNumberAvailabilityBuilder
         if (choices is null) return availability;
 
         var free = new SortedSet<int>();
+        var disabled = new SortedSet<int>();
         var taken = new Dictionary<int, string>();
+        int? minOffered = null;
+        int? maxOffered = null;
+
         foreach (var choice in choices)
         {
             if (choice?.Number is not { } number || number <= 0) continue;
+            minOffered = minOffered is null ? number : Math.Min(minOffered.Value, number);
+            maxOffered = maxOffered is null ? number : Math.Max(maxOffered.Value, number);
+
             if (choice.IsTaken)
             {
                 if (!taken.ContainsKey(number)) taken[number] = choice.Owner!;
@@ -79,14 +108,30 @@ public static class ShirtNumberAvailabilityBuilder
             {
                 free.Add(number);
             }
+            else if (choice.IsDisabled)
+            {
+                disabled.Add(number);
+            }
         }
 
         // A number that is both listed free and taken is taken: the game disables taken numbers.
-        foreach (var number in taken.Keys) free.Remove(number);
+        foreach (var number in taken.Keys)
+        {
+            free.Remove(number);
+            disabled.Remove(number);
+        }
+
+        // A number that is free in at least one dropdown (e.g. #1 for a GK row) is not globally disabled.
+        foreach (var number in free)
+            disabled.Remove(number);
+
         return availability with
         {
             FreeNumbers = free.ToList(),
-            TakenBy = taken
+            TakenBy = taken,
+            DisabledNumbers = disabled.ToList(),
+            MinOffered = minOffered,
+            MaxOffered = maxOffered
         };
     }
 }

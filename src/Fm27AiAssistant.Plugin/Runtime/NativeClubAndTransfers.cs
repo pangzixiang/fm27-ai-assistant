@@ -792,9 +792,13 @@ internal static partial class NativeClubAndTransfers
             }
 
             available = availability.FreeNumbers;
-            note = $"Numbers come from the page's own number dropdown ({availability.TakenBy.Count} taken, {availability.FreeNumbers.Count} free). " +
+            var confirmHint = canConfirm && players.Any(p => p.NeedsNumber)
+                ? " Confirm button is enabled (canConfirm=true); you may run auto_assign or confirm directly."
+                : string.Empty;
+            note = $"Numbers come from the page's own number dropdown ({availability.FormatAvailabilityHint()}). " +
                    $"Roster: {players.Count} players from the squad-number session" +
-                   (unresolved > 0 ? $"; {unresolved} player reference(s) could not be resolved to a player id." : ".");
+                   (unresolved > 0 ? $"; {unresolved} player reference(s) could not be resolved to a player id." : ".") +
+                   confirmHint;
         }
         catch (Exception ex)
         {
@@ -813,14 +817,25 @@ internal static partial class NativeClubAndTransfers
 
     private static string? FindSquadNumbersSessionBaseOnMainThread()
     {
+        var candidates = new List<string>();
         foreach (var path in BindingAccess.EnumeratePaths(60000))
         {
             if (!path.EndsWith(".SquadNumbers.Players", StringComparison.Ordinal)) continue;
             if (BindingAccess.TryGetValueList(BindingAccess.TryGetValue(path)) is null) continue;
-            return path[..^".SquadNumbers.Players".Length];
+            candidates.Add(path[..^".SquadNumbers.Players".Length]);
         }
 
-        return null;
+        if (candidates.Count == 0) return null;
+        if (candidates.Count == 1) return candidates[0];
+
+        // Prefer the newest mounted session that actually has active visible row bindings (.Items.X.binding).
+        for (var i = candidates.Count - 1; i >= 0; i--)
+        {
+            if (ReadVisibleShirtNumberRowsOnMainThread(candidates[i]).Count > 0)
+                return candidates[i];
+        }
+
+        return candidates[^1];
     }
 
     private static List<SIDropdown> FindShirtNumberDropdownsOnMainThread()
@@ -840,10 +855,12 @@ internal static partial class NativeClubAndTransfers
 
     private static ShirtNumberAvailability ReadShirtNumberAvailabilityOnMainThread()
     {
-        var dropdown = FindShirtNumberDropdownsOnMainThread().FirstOrDefault();
+        var dropdowns = FindShirtNumberDropdownsOnMainThread();
         var choices = new List<ShirtNumberChoice>();
-        if (dropdown?.m_choices is { } list)
+        // Inspect up to 6 visible dropdowns so position-specific numbers (e.g. #1 GK-only vs outfield) are aggregated accurately.
+        foreach (var dropdown in dropdowns.Take(6))
         {
+            if (dropdown?.m_choices is not { } list) continue;
             foreach (var choice in list)
             {
                 var disabled = false;
@@ -1214,6 +1231,8 @@ internal static partial class NativeClubAndTransfers
 
             if (attempt.Detail != "not-visible")
             {
+                var hint = await MainThreadDispatcher.RunAsync(
+                    () => ReadShirtNumberAvailabilityOnMainThread().FormatAvailabilityHint(), ct);
                 if (scrolled)
                 {
                     await MainThreadDispatcher.RunAsync(() => ScrollShirtNumbersTableOnMainThread(0f), ct);
@@ -1224,7 +1243,7 @@ internal static partial class NativeClubAndTransfers
                 {
                     Submitted = false,
                     ObservedStatus = VerificationStatus.Rejected,
-                    Message = attempt.Detail
+                    Message = $"{attempt.Detail} Availability: {hint}"
                 };
             }
         }
@@ -1252,12 +1271,20 @@ internal static partial class NativeClubAndTransfers
         if (op == "assign")
             return await ExecuteAssignShirtNumberAsync(step, ct);
 
-        var ok = await MainThreadDispatcher.RunAsync(() =>
+        var ok = false;
+        if (op == "confirm")
         {
-            if (op == "auto_assign") return ClickButtonWithEvent("EventFmxAutoSelect");
-            if (op == "confirm") return TryClickConfirmRegistrationButtonOnMainThread();
-            return false;
-        }, ct);
+            // Retry briefly in case FM27 is finishing mounting/enabling the Confirm button after SquadNumbers opens.
+            for (var attempt = 0; attempt < 4 && !ok; attempt++)
+            {
+                ok = await MainThreadDispatcher.RunAsync(TryClickConfirmRegistrationButtonOnMainThread, ct);
+                if (!ok) await Task.Delay(300, ct);
+            }
+        }
+        else if (op == "auto_assign")
+        {
+            ok = await MainThreadDispatcher.RunAsync(() => ClickButtonWithEvent("EventFmxAutoSelect"), ct);
+        }
 
         await Task.Delay(450, ct);
         var dialogConfirmed = false;
@@ -1284,14 +1311,43 @@ internal static partial class NativeClubAndTransfers
         }
 
         if (!ok)
+        {
+            var diag = string.Empty;
+            if (op == "confirm")
+            {
+                var avail = await MainThreadDispatcher.RunAsync(
+                    () => ReadShirtNumberAvailabilityOnMainThread().FormatAvailabilityHint(), ct);
+                diag = $" Availability: {avail}";
+            }
+
             return new GameActionApplyResult
             {
                 Submitted = false,
                 ObservedStatus = VerificationStatus.Failed,
                 Message = op == "confirm"
-                    ? "Could not click shirt numbers 'confirm': the page's confirm button is disabled or missing, so there is nothing to confirm."
+                    ? $"Could not click shirt numbers 'confirm': the page's confirm button is disabled or missing, so there is nothing to confirm.{diag}"
                     : $"Could not execute shirt numbers '{op}'."
             };
+        }
+
+        if (op == "auto_assign")
+        {
+            var afterAuto = await MainThreadDispatcher.RunAsync(ReadShirtNumbersOnMainThread, ct);
+            var stillMissing = afterAuto.Players.Where(p => p.NeedsNumber).Select(p => p.Name).Take(5).ToList();
+            var nextStep = afterAuto.CanConfirm
+                ? "Confirm button is enabled (canConfirm=true); call confirm next."
+                : "Confirm button is still disabled (canConfirm=false); inspect remaining players or reassign a taken number.";
+            var missingPart = stillMissing.Count > 0
+                ? $" Players still without a listed dropdown number: [{string.Join(", ", stillMissing)}]."
+                : " All listed players now have numbers.";
+            return new GameActionApplyResult
+            {
+                Submitted = true,
+                ObservedStatus = VerificationStatus.Applied,
+                Message = $"Shirt numbers 'auto_assign' executed.{missingPart} {nextStep} {afterAuto.Note}",
+                ReadbackAfter = $"canConfirm={afterAuto.CanConfirm}, needsNumber={afterAuto.Players.Count(p => p.NeedsNumber)}, free={afterAuto.AvailableNumbers.Count}"
+            };
+        }
 
         if (op == "confirm" && !dialogConfirmed)
             return new GameActionApplyResult

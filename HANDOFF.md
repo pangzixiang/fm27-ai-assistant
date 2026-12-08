@@ -1,5 +1,24 @@
 # 开发交接
 
+## 2026-12-08 v2.2.7 修复赛前 `submit_team` 延迟弹窗漏报、`SquadNumbers`「清除」按钮伪 `PlayerChat` 及球衣号码可用范围/回读缺失（issue `7e6d177849`）
+
+- 根因（issue `7e6d177849`、Hermes `#70` 调用轨迹与 141 实机核查证实）：
+  1. **`submit_team` 未轮询延迟弹出的 `阵容选择` 弹窗或 `SquadNumbers` 切屏**：`NativeMatchDayFlow.ExecuteControlMatchFlowAsync` 仅对 `PreMatchTeamTalk`/`KickOffReady` 的 `proceed_stage`/`kick_off` 做 2.5s 轮询，对 `submit_team` 仅等 550ms 即返回 `Applied (PreMatchLineup -> PreMatchLineup)`，漏报约 1s 后弹出的 `阵容选择` 对话框，迫使 Agent 盲试或截屏。
+  2. **`SquadNumbers` 页面「清除」按钮被误判为伪 `PlayerChat`**：`ReadActiveConversationOnMainThread` 仅屏蔽了 `Tactics`/`SubmitTeam`/`TeamNews`，进入 `SquadNumbers` 后 `StandardButton["清除"]`（带 `SpeakToAction`）被合成唯一选项「清除」的伪 `PlayerChat`，劫持 `stage="Conversation"` 并阻塞 `advance_game`。
+  3. **`shirt_numbers` 报 `availableNumbers=[]`（`48 taken, 0 free`）无范围/受限提示、旧会话缓存与 `auto_assign` 盲报**：柏林赫塔 51 人注册名单中 2–49 号共 48 个外场号码全满、仅 1 号对门将开放（外场下拉禁用），旧逻辑仅扫第一个下拉框且不报告范围/禁用号，导致 Agent 盲猜 5 次号码；`FindSquadNumbersSessionBaseOnMainThread` 取首个匹配路径易读到旧缓存会话；`auto_assign` 执行后未回读 `canConfirm`/`needsNumber`；`NativeGameFlow` 的 `SquadNumbers`/`TransferOffer` blocker 仍残留 v2.1 旧工具名。
+- 实现：
+  - `src/Fm27AiAssistant.Core/Domain/MatchKickoffRules.cs`：新增 `IsNonConversationContinueState`（覆盖 `SquadNumbers`/`SquadRegistration`/`Registration`/`SquadSelection` 等）、`IsNonConversationActionLabel`（过滤「清除」/「Clear」/「自动选择」等工具栏按钮）及 `FormatSubmitTeamOutcome`（显式回报弹窗标题与按钮、`SquadNumbers` 入口或未推进时的 `PendingInGame`）。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeMatchDayFlow.cs`：将 `submit_team`（`PreMatchLineup`）纳入最多 6×400ms 推进轮询并按 `FormatSubmitTeamOutcome` 返回精准状态与指引。
+  - `src/Fm27AiAssistant.Plugin/Runtime/NativeInboxAndTalk.cs` & `NativeGameFlow.cs`：在 `IsNonConversationContinueState` 画面直接返回非会话并过滤工具栏按钮；更新 `SquadNumbers`/`TransferOffer` blocker 的 `SuggestedTool` 为 `get_registration_and_numbers` / `get_transfers_and_contracts`。
+  - `src/Fm27AiAssistant.Core/Models/ShirtNumberChoices.cs` & `src/Fm27AiAssistant.Plugin/Runtime/NativeClubAndTransfers.cs`：`ShirtNumberAvailability` 新增 `MinOffered`/`MaxOffered`/`DisabledNumbers`/`FormatAvailabilityHint()`，扫描多个可见下拉框并在 `get_registration_and_numbers`、`assign` 拒单和 `confirm` 失败中直接给出号段范围、受限号（如 `[1]`）与下一步建议；`FindSquadNumbersSessionBaseOnMainThread` 优先选择带活跃可见行绑定的最新会话；`auto_assign` 补齐回读、`confirm` 补齐挂载重试。
+  - 版本升至 `2.2.7`（`Directory.Build.props`、`Plugin.cs`），更新 `CHANGELOG.md`。
+- 构建与测试：Release 构建 0 编译器警告、0 错误；离线测试 **655/655** 通过（新增 `V227SubmitTeamAndShirtNumbersTests` 3 项）。
+- 141 实机验收（`v2.2.7.0`）：
+  - `shirt_numbers`：零伪 `PlayerChat`；`note` 精准输出 `range 1..49, 48 taken, 0 free; restricted/disabled (e.g. GK-only): [1]` 与 `auto_assign` 指引；`assign(24)` 拒单直接附带完整 `Availability` 提示；`auto_assign` 返回 `Applied` 回读；`TransferOffer` blocker 已更新为 `get_transfers_and_contracts` / `propose_transfer_action`。
+  - `2029-08-18` 足协杯赛前 `submit_team`：清晰回报 `阵容选择` 弹窗（`稍等`/`好的`）及进入 `MatchDay / Match` 零伪 `PlayerChat`。
+  - 注：本次 QA 期间 Hermes `#70` 会话仍在后台运行并在 14:17:11 自行保存了 `FM27-AUTO-2026-07-15.fm`（`2029-08-17`，分支 `fm27-auto-2026-07-15-fm-fb1e0aaa94d8`，正式档有效无损；后续部署 QA 前应先暂停活跃 Hermes 会话再切换 QA 副本）。已清理 `FM27-V227QA.fm`、下载目录与计划任务，并重启 FM27 `v2.2.7.0` 载入 `FM27-AUTO-2026-07-15.fm`（`full_auto`, `autoCheckpointBeforeMatch=false`）。
+- 发行资产：`FM27AiAssistant-v2.2.7-win-x64-full.zip`（SHA-256 `17a7d18eb06839880af31598f2e6c376ee2ffefeaf43ed91495a7d3e08ea4819`）、`FM27AiAssistant-v2.2.7-hermes.zip`（`8215c4d5aa36936c8ddab53b95a90876bbad133749f14afbbe3a97b18b81adc1`）。
+
 ## 2026-12-08 v2.2.6 修复比赛中暂停被误判为 `KickoffTransition` 导致无法恢复（issue `ea532e179c`）及收件箱「观看精彩片段」下拉伪 `PlayerChat` 阻塞
 
 - 根因（issue `ea532e179c` 与 141 实机 QA 证实）：
