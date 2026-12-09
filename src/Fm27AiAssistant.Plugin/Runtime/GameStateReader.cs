@@ -2188,7 +2188,7 @@ internal static class GameStateReader
                 }
 
                 var name = string.Empty;
-                try { name = BindingAccess.CleanRichText(entry.NameTranslationID.TranslatedString ?? string.Empty); } catch { }
+                try { name = BindingAccess.ReadTranslation(entry.NameTranslationID); } catch { }
                 options.Add(new MatchTweakOption
                 {
                     TweakId = id,
@@ -2259,7 +2259,7 @@ internal static class GameStateReader
                         }
 
                         var name = string.Empty;
-                        try { name = BindingAccess.CleanRichText(entry.NameTranslationID.TranslatedString ?? string.Empty); } catch { }
+                        try { name = BindingAccess.ReadTranslation(entry.NameTranslationID); } catch { }
 
                         var conflicts = new List<string>();
                         try

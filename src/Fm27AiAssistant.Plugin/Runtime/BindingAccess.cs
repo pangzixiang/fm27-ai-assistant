@@ -881,6 +881,20 @@ internal static class BindingAccess
         }
     }
 
+    private delegate string TranslationReader(ref SI.Translation.TranslationID id);
+
+    private static class TranslationApi
+    {
+        // 27.2.0 exposes a method; the previous Steam build had a property getter.
+        private static readonly Type IdType = typeof(SI.Translation.TranslationID);
+        internal static readonly TranslationReader? Read =
+            (IdType.GetMethod("GetTranslatedString", Type.EmptyTypes) ??
+             IdType.GetMethod("get_TranslatedString", Type.EmptyTypes))?.CreateDelegate<TranslationReader>();
+    }
+
+    internal static string ReadTranslation(SI.Translation.TranslationID id) =>
+        CleanRichText(TranslationApi.Read?.Invoke(ref id) ?? string.Empty);
+
     public static string CleanRichText(string text)
     {
         if (string.IsNullOrEmpty(text))

@@ -210,7 +210,7 @@ internal static class NativeTacticReader
                             var id = (int)entry.m_instructionID;
                             if (id <= 0 || !seen.Add(id)) continue;
                             var name = string.Empty;
-                            try { name = BindingAccess.CleanRichText(entry.m_nameTranslationID.TranslatedString ?? string.Empty); } catch { }
+                            try { name = BindingAccess.ReadTranslation(entry.m_nameTranslationID); } catch { }
                             if (string.IsNullOrWhiteSpace(name)) name = entry.m_instructionID.ToString();
 
                             var parsed = new List<InstructionOptionSnapshot>();
@@ -223,7 +223,7 @@ internal static class NativeTacticReader
                                     if (opt is null) continue;
                                     var optId = (int)opt.m_optionID;
                                     var optName = string.Empty;
-                                    try { optName = BindingAccess.CleanRichText(opt.m_nameTranslationID.TranslatedString ?? string.Empty); } catch { }
+                                    try { optName = BindingAccess.ReadTranslation(opt.m_nameTranslationID); } catch { }
                                     if (string.IsNullOrWhiteSpace(optName)) optName = opt.m_optionID.ToString();
                                     parsed.Add(new InstructionOptionSnapshot { Id = optId, Name = optName });
                                 }
@@ -299,7 +299,7 @@ internal static class NativeTacticReader
                             var id = (int)grp.m_groupID;
                             if (id < 0 || !seen.Add(id)) continue;
                             var name = string.Empty;
-                            try { name = BindingAccess.CleanRichText(grp.m_groupName.TranslatedString ?? string.Empty); } catch { }
+                            try { name = BindingAccess.ReadTranslation(grp.m_groupName); } catch { }
                             if (string.IsNullOrWhiteSpace(name)) name = grp.m_groupID.ToString();
 
                             var parsed = new List<InstructionOptionSnapshot>();
@@ -312,7 +312,7 @@ internal static class NativeTacticReader
                                     if (opt is null) continue;
                                     var optId = (int)opt.m_instructionID;
                                     var optName = string.Empty;
-                                    try { optName = BindingAccess.CleanRichText(opt.m_instructionTranslation.TranslatedString ?? string.Empty); } catch { }
+                                    try { optName = BindingAccess.ReadTranslation(opt.m_instructionTranslation); } catch { }
                                     if (string.IsNullOrWhiteSpace(optName)) optName = opt.m_instructionID.ToString();
                                     parsed.Add(new InstructionOptionSnapshot { Id = optId, Name = optName });
                                 }
