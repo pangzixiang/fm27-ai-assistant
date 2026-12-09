@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.14] - 2026-12-09
+
+### Fixed
+
+- Read prepared tactic slots while FM27 populates their bindings after loading a save. Slot-switch validation now checks native occupancy and visible switch buttons, and reports unresolved slots separately from empty ones (issue `3381c50707`).
+
 ## [2.2.13] - 2026-12-09
 
 ### Fixed

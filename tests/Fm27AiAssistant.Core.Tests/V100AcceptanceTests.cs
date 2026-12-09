@@ -113,6 +113,27 @@ public sealed class V100AcceptanceTests
     }
 
     [Fact]
+    public async Task SwitchSlotReportsUnresolvedOccupancyBeforeStaging()
+    {
+        var gateway = new FakeGateway();
+        var tactic = gateway.Snapshot.Tactic;
+        gateway.Snapshot = gateway.Snapshot with
+        {
+            Tactic = tactic with
+            {
+                TacticSlots = tactic.TacticSlots.Select(s => s.Slot == 2
+                    ? s with { Name = "", Valid = false, AvailabilityKnown = false } : s).ToList()
+            }
+        };
+        var executor = new AgentToolExecutor(gateway, gateway.Snapshot, english: true, CancellationToken.None);
+        var result = await executor.ExecuteAsync(new LlmToolCall("1", "propose_tactic_change", """
+            {"operation":"switch_slot","title":"Switch","rationale":"Test","slot":2}
+            """), CancellationToken.None);
+        using var json = JsonDocument.Parse(result.Json);
+        Assert.Contains("has not finished reading tactic slot 2", json.RootElement.GetProperty("error").GetString());
+    }
+
+    [Fact]
     public async Task SetPieceReadAndProposalValidateAgainstTheRoutine()
     {
         var gateway = new FakeGateway();

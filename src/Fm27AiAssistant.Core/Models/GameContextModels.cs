@@ -179,6 +179,7 @@ public sealed record TacticSlotSnapshot
 
 public sealed record TacticSlotInfo
 {
+    public bool AvailabilityKnown { get; init; } = true;
     public int Slot { get; init; }
     public string Name { get; init; } = string.Empty;
     public bool Valid { get; init; }

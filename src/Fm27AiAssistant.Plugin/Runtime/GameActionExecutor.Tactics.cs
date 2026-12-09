@@ -289,6 +289,11 @@ internal static partial class GameActionExecutor
                 "比赛战术绑定的心态下拉不可写；请在比赛内战术面板中手动调整。");
     }
 
+    internal static int[] ReadSwitchableTacticSlots() =>
+        VisibleElements<SIButton>().Where(button => button.enabledInHierarchy)
+            .Select(ReadTacticSlotIndex).Where(index => index is >= 0 and <= 2)
+            .Select(index => index!.Value + 1).Distinct().ToArray();
+
     private static bool PressTacticSlotButton(int slot)
     {
         var button = VisibleElements<SIButton>().FirstOrDefault(candidate =>

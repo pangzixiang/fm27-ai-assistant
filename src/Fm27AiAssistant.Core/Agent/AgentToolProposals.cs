@@ -517,8 +517,14 @@ internal sealed partial class AgentToolExecutor
         string before;
         string after;
 
-        TacticSlotInfo Slot(int number) => live.Tactic.TacticSlots.FirstOrDefault(s => s.Slot == number)
-            ?? throw new InvalidOperationException($"FM27 has no tactic slot {number}.");
+        TacticSlotInfo Slot(int number)
+        {
+            var slot = live.Tactic.TacticSlots.FirstOrDefault(s => s.Slot == number)
+                ?? throw new InvalidOperationException($"FM27 has no tactic slot {number}.");
+            if (!slot.AvailabilityKnown)
+                throw new InvalidOperationException($"FM27 has not finished reading tactic slot {number}. Retry after the tactics page is ready.");
+            return slot;
+        }
 
         switch (operation)
         {

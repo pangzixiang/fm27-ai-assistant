@@ -750,7 +750,7 @@ internal sealed partial class AgentToolExecutor
         var tactic = s.Tactic;
         var players = s.Squad.GroupBy(p => p.PlayerId).ToDictionary(group => group.Key, group => group.First());
         return Data(new { tactic.ActiveSlot, tactic.TacticCount,
-            slots = tactic.TacticSlots.Select(s => new { s.Slot, s.Name, s.Valid, s.Active }).ToList(),
+            slots = tactic.TacticSlots.Select(s => new { s.Slot, s.Name, s.Valid, s.Active, s.AvailabilityKnown }).ToList(),
             tactic.TacticName, style = tactic.TacticalStyle, tactic.Mentality, tactic.TeamInstructions,
             ip = tactic.InPossessionFormation, oop = tactic.OutOfPossessionFormation, effectiveness = tactic.OverallEffectiveness,
             tactic.NeedsSetPieceSetup, starterFields = "slot,position,id,name,IP role,OOP role",

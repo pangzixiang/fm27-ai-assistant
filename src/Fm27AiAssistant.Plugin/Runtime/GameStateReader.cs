@@ -114,7 +114,7 @@ internal static class GameStateReader
         return new GameSnapshot
         {
             Save = save, CurrentDate = date, ContinueFlowState = string.IsNullOrEmpty(flow) ? "MainMenu" : flow,
-            ActiveScreen = DetectActiveScreen(duringMatch, flow, tactic),
+            ActiveScreen = DetectActiveScreen(duringMatch, flow),
             CanApplyWrites = save.IsLoaded && !IsTrue("game.GameProcessing") && !IsTrue("game.GameSaving"),
             Tactic = tactic with
             {
@@ -940,7 +940,10 @@ internal static class GameStateReader
 
         UpdateBranch(saveIdentity);
 
-        var tactic = saveIdentity.IsLoaded ? ReadTactic(ref newlyBound) : new TacticSnapshot();
+        var activeScreen = DetectActiveScreen(duringMatch, flowState);
+        var switchableSlots = saveIdentity.IsLoaded && activeScreen == "Tactics"
+            ? GameActionExecutor.ReadSwitchableTacticSlots() : Array.Empty<int>();
+        var tactic = saveIdentity.IsLoaded ? ReadTactic(ref newlyBound, switchableSlots) : new TacticSnapshot();
         if (saveIdentity.IsLoaded && !duringMatch)
         {
             var respondGroup = BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping");
@@ -987,7 +990,10 @@ internal static class GameStateReader
         var training = ReadTraining(individualTraining, matchesThisWeek, upcomingMatchSlots, alerts.CalendarSessions, ref newlyBound);
         var scouting = saveIdentity.IsLoaded ? ReadScouting(squad, ref newlyBound) : new ScoutingOverviewSnapshot();
         var staff = saveIdentity.IsLoaded ? ReadStaff(ref newlyBound) : new StaffOverviewSnapshot();
-        var activeScreen = DetectActiveScreen(duringMatch, flowState, tactic);
+        if (saveIdentity.IsLoaded && !string.IsNullOrWhiteSpace(tactic.TacticName) &&
+            (tactic.ActiveSlot < 0 || tactic.TacticSlots.Any(slot => !slot.AvailabilityKnown)))
+            newlyBound = true;
+
 
         return new GameSnapshot
         {
@@ -2467,10 +2473,10 @@ internal static class GameStateReader
     private static string ReadMatchScreen(FM.Match.FMMatchUIComponent? component) =>
         component?.m_matchUIState?.m_tacticsPanelForcedOpen?.Value == true ? "MatchTactics" : "MatchDay";
 
-    private static TacticSnapshot ReadTactic(ref bool newlyBound)
+    private static TacticSnapshot ReadTactic(ref bool newlyBound, int[] switchableSlots)
     {
         // 1. Primary path: global Human.Team.Tactic scoped with Boolean=const.True (works on ANY screen in FM27 27.1.1).
-        var globalTactic = ReadGlobalTeamTactic(ref newlyBound);
+        var globalTactic = ReadGlobalTeamTactic(ref newlyBound, switchableSlots: switchableSlots);
         if (!string.IsNullOrWhiteSpace(globalTactic.InPossessionFormation) ||
             !string.IsNullOrWhiteSpace(globalTactic.Mentality) ||
             globalTactic.Starters.Count > 0)
@@ -2566,24 +2572,10 @@ internal static class GameStateReader
             return new TacticSnapshot();
         }
 
-        var availableSlots = new Dictionary<int, string>();
-        var validSlots = new HashSet<int>();
         string? overallEffectiveness = null;
         var style = header.GetValueOrDefault("TacticalStyle", string.Empty);
         if (!string.IsNullOrWhiteSpace(headerPath))
         {
-            for (var n = 1; n <= 3; n++)
-            {
-                var slotName = BindingAccess.TryReadOrBindString($"{headerPath}.TacticSlot{n}Name", ref newlyBound);
-                var slotValid = BindingAccess.TryReadOrBindString($"{headerPath}.TacticSlot{n}Valid", ref newlyBound);
-                if (string.Equals(slotValid, "True", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(slotName))
-                    validSlots.Add(n);
-                if (!string.IsNullOrWhiteSpace(slotName))
-                {
-                    availableSlots[n] = slotName;
-                }
-            }
-
             var dropdownStyle = BindingAccess.TryReadOrBindString($"{headerPath}.TacticalStyleDropdown.DisplayValue", ref newlyBound);
             if (!string.IsNullOrWhiteSpace(dropdownStyle))
             {
@@ -2593,30 +2585,23 @@ internal static class GameStateReader
             overallEffectiveness = BindingAccess.TryReadOrBindString($"{headerPath}.TacticalEffectiveness.OverallEffectiveness.MinValue", ref newlyBound);
         }
 
-        var activeSlot = int.TryParse(header.GetValueOrDefault("CurrentSlot"), out var parsedActiveSlot) ? parsedActiveSlot : 0;
-        return new TacticSnapshot
+        var activeSlot = TryParseInt(header.GetValueOrDefault("CurrentTacticSlot")) ??
+                         TryParseInt(header.GetValueOrDefault("CurrentSlot")) ?? -1;
+        var screenTactic = new TacticSnapshot
         {
             ActiveSlot = activeSlot,
-            TacticCount = validSlots.Count > 0 ? validSlots.Count : availableSlots.Count,
-            TacticSlots = Enumerable.Range(1, 3).Select(n => new TacticSlotInfo
-            {
-                Slot = n,
-                Name = availableSlots.GetValueOrDefault(n, string.Empty),
-                Valid = validSlots.Count > 0 ? validSlots.Contains(n) : availableSlots.ContainsKey(n),
-                Active = n - 1 == activeSlot
-            }).ToList(),
-            TacticName = header.GetValueOrDefault("TacticName", header.GetValueOrDefault("Name", "当前战术")),
+            TacticName = header.GetValueOrDefault("TacticName", header.GetValueOrDefault("Name", string.Empty)),
             TacticalStyle = style,
             Mentality = header.GetValueOrDefault("MentalityString", string.Empty),
             InPossessionFormation = header.GetValueOrDefault("FormationName", string.Empty),
             OutOfPossessionFormation = header.GetValueOrDefault("OOPFormationName", string.Empty),
             OverallEffectiveness = overallEffectiveness,
-            AvailableSlots = availableSlots,
             Starters = slots.Values.ToList(),
             Bench = bench.Values.ToList(),
             InPossessionRoleOptions = ReadRoleOptions(withoutBall: false),
             OutOfPossessionRoleOptions = ReadRoleOptions(withoutBall: true)
         };
+        return ReadPreparedSlots(screenTactic, headerPath!, ref newlyBound, switchableSlots);
     }
 
     private static TacticSnapshot ReadGlobalTacticHeader(ref bool newlyBound)
@@ -2648,7 +2633,7 @@ internal static class GameStateReader
         var overallEff = BindingAccess.TryReadOrBindString($"{ipTac}.TacticalEffectiveness.OverallEffectiveness.MinValue", ref newlyBound);
         return new TacticSnapshot
         {
-            ActiveSlot = int.TryParse(currentSlotRaw, out var slotNum) ? slotNum : 1,
+            ActiveSlot = int.TryParse(currentSlotRaw, out var slotNum) ? slotNum : -1,
             TacticName = tacticName,
             TacticalStyle = style,
             Mentality = mentality,
@@ -2658,27 +2643,31 @@ internal static class GameStateReader
         };
     }
 
-    private static TacticSnapshot ReadGlobalTeamTactic(ref bool newlyBound, bool readScreenRoleHints = true)
+    private static TacticSnapshot ReadPreparedSlots(TacticSnapshot tactic, string path, ref bool bound,
+        IReadOnlyCollection<int>? switchableSlots = null)
+    {
+        var count = TryParseInt(BindingAccess.TryReadOrBindString($"{path}.TacticCount", ref bound));
+        var rows = new (string? Name, bool? Valid)[3];
+        for (var i = 0; i < rows.Length; i++)
+        {
+            var prefix = $"{path}.TacticSlot{i + 1}";
+            var name = BindingAccess.TryReadOrBindString(prefix + "Name", ref bound);
+            var flag = BindingAccess.TryReadOrBindString(prefix + "Valid", ref bound);
+            rows[i] = (name, bool.TryParse(flag, out var valid) ? valid : null);
+        }
+        return TacticSlotRules.Resolve(tactic, count is >= 0 and <= 3 ? count : null, rows,
+            switchableSlots ?? Array.Empty<int>());
+    }
+
+    private static TacticSnapshot ReadGlobalTeamTactic(ref bool newlyBound, bool readScreenRoleHints = true,
+        int[]? switchableSlots = null)
     {
         var screenRoleHints = readScreenRoleHints
             ? HarvestRoleNamesFromUiAndBindings()
             : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var header = ReadGlobalTacticHeader(ref newlyBound);
         var ipTac = $"fm27ai.g{_pullGen}.tactic.ip.team.Tactic";
-        var availableSlots = new Dictionary<int, string>();
-        var validSlots = new HashSet<int>();
-        for (var n = 1; n <= 3; n++)
-        {
-            var slotName = BindingAccess.TryReadOrBindString($"{ipTac}.TacticSlot{n}Name", ref newlyBound);
-            var slotValid = BindingAccess.TryReadOrBindString($"{ipTac}.TacticSlot{n}Valid", ref newlyBound);
-            if (string.Equals(slotValid, "True", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(slotName))
-                validSlots.Add(n);
-            if (!string.IsNullOrWhiteSpace(slotName))
-            {
-                availableSlots[n] = slotName;
-            }
-        }
-
+        header = ReadPreparedSlots(header, ipTac, ref newlyBound, switchableSlots);
         var starters = new List<TacticSlotSnapshot>();
         var bench = new List<TacticSlotSnapshot>();
 
@@ -2732,15 +2721,6 @@ internal static class GameStateReader
 
         return header with
         {
-            AvailableSlots = availableSlots,
-            TacticCount = validSlots.Count > 0 ? validSlots.Count : availableSlots.Count,
-            TacticSlots = Enumerable.Range(1, 3).Select(n => new TacticSlotInfo
-            {
-                Slot = n,
-                Name = availableSlots.GetValueOrDefault(n, string.Empty),
-                Valid = validSlots.Count > 0 ? validSlots.Contains(n) : availableSlots.ContainsKey(n),
-                Active = n - 1 == header.ActiveSlot
-            }).ToList(),
             Starters = starters,
             Bench = bench,
             InPossessionRoleOptions = ReadRoleOptions(withoutBall: false),
@@ -4292,7 +4272,7 @@ internal static class GameStateReader
         return long.TryParse(raw, out var n) ? n.ToString("N0") : raw;
     }
 
-    private static string DetectActiveScreen(bool duringMatch, string flowState, TacticSnapshot tactic)
+    private static string DetectActiveScreen(bool duringMatch, string flowState)
     {
         if (duringMatch)
         {
