@@ -45,13 +45,12 @@ internal static class VisibleMatchReadback
         {
             foreach (var el in NativeUiTableHelper.AllElements())
             {
-                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
-                if (el.TryCast<SIButton>() is not { } btn) continue;
+                if (el.TryCast<SIButton>() is not { } btn || !btn.enabledInHierarchy) continue;
                 var events = NativeGameFlow.DescribeButtonEvents(btn);
 
                 if (events.Contains(SquadBarEventMarker, StringComparison.OrdinalIgnoreCase))
                 {
-                    labels.Add(NativeGameFlow.ReadButtonText(btn));
+                    if (NativeUiTableHelper.IsShown(btn)) labels.Add(NativeGameFlow.ReadButtonText(btn));
                     continue;
                 }
 
@@ -61,6 +60,7 @@ internal static class VisibleMatchReadback
                     continue;
                 }
 
+                if (!NativeUiTableHelper.IsShown(btn)) continue;
                 var text = NativeGameFlow.ReadButtonText(btn);
                 if (!IsInjuryText(text)) continue;
                 var control = string.IsNullOrWhiteSpace(el.name) ? "SIButton" : el.name;

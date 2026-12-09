@@ -62,8 +62,8 @@ internal sealed class NativeScreenSnapshot(ScreenSnapshotRequest request)
         var cellRoot = columnRoots.TryGetValue(element.Pointer, out var column);
         if (cellRoot) context = context with { Column = column };
 
-        if (style.visibility == Visibility.Visible && VisibleRect(element) is { } bounds)
-            ReadItem(element, context, cellRoot, bounds);
+        if (style.visibility == Visibility.Visible)
+            ReadItem(element, context, cellRoot);
 
         if (element.TryCast<TextField>() is { isPasswordField: true }) return;
         var children = element.hierarchy;
@@ -107,7 +107,7 @@ internal sealed class NativeScreenSnapshot(ScreenSnapshotRequest request)
         }
     }
 
-    private void ReadItem(VisualElement el, Context context, bool cellRoot, PanelBounds bounds)
+    private void ReadItem(VisualElement el, Context context, bool cellRoot)
     {
         if (request.Section == "tables" && context.TableId is null) return;
         string role;
@@ -128,6 +128,7 @@ internal sealed class NativeScreenSnapshot(ScreenSnapshotRequest request)
         }
         else if (el.TryCast<TextElement>() is { } label)
         {
+            if (request.Section == "controls") return;
             role = "text";
             text = NativeUiTableHelper.ReadPlainText(label);
             if (string.IsNullOrWhiteSpace(text)) return;
@@ -144,13 +145,12 @@ internal sealed class NativeScreenSnapshot(ScreenSnapshotRequest request)
         }
         else if (request.Section == "controls" || (request.Section == "text" && role != "text")) return;
 
-        // Visible elements in cached pages can still have on-screen layout. Check the frontmost
-        // picking branch at several points, including descendants of compound controls.
-        if (!InFront(el, bounds)) return;
         var name = el.name;
         var column = context.Column;
         if (request.Query.Length > 0 && !Matches(text) && !Matches(name) &&
             !Matches(column?.Id) && !Matches(column?.Label)) return;
+        // Layout and occlusion checks are needed only for matching candidate items.
+        if (VisibleRect(el) is not { } bounds || !InFront(el, bounds)) return;
         if (matched++ < request.Offset || items.Count >= request.Limit) return;
         if (text?.Length > MaxTextLength) text = text[..MaxTextLength] + "…";
         items.Add(new ScreenItem(role, string.IsNullOrEmpty(text) ? null : text,

@@ -16,7 +16,7 @@ namespace Fm27AiAssistant.Plugin.Runtime;
 internal static class LiveMatchEventWatcher
 {
     private const int MaxJournalEntries = 200;
-    private const float SampleIntervalSeconds = 0.25f;
+    private static readonly long SampleIntervalTicks = Stopwatch.Frequency / 4;
     private const float LineupSampleIntervalSeconds = 1.0f;
     private const float LineupDiscoverRetrySeconds = 3.0f;
 
@@ -26,7 +26,7 @@ internal static class LiveMatchEventWatcher
     private static long _nextSeq;
 
     // Main-thread sampling state
-    private static float _lastSampleTime = -10f;
+    private static long _nextSampleTicks;
     private static float _lastLineupSampleTime = -10f;
     private static float _lastLineupDiscoverTime = -10f;
     private static float _ignorePauseUntilTime = -10f;
@@ -61,14 +61,13 @@ internal static class LiveMatchEventWatcher
     /// <summary>Called from MainThreadDispatcher.Update() every frame; throttled internally.</summary>
     public static void TickOnMainThread()
     {
-        var now = Time.unscaledTime;
-        if (now - _lastSampleTime < SampleIntervalSeconds)
-            return;
-        _lastSampleTime = now;
+        var ticks = Stopwatch.GetTimestamp();
+        if (ticks < _nextSampleTicks) return;
+        _nextSampleTicks = ticks + SampleIntervalTicks;
 
         try
         {
-            SampleOnMainThread(now);
+            SampleOnMainThread(Time.unscaledTime);
         }
         catch
         {

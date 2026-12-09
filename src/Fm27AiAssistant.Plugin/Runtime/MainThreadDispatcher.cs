@@ -104,6 +104,8 @@ public sealed class MainThreadDispatcher : MonoBehaviour
             }
         }
 
+        // Let Unity render between queued operations when a single read or write runs long.
+        var started = Queue.IsEmpty ? 0 : Stopwatch.GetTimestamp();
         var processed = 0;
         while (processed < 64 && Queue.TryDequeue(out var action))
         {
@@ -116,6 +118,7 @@ public sealed class MainThreadDispatcher : MonoBehaviour
             {
                 AssistantDiagnostics.Failure("main-thread.action-failed", ex);
             }
+            if (Stopwatch.GetTimestamp() - started >= Stopwatch.Frequency / 500) break;
         }
 
         LiveMatchEventWatcher.TickOnMainThread();

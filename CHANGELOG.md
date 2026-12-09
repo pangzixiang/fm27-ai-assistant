@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## v2.2.18
+- 减少比赛弹窗、阵容栏和对话检测的主线程扫描。按 Unity 面板结构版本复用控件树，每次读取最新文字、可见性和按钮状态。
+- 流程查询共用一次绑定树遍历，多个 MCP 请求排队时给游戏保留渲染帧。
+
 ## [2.2.17] - 2026-12-09
 
 - The match event watcher now checks the native match flag before reading match data and avoids page detection on its periodic tick. Kickoff handoff and match-exit notifications remain active. On-demand page detection checks visibility only for relevant controls.

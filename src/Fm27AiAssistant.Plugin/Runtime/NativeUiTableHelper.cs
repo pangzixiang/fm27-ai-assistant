@@ -41,16 +41,43 @@ internal static class NativeUiTableHelper
         catch { return false; }
     }
 
-    public static List<VisualElement> AllElements()
+    // Keep only the last observed set of mounted document trees. Values, visibility,
+    // labels and enabled state are always read live by the caller.
+    private sealed record DocumentTree(IntPtr Panel, uint Version, List<VisualElement> Elements);
+    private static Dictionary<IntPtr, DocumentTree> _documentTrees = new();
+
+    private static IEnumerable<VisualElement> DocumentRoots()
     {
-        var elements = new List<VisualElement>(1024);
         foreach (var obj in Resources.FindObjectsOfTypeAll(Il2CppType.Of<UIDocument>()))
         {
             VisualElement? root;
             try { root = obj.TryCast<UIDocument>()?.rootVisualElement; }
             catch { continue; }
-            if (root is null) continue;
+            if (root is not null) yield return root;
+        }
+    }
 
+    public static List<VisualElement> AllElements()
+    {
+        var elements = new List<VisualElement>(1024);
+        var current = new Dictionary<IntPtr, DocumentTree>();
+        foreach (var root in DocumentRoots())
+        {
+            var remaining = MaxWalkElements - elements.Count;
+            if (remaining == 0) break;
+            var panel = root.elementPanel;
+            var version = panel?.hierarchyVersion ?? 0;
+            if (panel is not null && _documentTrees.TryGetValue(root.Pointer, out var tree) &&
+                tree.Panel == panel.Pointer && tree.Version == version)
+            {
+                if (tree.Elements.Count <= remaining) elements.AddRange(tree.Elements);
+                else elements.AddRange(tree.Elements.GetRange(0, remaining));
+                current[root.Pointer] = tree;
+                continue;
+            }
+
+            var start = elements.Count;
+            var complete = true;
             var stack = new Stack<VisualElement>();
             stack.Push(root);
             while (stack.Count > 0 && elements.Count < MaxWalkElements)
@@ -63,10 +90,34 @@ internal static class NativeUiTableHelper
                     for (var i = hierarchy.childCount - 1; i >= 0; i--)
                         stack.Push(hierarchy.ElementAt(i));
                 }
-                catch { }
+                catch { complete = false; }
+            }
+            if (panel is not null && complete && stack.Count == 0 && panel.hierarchyVersion == version)
+                current[root.Pointer] = new DocumentTree(panel.Pointer, version, elements.GetRange(start, elements.Count - start));
+        }
+        _documentTrees = current;
+        return elements;
+    }
+
+    public static IEnumerable<VisualElement> DialogTitles()
+    {
+        var matches = new List<VisualElement>();
+        try
+        {
+            foreach (var root in DocumentRoots())
+            {
+                if (root.panel is null) continue;
+                // A native name query avoids marshalling the whole match UI on each watcher tick.
+                // Query all matches because a hidden dialog can precede the active one.
+                var titles = root.Query<VisualElement>("dialog-title", (string?)null).ToList();
+                foreach (var title in titles) matches.Add(title);
             }
         }
-        return elements;
+        catch
+        {
+            return AllElements().Where(element => element.name == "dialog-title");
+        }
+        return matches;
     }
 
     public static string? TextBindingPath(TextElement? element)

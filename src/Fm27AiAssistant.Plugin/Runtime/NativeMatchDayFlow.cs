@@ -1196,9 +1196,9 @@ internal static class NativeMatchDayFlow
         {
             foreach (var el in NativeUiTableHelper.AllElements())
             {
-                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
-                if (el.TryCast<SIButton>() is not { } btn) continue;
-                if (MatchReplayRules.IsMatchExitButtonEvent(NativeGameFlow.DescribeButtonEvents(btn)))
+                if (el.TryCast<SIButton>() is not { } btn || !btn.enabledInHierarchy) continue;
+                if (MatchReplayRules.IsMatchExitButtonEvent(NativeGameFlow.DescribeButtonEvents(btn)) &&
+                    NativeUiTableHelper.IsShown(btn))
                     return true;
             }
         }

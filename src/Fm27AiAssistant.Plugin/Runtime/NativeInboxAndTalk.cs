@@ -13,7 +13,7 @@ namespace Fm27AiAssistant.Plugin.Runtime;
 /// </summary>
 internal static class NativeInboxAndTalk
 {
-    public static InboxListSnapshot ReadInboxListOnMainThread(string? filter, int limit)
+    public static InboxListSnapshot ReadInboxListOnMainThread(string? filter, int limit, IEnumerable<string>? paths = null)
     {
         var normalizedFilter = (filter ?? "all").Trim().ToLowerInvariant();
         var items = new List<InboxMessageListItem>();
@@ -23,7 +23,7 @@ internal static class NativeInboxAndTalk
         try
         {
             var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var path in BindingAccess.EnumeratePaths())
+            foreach (var path in paths ?? BindingAccess.EnumeratePaths())
             {
                 if (!path.EndsWith(".NewsTitleString", StringComparison.Ordinal)) continue;
                 var prefix = path[..^".NewsTitleString".Length];
@@ -442,8 +442,41 @@ internal static class NativeInboxAndTalk
         };
     }
 
-    public static ConversationSnapshot ReadActiveConversationOnMainThread()
+    // The flow reader needs both inbox counts and conversation state from the same
+    // binding tree. Keep only relevant paths for this read; values stay live.
+    internal static (List<string> News, List<string> Conversation) ReadFlowPathsOnMainThread()
     {
+        var news = new List<string>();
+        var conversation = new List<string>();
+        try
+        {
+            foreach (var path in BindingAccess.EnumeratePaths())
+            {
+                if (path.EndsWith(".NewsTitleString", StringComparison.Ordinal)) news.Add(path);
+                else if (IsConversationBinding(path)) conversation.Add(path);
+            }
+        }
+        catch { }
+        return (news, conversation);
+    }
+
+    private static bool IsConversationBinding(string path) =>
+        path.EndsWith(".InteractionBodyLanguageString", StringComparison.Ordinal) ||
+        (path.Contains(".bubble", StringComparison.OrdinalIgnoreCase) &&
+         (path.EndsWith(".Text", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".Speech", StringComparison.OrdinalIgnoreCase)));
+
+    public static ConversationSnapshot ReadActiveConversationOnMainThread() => ReadActiveConversationOnMainThread(null);
+
+    internal static ConversationSnapshot ReadActiveConversationOnMainThread(IEnumerable<string>? paths)
+    {
+        var continueState = BindingAccess.TryReadString("continue.State") ?? string.Empty;
+        // Pre-match lineup/tactics and squad-number/registration screens never host a PlayerChat conversation;
+        // suppress Quick Pick dropdowns, "清除" utility buttons, and ClosePanel/bubble artifacts.
+        if (MatchKickoffRules.IsNonConversationContinueState(continueState))
+        {
+            return new ConversationSnapshot { IsActive = false, ConversationType = "None", Title = "None" };
+        }
+
         var transcript = new List<string>();
         var options = new List<ConversationOption>();
         var gestures = new List<string>();
@@ -455,15 +488,14 @@ internal static class NativeInboxAndTalk
         try
         {
             // Read spoken bubbles and mood from binding tree
-            foreach (var path in BindingAccess.EnumeratePaths())
+            foreach (var path in paths ?? BindingAccess.EnumeratePaths().Where(IsConversationBinding))
             {
                 if (path.EndsWith(".InteractionBodyLanguageString", StringComparison.Ordinal))
                 {
                     var m = BindingAccess.CleanRichText(BindingAccess.TryReadString(path) ?? string.Empty);
                     if (!string.IsNullOrWhiteSpace(m)) mood = m;
                 }
-                else if (path.Contains(".bubble", StringComparison.OrdinalIgnoreCase) &&
-                         (path.EndsWith(".Text", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".Speech", StringComparison.OrdinalIgnoreCase)))
+                else
                 {
                     var line = BindingAccess.CleanRichText(BindingAccess.TryReadString(path) ?? string.Empty);
                     if (!string.IsNullOrWhiteSpace(line) && !transcript.Contains(line))
@@ -472,20 +504,19 @@ internal static class NativeInboxAndTalk
             }
 
             // Read StandardButton and SpeakToAction dropdown options in a single deterministic order.
-            foreach (var el in NativeUiTableHelper.AllElements())
+            var elements = NativeUiTableHelper.AllElements();
+            foreach (var el in elements)
             {
-                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
                 if (el.TryCast<SIButton>() is { } btn)
                 {
-                    var ev = NativeGameFlow.DescribeButtonEvents(btn);
-                    if (el.name == "continue-button" && ev.Contains("ClosePanel", StringComparison.OrdinalIgnoreCase))
-                    {
+                    if (el.name == "continue-button" && btn.enabledInHierarchy &&
+                        NativeGameFlow.DescribeButtonEvents(btn).Contains("ClosePanel", StringComparison.OrdinalIgnoreCase) &&
+                        NativeUiTableHelper.IsShown(btn))
                         canEnd = true;
-                        continue;
-                    }
                 }
                 else if (el.TryCast<SIDropdown>() is { } dd &&
-                         !ConversationOptionRules.IsSpeakToActionDropdownName(el.name))
+                         !ConversationOptionRules.IsSpeakToActionDropdownName(el.name) &&
+                         dd.enabledInHierarchy && NativeUiTableHelper.IsShown(dd))
                 {
                     try
                     {
@@ -500,7 +531,7 @@ internal static class NativeInboxAndTalk
                 }
             }
 
-            foreach (var item in CollectConversationOptionsOnMainThread())
+            foreach (var item in CollectConversationOptionsOnMainThread(elements))
             {
                 if (item.Button is not null &&
                     (item.Text.Contains("助教", StringComparison.OrdinalIgnoreCase) ||
@@ -515,14 +546,6 @@ internal static class NativeInboxAndTalk
             }
         }
         catch { }
-
-        var continueState = BindingAccess.TryReadString("continue.State") ?? string.Empty;
-        // Pre-match lineup/tactics and squad-number/registration screens never host a PlayerChat conversation;
-        // suppress Quick Pick dropdowns, "清除" utility buttons, and ClosePanel/bubble artifacts.
-        if (MatchKickoffRules.IsNonConversationContinueState(continueState))
-        {
-            return new ConversationSnapshot { IsActive = false, ConversationType = "None", Title = "None" };
-        }
 
         var isPrepNonConversation = MatchKickoffRules.IsMatchPrepNonConversationState(continueState);
         // On transition screens (MatchLoading / PreparingMatch), a ClosePanel continue-button or stale cached
@@ -862,8 +885,7 @@ internal static class NativeInboxAndTalk
     private static bool IsInboxResponseDropdown(VisualElement el, out SIDropdown? dropdown)
     {
         dropdown = null;
-        if (!el.enabledInHierarchy ||
-            !ConversationOptionRules.IsSpeakToActionDropdownName(el.name))
+        if (!ConversationOptionRules.IsSpeakToActionDropdownName(el.name) || !el.enabledInHierarchy)
             return false;
         var dd = el.TryCast<SIDropdown>();
         if (dd?.m_choices is not { Count: > 0 }) return false;
@@ -884,19 +906,18 @@ internal static class NativeInboxAndTalk
         SIDropdown? Dropdown,
         int DropdownChoiceIndex);
 
-    private static List<ConversationOptionBinding> CollectConversationOptionsOnMainThread()
+    private static List<ConversationOptionBinding> CollectConversationOptionsOnMainThread(List<VisualElement>? elements = null)
     {
         var result = new List<ConversationOptionBinding>();
         var seenLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var elements = NativeUiTableHelper.AllElements();
+        elements ??= NativeUiTableHelper.AllElements();
 
         // Pass 1: standard SpeakToAction reply buttons
         foreach (var el in elements)
         {
-            if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
-            if (el.name != "StandardButton" || el.TryCast<SIButton>() is not { } btn) continue;
+            if (el.name != "StandardButton" || el.TryCast<SIButton>() is not { } btn || !btn.enabledInHierarchy) continue;
             var ev = NativeGameFlow.DescribeButtonEvents(btn);
-            if (!ev.Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!ev.Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase) || !NativeUiTableHelper.IsShown(btn)) continue;
             var text = NativeGameFlow.ReadButtonText(btn);
             if (string.IsNullOrWhiteSpace(text) ||
                 ContractNegotiationRules.IsContractActionLabel(text) ||
@@ -911,9 +932,8 @@ internal static class NativeInboxAndTalk
         // or Quick Pick / Watch Highlights dropdowns as an active PlayerChat conversation.
         foreach (var el in elements)
         {
-            if (!NativeUiTableHelper.IsShown(el) ||
-                IsInsideInboxMessagePanel(el) ||
-                !IsInboxResponseDropdown(el, out var dd))
+            if (!IsInboxResponseDropdown(el, out var dd) ||
+                !NativeUiTableHelper.IsShown(el) || IsInsideInboxMessagePanel(el))
                 continue;
             var dropdownLabel = NativeGameFlow.ReadButtonText(el);
             if (MatchKickoffRules.IsNonConversationDropdownOption(dropdownLabel)) continue;

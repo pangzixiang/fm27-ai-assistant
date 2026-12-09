@@ -49,13 +49,14 @@ internal static class NativeGameFlow
         // The 3D match highlights/replay viewer is not a live match but blocks Continue and Save.
         var isMatchReplay = !isDuringMatch && NativeMatchDayFlow.HasMatchExitButtonOnMainThread();
         var dialog = ReadActiveDialogOnMainThread();
-        var conv = NativeInboxAndTalk.ReadActiveConversationOnMainThread();
+        var paths = header.Save.IsLoaded ? NativeInboxAndTalk.ReadFlowPathsOnMainThread() : default;
+        var conv = NativeInboxAndTalk.ReadActiveConversationOnMainThread(paths.Conversation);
 
         var unreadCount = 0;
         var mustRespondCount = 0;
         if (header.Save.IsLoaded)
         {
-            var inbox = NativeInboxAndTalk.ReadInboxListOnMainThread("all", 50);
+            var inbox = NativeInboxAndTalk.ReadInboxListOnMainThread("all", 50, paths.News);
             unreadCount = NativeInboxAndTalk.ReadHumanPortalUnreadCountOnMainThread() ?? inbox.TotalUnread;
             mustRespondCount = inbox.MustRespondCount;
         }
@@ -360,9 +361,9 @@ internal static class NativeGameFlow
         descText = string.Empty;
         buttons = new List<SIButton>();
 
-        foreach (var el in NativeUiTableHelper.AllElements())
+        foreach (var el in NativeUiTableHelper.DialogTitles())
         {
-            if (el.name != "dialog-title" || !NativeUiTableHelper.IsShown(el)) continue;
+            if (!NativeUiTableHelper.IsShown(el)) continue;
             titleText = el.TryCast<TextElement>()?.text ?? string.Empty;
 
             VisualElement? descContainer = null;
