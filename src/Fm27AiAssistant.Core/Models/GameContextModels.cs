@@ -129,6 +129,7 @@ public sealed record PlayerSnapshot
     public string? EstimatedCostText { get; init; }
     public string? ScoutKnowledgePercent { get; init; }
     public string? ScoutGrade { get; init; }
+    public string? SquadMembership { get; init; }
     public bool IsYouthProspect { get; init; }
     /// <summary>profile, recruitment_row or squad.</summary>
     public string? Source { get; init; }

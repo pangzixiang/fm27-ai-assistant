@@ -134,6 +134,13 @@ public sealed class V142CreateTacticInEmptySlotTests
         Assert.Equal(1, TacticCreationRules.MatchWizardOptionIndex(labels, "3-4-3"));
     }
 
+    [Theory]
+    [InlineData("4-2-3-1 后腰 拉开", 1)]
+    [InlineData("4-2-3-1 后腰 拉边", 1)]
+    [InlineData("4-2-3-1 后腰 收缩", -1)]
+    public void WizardMatchesOnlyTheRequestedFormationVariant(string wanted, int index) =>
+        Assert.Equal(index, TacticCreationRules.MatchWizardOptionIndex(["4-2-3-1 收缩", "4-2-3-1后腰 拉开"], wanted));
+
     [Fact]
     public void MatchWizardOptionIndex_NoMatch_ReturnsMinusOne()
     {

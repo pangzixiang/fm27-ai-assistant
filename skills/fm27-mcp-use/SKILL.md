@@ -32,7 +32,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
   - 原生操作：`set_style`、`set_mentality`、`set_team_instruction`、`set_player_instruction`、`switch_slot`、`copy_slot`、`clear_slot`（需 `expected_current`，最后一个战术不可删）、`delete_file`、`batch`。
   - 首发与角色：`operation="set_starter"`（`slot_index`, `player_id`）、`operation="set_role"`（`slot_index`, `role`, `phase="ip"|"oop"`）。
   - 对手针对指令：`operation="set_opposition"`（`op_action="apply_advice"|"clear"|"set_player"`, `player`, `field`, `value`, `expected_current`）。
-- **新建战术到空槽（含三中卫等不同阵型）**：`propose_setup_wizard(target="tactics", style=..., ip_formation=..., oop_formation=..., quick_pick=true|false)` 同时支持**新档初始化**与**已有战术时向空槽位（槽 2/3）新建不同阵型战术**（3 槽全满时先 `clear_slot`）。
+- **新建战术到空槽（含三中卫等不同阵型）**：`propose_setup_wizard(target="tactics", style=..., ip_formation=..., oop_formation=..., quick_pick=true|false)` 同时支持**新档初始化**与**已有战术时向空槽位（槽 2/3）新建不同阵型战术**（3 槽全满时先 `clear_slot`）。有球和无球阵型使用不同的原生列表。遇到不支持的阵型时，根据回执标明的阶段更换对应参数，完成后用 `get_tactics` 核对两个阵型。
 - **定位球与队长**：`get_set_pieces_and_roles(section="routines"|"takers"|"penalties"|"captains", kind=...)` 与 `propose_set_pieces_and_roles(section="routine"|"takers"|"penalties"|"captains", operation=...)`（未初始化定位球用 `propose_setup_wizard(target="set_pieces")`）。
 - **对手情报**：`get_opponent_intel` 一站式获取（比赛中或免切页可将 `include_report_page`/`include_inbox_reports` 设为 `false`）。
 
@@ -56,7 +56,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 
 ## 5. 阵容、训练、转会续约、俱乐部与 IGE
 
-- **阵容与球员**：`get_squad`（含 `reserves`/`youth`/`loan`/`injured`/`expiring`）、`get_player_detail`（支持 `player_id`）、`get_schedule_and_standings`、`move_player_squad`。
+- **阵容与球员**：`get_squad`（含 `reserves`/`youth`/`loan`/`injured`/`expiring`）、`get_player_detail`（支持 `player_id`）、`get_schedule_and_standings`、`move_player_squad`。名单中 `first_team`、`reserves` 和 `youth` 表示队籍。提拔返回 `Applied` 且 `submitted=false` 时，核对 `readbackAfter` 即可。
 - **报名与球衣号码**：`get_registration_and_numbers(section="registration"|"shirt_numbers")` 与 `propose_registration_and_numbers(section=..., operation="register"|"unregister"|"auto_select"|"confirm"|"assign"|"auto_assign")`。
 - **训练**：
   - 查：`get_training(section="overview"|"week_styles"|"coaches"|"mentoring"|"traits", player=...)`。

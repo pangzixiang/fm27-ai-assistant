@@ -69,6 +69,25 @@ public static class TacticCreationRules
         if (string.IsNullOrWhiteSpace(wanted)) return 0;
         var wantedTrimmed = wanted.Trim();
 
+        var shape = FormationPattern.Match(wantedTrimmed);
+        if (shape.Success)
+        {
+            // A named variant is a specific choice. Sharing a shape or a modifier
+            // with another option cannot make that variant available in this phase.
+            static string Normalize(string label) =>
+                Regex.Replace(label.Trim().Replace("拉边", "拉开"), @"\s+", "").ToLowerInvariant();
+            var wantedLabel = Normalize(wantedTrimmed);
+            for (var i = 0; i < labels.Count; i++)
+            {
+                var label = labels[i] ?? string.Empty;
+                if (Normalize(label) == wantedLabel) return i;
+            }
+            if (shape.Value == wantedTrimmed)
+                for (var i = 0; i < labels.Count; i++)
+                    if (FormationPattern.Match(labels[i] ?? string.Empty).Value == shape.Value) return i;
+            return -1;
+        }
+
         for (var i = 0; i < labels.Count; i++)
         {
             if (string.Equals((labels[i] ?? string.Empty).Trim(), wantedTrimmed, StringComparison.OrdinalIgnoreCase)) return i;
@@ -88,20 +107,13 @@ public static class TacticCreationRules
             .ToList();
         if (tokens.Count == 0) return -1;
 
-        var formationMatch = FormationPattern.Match(wantedTrimmed);
-        var formation = formationMatch.Success ? formationMatch.Value : null;
-
         var best = -1;
         var bestScore = 0;
         for (var i = 0; i < labels.Count; i++)
         {
             var label = (labels[i] ?? string.Empty).Trim();
             if (label.Length == 0) continue;
-            // When the caller requested an explicit formation shape (e.g. "3-5-2"), never match a different
-            // formation (e.g. "4-3-3 后腰 拉开") merely because they share a modifier word like "后腰".
-            if (formation is not null && !label.Contains(formation, StringComparison.OrdinalIgnoreCase)) continue;
             var score = tokens.Count(t => label.Contains(t, StringComparison.OrdinalIgnoreCase));
-            if (formation is not null) score += 100;
             if (score > bestScore)
             {
                 bestScore = score;

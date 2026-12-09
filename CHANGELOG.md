@@ -3,6 +3,14 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.15] - 2026-12-09
+
+### Fixed
+
+- The tactic creator checks the requested formation against the options for the current phase and names that phase in its receipt. The in-possession and out-of-possession lists can differ (issue `e5bede6eb1`).
+- Open the native Staff Database and Backroom Staff Adverts pages from Recruitment. Place an advert for the selected role and check FM27's response (issue `a370c97c7e`).
+- Report squad membership independently of age. A move to the first team returns the observed membership when the player is already there. Moves use the target player's native menu (issue `75887f75f1`).
+
 ## [2.2.14] - 2026-12-09
 
 ### Fixed

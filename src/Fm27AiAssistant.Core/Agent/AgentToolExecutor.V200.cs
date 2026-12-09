@@ -50,8 +50,6 @@ internal sealed partial class AgentToolExecutor
                 var filter = Read(args, "filter")!;
                 var development = await _gateway.QueryDevelopmentSquadAsync(filter, ct);
                 VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
-                if (development.Count == 0 && filter == "youth")
-                    return Squad(await SnapshotAsync(), args);
                 return Squad(_header with { Squad = development }, args);
             }
             case "get_squad_registration":

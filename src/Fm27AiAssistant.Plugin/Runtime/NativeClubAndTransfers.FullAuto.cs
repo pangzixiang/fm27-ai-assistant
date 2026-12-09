@@ -1766,24 +1766,78 @@ internal static partial class NativeClubAndTransfers
         snapshot.Stage is "Promises" or "Terms" or "ReadyToFinalize" or "Started" or "BrokenDown" ||
         (snapshot.IsActive && snapshot.Stage == "Submitted" && snapshot.AvailableActions.Count > 0);
 
+    private static bool IsStaffAdvertTitle(string label) =>
+        label.Trim() is "投放招聘信息" or "Place Advert" or "Place Job Advert";
+
+    internal static SIDropdown? FindStaffAdvertDropdown() =>
+        NativeUiTableHelper.AllElements().Select(e => e.TryCast<SIDropdown>()).FirstOrDefault(dd =>
+            dd is not null && dd.SelectionValueBinding?.Path == "selecteditem" && NativeUiTableHelper.IsShown(dd) &&
+            IsStaffAdvertTitle(GameActionExecutor.ReadVisualElementLabel(dd)));
+
+    private static async Task<GameActionApplyResult> PlaceStaffAdvertAsync(string? role, CancellationToken ct)
+    {
+        var page = await NativeScreenNavigation.OpenStaffPageAsync(NativeScreenNavigation.StaffAdvertsGuid, ct);
+        if (!page.PageReady) return Fail(page.Message);
+        var selected = await MainThreadDispatcher.RunAsync(() =>
+        {
+            var dd = FindStaffAdvertDropdown();
+            if (dd is null || dd.SelectionEvents is not { Count: > 0 } events || BindingAccess.UiEvents is not { } queue)
+                return (false, false, "FM27 has no active staff advert menu.");
+            var options = new List<string>();
+            foreach (var item in WalkCascadingDropdownChoices(dd))
+            {
+                if (item.LeafValue?.Get()?.TryCast<DynamicReference>() is not { } record) continue;
+                var label = GameActionExecutor.ExtractChoiceText(item.LeafValue).Trim();
+                var disabled = GameActionExecutor.IsDropdownChoiceDisabled(item.LeafValue);
+                if (!disabled) options.Add(label);
+                if (!label.Equals(role?.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
+                if (disabled)
+                {
+                    var hint = BindingAccess.FormatTypedValue(BindingAccess.TryGetDynamicProperty(record, "Hint"));
+                    return (false, hint.Contains("已投放过广告") ||
+                        hint.Contains("already", StringComparison.OrdinalIgnoreCase) && hint.Contains("advert", StringComparison.OrdinalIgnoreCase),
+                        $"{label}: {hint}");
+                }
+                var row = BindingAccess.TryGetDynamicProperty(record, "RowData");
+                dd.UpdateDropdownSelectionBinding(row is { IsNull: false } ? row : item.LeafValue);
+                queue.QueueEvents(events);
+                return (true, false, label);
+            }
+            return (false, false, $"Choose an enabled staff role: {string.Join(", ", options)}.");
+        }, ct);
+        var (sent, existing, detail) = selected;
+        if (existing)
+            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Applied, Message = detail, ReadbackAfter = detail };
+        if (!sent) return Fail(detail);
+
+        for (var i = 0; i < 24; i++)
+        {
+            await Task.Delay(250, ct);
+            var receipt = await MainThreadDispatcher.RunAsync(() =>
+            {
+                var dialog = NativeGameFlow.ReadActiveDialogOnMainThread();
+                if (dialog is not { IsOpen: true } || !IsStaffAdvertTitle(dialog.Title) ||
+                    !dialog.Body.Contains(detail, StringComparison.OrdinalIgnoreCase) ||
+                    !(dialog.Body.Contains("成功发布") || dialog.Body.Contains("successfully", StringComparison.OrdinalIgnoreCase)))
+                    return null;
+                if (!NativeGameFlow.TryAnswerDialogOnMainThread("primary", null)) return null;
+                return dialog.Body;
+            }, ct);
+            if (receipt is not null)
+                return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied,
+                    Message = receipt, ReadbackAfter = receipt };
+        }
+        return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Unverified,
+            Message = $"Selected the staff advert for {detail}. Check the FM27 advert list for confirmation." };
+    }
+
     public static async Task<GameActionApplyResult> ExecuteRealStaffActionAsync(ActionStep step, CancellationToken ct)
     {
         var op = step.Parameters.GetValueOrDefault("operation", string.Empty).Trim().ToLowerInvariant();
         var staffName = step.Parameters.GetValueOrDefault("staffName") ?? step.Parameters.GetValueOrDefault("expectedCurrent");
 
         if (op == "place_advert")
-        {
-            await NativeScreenNavigation.NavigateAsync("staff", null, ct);
-            await Task.Delay(500, ct);
-            var placed = await MainThreadDispatcher.RunAsync(() =>
-                ClickButtonWithEvent("Advert") || ClickButtonWithEvent("JobCentre") || ClickButtonWithEvent("SpeakToAction"), ct);
-            return new GameActionApplyResult
-            {
-                Submitted = placed,
-                ObservedStatus = placed ? VerificationStatus.Applied : VerificationStatus.Failed,
-                Message = placed ? "Triggered staff job advert action." : "Could not locate job advert control on Staff screen."
-            };
-        }
+            return await PlaceStaffAdvertAsync(step.Parameters.GetValueOrDefault("role"), ct);
 
         var opened = await NativeFormAndPersonHelper.OpenPersonProfileAsync(null, staffName, ct);
         if (!opened)
@@ -1905,10 +1959,13 @@ internal static partial class NativeClubAndTransfers
         var playerName = step.Parameters.GetValueOrDefault("playerName");
 
         var gateway = new Fm27GameGateway();
-        var squads = new List<PlayerSnapshot>();
-        foreach (var team in new[] { "reserves", "youth" })
-            squads.AddRange(await gateway.QueryDevelopmentSquadAsync(team, ct));
-        squads.AddRange(await MainThreadDispatcher.RunAsync(GameStateReader.ReadSquadListOnMainThread, ct));
+        var firstTeam = await MainThreadDispatcher.RunAsync(GameStateReader.ReadSquadListOnMainThread, ct);
+        var squads = new List<PlayerSnapshot>(firstTeam);
+        if (!playerId.HasValue || !firstTeam.Any(p => p.PlayerId == playerId))
+        {
+            foreach (var team in new[] { "reserves", "youth" })
+                squads.AddRange(await gateway.QueryDevelopmentSquadAsync(team, ct));
+        }
         var matches = squads.DistinctBy(p => p.PlayerId).Where(p => playerId is { } id ? p.PlayerId == id :
             p.Name.Equals(playerName, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(p.EnglishName, playerName, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -1918,9 +1975,13 @@ internal static partial class NativeClubAndTransfers
         if (player is null)
             return Fail($"Could not verify player '{playerName ?? playerId?.ToString()}'. Provide the player ID and exact profile name.");
 
-        await NativeScreenNavigation.NavigateAsync("portal", null, ct);
-        if (!await NativeFormAndPersonHelper.OpenPersonProfileAsync(player.PlayerId, null, ct) ||
-            !await NativeFormAndPersonHelper.WaitForPlayerProfileAsync(player.Name, ct))
+        if (op == "promote_first_team" && firstTeam.Any(p => p.PlayerId == player.PlayerId))
+            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Applied, Submitted = false,
+                Message = $"FM27 already lists {player.Name} in the first team.", ReadbackAfter = "first_team" };
+
+        // The player-name heading may be localized or abbreviated. The action menu
+        // below verifies the native PersonReference against this exact player ID.
+        if (!await NativeFormAndPersonHelper.OpenPersonProfileAsync(player.PlayerId, player.Name, ct))
             return Fail($"Could not open the verified profile for '{player.Name}'.");
 
         var destination = op switch

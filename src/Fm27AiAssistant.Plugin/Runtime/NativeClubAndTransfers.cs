@@ -1750,12 +1750,12 @@ internal static partial class NativeClubAndTransfers
         }
         catch { }
 
-        var results = snap.Staff.CurrentStaff
+        var results = snap.Staff.CandidateStaff.Concat(snap.Staff.CurrentStaff)
             .Select(s => new StaffSearchResultEntry
             {
-                Name = s.Name,
+                StaffId = s.StaffId, Name = s.Name, WageText = s.WageText,
                 Role = s.Role,
-                Club = snap.Save.ClubName,
+                Club = s.IsCurrentClubStaff ? snap.Save.ClubName : string.Empty,
                 Summary = s.Department
             })
             .Where(s => (string.IsNullOrWhiteSpace(query) || s.Name.Contains(query, StringComparison.OrdinalIgnoreCase)) &&

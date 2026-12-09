@@ -779,7 +779,7 @@ internal sealed partial class AgentToolExecutor
             "injured" => p.IsInjured,
             "expiring" => DateTime.TryParse(s.CurrentDate, out var date) && DateTime.TryParse(p.ContractExpiry, out var expiry)
                 && expiry >= date && expiry <= date.AddMonths(12),
-            "youth" => p.IsYouthProspect,
+            "youth" => p.SquadMembership == "youth",
             "reserves" => true,
             "loan" => p.IsOnLoan,
             _ => throw new ArgumentException("Invalid squad filter.")
@@ -793,7 +793,7 @@ internal sealed partial class AgentToolExecutor
                     p.PerceivedPotential, p.ContractExpiry, p.WageText,
                     string.Join(",", new[] { p.IsInjured ? "injured" : null, p.IsSuspended ? "suspended" : null,
                         p.IsIneligible ? "ineligible" : null, p.IsOnLoan ? "loan" : null,
-                        p.IsYouthProspect ? "youth" : null }.OfType<string>()), p.SelectionSlotIndex }).ToList(),
+                        p.SquadMembership }.OfType<string>()), p.SelectionSlotIndex }).ToList(),
                 riskNotes = squad.Where(p => p.RiskNotes.Count > 0).Take(12)
                     .Select(p => new { id = p.PlayerId, name = p.Name, risks = p.RiskNotes }).ToList(),
                 navigationHint = squad.Count == 0 ? ToolNavigationHints.Recruitment(_english) : null

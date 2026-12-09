@@ -404,6 +404,20 @@ public sealed class V040AcceptanceTests : IDisposable
         Assert.Contains("大赛", card.Summary);
     }
 
+    [Theory]
+    [InlineData("first_team", true)]
+    [InlineData("reserves", true)]
+    [InlineData("youth", false)]
+    public async Task SquadStatusReportsTeamMembershipIndependentlyOfProspectAge(string membership, bool prospect)
+    {
+        var player = new PlayerSnapshot { PlayerId = 101, Name = "Test Player", SquadMembership = membership, IsYouthProspect = prospect };
+        var snapshot = SquadSnapshot(new[] { player });
+        var result = await Executor(new TestGateway { Snapshot = snapshot }, snapshot).ExecuteAsync(
+            new LlmToolCall("squad", "get_squad", "{}"), CancellationToken.None);
+        using var json = JsonDocument.Parse(result.Json);
+        Assert.Equal(membership, json.RootElement.GetProperty("data").GetProperty("players")[0][14].GetString());
+    }
+
     [Fact]
     public async Task OmniscientSquadSummary_ExposesFatigueInjuryRiskAndRolesWithoutFullAttributeExplosion()
     {

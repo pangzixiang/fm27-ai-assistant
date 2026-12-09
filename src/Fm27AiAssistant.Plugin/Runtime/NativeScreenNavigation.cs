@@ -93,7 +93,7 @@ internal static class NativeScreenNavigation
             case "recruitment":
                 return await OpenRecruitmentDatabaseOutcomeAsync(ct);
             case "staff":
-                return await OpenSimplePageOutcomeAsync(normalized, StaffGuid, ct);
+                return await OpenStaffPageAsync(StaffGuid, ct);
             case "portal":
             case "inbox":
                 return await OpenPortalOrInboxOutcomeAsync(normalized, openInbox: normalized == "inbox", ct);
@@ -401,6 +401,43 @@ internal static class NativeScreenNavigation
         return false;
     }
 
+    internal const string StaffAdvertsGuid = "fd9dc01d3924aa744aefe07fdd8472c2";
+
+    internal static async Task<NavigationOutcome> OpenStaffPageAsync(string guid, CancellationToken ct)
+    {
+        bool Ready() => guid == StaffAdvertsGuid
+            ? NativeClubAndTransfers.FindStaffAdvertDropdown() is not null
+            : NativeUiTableHelper.AllElements().Any(e => e.name == "include-own-staff-text" && NativeUiTableHelper.IsShown(e));
+        if (await MainThreadDispatcher.RunAsync(Ready, ct))
+            return NavigationOutcome.Reached("none", true, "Staff recruitment controls are ready.");
+        await MainThreadDispatcher.RunAsync(() =>
+        {
+            ClosePanelsForPortalOnMainThread();
+            TryClickPrimaryTabOnMainThread(RecruitmentGuid);
+        }, ct);
+        await Task.Delay(450, ct);
+        await MainThreadDispatcher.RunAsync(() => OpenBookmarkOnMainThread(guid, RecruitmentGuid), ct);
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            await Task.Delay(250, ct);
+            if (await MainThreadDispatcher.RunAsync(Ready, ct))
+                return NavigationOutcome.Reached("bookmark", true, "Opened staff recruitment.");
+        }
+        return NavigationOutcome.Failed("The requested staff recruitment controls did not appear.",
+            await MainThreadDispatcher.RunAsync(DescribeVisibleNavigationEntriesOnMainThread, ct));
+    }
+
+    internal static bool OpenBookmarkOnMainThread(string pageGuid, string parentGuid)
+    {
+        if (BindingAccess.Events is not { } events) return false;
+        events.SendEvent(new OpenBookmarkEvent
+        {
+            BookmarkPanelID = new AssetReferenceT<PanelID>(pageGuid),
+            MainTabPanelID = new AssetReferenceT<PanelID>(parentGuid)
+        }.TryCast<SI.Core.EventBase>());
+        return true;
+    }
+
     private static async Task<NavigationOutcome> OpenRecruitmentDatabaseOutcomeAsync(CancellationToken ct)
     {
         const string screen = "recruitment";
@@ -430,6 +467,17 @@ internal static class NativeScreenNavigation
         }
         return NavigationOutcome.Failed("FM27 did not display the Player Database.",
             await MainThreadDispatcher.RunAsync(DescribeVisibleNavigationEntriesOnMainThread, ct));
+    }
+
+    internal static bool TryOpenTacticsOverviewTab()
+    {
+        var elements = NativeUiTableHelper.AllElements();
+        if (!elements.Any(e => e.name == "MainTabText" && NativeUiTableHelper.IsShown(e) &&
+                NativeUiTableHelper.ReadPlainText(e.TryCast<TextElement>()) is "战术" or "Tactics")) return false;
+        return elements.Select(e => e.TryCast<SIButton>()).Any(btn => btn is not null && btn.enabledInHierarchy &&
+            NativeUiTableHelper.IsShown(btn) && NativeGameFlow.ReadButtonText(btn).Trim() is "概要" or "Overview" &&
+            NativeGameFlow.DescribeButtonEvents(btn).Contains("OpenSubtab", StringComparison.Ordinal) &&
+            NativeUiTableHelper.ClickButton(btn));
     }
 
     private static bool IsPlayerDatabaseTab(VisualElement element) =>

@@ -1357,12 +1357,18 @@ internal static partial class GameActionExecutor
         if (stage is null && creatingInEmptySlot)
         {
             // A tactic already exists: navigate to tactics and open the wizard exclusively via the add-data menu.
-            await NativeScreenNavigation.NavigateAsync("tactics", null, cancellationToken);
+            await MainThreadDispatcher.RunAsync(() => FindDropdownByBinding("add-data") is not null ||
+                NativeScreenNavigation.OpenBookmarkOnMainThread(TacticsPageGuid, TacticsPageGuid), cancellationToken);
             var opened = false;
             for (var navWait = 0; navWait < 12 && !opened; navWait++)
             {
                 opened = await MainThreadDispatcher.RunAsync(() => TryOpenTacticCreatorWizard(preferAddMenu: true), cancellationToken);
-                if (!opened) await Task.Delay(250, cancellationToken);
+                if (!opened)
+                {
+                    if (navWait == 3)
+                        await MainThreadDispatcher.RunAsync(NativeScreenNavigation.TryOpenTacticsOverviewTab, cancellationToken);
+                    await Task.Delay(250, cancellationToken);
+                }
             }
             for (var wait = 0; wait < 20 && stage is null; wait++)
             {
@@ -1396,6 +1402,7 @@ internal static partial class GameActionExecutor
             for (var s = stage.Value; s < 3; s++)
             {
                 var wanted = s < picks.Length ? picks[s] : string.Empty;
+                if (s == 0 && wanted == "自定") wanted = "空白";
                 string? pickedLabel = null;
                 string? optionError = null;
                 var switchedToAllTab = false;
@@ -1418,7 +1425,7 @@ internal static partial class GameActionExecutor
                                     continue;
                                 }
                             }
-                            break;
+                            if (s == 0) break;
                         }
                         await Task.Delay(250, cancellationToken);
                     }
@@ -1435,7 +1442,8 @@ internal static partial class GameActionExecutor
                         Submitted = chosenSummary.Count > 0,
                         ObservedStatus = VerificationStatus.Failed,
                         Message = !string.IsNullOrWhiteSpace(optionError)
-                            ? optionError
+                            ? $"战术向导第 {s + 1} 步（{new[] { "战术风格", "有球阵型", "无球阵型" }[s]}）：{optionError}" +
+                                (chosenSummary.Count > 0 ? $"。此前已选择：{string.Join(" → ", chosenSummary)}。" : "")
                             : $"战术向导第 {s + 1} 步未能找到可选项（请确认处于 FM27 战术创建向导页面）。",
                         ReadbackBefore = beforeSummary
                     };
@@ -1709,9 +1717,9 @@ internal static partial class GameActionExecutor
     {
         errorMessage = null;
 
-        // Prefer SIRadioGroup bound to tactic.TacticCreator... with Selected == -1 and the most choices.
-        var radioCandidates = new List<(SIRadioGroup Group, List<string> Labels, int Selected)>();
-        var dropdownCandidates = new List<(SIDropdown Dropdown, List<string> Labels, int Selected)>();
+        // Only the creator controls on the visible stage supply selectable options.
+        var radioCandidates = new List<(SIRadioGroup Group, List<string> Labels)>();
+        var dropdownCandidates = new List<(SIDropdown Dropdown, List<string> Labels)>();
 
         foreach (var doc in Resources.FindObjectsOfTypeAll<UIDocument>())
         {
@@ -1724,7 +1732,7 @@ internal static partial class GameActionExecutor
             {
                 try
                 {
-                    if (group.panel is null || !group.enabledInHierarchy)
+                    if (!NativeUiTableHelper.IsShown(group) || !group.enabledInHierarchy)
                     {
                         continue;
                     }
@@ -1754,7 +1762,7 @@ internal static partial class GameActionExecutor
                         continue;
                     }
 
-                    radioCandidates.Add((group, labels, group.m_selectionIndex));
+                    radioCandidates.Add((group, labels));
                 }
                 catch { }
             }
@@ -1763,7 +1771,7 @@ internal static partial class GameActionExecutor
             {
                 try
                 {
-                    if (dd.panel is null || !dd.enabledInHierarchy)
+                    if (!NativeUiTableHelper.IsShown(dd) || !dd.enabledInHierarchy)
                     {
                         continue;
                     }
@@ -1786,45 +1794,42 @@ internal static partial class GameActionExecutor
                         labels.Add(ExtractChoiceText(choices[i]));
                     }
 
-                    dropdownCandidates.Add((dd, labels, dd.SelectedIndex));
+                    dropdownCandidates.Add((dd, labels));
                 }
                 catch { }
             }
         }
 
-        if (radioCandidates.Count > 0)
+        // Match the visible options for this stage and dispatch on the control owning the selected label.
+        var options = new List<(string Label, Action Select)>();
+        foreach (var (group, labels) in radioCandidates.OrderByDescending(c => c.Labels.Count))
         {
-            var open = radioCandidates.Where(c => c.Selected < 0).OrderByDescending(c => c.Labels.Count).ToList();
-            var chosenGroup = open.Count > 0 ? open[0] : radioCandidates.OrderByDescending(c => c.Labels.Count).First();
-            var idx = Fm27AiAssistant.Core.Domain.TacticCreationRules.MatchWizardOptionIndex(chosenGroup.Labels, wanted);
-            if (idx < 0)
+            for (var i = 0; i < labels.Count; i++)
             {
-                errorMessage = $"向导未找到与「{wanted}」匹配的选项；当前可选项：{string.Join(" · ", chosenGroup.Labels.Where(l => !string.IsNullOrWhiteSpace(l)).Take(20))}";
-                return null;
-            }
-            var rb = chosenGroup.Group.m_radioButtons[idx]?.TryCast<SIRadioButton>();
-            if (rb is not null)
-            {
-                rb.OnClickedOrSubmitted();
-                return string.IsNullOrWhiteSpace(chosenGroup.Labels[idx]) ? $"Option#{idx + 1}" : chosenGroup.Labels[idx];
+                if (group.m_radioButtons[i]?.TryCast<SIRadioButton>() is not { } button ||
+                    !button.enabledInHierarchy || string.IsNullOrWhiteSpace(labels[i])) continue;
+                options.Add((labels[i], () => button.OnClickedOrSubmitted()));
             }
         }
-
-        if (dropdownCandidates.Count > 0)
+        foreach (var (dropdown, labels) in dropdownCandidates)
         {
-            var open = dropdownCandidates.Where(c => c.Selected < 0).OrderByDescending(c => c.Labels.Count).ToList();
-            var chosenDd = open.Count > 0 ? open[0] : dropdownCandidates.OrderByDescending(c => c.Labels.Count).First();
-            var idx = Fm27AiAssistant.Core.Domain.TacticCreationRules.MatchWizardOptionIndex(chosenDd.Labels, wanted);
-            if (idx < 0)
+            for (var i = 0; i < labels.Count; i++)
             {
-                errorMessage = $"向导未找到与「{wanted}」匹配的选项；当前可选项：{string.Join(" · ", chosenDd.Labels.Where(l => !string.IsNullOrWhiteSpace(l)).Take(20))}";
-                return null;
+                var index = i;
+                if (!string.IsNullOrWhiteSpace(labels[i]))
+                    options.Add((labels[i], () => dropdown.OnSelectionChangedInternal(index)));
             }
-            chosenDd.Dropdown.OnSelectionChangedInternal(idx);
-            return string.IsNullOrWhiteSpace(chosenDd.Labels[idx]) ? $"Option#{idx + 1}" : chosenDd.Labels[idx];
         }
-
-        return null;
+        if (options.Count == 0) return null;
+        var available = options.Select(option => option.Label).ToList();
+        var selected = MatchOptionIndex(available, wanted);
+        if (selected < 0)
+        {
+            errorMessage = $"向导未找到与「{wanted}」匹配的选项；当前可选项：{string.Join(" · ", available.Distinct())}";
+            return null;
+        }
+        options[selected].Select();
+        return options[selected].Label;
     }
 
     private static int MatchOptionIndex(List<string> labels, string wanted) =>

@@ -57,12 +57,14 @@ internal static class GameStateReader
         string[] teams = squad switch
         {
             "reserves" => ["ReservesTeam"],
-            "youth" => ["HighestLevelYouthTeam", "SecondHighestLevelYouthTeam"],
+            "youth" => ["YouthTeam", "HighestLevelYouthTeam", "SecondHighestLevelYouthTeam"],
             _ => []
         };
         // Team references are populated lazily after a save loads. Bind the parent
         // before asking for its list so the first read does not cache an empty path.
         _ = BindingAccess.TryGetOrBindValue("Human.Club.Teams", ref newlyBound);
+        var reserves = squad == "youth" ? BindingAccess.TryGetOrBindValue("Human.Club.ReservesTeam", ref newlyBound)
+            ?.Get()?.TryCast<FM.UI.DatabaseRecordReference>() : null;
         foreach (var team in teams)
         {
             var teamPath = $"Human.Club.{team}";
@@ -71,6 +73,8 @@ internal static class GameStateReader
                 if (BindingAccess.TryBindPath(teamPath)) newlyBound = true;
                 continue;
             }
+            if (reserves is not null && BindingAccess.TryGetValue(teamPath)?.Get()?.TryCast<FM.UI.DatabaseRecordReference>()
+                ?.CombinedIndexAndType == reserves.CombinedIndexAndType) continue;
             var listPath = $"{teamPath}.Players";
             if (BindingAccess.TryGetValue(listPath) is null && BindingAccess.TryBindPath(listPath))
                 newlyBound = true;
@@ -88,7 +92,7 @@ internal static class GameStateReader
                 {
                     PlayerId = id, Name = name, Age = ParseInt(row.GetValueOrDefault("Age")),
                     Position = row.GetValueOrDefault("PositionCombinedString") ?? string.Empty,
-                    IsYouthProspect = squad == "youth",
+                    SquadMembership = squad, IsYouthProspect = squad == "youth",
                     IsInjured = string.Equals(row.GetValueOrDefault("IsInjured"), "True", StringComparison.OrdinalIgnoreCase),
                     ContractExpiry = expiry is not null && expiry.StartsWith("1900-", StringComparison.Ordinal) ? null : expiry
                 });
@@ -1256,7 +1260,7 @@ internal static class GameStateReader
                     fields.GetValueOrDefault("FullContract.EndDateDescription"),
                 WageText = fields.GetValueOrDefault("FullContract.Wage.DisplayValue"),
                 AgreedPlayingTime = fields.GetValueOrDefault("FullContract.AgreedPlayingTime.DisplayValue"),
-                IsYouthProspect = age is > 0 and <= 20,
+                SquadMembership = "first_team", IsYouthProspect = age is > 0 and <= 20,
                 IsOnLoan = isOnLoan,
                 LoanClub = isOnLoan ? loanClub : null,
                 OmniscientSource = "SI.Bindable PersonReference (light summary)"
@@ -4057,9 +4061,11 @@ internal static class GameStateReader
                 id = FindDescendantPositiveInt(node, "UniqueId", 80);
             }
 
-            var job = FindDescendantString(node, "JobString", 100) ?? string.Empty;
-            var wage = FindDescendantString(node, "WeeklyWage", 80)
-                       ?? FindDescendantString(node, "Wage", 80);
+            var job = FindDescendantString(node, "JobString", 100);
+            if (string.IsNullOrWhiteSpace(job) || job == "-")
+                job = BindingAccess.TryReadOrBindString($"{itemPath}.binding.PreferredJob.JobString", ref newlyBound);
+            job ??= string.Empty;
+            var wage = BindingAccess.TryReadOrBindString($"{itemPath}.binding.FullContract.Wage.DisplayValue", ref newlyBound);
 
             // Collect rendered cells aligned on the same visual row (works across FM27 MultiColumnListView columns)
             // preserving word descriptions like 极差/合格/良好 in word-granularity mode.
