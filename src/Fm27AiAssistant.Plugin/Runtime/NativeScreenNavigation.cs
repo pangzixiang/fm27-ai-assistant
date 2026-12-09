@@ -240,10 +240,12 @@ internal static class NativeScreenNavigation
     {
         foreach (var el in NativeUiTableHelper.AllElements())
         {
+            var name = el.name;
+            if (name is not ("NewsItemButton" or "MarkAllReadButton" or "MessagesToolBlockMessageContent" or "SIButton")) continue;
             if (!NativeUiTableHelper.IsShown(el)) continue;
-            if (el.name is "NewsItemButton" or "MarkAllReadButton" or "MessagesToolBlockMessageContent")
+            if (name != "SIButton")
                 return true;
-            if (el.name == "SIButton" && el.TryCast<SIButton>() is { } btn)
+            if (el.TryCast<SIButton>() is { } btn)
             {
                 var ev = NativeGameFlow.DescribeButtonEvents(btn);
                 var label = NativeGameFlow.ReadButtonText(btn);
@@ -275,8 +277,7 @@ internal static class NativeScreenNavigation
 
         foreach (var el in NativeUiTableHelper.AllElements())
         {
-            if (!NativeUiTableHelper.IsShown(el)) continue;
-            if (el.name == "MessagesToolBlockMessageContent")
+            if (el.name == "MessagesToolBlockMessageContent" && NativeUiTableHelper.IsShown(el))
                 return true;
         }
         return false;

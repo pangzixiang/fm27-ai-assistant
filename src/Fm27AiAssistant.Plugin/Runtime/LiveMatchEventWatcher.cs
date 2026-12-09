@@ -486,10 +486,10 @@ internal static class LiveMatchEventWatcher
 
     private static void SampleOnMainThread(float now)
     {
-        var header = GameStateReader.CaptureLightHeaderOnMainThread();
-        if (!header.Save.IsLoaded || !header.Match.IsDuringMatch)
+        var header = GameStateReader.ReadMatchWatcherState(KickoffPauseGuard.IsArmed);
+        if (header is null || !header.Match.IsDuringMatch)
         {
-            KickoffPauseGuard.Sample(header, null, false);
+            if (header is not null) KickoffPauseGuard.Sample(header, null, false);
             if (_wasDuringMatch)
             {
                 _wasDuringMatch = false;

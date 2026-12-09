@@ -131,6 +131,23 @@ internal static class GameStateReader
         };
     }
 
+    // Called every quarter second. Outside a match only an armed kickoff needs save identity.
+    internal static GameSnapshot? ReadMatchWatcherState(bool trackKickoff)
+    {
+        var duringMatch = IsTrue("game.IsDuringMatch");
+        if (!duringMatch && !trackKickoff) return null;
+
+        var bound = false;
+        var flow = BindingAccess.TryReadString("continue.State") ?? string.Empty;
+        var save = ReadSaveIdentity(flow, ref bound);
+        UpdateBranch(save);
+        return new GameSnapshot
+        {
+            Save = save,
+            Match = duringMatch && save.IsLoaded ? ReadLightMatch(ReadCurrentDate(flow), ref bound) : new MatchSnapshot()
+        };
+    }
+
     private static MatchSnapshot ReadLightMatch(string date, ref bool newlyBound)
     {
         if (ReadMatchField("MatchTime") is null || ReadMatchField("MatchHomeScore") is null)

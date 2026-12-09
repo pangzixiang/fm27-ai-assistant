@@ -22,6 +22,8 @@ internal static class KickoffPauseGuard
             _handoff = new Handoff(header.Save.SaveBranchKey, Environment.TickCount64 + 180_000);
     }
 
+    internal static bool IsArmed => _handoff is not null;
+
     internal static void Clear() => _handoff = null;
 
     internal static bool IsPending(GameSnapshot header) =>

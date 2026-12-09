@@ -171,12 +171,14 @@ internal static partial class NativeClubAndTransfers
         {
             foreach (var element in NativeUiTableHelper.AllElements())
             {
-                if (!NativeUiTableHelper.IsShown(element)) continue;
                 var name = element.name ?? string.Empty;
                 if (name.Contains("TransferActivity", StringComparison.OrdinalIgnoreCase) ||
                     name.Contains("TransferCentre", StringComparison.OrdinalIgnoreCase))
-                    return true;
-                if (element.TryCast<SIButton>() is not { } button) continue;
+                {
+                    if (NativeUiTableHelper.IsShown(element)) return true;
+                    continue;
+                }
+                if (element.TryCast<SIButton>() is not { } button || !NativeUiTableHelper.IsShown(button)) continue;
                 var events = NativeGameFlow.DescribeButtonEvents(button);
                 if (events.Contains("TransferActivity", StringComparison.OrdinalIgnoreCase) ||
                     events.Contains("TransferCentre", StringComparison.OrdinalIgnoreCase))

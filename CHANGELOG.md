@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.17] - 2026-12-09
+
+- The match event watcher now checks the native match flag before reading match data and avoids page detection on its periodic tick. Kickoff handoff and match-exit notifications remain active. On-demand page detection checks visibility only for relevant controls.
+
 ## [2.2.16] - 2026-12-09
 
 - Add the read-only MCP tool `get_screen_snapshot` for visible native text, control state and table cells with row and column identifiers. The FM27 skill uses it first for UI troubleshooting.
