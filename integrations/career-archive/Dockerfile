@@ -1,6 +1,6 @@
 FROM python:3.12-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
-COPY archive.py views.py server.py archive.css archive.js ./
+COPY collector.py archive.py views.py server.py archive.css archive.js ./
 USER 10000:10000
 CMD ["python","server.py"]

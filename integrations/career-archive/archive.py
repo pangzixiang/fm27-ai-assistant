@@ -145,7 +145,7 @@ def ingest(db, p):
 def project(db, p, at):
     if p["kind"] not in {"result", "rewind", "checkpoint", "kickoff"}:
         return
-    # A save receipt and the Windows outbox can arrive in either order. Rebuild from the
+    # A save receipt and a match observation can arrive in either order. Rebuild from the
     # small lifecycle stream, never from the much larger minute/player tables.
     attempts = {}
     active = {}

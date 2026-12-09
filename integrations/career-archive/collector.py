@@ -1,0 +1,372 @@
+"""Pull read-only FM27 observations from the LAN and commit them with the cursor."""
+
+import argparse
+import copy
+import datetime as dt
+import json
+import logging
+import os
+import time
+import uuid
+from urllib import request
+
+from archive import connect, encode, ingest, initialize
+
+logger = logging.getLogger(__name__)
+CURSOR = "collector:cursor"
+LIVE_FIELDS = [
+    "matchId",
+    "minute",
+    "homeTeam",
+    "awayTeam",
+    "homeScore",
+    "awayScore",
+    "lineup",
+    "bench",
+    "stats",
+    "liveStats",
+    "activeTacticSlot",
+    "tacticSlots",
+    "mentality",
+]
+
+
+class MCP:
+    def __init__(self, url):
+        self.url = url
+        self.session = ""
+        self.http = request.build_opener(request.ProxyHandler({}))
+
+    def rpc(self, method, params):
+        headers = {
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+        }
+        if self.session:
+            headers["Mcp-Session-Id"] = self.session
+        payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+        req = request.Request(self.url, encode(payload).encode(), headers)
+        with self.http.open(req, timeout=18) as response:
+            self.session = response.headers.get("Mcp-Session-Id", self.session)
+            if response.headers.get_content_type() == "text/event-stream":
+                data = next(
+                    (
+                        line[5:].strip()
+                        for line in response
+                        if line.startswith(b"data:")
+                    ),
+                    None,
+                )
+                if not data:
+                    raise ValueError("MCP returned an empty event")
+                envelope = json.loads(data)
+            else:
+                envelope = json.load(response)
+        if "error" in envelope:
+            raise RuntimeError(envelope["error"].get("message", "RPC failed"))
+        return envelope["result"]
+
+    def read(self, name, args=None):
+        if not self.session:
+            self.rpc(
+                "initialize",
+                {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "fm27-career-pull", "version": "1"},
+                },
+            )
+        r = self.rpc("tools/call", {"name": name, "arguments": args or {}})
+        v = r.get("structuredContent") or json.loads(r["content"][0]["text"])
+        if (
+            r.get("isError")
+            or v.get("ok") is False
+            or v.get("status") == "Busy"
+            or v.get("transient")
+        ):
+            raise RuntimeError(f"{name}: {v.get('status', 'incomplete')}")
+        return v
+
+
+def ready(f):
+    return (
+        f.get("isLoaded")
+        and not f.get("isProcessing")
+        and not f.get("isSaving")
+        and f.get("currentDate")
+        and f.get("clubName")
+        and f.get("stage") != "MatchReplay"
+    )
+
+
+def scope(f):
+    return tuple(
+        f.get(k)
+        for k in (
+            "saveBranchKey",
+            "clubName",
+            "currentDate",
+            "isDuringMatch",
+            "matchId",
+        )
+    )
+
+
+def sample(read, old, prefix, now, observation=None):
+    if observation is None:
+        observation = read("get_game_flow_state")
+    flow = observation.get("data") or {}
+    branch = flow.get("saveBranchKey") or ""
+    if not ready(flow) or not branch.startswith(prefix):
+        return old, []
+    day = flow["currentDate"]
+    s = copy.deepcopy(old) if old.get("branch") == branch else {"branch": branch}
+    packets = []
+
+    def record(kind, body):
+        packets.append(
+            {
+                "id": uuid.uuid4().hex,
+                "at": dt.datetime.now(dt.UTC).isoformat(),
+                "kind": kind,
+                "body": body,
+                "day": day,
+                "club": flow["clubName"],
+                "branch": branch,
+                "attempt": s.get("attempt", ""),
+            }
+        )
+
+    epoch = observation.get("stateEpoch")
+    if epoch != s.get("epoch"):
+        s.update(epoch=epoch, cursor=0)
+        if flow.get("isDuringMatch"):
+            s["live"] = False
+    if flow.get("isDuringMatch"):
+        fixture = flow.get("matchId")
+        if not fixture:
+            return old, []
+        if not s.get("live") or fixture != s.get("fixture"):
+            s.update(
+                live=True,
+                fixture=fixture,
+                attempt=uuid.uuid4().hex,
+                kickoffDay=day,
+                settling="",
+                lastLive="",
+            )
+            record("kickoff", {"fixture": fixture})
+        cursor = s.get("cursor", 0)
+        batch = read(
+            "wait_for_match_event",
+            {"since_seq": cursor, "timeout_seconds": 0, "limit": 200},
+        )
+        events = batch.get("events") or []
+        if events:
+            current = [e for e in events if e.get("matchId") == fixture]
+            if current:
+                record(
+                    "events",
+                    {
+                        "fixture": fixture,
+                        "events": current,
+                        "epoch": epoch,
+                        "gap": bool(cursor and events[0]["seq"] > cursor + 1),
+                    },
+                )
+            s["cursor"] = batch["cursorSeq"]
+        live = read("get_live_match_state")["data"]
+        if live.get("isDuringMatch") and live.get("matchId") == fixture:
+            marker = "|".join(
+                str(live[k]) if live.get(k) is not None else ""
+                for k in (
+                    "minute",
+                    "homeScore",
+                    "awayScore",
+                    "activeTacticSlot",
+                    "subsUsed",
+                )
+            )
+            if marker != s["lastLive"]:
+                record("live", {k: live.get(k) for k in LIVE_FIELDS})
+                s["lastLive"] = marker
+        # The result of a later match or reload must never be attributed to this attempt.
+        check = read("get_game_flow_state")
+        if (
+            check.get("stateEpoch") != epoch
+            or check["data"].get("saveBranchKey") != branch
+        ):
+            return old, []
+        return s, packets
+
+    if day != s.get("day") or s.get("live") or now >= s.get("nextSchedule", 0):
+        schedule = read("get_schedule_and_standings", {"future_count": 4})["data"]
+        last = schedule.get("lastMatch") or {}
+        match = last.get("matchId")
+        match_day = last.get("matchDate")
+        standing = schedule.get("leagueStandingSummary")
+        if not s.get("anchored") and not s.get("live"):
+            s.update(firstMatch=match, anchored=True)
+            record("baseline", {"previous": match, "standing": standing})
+        if (s.get("day") and day < s["day"]) or (
+            match_day and s.get("lastMatchDate") and match_day < s["lastMatchDate"]
+        ):
+            record(
+                "rewind",
+                {"previous": s.get("day"), "lastMatch": match, "lastDate": match_day},
+            )
+            s.update(
+                month="",
+                windowPeriod="",
+                lastReport="",
+                attempt="",
+                players=[],
+                live=False,
+                fixture="",
+            )
+        sig = f"{match}|{last.get('finalScore')}"
+        pending = s.get("live")
+        if pending and (
+            not last.get("finalScore")
+            or (match != s.get("fixture") and match_day != s.get("kickoffDay"))
+        ):
+            since = s.get("settling")
+            if not isinstance(since, (int, float)):
+                s["settling"] = now
+            elif now - since >= 75:
+                s.update(live=False, attempt="", fixture="", settling="")
+        else:
+            if (
+                match
+                and last.get("finalScore")
+                and (match != s.get("firstMatch") or pending)
+                and (sig != s.get("lastReport") or pending)
+            ):
+                record(
+                    "result",
+                    {
+                        "match": last,
+                        "standing": standing,
+                        "fixture": s.get("fixture", ""),
+                    },
+                )
+                s.update(lastReport=sig, attempt="", fixture="", anchored=True)
+            if day != s.get("day"):
+                record(
+                    "standing",
+                    {
+                        "standing": standing,
+                        "upcoming": schedule.get("upcomingFixtures"),
+                    },
+                )
+            s.update(
+                live=False,
+                settling="",
+                day=day,
+                lastMatchDate=match_day,
+                nextSchedule=now + 35,
+            )
+    else:
+        period = day if day[5:] in ("01-31", "08-31") else day[:7]
+        if s.get("month") != period:
+            squad = read("get_squad", {"limit": 28})["data"]
+            if squad.get("players"):
+                record("squad", squad)
+                s.update(month=period, players=[row[0] for row in squad["players"]])
+        elif s.get("windowPeriod") != period:
+            offers = read("get_transfers_and_contracts", {"section": "offers"}).get(
+                "data"
+            )
+            if offers is not None:
+                record("window", offers)
+                s["windowPeriod"] = period
+        elif s.get("players"):
+            player = s["players"].pop(0)
+            try:
+                detail = read("get_player_detail", {"query": str(player)})["data"]
+            except (OSError, ValueError, KeyError, RuntimeError):
+                s["players"].append(player)
+                logger.warning(
+                    "Player read pending; retrying after other squad members"
+                )
+            else:
+                if str(detail.get("id")) == str(player):
+                    record("player", detail)
+        else:
+            return old, []
+    check = read("get_game_flow_state")
+    if (
+        not ready(check["data"])
+        or scope(check["data"]) != scope(flow)
+        or check.get("stateEpoch") != epoch
+    ):
+        return old, []
+    return s, packets
+
+
+def save(db, state, packets):
+    for packet in packets:
+        ingest(db, packet)
+    db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (CURSOR, encode(state)))
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--probe", action="store_true")
+    args = parser.parse_args()
+    mcp = MCP(os.environ["FM27_MCP_URL"])
+    if args.probe:
+        flow = mcp.read("get_game_flow_state")["data"]
+        print({k: flow.get(k) for k in ("isLoaded", "currentDate", "stage")})
+        return
+    prefix = os.environ["FM27_BRANCH_PREFIX"].strip()
+    if not prefix:
+        raise ValueError("Missing career branch prefix")
+    path = os.environ.get("ARCHIVE_DB", "/data/career.sqlite")
+    initialize(path)
+    with connect(path) as db:
+        row = db.execute("SELECT value FROM meta WHERE name=?", (CURSOR,)).fetchone()
+        state = json.loads(row[0]) if row else {}
+    failures = 0
+    connected = False
+    next_health = 0
+    while True:
+        try:
+            observation = mcp.read("get_game_flow_state")
+            now = time.time()
+            if now >= next_health:
+                flow = observation.get("data") or {}
+                status = {
+                    "at": dt.datetime.now(dt.UTC).isoformat(),
+                    "loaded": bool(flow.get("isLoaded")),
+                }
+                if (flow.get("saveBranchKey") or "").startswith(prefix):
+                    status.update(day=flow.get("currentDate"), stage=flow.get("stage"))
+                with connect(path) as db:
+                    db.execute(
+                        "INSERT OR REPLACE INTO meta VALUES(?,?)",
+                        ("collector:connection", encode(status)),
+                    )
+                next_health = now + 60
+            current, packets = sample(mcp.read, state, prefix, now, observation)
+            if current != state or packets:
+                with connect(path) as db:
+                    save(db, current, packets)
+                state = current
+            if failures or not connected:
+                logger.info("Polling FM27 over MCP")
+                connected = True
+            failures = 0
+            delay = 3 if state.get("live") else 9
+        except (OSError, ValueError, KeyError, RuntimeError, TimeoutError) as exc:
+            mcp.session = ""
+            failures += 1
+            if failures in (1, 5) or failures % 60 == 0:
+                logger.warning("Read unavailable (%s), keeping previous cursor", exc)
+            delay = min(45, 3 * failures)
+        time.sleep(delay)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    main()

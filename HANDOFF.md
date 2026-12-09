@@ -1,5 +1,11 @@
 # 开发交接
 
+## 2026-12-09 归档采集迁至 Orange Pi
+
+- Orange Pi 的 Compose 服务 `collector` 使用与 Hermes 相同的局域网 DNS，通过 `http://shawn:5728/mcp` 调用游戏只读工具。采集记录与游标在本机 SQLite 同一事务提交，连接状态另记在 `meta.collector:connection`。网页与 Hermes 导入沿用原入口和数据。
+- 接手前在游戏机停用原任务，确认 outbox 为空，迁移游标；Orange Pi 读回游戏状态与赛程并提交新轮询进度。数据库 quick_check 正常，切换前后正式场次数一致。已注销 141 的 `FM27CareerArchive` 并清理专用目录；回查任务数为 0，游戏进程在运行。
+- 旧写入凭据已撤下，旧上传路由 POST 返回 410。未登录网页返回 302，带本人身份及可信代理头的后端页面返回 200。12 项归档测试通过，包括沿用赛中尝试与事件序号、采样途中换档和写入失败回滚。切换在两场比赛之间，未在新架构下见证下一场完整比赛。
+
 ## 2026-12-09 私人执教生涯档案
 
 - 实现 `ccde774`，前端格式 `a00d1d0`，保存回执与延后到达的赛果关联修正 `dfdb96e`。部署说明见 [career-archive](integrations/career-archive/README.md)。141 运行独立的只读 MCP 采集任务，游戏与原有模组继续使用 v2.2.14。Orange Pi 运行独立 Docker 网页服务、持久 SQLite 库与 Hermes 导入定时器。入口通过现有通行密钥认证并核对本人账户。

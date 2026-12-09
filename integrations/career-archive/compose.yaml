@@ -12,3 +12,16 @@ services:
       - "127.0.0.1:9157:8080"
     logging:
       options: {max-size: "5m", max-file: "2"}
+  collector:
+    build: .
+    command: ["python", "collector.py"]
+    restart: unless-stopped
+    env_file: /etc/fm27-career-pull.env
+    dns: [192.168.1.1]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - /var/lib/fm27-career-archive:/data
+    logging:
+      options: {max-size: "5m", max-file: "2"}
