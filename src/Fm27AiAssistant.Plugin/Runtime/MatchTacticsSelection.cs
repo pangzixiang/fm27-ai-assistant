@@ -91,9 +91,12 @@ internal static class MatchTacticsSelection
         if (menu.panel is null || menu.m_streamedDropdownList is not { } list ||
             menu.m_choices is not { Count: > 0 } choices || menu.SelectionEvents is not { Count: > 0 } events ||
             BindingAccess.UiEvents is not { } queue) return false;
-        for (var i = 0; i < choices.Count; i++)
+        var rows = list.m_boundElements.GetEnumerator();
+        while (rows.MoveNext())
         {
-            var row = list.GetActiveRowContent(i);
+            var row = rows.Current.Key;
+            var i = rows.Current.Value;
+            if (i < 0 || i >= choices.Count) continue;
             if (row is null || !row.enabledInHierarchy || !menu.PopupContains(row) ||
                 row.Q<TextElement>("playertext") is not { } label || !NativeUiTableHelper.IsShown(label) ||
                 NativeUiTableHelper.ReadPlainText(label) != name ||
