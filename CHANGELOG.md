@@ -3,10 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
-## v2.2.18
+## [2.2.18] - 2026-12-10
+
 - 在一线队和球员成长菜单中加载实际子页选项，再进入报名和个人训练页面。
 - 兼容两个已验证 Steam 版本的战术翻译接口，修复比赛实况、等待比赛事件及战术指令读取时可能出现的缺少方法错误。
-- 减少比赛弹窗、阵容栏和对话检测的主线程扫描。按 Unity 面板结构版本复用控件树，每次读取最新文字、可见性和按钮状态。
+- 比赛中复用仍然有效的比赛控件，从 Unity 已挂载的面板读取弹窗，保留每秒四次的比赛事件检测。
+- 减少阵容栏和对话检测的主线程扫描。按 Unity 面板结构版本复用控件树，每次读取最新文字、可见性和按钮状态。
 - 流程查询共用一次绑定树遍历，多个 MCP 请求排队时给游戏保留渲染帧。
 
 ## [2.2.17] - 2026-12-09
