@@ -347,7 +347,8 @@ internal static class NativeOpponentIntelReader
 
     private static async Task<ReportPageReading> ReadOppositionReportAsync(CancellationToken ct)
     {
-        await NativeScreenNavigation.NavigateOutcomeAsync("opponent_report", null, ct);
+        var navigation = await NativeScreenNavigation.NavigateOutcomeAsync("opponent_report", null, ct);
+        if (!navigation.PageReady) return new ReportPageReading([], [], []);
 
         // The analysts' tiles say "No Data Available" for a moment before their numbers arrive, so the page is
         // read once two readings of the same text agree.
@@ -579,17 +580,9 @@ internal static class NativeOpponentIntelReader
         var instructions = await MainThreadDispatcher.RunAsync(() => NativeV101Readers.ReadOppositionInstructions(out _), ct);
         if (!instructions.IsPageOpen && navigateIfClosed)
         {
-            await MainThreadDispatcher.RunAsync(
-                () => NativeScreenNavigation.TryOpenPageGuidOnMainThread(NativeV101Readers.OppositionInstructionsPageGuid), ct);
-            for (var attempt = 0; attempt < 6; attempt++)
-            {
-                await Task.Delay(350, ct);
+            var navigation = await NativeScreenNavigation.NavigateOutcomeAsync("opposition_instructions", null, ct);
+            if (navigation.PageReady)
                 instructions = await MainThreadDispatcher.RunAsync(() => NativeV101Readers.ReadOppositionInstructions(out _), ct);
-                if (instructions.IsPageOpen)
-                {
-                    break;
-                }
-            }
         }
 
         return instructions.IsPageOpen ? (instructions, true) : (null, false);
