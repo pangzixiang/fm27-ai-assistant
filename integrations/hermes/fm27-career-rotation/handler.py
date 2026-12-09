@@ -38,15 +38,33 @@ def read_json(path, max_size):
     return value
 
 
-def read_checkpoint(home, token):
-    path = home / INBOX / f"{token}.json"
-    if path.is_symlink():
-        raise ValueError("checkpoint must be a regular file")
-    data = read_json(path, MAX_CHECKPOINT_SIZE)
-    project = Path(data["project"]).resolve(strict=True)
+def checked_project(home, value):
+    project = Path(value).resolve(strict=True)
     roots = (home / "workspace", home.parent.parent / "workspace")
     if not any(project.is_relative_to(root.resolve()) for root in roots):
         raise ValueError("project outside the FM27 workspaces")
+    return project
+
+
+def read_checkpoint(home, token, previous=None):
+    path = home / INBOX / f"{token}.json"
+    expected_project = None
+    # Older agents sometimes resolve the inbox relative to their career project.
+    # Only the preceding continuation can identify that project and branch.
+    if not path.exists() and not path.is_symlink() and previous and previous.get("project"):
+        expected_project = checked_project(home, previous["project"])
+        inbox = expected_project / INBOX
+        if inbox.is_symlink():
+            raise ValueError("project checkpoint directory must not be a symlink")
+        path = inbox / path.name
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"expected a regular checkpoint file at {path}")
+    data = read_json(path, MAX_CHECKPOINT_SIZE)
+    project = checked_project(home, data["project"])
+    if expected_project is not None and (
+        project != expected_project or data["save_branch_key"] != previous["save_branch_key"]
+    ):
+        raise ValueError("project checkpoint does not match preceding continuation")
     state = read_json(project / "STATE.json", MAX_STATE_SIZE)
     branch, game_date = data["save_branch_key"], data["game_date"]
     if not isinstance(branch, str) or not branch or len(branch) > 240:
@@ -142,7 +160,7 @@ def maintain_workspace_hygiene(project, active_branch, home=None):
     return warnings
 
 
-def continuation(project, branch, game_date, boundary, objective, *, transcript_id=None, matches=0, hygiene_warnings=None):
+def continuation(project, branch, game_date, boundary, objective, *, checkpoint_dir, transcript_id=None, matches=0, hygiene_warnings=None):
     payload = json.dumps(
         {"project": str(project), "save_branch_key": branch, "game_date": game_date,
          "boundary": boundary, "objective": objective,
@@ -161,6 +179,7 @@ def continuation(project, branch, game_date, boundary, objective, *, transcript_
         "有分支或日期冲突、未知写入结果、待确认或已达到目标时停下。"
         "目标仍未达到时最多完成下一场比赛或无比赛时推进七个游戏日，先到目标则立即停止。"
         "下一次交接必须有新比赛或游戏日期进展，遵守本 profile 的会话轮换规则。"
+        f"交接文件写入绝对路径 {checkpoint_dir}/<uuid>.json，回读成功后再报告交接标记。"
         f"{hygiene_note}"
     )
 
@@ -215,10 +234,10 @@ async def settle_checkpoint(authority, ref, key, entry, admission_id, run_genera
         return
 
     try:
-        path, project, branch, game_date, boundary, objective = await asyncio.to_thread(
-            read_checkpoint, home, token
-        )
         previous = previous_checkpoint(admission.payload.get("text") or "")
+        path, project, branch, game_date, boundary, objective = await asyncio.to_thread(
+            read_checkpoint, home, token, previous
+        )
         if objective is not None and previous and (
             game_date < previous["game_date"] or boundary == previous["boundary"]
             or (boundary.startswith("week:") and game_date == previous["game_date"])
@@ -273,7 +292,7 @@ async def settle_checkpoint(authority, ref, key, entry, admission_id, run_genera
             session_id=target.session_id,
             content=continuation(project, branch, game_date, boundary, objective,
                                  transcript_id=target.session_id, matches=matches,
-                                 hygiene_warnings=hygiene_warnings),
+                                 hygiene_warnings=hygiene_warnings, checkpoint_dir=home / INBOX),
             plugin_id=HOOK,
         )
         if not admitted:
