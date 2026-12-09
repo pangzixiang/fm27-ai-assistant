@@ -4,6 +4,8 @@
 
 给 Windows 上的《Football Manager 27》提供 MCP 工具。你从 Steam 打开游戏，在自己的 Agent 会话里查看赛况、准备调整，经确认后应用并核对游戏中的实际结果。
 
+个人生涯网页可以在关闭游戏后查看赛季战绩、逐场复盘和 AI 决策。[生涯档案与部署说明](integrations/career-archive/README.md)
+
 ## 安装与连接
 
 从 [v2.1.7 发行页](https://github.com/pangzixiang/fm27-ai-assistant/releases/tag/v2.1.7) 下载完整包和校验文件。把 [安装提示](INSTALL.md) 复制给你的 Agent，让它校验安装包并完成安装。

@@ -1,0 +1,202 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from archive import connect, enroll, ingest, initialize
+from import_hermes import record
+from views import render
+
+
+class ArchiveTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "archive.sqlite"
+        initialize(self.path)
+        self.db = self.enterContext(connect(self.path))
+        enroll(self.db, "main", "主队")
+
+    def packet(self, n, kind, body, attempt="", branch="main"):
+        return {
+            "id": str(n),
+            "day": "2030-05-05",
+            "at": f"2026-12-09T10:{n:02d}:00Z",
+            "kind": kind,
+            "branch": branch,
+            "club": "主队",
+            "attempt": attempt,
+            "body": body,
+        }
+
+    def result(self, n, attempt, score):
+        return self.packet(
+            n,
+            "result",
+            {
+                "match": {
+                    "matchId": "same-fixture",
+                    "matchDate": "2030-05-05",
+                    "opponentName": "对手",
+                    "finalScore": "主队 " + score + " 对手",
+                    "timeline": [],
+                    "dataHubSummary": {"Competition": "联赛"},
+                }
+            },
+            attempt,
+        )
+
+    def test_replay_save_out_of_order_and_duplicate(self):
+        records = [
+            self.packet(1, "kickoff", {}, "first"),
+            self.result(2, "first", "0-2"),
+            self.packet(3, "checkpoint", {}),
+            self.packet(4, "rewind", {"lastDate": "2030-05-01"}),
+            self.packet(5, "kickoff", {}, "second"),
+            self.result(6, "second", "1-1"),
+            self.packet(7, "checkpoint", {}),
+        ]
+        for r in [records[i] for i in [5, 0, 6, 2, 1, 3, 4, 5, 6]]:
+            ingest(self.db, r)
+        self.assertEqual(
+            [
+                tuple(r)
+                for r in self.db.execute(
+                    "select attempt,official from matches order by attempt"
+                )
+            ],
+            [("first", 0), ("second", 1)],
+        )
+        self.assertEqual(
+            self.db.execute("select count(*) from packets").fetchone()[0], 7
+        )
+        page = render(self.db, {"view": "match", "id": "second"})
+        self.assertIn("此前尝试", page)
+        self.assertIn("0-2", page)
+        self.assertIn(
+            "1 平",
+            render(self.db, {"view": "season", "season": "2029/30", "club": "主队"}),
+        )
+
+    def test_saved_score_restores_earlier_attempt(self):
+        first = self.result(1, "first", "1-4")
+        second = self.result(3, "second", "4-0")
+        for packet in (
+            first,
+            self.packet(2, "checkpoint", {}),
+            second,
+            self.packet(4, "checkpoint", {"lastMatch": first["body"]["match"]}),
+        ):
+            ingest(self.db, packet)
+        self.assertEqual(
+            self.db.execute("SELECT attempt FROM matches WHERE official=1").fetchone()[
+                0
+            ],
+            "first",
+        )
+
+    def test_old_match_events_are_not_mixed_into_current_attempt(self):
+        packet = self.packet(
+            1,
+            "events",
+            {
+                "fixture": "new",
+                "events": [
+                    {"matchId": "old", "seq": 17},
+                    {"matchId": "new", "seq": 18},
+                ],
+            },
+            "a",
+        )
+        ingest(self.db, packet)
+        row = self.db.execute(
+            "SELECT json_array_length(body,'$.events'),json_extract(body,'$.events[0].seq') FROM packets"
+        ).fetchone()
+        self.assertEqual(tuple(row), (1, 18))
+
+    def test_unconfirmed_and_identity(self):
+        ingest(self.db, self.result(1, "a", "0-0"))
+        self.assertEqual(
+            self.db.execute("select official from matches").fetchone()[0], 0
+        )
+        with self.assertRaises(ValueError):
+            ingest(self.db, self.result(1, "a", "1-1"))
+        ingest(self.db, self.packet(2, "checkpoint", {}, branch="test-copy"))
+        self.assertEqual(
+            self.db.execute("select sum(official) from matches").fetchone()[0], 0
+        )
+
+    def test_equal_score_distinct_attempts(self):
+        for n, at in [(1, "first"), (3, "second")]:
+            ingest(self.db, self.result(n, at, "1-1"))
+            ingest(self.db, self.packet(n + 1, "checkpoint", {}))
+        self.assertEqual(
+            self.db.execute("select count(*) from matches").fetchone()[0], 2
+        )
+        self.assertEqual(
+            self.db.execute("select attempt from matches where official=1").fetchone()[
+                0
+            ],
+            "second",
+        )
+
+    def test_explicit_no_action_and_final_receipts(self):
+        ctx = {"branch": "main", "day": "2030-05-05"}
+
+        def tool(n, name, args, out):
+            row = {
+                "id": n,
+                "timestamp": 1796799653 + n,
+                "session_id": "career",
+                "tool_call_id": "call-" + str(n),
+            }
+            record(self.db, name, args, out, row, ctx)
+
+        tool(
+            1,
+            "propose_tactic_change",
+            {"rationale": "<script>alert(1)</script>"},
+            {"proposalId": "a", "status": "Processing"},
+        )
+        tool(
+            2,
+            "check_proposal",
+            {"proposal_id": "a"},
+            {"proposalId": "a", "status": "Applied"},
+        )
+        tool(
+            3,
+            "story_moment",
+            {},
+            {
+                "moment": {
+                    "momentId": "b",
+                    "tags": ["career_no_action"],
+                    "title": "维持原阵",
+                    "summary": "对手收缩",
+                }
+            },
+        )
+        quality = render(self.db, {"view": "quality"})
+        self.assertIn("已发起 1 项操作", quality)
+        self.assertNotIn("维持原阵", quality)
+        decision = render(self.db, {"view": "decisions"})
+        self.assertIn("维持原阵", decision)
+        self.assertIn("已生效", decision)
+        self.assertIn("&lt;script&gt;", decision)
+
+    def test_hidden_until_formal_branch_enrolled(self):
+        p = self.result(1, "a", "3-0")
+        p["branch"] = "new"
+        ingest(self.db, p)
+        ingest(self.db, self.packet(2, "checkpoint", {}, branch="new"))
+        self.assertEqual(
+            self.db.execute("select count(*) from matches").fetchone()[0], 0
+        )
+        enroll(self.db, "new", "主队")
+        self.assertEqual(
+            self.db.execute("select sum(official) from matches").fetchone()[0], 1
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

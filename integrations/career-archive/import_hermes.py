@@ -1,0 +1,359 @@
+"""Import only FM27 tool arguments/receipts and explicit career notes; never store conversation text."""
+
+import argparse
+import datetime as dt
+import json
+import sqlite3
+import time
+from pathlib import Path
+
+from archive import connect, encode, ingest, initialize, key, read_history
+
+
+def stamp(timestamp):
+    return dt.datetime.fromtimestamp(timestamp, dt.UTC).isoformat(
+        timespec="microseconds"
+    )
+
+
+def value(db, name, default=None):
+    r = db.execute("SELECT value FROM meta WHERE name=?", (name,)).fetchone()
+    return json.loads(r[0]) if r else default
+
+
+def save(db, name, v):
+    db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (name, encode(v)))
+
+
+def unwrap(text):
+    try:
+        start = text.index("{")
+        obj = json.JSONDecoder().raw_decode(text[start:])[0]
+        out = obj.get("result", obj)
+        return json.loads(out) if isinstance(out, str) else out
+    except (ValueError, TypeError, AttributeError):
+        return {}
+
+
+def accepted(db, branch):
+    row = db.execute("SELECT club FROM branches WHERE branch=?", (branch,)).fetchone()
+    return row[0] if row else None
+
+
+def record(db, name, args, out, row, ctx):
+    if not isinstance(out, dict):
+        return
+    data = out.get("data") or {}
+    flow = out.get("flowState") or (data if name == "get_game_flow_state" else {})
+    info = out.get("moment") or {}
+    if flow.get("isLoaded") is False:
+        ctx.clear()
+        return
+    branch = (
+        flow.get("saveBranchKey")
+        or out.get("saveBranchKey")
+        or info.get("saveBranchKey")
+        or ctx.get("branch")
+    )
+    if branch != ctx.get("branch"):
+        ctx.clear()
+    day = (
+        flow.get("currentDate")
+        or out.get("currentDate")
+        or info.get("gameDate")
+        or ctx.get("day")
+    )
+    ctx.update(branch=branch, day=day)
+    club = accepted(db, branch)
+    if not club or not day:
+        return
+    if name == "get_live_match_state" and isinstance(data, dict):
+        ctx["minute"] = data.get("minute") if data.get("isDuringMatch") else None
+        a, b = data.get("homeScore"), data.get("awayScore")
+        if (
+            isinstance(a, int)
+            and isinstance(b, int)
+            and club in (data.get("homeTeam"), data.get("awayTeam"))
+        ):
+            ours, theirs = (a, b) if club == data.get("homeTeam") else (b, a)
+            ctx["situation"] = (
+                "领先" if ours > theirs else "落后" if ours < theirs else "平局"
+            )
+    if name == "wait_for_match_event" and out.get("isDuringMatch"):
+        ctx["minute"] = out.get("minute")
+    if flow and not flow.get("isDuringMatch"):
+        ctx.pop("minute", None)
+        ctx.pop("situation", None)
+    at = stamp(row["timestamp"])
+    packet = {
+        "id": key("hermes", row["session_id"], row["id"]),
+        "branch": branch,
+        "club": club,
+        "day": day[:10],
+        "at": at,
+        "attempt": "",
+    }
+    if name == "get_schedule_and_standings":
+        last = data.get("lastMatch") if isinstance(data, dict) else None
+        if isinstance(last, dict):
+            ctx["scheduleDay"] = day
+            ctx["lastMatch"] = {
+                k: last.get(k) for k in ("matchId", "matchDate", "finalScore")
+            }
+        return
+    if (
+        name == "manage_save_game"
+        and args.get("operation") == "save"
+        and out.get("status") == "Applied"
+        and flow.get("isLoaded")
+    ):
+        packet.update(
+            kind="checkpoint",
+            body={
+                "lastMatch": ctx.get("lastMatch")
+                if ctx.get("scheduleDay") == day
+                else None
+            },
+        )
+    elif name == "story_moment" and info.get("momentId"):
+        if "career_no_action" in (info.get("tags") or []):
+            packet.update(
+                kind="decision",
+                body={
+                    "decision": info.get("title"),
+                    "reason": info.get("summary"),
+                    "minute": ctx.get("minute"),
+                },
+            )
+        else:
+            packet.update(
+                kind="story",
+                body={
+                    k: info.get(k)
+                    for k in (
+                        "momentId",
+                        "title",
+                        "summary",
+                        "category",
+                        "players",
+                        "gameDate",
+                    )
+                },
+            )
+    elif (
+        name in ("get_transfer_offers", "get_transfers_and_contracts")
+        and isinstance(data, dict)
+        and ("offers" in data or "transferBudgetText" in data)
+    ):
+        packet.update(kind="window", body=data)
+    elif (
+        (
+            name == "manage_shortlist_and_scouting"
+            and args.get("operation") not in ("list_shortlist", "get_scout_report")
+        )
+        or name.startswith("propose_")
+        or name
+        in {
+            "confirm_proposal",
+            "check_proposal",
+            "cancel_proposal",
+            "move_player_squad",
+            "respond_dialog",
+            "advance_game",
+            "respond_inbox_message",
+            "respond_conversation",
+            "handle_dugout_advice",
+            "reset_match_tweaks",
+            "control_match_flow",
+        }
+    ):
+        details = out.get("result")
+        details = details if isinstance(details, dict) else {}
+        identifier = (
+            out.get("proposalId")
+            or args.get("proposal_id")
+            or out.get("requestId")
+            or args.get("request_id")
+            or row["tool_call_id"]
+        )
+        if name == "check_proposal" and not identifier:
+            return
+        fields = (
+            "operation",
+            "action",
+            "slot",
+            "slot_index",
+            "off_player_id",
+            "on_player_id",
+            "player_id",
+            "player_name",
+            "fee",
+            "tweak_id",
+            "bid_type",
+            "target",
+            "title",
+            "rationale",
+        )
+        body = {
+            "tool": name,
+            "operationId": identifier,
+            "minute": ctx.get("minute"),
+            "situation": ctx.get("situation"),
+            "arguments": {k: args[k] for k in fields if k in args},
+            "status": out.get("status")
+            or details.get("observedStatus")
+            or details.get("status")
+            or ("Rejected" if out.get("ok") is False else "Unverified"),
+            "summary": out.get("summary")
+            or out.get("message")
+            or details.get("message")
+            or out.get("error"),
+            "steps": out.get("steps") or [],
+        }
+        packet.update(kind="operation", body=body)
+    else:
+        return
+    ingest(db, packet)
+
+
+def tool_rows(db, source, since):
+    src = sqlite3.connect(f"file:{source}?mode=ro", uri=True, timeout=3)
+    src.row_factory = sqlite3.Row
+    try:
+        cursor = value(db, "hermes_cursor")
+        if cursor is None:
+            cursor = src.execute(
+                "SELECT COALESCE(MAX(id),0) FROM messages WHERE timestamp<?", (since,)
+            ).fetchone()[0]
+        # Only public tool outputs and the explicit arguments attached to tool invocations are read.
+        rows = src.execute(
+            """SELECT id,session_id,role,tool_name,tool_call_id,timestamp,
+            CASE WHEN tool_name GLOB 'mcp__fm27__*' THEN content END AS receipt,tool_calls
+            FROM messages WHERE id>? AND (tool_name GLOB 'mcp__fm27__*' OR tool_calls LIKE '%mcp__fm27__%')
+            ORDER BY id LIMIT 1000""",
+            (cursor,),
+        )
+        for row in rows:
+            session = row["session_id"]
+            if row["role"] == "assistant":
+                for call in json.loads(row["tool_calls"] or "[]"):
+                    fn = call.get("function") or {}
+                    if not fn.get("name", "").startswith("mcp__fm27__"):
+                        continue
+                    raw = fn.get("arguments", {})
+                    try:
+                        args = json.loads(raw) if isinstance(raw, str) else raw
+                    except ValueError:
+                        continue
+                    if not isinstance(args, dict):
+                        continue
+                    keep = (
+                        "operation",
+                        "action",
+                        "slot",
+                        "slot_index",
+                        "off_player_id",
+                        "on_player_id",
+                        "player_id",
+                        "player_name",
+                        "fee",
+                        "tweak_id",
+                        "bid_type",
+                        "target",
+                        "title",
+                        "rationale",
+                        "proposal_id",
+                        "request_id",
+                    )
+                    save(
+                        db,
+                        "args:"
+                        + session
+                        + ":"
+                        + str(call.get("id") or call.get("call_id")),
+                        {k: args[k] for k in keep if k in args},
+                    )
+            elif row["tool_name"] and row["role"] == "tool":
+                argname = "args:" + session + ":" + str(row["tool_call_id"])
+                ctx = value(db, "context:" + session, {})
+                record(
+                    db,
+                    row["tool_name"].removeprefix("mcp__fm27__"),
+                    value(db, argname, {}),
+                    unwrap(row["receipt"] or ""),
+                    row,
+                    ctx,
+                )
+                save(db, "context:" + session, ctx)
+                db.execute("DELETE FROM meta WHERE name=?", (argname,))
+            cursor = row["id"]
+        save(db, "hermes_cursor", cursor)
+    finally:
+        src.close()
+
+
+def documents(db, workspace, state, since):
+    branch = state.get("save_branch_key", "")
+    club = accepted(db, branch)
+    if not club:
+        return
+    root = workspace / "reports" / "matches" / branch
+    cutoff = value(db, "first_game_day")
+    if cutoff is None:
+        cutoff = state.get("game_date")
+        if cutoff:
+            save(db, "first_game_day", cutoff)
+    for path in sorted(root.glob("*.md")):
+        day = path.name[:10]
+        if not cutoff or day < cutoff or path.stat().st_mtime < since:
+            continue
+        try:
+            dt.date.fromisoformat(day)
+        except ValueError:
+            continue
+        text = path.read_text()[:60000]
+        ingest(
+            db,
+            {
+                "id": key("report", branch, path.name, text, path.stat().st_mtime_ns),
+                "at": stamp(path.stat().st_mtime),
+                "kind": "report",
+                "day": day,
+                "branch": branch,
+                "club": club,
+                "body": {"name": path.name, "text": text},
+            },
+        )
+
+
+def sync(database, workspace, source):
+    initialize(database)
+    with connect(database) as db:
+        since = value(db, "collection_since")
+        if since is None:
+            since = time.time()
+            save(db, "collection_since", since)
+        state = read_history(db, workspace)
+        verified = Path(database).with_name("season-summaries.json")
+        if verified.exists():
+            for item in json.loads(verified.read_text()):
+                db.execute(
+                    "INSERT INTO history VALUES(?,?,?) ON CONFLICT(season,club) DO UPDATE SET summary=excluded.summary WHERE history.summary<>excluded.summary",
+                    (item["season"], item["club"], item["summary"]),
+                )
+                save(
+                    db, "source:" + item["season"] + ":" + item["club"], item["source"]
+                )
+                save(db, "order:" + item["season"] + ":" + item["club"], item["order"])
+        save(db, "current_club", state.get("club"))
+        documents(db, workspace, state, since)
+        tool_rows(db, source, since)
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("database")
+    p.add_argument("workspace", type=Path)
+    p.add_argument("source", type=Path)
+    args = p.parse_args()
+    sync(args.database, args.workspace, args.source)

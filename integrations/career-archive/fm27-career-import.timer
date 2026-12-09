@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh FM27 career archive from Hermes
+[Timer]
+OnBootSec=20s
+OnUnitInactiveSec=15s
+AccuracySec=2s
+[Install]
+WantedBy=timers.target

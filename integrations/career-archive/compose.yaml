@@ -1,0 +1,14 @@
+services:
+  archive:
+    build: .
+    restart: unless-stopped
+    env_file: /etc/fm27-career-archive.env
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - /var/lib/fm27-career-archive:/data
+    ports:
+      - "127.0.0.1:9157:8080"
+    logging:
+      options: {max-size: "5m", max-file: "2"}

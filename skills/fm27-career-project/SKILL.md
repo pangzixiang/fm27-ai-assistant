@@ -23,3 +23,7 @@ python3 <本技能路径>/scripts/init_project.py --project <目录绝对路径>
 `--status -` 接受标准输入。按需传一个或多个 `--with bugs`、`--with ige`、`--with story` 来创建扩展文件。脚本校验存档身份，重复运行保留现有文件；已匹配的旧项目可以补缺。没有 `STATE.json` 的非空目录按原项目查证，避免把不同生涯归入同一目录。
 
 日常以 [项目规则](references/project-layout.md) 选写入位置。每场按战术技能收取复盘，关键节点先复核工具与存档结果，再写记录和当前状态。日期或阻塞发生逆转时回读一次，沿用真实游戏状态恢复。
+
+## 个人生涯档案
+
+启用个人网页归档的生涯，遇到重要且已明确决定不行动的取舍时（放弃引援、暂缓续约、考虑变阵后维持原阵），当时调用一次 `story_moment(operation="record", tags="career_no_action", title="决定", summary="当时的局面及一句理由", take_screenshot=false)`。使用这次真实的决定和理由。普通查阅无需记录，已发起的操作由工具回执归档。
