@@ -16,6 +16,27 @@ namespace Fm27AiAssistant.Core.Tests;
 public sealed class V132MatchInjuryAndPendingSubsTests
 {
     [Theory]
+    [InlineData(1, "tactics-table", true, false, "Savona")]
+    [InlineData(2, "tactics-table", true, false, null)]
+    [InlineData(1, "commentary", true, false, null)]
+    [InlineData(1, "tactics-table", false, false, null)]
+    [InlineData(1, "tactics-table", true, true, null)]
+    public void MissingStarterRequiresCurrentInjuredTacticsRow(int slot, string source, bool forced,
+        bool sentOff, string? expected)
+    {
+        var match = new MatchSnapshot
+        {
+            KickoffLineup = { new PlayerSnapshot { PlayerId = 2, Name = "Asencio", SelectionSlotIndex = 1 } },
+            InjuredPlayers = { new LiveMatchInjuredPlayerSnapshot
+                { PlayerId = 1, Name = "Savona", SlotIndex = 1, Source = source, MustSubOff = forced } }
+        };
+        if (sentOff) match.SentOff.Add("Savona");
+        Assert.Equal(expected, MatchInjuryRules.SubstitutionTargetName(match, slot, 1));
+        Assert.Equal("Asencio", MatchInjuryRules.SubstitutionTargetName(match, 1, 2));
+        Assert.Null(MatchInjuryRules.SubstitutionTargetName(match, 1, 999));
+    }
+
+    [Theory]
     [InlineData(null, null, false, "None")]
     [InlineData("", null, false, "None")]
     [InlineData("0", null, false, "None")]

@@ -8,6 +8,18 @@ namespace Fm27AiAssistant.Core.Domain;
 /// </summary>
 public static class MatchInjuryRules
 {
+    public const string TacticsTableSource = "tactics-table";
+
+    public static string? SubstitutionTargetName(MatchSnapshot match, int slot, int playerId)
+    {
+        var starter = match.KickoffLineup.FirstOrDefault(p => p.PlayerId == playerId);
+        if (starter is not null)
+            return !starter.HasRedCard && starter.SelectionSlotIndex == slot ? starter.Name : null;
+        var injury = match.InjuredPlayers.FirstOrDefault(p => p.Source == TacticsTableSource &&
+            p.MustSubOff && p.PlayerId == playerId && p.SlotIndex == slot);
+        return injury is not null && !match.SentOff.Contains(injury.Name) ? injury.Name : null;
+    }
+
     public const string SeverityNone = "None";
     public const string SeverityMinor = "Minor";
     public const string SeverityMajor = "Major";

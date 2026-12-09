@@ -44,12 +44,12 @@ internal sealed partial class AgentToolExecutor
             var slot = args.GetProperty("slot_index").GetInt32();
             var offId = args.GetProperty("off_player_id").GetInt32();
             var onId = args.GetProperty("on_player_id").GetInt32();
-            var leaving = live.Match.KickoffLineup.FirstOrDefault(p => p.SelectionSlotIndex == slot && p.PlayerId == offId)
+            var leaving = MatchInjuryRules.SubstitutionTargetName(live.Match, slot, offId)
                 ?? throw new InvalidOperationException("The outgoing player no longer occupies the selected live slot.");
             var entering = live.Match.Bench.FirstOrDefault(p => p.PlayerId == onId)
                 ?? throw new InvalidOperationException("The incoming player is no longer on the bench.");
             var reason = Required(args, "rationale");
-            var title = _english ? $"Substitute {entering.Name} for {leaving.Name}" : $"用{entering.Name}换下{leaving.Name}";
+            var title = _english ? $"Substitute {entering.Name} for {leaving}" : $"用{entering.Name}换下{leaving}";
             return new ActionProposal
             {
                 SaveBranchKey = live.Save.SaveBranchKey,
@@ -76,7 +76,7 @@ internal sealed partial class AgentToolExecutor
                         {
                             Target = _english ? "Match lineup" : "场上阵容",
                             Field = _english ? $"Slot {slot + 1}" : $"场上第 {slot + 1} 位",
-                            Before = leaving.Name, After = entering.Name, Reason = reason
+                            Before = leaving, After = entering.Name, Reason = reason
                         }
                     }
                 }

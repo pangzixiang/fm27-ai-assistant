@@ -1,5 +1,6 @@
 using FM.UI;
 using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 using SI.Bindable;
 using SI.Core;
@@ -13,11 +14,17 @@ internal static class NativeMatchSubstitution
         if (!TryIdentify(step, out var slot, out var leaving, out var entering) ||
             !snapshot.Match.IsDuringMatch || (snapshot.Match.CanMakeSubstitution ?? (snapshot.Match.SubsRemaining is > 0)) == false ||
             !snapshot.Match.HasLiveLineupReadback ||
-            !snapshot.Match.KickoffLineup.Any(p => p.SelectionSlotIndex == slot && p.PlayerId == leaving && !p.HasRedCard) ||
+            MatchInjuryRules.SubstitutionTargetName(snapshot.Match, slot, leaving) is not { } leavingName ||
             !snapshot.Match.Bench.Any(p => p.PlayerId == entering && !p.IsInjured && !p.IsIneligible && !p.IsSuspended))
         {
             return Failure("FM27 当前未确认换人次数、场上球员或可登场的替补。");
         }
+
+        var missing = !snapshot.Match.KickoffLineup.Any(p => p.PlayerId == leaving);
+        var enteringName = snapshot.Match.Bench.First(p => p.PlayerId == entering).Name;
+        var tableResult = await TryTacticsTableAsync(snapshot, leavingName, enteringName, missing, token);
+        if (tableResult is not null) return tableResult;
+        if (missing) return Failure("请在场内战术表的伤员行选择游戏提供的可用替补。");
 
         var bound = await MainThreadDispatcher.RunAsync(() => PrepareOptions(slot, leaving, snapshot), token);
         if (!bound) return Failure("当前比赛画面未找到目标球员的原生换人数据。");
@@ -117,6 +124,64 @@ internal static class NativeMatchSubstitution
         }
         // The visible bar cannot confirm a pending substitution, so report it as pending instead of unverified.
         return match.LineupSource == "visible-bar" ? PendingVisibleBar(submitted) : Unverified(submitted);
+    }
+
+    private static async Task<GameActionApplyResult?> TryTacticsTableAsync(GameSnapshot snapshot,
+        string leaving, string entering, bool requireInjury, CancellationToken token)
+    {
+        if (snapshot.Squad.Count(p => p.Name == leaving) != 1 || snapshot.Squad.Count(p => p.Name == entering) != 1)
+            return null;
+        var target = await MainThreadDispatcher.RunAsync(() =>
+        {
+            if (!SameMatch(GameStateReader.CaptureLightHeaderOnMainThread(), snapshot) ||
+                NativeGameFlow.FindActiveUiDialogRootOnMainThread() is not null) return null;
+            var rows = MatchTacticsSelection.ReadStarters()
+                .Where(row => row.Name == leaving && (!requireInjury || row.Injured)).Take(2).ToList();
+            if (rows.Count != 1) return null;
+            rows[0].Menu.LazyBindChoices();
+            rows[0].Menu.ShowDropdown();
+            return rows[0];
+        }, token);
+        if (target is null) return null;
+
+        var selected = false;
+        try
+        {
+            for (var i = 0; i < 8 && !selected; i++)
+            {
+                await Task.Delay(100, token);
+                selected = await MainThreadDispatcher.RunAsync(() =>
+                    SameMatch(GameStateReader.CaptureLightHeaderOnMainThread(), snapshot) &&
+                    MatchTacticsSelection.SelectBenchPlayer(target.Menu, entering), token);
+            }
+        }
+        finally
+        {
+            if (!selected) await MainThreadDispatcher.RunAsync(() =>
+            {
+                if (target.Menu.panel is not null) target.Menu.CloseSelfAndAllChildren();
+            }, CancellationToken.None);
+        }
+        if (!selected) return null;
+
+        for (var i = 0; i < 8; i++)
+        {
+            await Task.Delay(150, token);
+            var staged = await MainThreadDispatcher.RunAsync(() =>
+            {
+                if (!SameMatch(GameStateReader.CaptureLightHeaderOnMainThread(), snapshot, allowScoreChange: true))
+                    return false;
+                var rows = MatchTacticsSelection.ReadStarters();
+                return rows.Any(row => row.Row == target.Row && row.Name == entering) && rows.All(row => row.Name != leaving);
+            }, token);
+            if (staged) return new GameActionApplyResult
+            {
+                Submitted = true, ObservedStatus = VerificationStatus.PendingInGame,
+                Message = "场内战术表已回读换人，确认战术改变后在比赛中生效。",
+                ReadbackBefore = leaving, ReadbackAfter = entering
+            };
+        }
+        return Unverified(submitted: true);
     }
 
     private static GameActionApplyResult PendingVisibleBar(bool submitted) => new()

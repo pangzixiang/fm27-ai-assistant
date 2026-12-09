@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.19] - 2026-12-10
+
+- 比赛实况条移除伤退球员后，从场内战术表核对伤员和原槽位。换人提案可以从该球员的原生菜单选入替补，并区分战术表待确认与实际登场（`d74334d18a`）。
+
 ## [2.2.18] - 2026-12-10
 
 - 在一线队和球员成长菜单中加载实际子页选项，再进入报名和个人训练页面。

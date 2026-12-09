@@ -2001,6 +2001,9 @@ internal static class GameStateReader
                 Source = hasFrame && !MatchInjuryRules.IsInjuredSeverity(bindingSeverity) ? "commentary" : "binding"
             });
         }
+        if (liveStarters is not null && liveStarters.Count + pendingSubstitutions.Count < 11 &&
+            GameMatchPlayback.IsInTacticalChanges(nativeUi))
+            MatchTacticsSelection.AddMissingInjuries(injuredPlayers, squad, tactic.Starters, liveStarters, sentOff);
         injuredPlayers = injuredPlayers
             .OrderByDescending(p => p.MustSubOff)
             .ThenBy(p => p.SlotIndex ?? int.MaxValue)
