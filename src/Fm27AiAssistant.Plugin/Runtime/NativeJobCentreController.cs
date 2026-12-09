@@ -96,8 +96,12 @@ internal static class NativeJobCentreController
 
         // Post-match news and other full-screen panels can hide Career's navigation controls.
         var portal = await NativeScreenNavigation.NavigateAsync("portal", null, ct);
-        if (portal.Navigated && await TryOpenJobViewAsync(view, () => TrySelectNavDropdownOrButtonOnMainThread(labels), ct))
-            return true;
+        if (portal.Navigated)
+        {
+            var career = await NativeScreenNavigation.OpenSecondaryPageAsync(view, NativeScreenNavigation.PortalGuid,
+                "生涯", "Career", null, () => ReadJobCentreOnMainThread(view, null).IsPageOpen, ct, labels);
+            if (career.Navigated) return true;
+        }
 
         if (await MainThreadDispatcher.RunAsync(() => TrySelectNavDropdownOrButtonOnMainThread(CareerTabLabels), ct))
         {

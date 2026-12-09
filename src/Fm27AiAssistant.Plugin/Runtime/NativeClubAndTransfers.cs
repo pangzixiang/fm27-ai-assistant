@@ -2509,7 +2509,7 @@ internal static partial class NativeClubAndTransfers
         };
     }
 
-    private static SIDropdown? FindMakeBoardRequestDropdownOnMainThread()
+    internal static SIDropdown? FindMakeBoardRequestDropdownOnMainThread()
     {
         foreach (var el in NativeUiTableHelper.AllElements())
         {

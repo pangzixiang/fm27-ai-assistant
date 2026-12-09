@@ -19,7 +19,7 @@ internal static class NativeScreenNavigation
     private const string TacticsGuid = "a69d2d19d0ea8054b82d191ecfea01be";
     private const string RecruitmentGuid = "bfe5117deac3c454f8970018733ac664";
     private const string StaffGuid = "a6331fde9dbe9fa47a9da59a7fc09715";
-    private const string PortalGuid = "b557c0aee6f6fcb4eb20a1212a26b388";
+    internal const string PortalGuid = "b557c0aee6f6fcb4eb20a1212a26b388";
 
     /// <summary>Match Day &gt; Opposition Report: the analysts' tiles, team news and previous meetings.</summary>
     internal const string OppositionReportPageGuid = "b96211c5068254e4287314ac009797f1";
@@ -109,8 +109,8 @@ internal static class NativeScreenNavigation
                 return await OpenSimplePageOutcomeAsync(normalized, NativeClubAndTransfers.ResponsibilitiesPageGuid, ct,
                     () => NativeClubAndTransfers.ReadStaffResponsibilitiesOnMainThread().IsPageOpen);
             case "board":
-                return await OpenSubpageOutcomeAsync(normalized, NativeClubAndTransfers.ClubHomePageGuid, NativeClubAndTransfers.BoardPageGuid, ct,
-                    () => NativeClubAndTransfers.ReadBoardAndVisionOnMainThread().IsPageOpen);
+                return await OpenSecondaryPageAsync(normalized, NativeClubAndTransfers.ClubHomePageGuid, "俱乐部愿景", "Club Vision",
+                    NativeClubAndTransfers.BoardPageGuid, () => NativeClubAndTransfers.FindMakeBoardRequestDropdownOnMainThread() is not null, ct);
             case "shortlists":
                 return await OpenSimplePageOutcomeAsync(normalized, NativeClubAndTransfers.ShortlistsPageGuid, ct);
             case "job_centre":
@@ -131,10 +131,11 @@ internal static class NativeScreenNavigation
                 return await OpenSimplePageOutcomeAsync(normalized, NativeV101Readers.PenaltiesPageGuid, ct,
                     () => NativeV101Readers.ReadPenalties(out _).IsOpen);
             case "opposition_instructions":
-                return await OpenSimplePageOutcomeAsync(normalized, NativeV101Readers.OppositionInstructionsPageGuid, ct,
-                    () => NativeV101Readers.ReadOppositionInstructions(out _).IsPageOpen);
+                return await OpenSecondaryPageAsync(normalized, TacticsGuid, "对手", "Opposition", NativeV101Readers.OppositionInstructionsPageGuid,
+                    () => NativeV101Readers.ReadOppositionInstructions(out _).IsPageOpen, ct);
             case "opponent_report":
-                return await OpenSimplePageOutcomeAsync(normalized, OppositionReportPageGuid, ct);
+                return await OpenSecondaryPageAsync(normalized, TacticsGuid, "对手", "Opposition", OppositionReportPageGuid,
+                    IsOppositionReportOpen, ct);
             case "captains":
                 return await OpenFirstTeamSubpageAsync(normalized, NativeV101Readers.CaptainsPageGuid,
                     NativeV101Readers.IsCaptainSelectorMounted, ct);
@@ -278,7 +279,7 @@ internal static class NativeScreenNavigation
 
         foreach (var el in NativeUiTableHelper.AllElements())
         {
-            if (el.name == "MessagesToolBlockMessageContent" && NativeUiTableHelper.IsShown(el))
+            if (el.name is ("MessagesToolBlockMessageContent" or "MessageBodyText" or "MessageTitle") && NativeUiTableHelper.IsShown(el))
                 return true;
         }
         return false;
@@ -328,11 +329,11 @@ internal static class NativeScreenNavigation
             if (el.TryCast<SIButton>() is not { } btn) continue;
             var ev = NativeGameFlow.DescribeButtonEvents(btn);
             var label = NativeGameFlow.ReadButtonText(btn).Trim();
-            if (el.name == "SIButton" &&
-                ev.Contains("OpenSubtab", StringComparison.OrdinalIgnoreCase) &&
-                (label.Equals("消息", StringComparison.OrdinalIgnoreCase) ||
-                 label.Equals("Messages", StringComparison.OrdinalIgnoreCase) ||
-                 label.Equals("Inbox", StringComparison.OrdinalIgnoreCase)))
+            var title = label.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (ev.Contains("OpenSubtab", StringComparison.OrdinalIgnoreCase) &&
+                title.Length is 1 or 2 && (title.Length == 1 || int.TryParse(title[1], out _)) &&
+                (title[0] == "消息" || title[0].Equals("Messages", StringComparison.OrdinalIgnoreCase) ||
+                 title[0].Equals("Inbox", StringComparison.OrdinalIgnoreCase)))
             {
                 if (NativeUiTableHelper.ClickButton(btn)) return true;
             }
@@ -374,6 +375,7 @@ internal static class NativeScreenNavigation
     {
         var expectedLabels = pageGuid.ToLowerInvariant() switch
         {
+            NativeClubAndTransfers.ClubHomePageGuid => new[] { "俱乐部", "Club" },
             PortalGuid => new[] { "经理中心", "Portal", "Home" },
             _ when string.Equals(pageGuid, NativeClubAndTransfers.SquadPageGuid, StringComparison.OrdinalIgnoreCase) => new[] { "阵容", "Squad" },
             _ when string.Equals(pageGuid, TacticsGuid, StringComparison.OrdinalIgnoreCase) => new[] { "战术", "Tactics" },
@@ -561,13 +563,24 @@ internal static class NativeScreenNavigation
     private static async Task<NavigationOutcome> OpenFirstTeamSubpageAsync(
         string screen, string guid, Func<bool> readyCheck, CancellationToken ct)
     {
+        return await OpenSecondaryPageAsync(screen, NativeClubAndTransfers.SquadPageGuid, "一线队", "First Team", guid, readyCheck, ct);
+    }
+
+    private static bool IsOppositionReportOpen() => NativeUiTableHelper.AllElements().Any(el =>
+        el.name == "navigation-tab-title-text" && NativeUiTableHelper.IsShown(el) && el.TryCast<TextElement>() is { } text &&
+        NativeUiTableHelper.ReadPlainText(text) is "阵形分析" or "阵型分析" or "Formation Analysis" or "进球分析" or "Goal Analysis");
+
+    internal static async Task<NavigationOutcome> OpenSecondaryPageAsync(string screen, string parentGuid,
+        string localizedMenu, string englishMenu, string? guid, Func<bool> readyCheck, CancellationToken ct,
+        string[]? entryLabels = null)
+    {
         if (await MainThreadDispatcher.RunAsync(readyCheck, ct))
             return NavigationOutcome.Reached("none", true, $"Already on {screen}.");
         await MainThreadDispatcher.RunAsync(() =>
         {
-            if (FindSecondaryMenu("一线队", "First Team") is not null) return;
+            if (FindSecondaryMenu(localizedMenu, englishMenu) is not null) return;
             ClosePanelsForPortalOnMainThread();
-            TryClickPrimaryTabOnMainThread(NativeClubAndTransfers.SquadPageGuid);
+            TryClickPrimaryTabOnMainThread(parentGuid);
         }, ct);
         IntPtr opened = IntPtr.Zero;
         var sent = false;
@@ -577,15 +590,15 @@ internal static class NativeScreenNavigation
             var ready = await MainThreadDispatcher.RunAsync(() =>
             {
                 if (readyCheck()) return true;
-                if (!sent) sent = TrySelectSecondaryPage("一线队", "First Team", guid, ref opened);
+                if (!sent) sent = TrySelectSecondaryPage(localizedMenu, englishMenu, guid, ref opened, entryLabels);
                 return false;
             }, ct);
-            if (ready) return NavigationOutcome.Reached("subtab", true, $"First-team {screen} controls are ready.");
+            if (ready) return NavigationOutcome.Reached("subtab", true, $"{screen} controls are ready.");
         }
-        if (!sent && screen == "registration")
+        if (!sent && screen == "registration" && guid is not null)
             return await OpenSubpageOutcomeAsync(screen, NativeClubAndTransfers.SquadPageGuid, guid, ct, readyCheck);
-        return NavigationOutcome.Failed(sent ? $"First-team {screen} controls did not finish loading." :
-            $"The first-team menu did not expose {screen}.");
+        return NavigationOutcome.Failed(sent ? $"{screen} controls did not finish loading." :
+            $"The {englishMenu} menu did not expose {screen}.");
     }
 
     private static SIDropdown? FindSecondaryMenu(string localized, string english)
@@ -601,13 +614,15 @@ internal static class NativeScreenNavigation
         return null;
     }
 
-    private static bool TrySelectSecondaryPage(string localized, string english, string guid, ref IntPtr opened)
+    private static bool TrySelectSecondaryPage(string localized, string english, string? guid, ref IntPtr opened, string[]? entryLabels = null)
     {
         var menu = FindSecondaryMenu(localized, english);
         if (menu is null) return false;
         if (menu.m_choices is { } choices)
             for (var i = 0; i < choices.Count; i++)
-                if (PageGuid(choices[i]) == guid && menu.SelectionEvents is { Count: > 0 } events &&
+                if (((guid is not null && PageGuid(choices[i]) == guid) ||
+                     (entryLabels is not null && entryLabels.Contains(GameActionExecutor.ExtractChoiceText(choices[i]).Trim(), StringComparer.OrdinalIgnoreCase))) &&
+                    menu.SelectionEvents is { Count: > 0 } events &&
                     BindingAccess.UiEvents is { } queue)
                 {
                     menu.OnSelectionChangedInternal(i);
