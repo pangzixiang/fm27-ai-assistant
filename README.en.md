@@ -13,7 +13,7 @@ Download the full package and checksum from the [v2.1.7 release](https://github.
 3. Start FM27 from Steam and load a career. The interface plugin starts the MCP once the game interface is ready. The MCP exits when FM27 closes.
 4. Add a Streamable HTTP MCP in your chosen client at `http://127.0.0.1:5728/mcp`. Manage projects, models and conversations in the client.
 
-Startup diagnostics are in `%LOCALAPPDATA%\FM27AiAssistant\bootstrap.log` and `mcp.log`. The compatibility gate targets Windows Steam FM27 `27.1.1.2511875` (Build `26797085`). A new build starts the game and records that it is awaiting validation. With FM27 closed, `disable-mod.ps1` pauses the loader and `enable-mod.ps1` restores it.
+Startup diagnostics are in `%LOCALAPPDATA%\FM27AiAssistant\bootstrap.log` and `mcp.log`. The loader checks game file fingerprints for FM27 `27.1.1.2511875` (Steam Build `26797085`) and `27.2.0.2531741` (Steam Build `27154886`). A new build starts the game and records that it is awaiting validation. With FM27 closed, `disable-mod.ps1` pauses the loader and `enable-mod.ps1` restores it.
 
 Both Skills are installed under `BepInEx\fm27-mcp\skills`. Import the folders into your chosen Agent project. Use `fm27-mcp-use` to connect, check the active save, preview actions and reconnect. [Usage Skill](skills/fm27-mcp-use/SKILL.md)
 

@@ -1,5 +1,5 @@
-using System.Text.RegularExpressions;
 using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 using FM.UI;
 using SI.Bindable;
@@ -556,10 +556,10 @@ internal static partial class GameActionExecutor
         {
             var isCaptain = operation == "set_captain";
             var beforeName = isCaptain ? beforeSnap.CaptainName : beforeSnap.ViceCaptainName;
-            var resolvedWanted = await MainThreadDispatcher.RunAsync(() => ResolveSquadPlayer(player), ct);
-            var wantedName = resolvedWanted.PlayerName ?? player;
-            if (!string.IsNullOrWhiteSpace(beforeName) &&
-                beforeName.Equals(wantedName, StringComparison.OrdinalIgnoreCase))
+            var wantedName = int.TryParse(player, out _)
+                ? await MainThreadDispatcher.RunAsync(() => ResolveSquadPlayer(player).PlayerName ?? player, ct)
+                : CaptainChoiceRules.Name(player);
+            if (PlayerNameMatching.MatchesExact(beforeName, wantedName))
             {
                 return new GameActionApplyResult
                 {
@@ -572,24 +572,36 @@ internal static partial class GameActionExecutor
             }
             var sourceSuffix = isCaptain ? ".ChangeCaptain" : ".ChangeViceCaptain";
 
-            var selected = await MainThreadDispatcher.RunAsync(() => SelectCaptainDropdownOnMainThread(sourceSuffix, player), ct);
+            var waitingForChoices = await MainThreadDispatcher.RunAsync(() =>
+            {
+                var dropdown = NativeV101Readers.FindCaptainDropdown(sourceSuffix);
+                if (dropdown is not { enabledInHierarchy: true } || dropdown.m_choices is { Count: > 0 }) return false;
+                dropdown.ShowDropdown();
+                return true;
+            }, ct);
+            for (var i = 0; waitingForChoices && i < 12; i++)
+            {
+                await Task.Delay(150, ct);
+                waitingForChoices = await MainThreadDispatcher.RunAsync(() =>
+                    NativeV101Readers.FindCaptainDropdown(sourceSuffix)?.m_choices is not { Count: > 0 }, ct);
+            }
+            var selected = await MainThreadDispatcher.RunAsync(() => SelectCaptainDropdownOnMainThread(sourceSuffix, wantedName), ct);
             if (!selected.Ok) return Failed(selected.Error ?? "无法选择该队长人选。", beforeName);
 
+            var binding = isCaptain ? "Human.Team.Captain.Name" : "Human.Team.ViceCaptain.Name";
             // Confirm "Are you sure..." dialog if it pops up.
             for (var i = 0; i < 20; i++)
             {
                 await Task.Delay(250, ct);
                 if (await MainThreadDispatcher.RunAsync(() => ConfirmVisibleDialog(), ct)) break;
-                var now = await MainThreadDispatcher.RunAsync(() => NativeV101Readers.ReadCaptains(out _), ct);
-                var currentName = isCaptain ? now.CaptainName : now.ViceCaptainName;
+                var currentName = await MainThreadDispatcher.RunAsync(() => BindingAccess.TryReadString(binding), ct);
                 if (string.Equals(currentName, selected.PickedName, StringComparison.OrdinalIgnoreCase)) break;
             }
 
             // Wait for global captain binding to update.
             for (var i = 0; i < 20; i++)
             {
-                var now = await MainThreadDispatcher.RunAsync(() => NativeV101Readers.ReadCaptains(out _), ct);
-                var currentName = isCaptain ? now.CaptainName : now.ViceCaptainName;
+                var currentName = await MainThreadDispatcher.RunAsync(() => BindingAccess.TryReadString(binding), ct);
                 if (string.Equals(currentName, selected.PickedName, StringComparison.OrdinalIgnoreCase)) break;
                 await Task.Delay(250, ct);
             }
@@ -653,63 +665,17 @@ internal static partial class GameActionExecutor
 
     private static (bool Ok, string? PickedName, string? Error) SelectCaptainDropdownOnMainThread(string sourceSuffix, string wanted)
     {
-        var resolved = ResolveSquadPlayer(wanted);
-        var wantedName = resolved.PlayerName ?? wanted;
+        var dropdown = NativeV101Readers.FindCaptainDropdown(sourceSuffix);
+        if (dropdown is not { enabledInHierarchy: true } || dropdown.m_choices is not { Count: > 0 })
+            return (false, null, "队长页面当前没有可用的更换选项。");
 
-        SIDropdown? dropdown = null;
-        foreach (var e in NativeUiTableHelper.AllElements())
-        {
-            if (!NativeUiTableHelper.IsShown(e)) continue;
-            var dd = e.TryCast<SIDropdown>();
-            if (dd is null || !dd.enabledInHierarchy) continue;
-            foreach (var ctx in NativeUiTableHelper.EnumerateEventContexts(dd))
-            {
-                var src = NativeUiTableHelper.ReadEventSourcePath(ctx) ?? string.Empty;
-                if (src.Contains(sourceSuffix, StringComparison.OrdinalIgnoreCase))
-                {
-                    dropdown = dd;
-                    break;
-                }
-            }
-            if (dropdown is not null) break;
-        }
-        if (dropdown?.m_choices is not { Count: > 0 } choices)
-            return (false, null, "队长页面当前没有可用的更换下拉框（副队长每天仅可更换一次）。");
+        var choicesSnapshot = NativeV101Readers.ReadCaptainChoices(dropdown);
+        var (picked, error) = CaptainChoiceRules.Find(choicesSnapshot, wanted);
+        if (picked is null) return (false, null, error);
 
-        var bestIndex = -1;
-        string? bestClean = null;
-        for (var i = 0; i < choices.Count; i++)
-        {
-            if (IsDropdownChoiceDisabled(choices[i])) continue;
-            var raw = ExtractChoiceText(choices[i]).Trim();
-            if (raw.Contains("不可用", StringComparison.Ordinal) || raw.Contains("Unavailable", StringComparison.OrdinalIgnoreCase))
-                continue;
-            var clean = NormalizeCaptainChoice(raw);
-            if (clean.Equals(wantedName, StringComparison.OrdinalIgnoreCase))
-            {
-                bestIndex = i;
-                bestClean = clean;
-                break;
-            }
-            if (bestIndex < 0 && clean.Contains(wantedName, StringComparison.OrdinalIgnoreCase))
-            {
-                bestIndex = i;
-                bestClean = clean;
-            }
-        }
-        if (bestIndex < 0) return (false, null, $"候选列表中未找到可用的「{wantedName}」。");
-
-        dropdown.OnSelectionChangedInternal(bestIndex);
+        dropdown.OnSelectionChangedInternal(picked.Index);
         if (dropdown.SelectionEvents is { Count: > 0 } evs) BindingAccess.UiEvents?.QueueEvents(evs);
-        return (true, bestClean, null);
-    }
-
-    private static string NormalizeCaptainChoice(string text)
-    {
-        var s = text.Trim();
-        if (s.StartsWith("已选", StringComparison.Ordinal)) s = s[2..].Trim();
-        s = Regex.Replace(s, @"\s*[\(（][^)）]*[\)）]$", string.Empty).Trim();
-        return s;
+        return (true, picked.Name, null);
     }
 
     private static bool PressStandInRemoveButtonOnMainThread(int? playerId, string playerName)
@@ -809,7 +775,12 @@ internal static partial class GameActionExecutor
 
     private static async Task<CaptainsSnapshot> ReadCaptainsSettledAsync(CancellationToken ct)
     {
-        var snap = await MainThreadDispatcher.RunAsync(() => NativeV101Readers.ReadCaptains(out _), ct);
+        var (snapshot, newlyBound) = await MainThreadDispatcher.RunAsync(() =>
+        {
+            var snapshot = NativeV101Readers.ReadCaptains(out var newlyBound);
+            return (snapshot, newlyBound);
+        }, ct);
+        if (!newlyBound) return snapshot;
         await Task.Delay(250, ct);
         return await MainThreadDispatcher.RunAsync(() => NativeV101Readers.ReadCaptains(out _), ct);
     }
@@ -824,9 +795,7 @@ internal static partial class GameActionExecutor
         var snap = await ReadCaptainsSettledAsync(ct);
         if (operation == "set_captain")
         {
-            var ok = !string.IsNullOrWhiteSpace(snap.CaptainName) &&
-                     (snap.CaptainName.Equals(player, StringComparison.OrdinalIgnoreCase) ||
-                      snap.CaptainName.Contains(player, StringComparison.OrdinalIgnoreCase));
+            var ok = PlayerNameMatching.MatchesExact(snap.CaptainName, player);
             return new GameActionApplyResult
             {
                 Submitted = submitted, ObservedStatus = ok ? VerificationStatus.Applied : VerificationStatus.Unverified,
@@ -836,9 +805,7 @@ internal static partial class GameActionExecutor
         }
         if (operation == "set_vice_captain")
         {
-            var ok = !string.IsNullOrWhiteSpace(snap.ViceCaptainName) &&
-                     (snap.ViceCaptainName.Equals(player, StringComparison.OrdinalIgnoreCase) ||
-                      snap.ViceCaptainName.Contains(player, StringComparison.OrdinalIgnoreCase));
+            var ok = PlayerNameMatching.MatchesExact(snap.ViceCaptainName, player);
             return new GameActionApplyResult
             {
                 Submitted = submitted, ObservedStatus = ok ? VerificationStatus.Applied : VerificationStatus.Unverified,

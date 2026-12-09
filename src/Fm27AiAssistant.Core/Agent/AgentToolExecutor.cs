@@ -420,6 +420,8 @@ internal sealed partial class AgentToolExecutor
                     captains.CanQuickPickStandIns,
                     captains.CaptainCandidates,
                     captains.ViceCaptainCandidates,
+                    captains.CaptainChoices,
+                    captains.ViceCaptainChoices,
                     navigationHint = captains.IsPageOpen ? null : ToolNavigationHints.Captains(_english)
                 }, $"Captain: {captains.CaptainName ?? "-"} · Vice: {captains.ViceCaptainName ?? "-"}");
             }

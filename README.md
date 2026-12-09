@@ -15,7 +15,7 @@
 3. 从 Steam 正常打开 FM27，载入职业存档。游戏接口就绪时会启动本机 MCP 进程。FM27 退出后，MCP 端口随之关闭。
 4. 在你选择的客户端添加 Streamable HTTP MCP，填入 `http://127.0.0.1:5728/mcp` 即可连接。客户端负责模型、项目和会话配置。
 
-启动诊断在 `%LOCALAPPDATA%\FM27AiAssistant\bootstrap.log` 和 `mcp.log`。版本检查目标是 Windows Steam FM27 `27.1.1.2511875`（Build `26797085`）。遇到未验收版本，加载入口记录原因，FM27 继续启动。关闭游戏后，可用 `disable-mod.ps1` 暂停加载，用 `enable-mod.ps1` 恢复加载。
+启动诊断在 `%LOCALAPPDATA%\FM27AiAssistant\bootstrap.log` 和 `mcp.log`。加载入口按 Steam Build 校验游戏文件指纹，支持 FM27 `27.1.1.2511875`（`26797085`）和 `27.2.0.2531741`（`27154886`）。遇到未验收版本，加载入口记录原因，FM27 继续启动。关闭游戏后，可用 `disable-mod.ps1` 暂停加载，用 `enable-mod.ps1` 恢复加载。
 
 安装后可把 `BepInEx\fm27-mcp\skills` 下的两个目录导入你选定的客户端项目。首次连接、查询阵容、提案确认与断线重连使用 `fm27-mcp-use`。[使用 Skill](skills/fm27-mcp-use/SKILL.md)
 

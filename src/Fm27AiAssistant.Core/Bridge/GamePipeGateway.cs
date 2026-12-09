@@ -138,6 +138,9 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
     public Task<ScreenshotResultSnapshot> CaptureScreenshotAsync(string filePath, CancellationToken cancellationToken = default) =>
         RequestAsync<ScreenshotResultSnapshot>(new(GamePipeOperation.CaptureScreenshot, Query: filePath), cancellationToken);
 
+    public Task<ScreenSnapshot> QueryScreenSnapshotAsync(ScreenSnapshotRequest request, CancellationToken cancellationToken = default) =>
+        RequestAsync<ScreenSnapshot>(new(GamePipeOperation.ScreenSnapshot, Screen: request), cancellationToken);
+
     public Task<UiDiagnosticsProbeSnapshot> QueryUiDiagnosticsProbeAsync(CancellationToken cancellationToken = default) =>
         RequestAsync<UiDiagnosticsProbeSnapshot>(new(GamePipeOperation.UiDiagnosticsProbe), cancellationToken);
 

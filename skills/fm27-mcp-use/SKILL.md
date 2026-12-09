@@ -3,7 +3,7 @@ name: fm27-mcp-use
 description: Connect an Agent to Football Manager 27 MCP, verify the active save, read game data, and preview and confirm game actions. Use for first connection, errors after restarting FM27, or a request about the running save.
 ---
 
-# 使用 FM27 MCP（v2.2.0 · 49 工具精简版）
+# 使用 FM27 MCP（v2.2.16）
 
 > **维护边界（只读）**：本技能由 `fm27-ai-assistant` 发版维护，升级时直接覆盖。游玩实战偏好与战术经验请写入 `fm27-play-notes`（并保持 ≤ 8 KB，已修 bug 及时删除）。
 
@@ -16,6 +16,17 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
   - 同一次决策的多个独立改动用 `propose_batch`（`items[{tool, arguments}]` 裸工具名，≤ 30 项，禁嵌套、禁混比赛内外）；纯战术/首发/角色/对手指令批量可直接用 `propose_tactic_change(operation="batch", changes=[...])`。
   - 返回 `Processing`/`Queued` 时用 `check_proposal(proposal_id=..., timeout_seconds=25)` 等待结果；瞬时回读或断线恢复用 `check_proposal(proposal_id=... 或 request_id=..., timeout_seconds=0)`；`PartialStopped` 先回读再仅重提剩余步。
 - **只读与切页**：只读 `get_*` 不静默切页；需要特定页面时显式调用 `navigate_to_screen`（返回 `navigated`/`pageReady`/`route`）。
+
+### 界面排障优先读原生快照
+
+遇到陌生页面、动作被拒、按钮似乎缺失或回执与预期不符，先调 `get_screen_snapshot()`。读取当前页面或已识别弹窗的文字与控件状态，再选择对应的业务工具。子页以可见标题和表头为准，`activeScreen` 有时只标出上层页面。`bounds` 使用 Unity 面板坐标。读取快照不会点击、滚动或切页。
+
+- 找按钮用 `get_screen_snapshot(section="controls", query="继续")`。看 `enabled` 和可用时的 `selected`。识别到模态弹窗时结果聚焦弹窗。
+- 读名单用 `get_screen_snapshot(section="tables")`。同一 `tableId`、`rowIndex`、`columnId` 的条目属于同一单元格；`columnLabel` 是可读取的表头。普通列表可能只有行号，图标格可能只有列 ID。
+- 用 `section="text"` 读正文。按 `nextOffset` 翻页，或用 `query` 按文字、控件名、列 ID 或表头缩小结果。每次读取当前帧，页面切换后从头读取。`scanTruncated` 表示到达遍历上限。
+- 需要核对球场画面、纯图形或未映射的视觉细节时再截图。上报文字或控件问题可用 `report_issue(include_screenshot=false)` 附上快照证据。
+
+队长任命先读 `get_set_pieces_and_roles(section="captains")` 的 `captainChoices` 或 `viceCaptainChoices`。用 `label` 看游戏原文，用每一行的 `enabled` 判断该球员能否任命。页面级 `canChangeCaptain` 只表示下拉框可用。
 
 ## 2. 日常推进、弹窗、对话与收件箱
 

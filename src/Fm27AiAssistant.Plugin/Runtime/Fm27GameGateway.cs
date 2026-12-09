@@ -342,6 +342,9 @@ internal sealed class Fm27GameGateway : IGameGateway
     public Task<ScreenshotResultSnapshot> CaptureScreenshotAsync(string filePath, CancellationToken cancellationToken = default) =>
         NativeScreenshotAndDiagnostics.CaptureScreenshotAsync(filePath, cancellationToken);
 
+    public Task<ScreenSnapshot> QueryScreenSnapshotAsync(ScreenSnapshotRequest request, CancellationToken cancellationToken = default) =>
+        MainThreadDispatcher.RunAsync(() => NativeScreenSnapshot.Read(request), cancellationToken);
+
     public Task<UiDiagnosticsProbeSnapshot> QueryUiDiagnosticsProbeAsync(CancellationToken cancellationToken = default) =>
         MainThreadDispatcher.RunAsync(NativeScreenshotAndDiagnostics.ReadUiDiagnosticsProbeOnMainThread, cancellationToken);
 

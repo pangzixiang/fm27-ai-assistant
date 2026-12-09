@@ -3,20 +3,29 @@ using System.Text.RegularExpressions;
 
 namespace Fm27AiAssistant.Bootstrap;
 
-internal sealed record BuildDecision(bool Supported, string Message);
+internal sealed record BuildDecision(bool Supported, string Message, string? Build = null);
 
 internal static class SteamBuildGate
 {
-    public const string SupportedBuild = "26797085";
+    private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Builds =
+        new Dictionary<string, IReadOnlyDictionary<string, string>>
+        {
+            ["26797085"] = new Dictionary<string, string>
+            {
+                ["fm.exe"] = "F8A46C63CDAAB5710A6520094C93E0766998A9DBB07161BE7923B6AC13E09FE6",
+                ["GameAssembly.dll"] = "8B5707A924A6C8CB493CD67BC620BE25A456AE5DC6B6F313F3F1D4F70FDEB552",
+                ["fm_Data/il2cpp_data/Metadata/global-metadata.dat"] = "A307BA7844C35D9E9EE2C63AC6DD2D4DAC74FFB730EA903444FC1F0B0BAAC8FD"
+            },
+            ["27154886"] = new Dictionary<string, string>
+            {
+                ["fm.exe"] = "0F9E23144B3F79D28641A21090781C80960F9921E078ECC466850778A00C4547",
+                ["GameAssembly.dll"] = "451A2B1DE7ECECEE94DB9031C1F607541C967D0876033F8BCAC907071C37A7CB",
+                ["fm_Data/il2cpp_data/Metadata/global-metadata.dat"] = "169A6769949FE20CCFD0DC82C22A665A5B9BD7F2BCE74B0B3801475992AF4068"
+            }
+        };
 
-    public static IReadOnlyDictionary<string, string> SupportedFiles { get; } = new Dictionary<string, string>
-    {
-        ["fm.exe"] = "F8A46C63CDAAB5710A6520094C93E0766998A9DBB07161BE7923B6AC13E09FE6",
-        ["GameAssembly.dll"] = "8B5707A924A6C8CB493CD67BC620BE25A456AE5DC6B6F313F3F1D4F70FDEB552",
-        ["fm_Data/il2cpp_data/Metadata/global-metadata.dat"] = "A307BA7844C35D9E9EE2C63AC6DD2D4DAC74FFB730EA903444FC1F0B0BAAC8FD"
-    };
-
-    public static BuildDecision Check(string executable, string supportedBuild, IReadOnlyDictionary<string, string> fingerprints)
+    public static BuildDecision Check(string executable,
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? builds = null)
     {
         var game = new FileInfo(executable).Directory;
         if (!string.Equals(Path.GetFileName(executable), "fm.exe", StringComparison.OrdinalIgnoreCase) ||
@@ -31,8 +40,8 @@ internal static class SteamBuildGate
         if (ReadField(contents, "appid") != "4530370" ||
             !ReadField(contents, "installdir").Equals(game.Name, StringComparison.OrdinalIgnoreCase))
             return new(false, "FM27 Steam manifest does not identify this installation.");
-        if (build != supportedBuild)
-            return new(false, $"FM27 Steam build {build} is awaiting compatibility verification (expected {supportedBuild}).");
+        if (!(builds ?? Builds).TryGetValue(build, out var fingerprints))
+            return new(false, $"FM27 Steam build {build} is awaiting compatibility verification.");
 
         foreach (var (relativePath, expectedSha256) in fingerprints)
         {
@@ -45,7 +54,7 @@ internal static class SteamBuildGate
                 return new(false, $"FM27 build {build} fingerprint changed for {relativePath}.");
         }
 
-        return new(true, $"FM27 Steam build {build} matched the supported fingerprints.");
+        return new(true, $"FM27 Steam build {build} matched the supported fingerprints.", build);
     }
 
     private static string ReadField(string contents, string key) => Regex.Match(contents,

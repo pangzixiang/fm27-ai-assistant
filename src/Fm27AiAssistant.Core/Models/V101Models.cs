@@ -53,6 +53,8 @@ public sealed record CaptainStandInSnapshot
     public int? PlayerId { get; init; }
 }
 
+public sealed record CaptainChoice(int Index, string Name, string Label, bool Enabled);
+
 public sealed record CaptainsSnapshot
 {
     public string? CaptainName { get; init; }
@@ -64,6 +66,8 @@ public sealed record CaptainsSnapshot
     public bool CanChangeCaptain { get; init; }
     public bool CanChangeViceCaptain { get; init; }
     public bool CanQuickPickStandIns { get; init; }
+    public List<CaptainChoice> CaptainChoices { get; init; } = new();
+    public List<CaptainChoice> ViceCaptainChoices { get; init; } = new();
     public List<string> CaptainCandidates { get; init; } = new();
     public List<string> ViceCaptainCandidates { get; init; } = new();
     public string? NavigationHint { get; init; }

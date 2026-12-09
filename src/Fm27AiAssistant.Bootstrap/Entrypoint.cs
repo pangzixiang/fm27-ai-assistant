@@ -14,7 +14,7 @@ internal static class Entrypoint
         {
             using var game = Process.GetCurrentProcess();
             var executable = game.MainModule?.FileName ?? throw new InvalidOperationException("FM27 executable path is unavailable.");
-            var decision = SteamBuildGate.Check(executable, SteamBuildGate.SupportedBuild, SteamBuildGate.SupportedFiles);
+            var decision = SteamBuildGate.Check(executable);
             Report(decision.Message);
             if (!decision.Supported) return;
 
@@ -31,7 +31,7 @@ internal static class Entrypoint
             var entry = bepinex.GetType("Doorstop.Entrypoint", throwOnError: true)!;
             var start = entry.GetMethod("Start", BindingFlags.Public | BindingFlags.Static)
                 ?? throw new MissingMethodException(entry.FullName, "Start");
-            AppDomain.CurrentDomain.SetData("Fm27AiAssistant.VerifiedSteamBuild", SteamBuildGate.SupportedBuild);
+            AppDomain.CurrentDomain.SetData("Fm27AiAssistant.VerifiedSteamBuild", decision.Build);
             start.Invoke(null, null);
         }
         catch (Exception ex)

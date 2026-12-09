@@ -27,6 +27,8 @@ internal sealed class FmMcpTool : McpServerTool
             """{"type":"object","properties":{"policy":{"type":"string","enum":["assisted","supervised","full_auto"]},"auto_checkpoint_before_match":{"type":"boolean"},"checkpoint_prefix":{"type":"string"}},"required":["policy"],"additionalProperties":false}"""),
         new LlmToolDefinition("wait_for_match_event", "Block until a live match event or minute checkpoint. timeout_seconds=0 returns the captured event journal without blocking.",
             """{"type":"object","properties":{"timeout_seconds":{"type":"integer","minimum":0,"maximum":45,"default":25},"since_seq":{"type":"integer","minimum":0,"default":0},"limit":{"type":"integer","minimum":1,"maximum":200,"default":50},"watch_events":{"type":"array","items":{"type":"string","enum":["goal","red_card","yellow_card","injury","fatigue","dugout_advice","half_time","full_time","phase_change","tactics_panel_opened","dialog_opened","match_paused","minute_checkpoint"]}},"until_minute":{"type":"integer","minimum":1,"maximum":130},"minute_interval":{"type":"integer","minimum":1,"maximum":45},"fatigue_threshold":{"type":"integer","minimum":40,"maximum":85,"default":68},"fatigue_min_minute":{"type":"integer","minimum":1,"maximum":120,"default":55},"auto_pause_on_event":{"type":"boolean","default":true},"resume_first":{"type":"boolean","default":false},"include_live_state":{"type":"boolean","default":true}},"additionalProperties":false}"""),
+        new LlmToolDefinition("get_screen_snapshot", "Current native UI text, control states and indexed table cells. Each call reads a fresh frame.",
+            """{"type":"object","properties":{"section":{"type":"string","enum":["all","text","controls","tables"],"default":"all"},"query":{"type":"string","maxLength":120},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":300,"default":100}},"additionalProperties":false}"""),
         new LlmToolDefinition("capture_game_screenshot", "Capture the live FM27 frame; the PNG is returned directly as an MCP image and nothing is stored on the host.",
             """{"type":"object","properties":{"label":{"type":"string"},"category":{"type":"string","enum":["highlight","tactics","transfer","table","trophy","bug","general"],"default":"general"}},"additionalProperties":false}"""),
         new LlmToolDefinition("story_moment", "Record a highlight into the save chronicle (operation=record, optional screenshot) or query past moments (operation=query).",
@@ -45,7 +47,7 @@ internal sealed class FmMcpTool : McpServerTool
             schemaNode["properties"]!["request_id"] = new JsonObject
             {
                 ["type"] = "string",
-                ["description"] = "Caller-generated idempotency ID to recover this write's receipt."
+                ["description"] = "Client idempotency key for receipt recovery."
             };
         var schema = JsonSerializer.SerializeToElement(schemaNode);
         ProtocolTool = new Tool

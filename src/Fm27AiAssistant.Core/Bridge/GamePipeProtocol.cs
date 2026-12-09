@@ -47,11 +47,12 @@ public enum GamePipeOperation
     MatchEvents,
     DevelopmentSquad,
     LineupSnapshot,
-    OpponentIntel
+    OpponentIntel,
+    ScreenSnapshot
 }
 
 public sealed record GamePipeRequest(GamePipeOperation Operation, string? Query = null, int Number = 0,
-    ActionStep? Step = null, string? SaveBranchKey = null, string? MatchFingerprint = null, string? MatchId = null);
+    ActionStep? Step = null, string? SaveBranchKey = null, string? MatchFingerprint = null, string? MatchId = null, ScreenSnapshotRequest? Screen = null);
 
 public sealed record GamePipeResponse(JsonElement? Data = null, string? Error = null);
 
@@ -65,7 +66,7 @@ public static class GamePipeProtocol
     internal static string ObserverPipe(string pipeName) => pipeName + "-observer";
 
     internal static bool IsObservation(GamePipeOperation operation) =>
-        operation is GamePipeOperation.Header or GamePipeOperation.GameFlowState or GamePipeOperation.MatchDayFlow;
+        operation is GamePipeOperation.Header or GamePipeOperation.GameFlowState or GamePipeOperation.MatchDayFlow or GamePipeOperation.ScreenSnapshot;
 
     public static string LifetimePipe(string pipeName) => pipeName + ".lifetime";
 

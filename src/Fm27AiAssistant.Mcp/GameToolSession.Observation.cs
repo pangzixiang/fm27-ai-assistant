@@ -16,7 +16,7 @@ internal sealed partial class GameToolSession
     private const int FlowTransitionGraceMs = 6_000;
 
     private static bool IsObservationTool(string name) =>
-        name is "get_status" or "get_game_flow_state" or "get_match_day_flow" or "wait_for_state_change";
+        name is "get_screen_snapshot" or "get_status" or "get_game_flow_state" or "get_match_day_flow" or "wait_for_state_change";
 
     private async Task<(JsonElement Data, bool Error, byte[]? Png)> ObserveToolAsync(
         string name, JsonElement arguments, Stopwatch timer, CancellationToken ct,
@@ -25,6 +25,17 @@ internal sealed partial class GameToolSession
         (JsonElement, bool) result;
         if (name == "get_status")
             result = await StatusAsync(arguments, ct);
+        else if (name == "get_screen_snapshot")
+        {
+            CheckKeys(arguments, "section", "query", "offset", "limit");
+            var section = ReadString(arguments, "section") ?? "all";
+            var query = ReadString(arguments, "query") ?? "";
+            if (section is not ("all" or "controls" or "text" or "tables") || query.Length > 120)
+                throw new ArgumentException("Unsupported section or query longer than 120 characters.");
+            var request = new ScreenSnapshotRequest(section, query,
+                ReadInt(arguments, "offset", 0, 0, int.MaxValue), ReadInt(arguments, "limit", 100, 1, 300));
+            result = Reply(new { ok = true, data = await game.QueryScreenSnapshotAsync(request, ct) });
+        }
         else if (name == "get_match_day_flow")
         {
             CheckKeys(arguments);

@@ -1,3 +1,4 @@
+using Fm27AiAssistant.Core.Domain;
 using System.Text.RegularExpressions;
 using Fm27AiAssistant.Core.Models;
 using FM.UI;
@@ -279,6 +280,36 @@ internal static class NativeV101Readers
 
     // ------------------------------------------------------------------ 3. Captains & Stand-Ins
 
+    internal static SIDropdown? FindCaptainDropdown(string sourceSuffix)
+    {
+        foreach (var element in NativeUiTableHelper.AllElements())
+        {
+            if (element.TryCast<SIDropdown>() is not { } dropdown || !NativeUiTableHelper.IsShown(dropdown)) continue;
+            if (NativeUiTableHelper.EnumerateEventContexts(dropdown).Any(ctx =>
+                NativeUiTableHelper.ReadEventSourcePath(ctx)?.Contains(sourceSuffix, StringComparison.OrdinalIgnoreCase) == true))
+                return dropdown;
+        }
+        return null;
+    }
+
+    internal static bool IsCaptainSelectorMounted() => FindCaptainDropdown(".ChangeCaptain") is not null;
+
+    internal static List<CaptainChoice> ReadCaptainChoices(SIDropdown dropdown)
+    {
+        var result = new List<CaptainChoice>();
+        if (dropdown.m_choices is not { } choices) return result;
+        for (var i = 0; i < choices.Count; i++)
+        {
+            var choice = choices[i];
+            var label = BindingAccess.CleanRichText(GameActionExecutor.ExtractChoiceText(choice)).Trim();
+            if (label.Length == 0) continue;
+            result.Add(new CaptainChoice(i, CaptainChoiceRules.Name(label), label,
+                !GameActionExecutor.IsDropdownChoiceDisabled(choice) &&
+                !label.Contains("不可用") && !label.Contains("Unavailable", StringComparison.OrdinalIgnoreCase)));
+        }
+        return result;
+    }
+
     public static CaptainsSnapshot ReadCaptains(out bool newlyBound)
     {
         newlyBound = false;
@@ -295,8 +326,8 @@ internal static class NativeV101Readers
         var canChangeCaptain = false;
         var canChangeVice = false;
         var canQuickPick = false;
-        var captainCandidates = new List<string>();
-        var viceCandidates = new List<string>();
+        var captainCandidates = new List<CaptainChoice>();
+        var viceCandidates = new List<CaptainChoice>();
         string? standInTablePath = null;
 
         foreach (var e in elements)
@@ -328,7 +359,7 @@ internal static class NativeV101Readers
                         isPageOpen = true;
                         canChangeCaptain = true;
                         if (captainCandidates.Count == 0)
-                            captainCandidates = NativeSetPieceReader.Choices(capDd).Select(StripParenthetical).ToList();
+                            captainCandidates = ReadCaptainChoices(capDd);
                     }
                     else if (source.Contains(".ChangeViceCaptain", StringComparison.OrdinalIgnoreCase) &&
                              e.TryCast<SIDropdown>() is { enabledInHierarchy: true } viceDd)
@@ -336,7 +367,7 @@ internal static class NativeV101Readers
                         isPageOpen = true;
                         canChangeVice = true;
                         if (viceCandidates.Count == 0)
-                            viceCandidates = NativeSetPieceReader.Choices(viceDd).Select(StripParenthetical).ToList();
+                            viceCandidates = ReadCaptainChoices(viceDd);
                     }
                 }
             }
@@ -374,8 +405,10 @@ internal static class NativeV101Readers
             CanChangeCaptain = canChangeCaptain,
             CanChangeViceCaptain = canChangeVice,
             CanQuickPickStandIns = canQuickPick,
-            CaptainCandidates = captainCandidates,
-            ViceCaptainCandidates = viceCandidates
+            CaptainCandidates = captainCandidates.Select(c => StripParenthetical(c.Label)).ToList(),
+            CaptainChoices = captainCandidates,
+            ViceCaptainCandidates = viceCandidates.Select(c => StripParenthetical(c.Label)).ToList(),
+            ViceCaptainChoices = viceCandidates
         };
     }
 

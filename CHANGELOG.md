@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.16] - 2026-12-09
+
+- Add the read-only MCP tool `get_screen_snapshot` for visible native text, control state and table cells with row and column identifiers. The FM27 skill uses it first for UI troubleshooting.
+- Open the first-team captain selectors through the squad menu on FM27 27.2. Return per-player eligibility and the original option label, and use the same options for selection and readback (issue `a423472f4d`).
+- Recognize the verified Steam build 27154886 (27.2.0.2531741) alongside build 26797085.
+
 ## [2.2.15] - 2026-12-09
 
 ### Fixed

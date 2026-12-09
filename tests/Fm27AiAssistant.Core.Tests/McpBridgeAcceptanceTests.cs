@@ -284,19 +284,20 @@ public sealed class McpBridgeAcceptanceTests
             File.WriteAllText(executable, "fixture only");
             File.WriteAllText(metadata, "verified fixture");
             var files = new Dictionary<string, string> { ["GameAssembly.dll"] = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(metadata))) };
+            var builds = new Dictionary<string, IReadOnlyDictionary<string, string>> { ["26797085"] = files };
             var manifest = Path.Combine(steamApps.FullName, "appmanifest_4530370.acf");
             const string body = "\"AppState\"\n{\n\t\"appid\"\t\"4530370\"\n\t\"installdir\"\t\"Football Manager 27\"\n\t\"buildid\"\t\"{0}\"\n}";
             File.WriteAllText(manifest, body.Replace("{0}", "26797085"));
-            Assert.True(SteamBuildGate.Check(executable, "26797085", files).Supported);
+            Assert.True(SteamBuildGate.Check(executable, builds).Supported);
 
             File.WriteAllText(manifest, body.Replace("{0}", "26797086"));
-            var unknown = SteamBuildGate.Check(executable, "26797085", files);
+            var unknown = SteamBuildGate.Check(executable, builds);
             Assert.False(unknown.Supported);
             Assert.Contains("26797086", unknown.Message);
 
             File.WriteAllText(manifest, body.Replace("{0}", "26797085"));
             File.AppendAllText(metadata, "changed");
-            Assert.False(SteamBuildGate.Check(executable, "26797085", files).Supported);
+            Assert.False(SteamBuildGate.Check(executable, builds).Supported);
         }
         finally { temporary.Delete(recursive: true); }
     }
@@ -320,7 +321,14 @@ public sealed class McpBridgeAcceptanceTests
             var listJsonBytes = Encoding.UTF8.GetByteCount(list.GetRawText());
             Assert.True(listJsonBytes <= 33_000, $"tools/list JSON size was {listJsonBytes} bytes");
             var names = list.GetProperty("tools").EnumerateArray().Select(tool => tool.GetProperty("name").GetString()).ToArray();
-            Assert.Equal(49, names.Length);
+            Assert.Equal(50, names.Length);
+            Assert.True(list.GetProperty("tools").EnumerateArray().Single(t => t.GetProperty("name").GetString() == "get_screen_snapshot").GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean());
+            var snapshot = await client.ToolAsync("get_screen_snapshot", new { section = "tables", query = "球员", limit = 1 });
+            var cell = snapshot.GetProperty("data").GetProperty("items")[0];
+            Assert.Equal("球员", cell.GetProperty("columnLabel").GetString());
+            Assert.Equal(7, cell.GetProperty("rowIndex").GetInt32());
+            Assert.Equal("name", cell.GetProperty("columnId").GetString());
+            Assert.Equal(new ScreenSnapshotRequest("tables", "球员", 0, 1), game.LastScreenRequest);
             Assert.Contains("wait_for_match_event", names);
             Assert.DoesNotContain("get_match_events", names);
             Assert.Contains("get_club_management", names);
@@ -845,6 +853,14 @@ public sealed class McpBridgeAcceptanceTests
         public int Submissions => Volatile.Read(ref _submissions);
 
         public string? LastKickoffPause { get; private set; }
+
+        public ScreenSnapshotRequest? LastScreenRequest { get; private set; }
+        public Task<ScreenSnapshot> QueryScreenSnapshotAsync(ScreenSnapshotRequest request, CancellationToken ct = default)
+        {
+            LastScreenRequest = request;
+            var cell = new ScreenItem("text", "Fixture player", null, new(0, 0, 100, 20), null, null, 1, 7, "name", "球员");
+            return Task.FromResult(new ScreenSnapshot("Squad", "screen", 1920, 1080, [cell], 1, null, false));
+        }
 
         public Task<MatchDayFlowSnapshot> QueryMatchDayFlowAsync(CancellationToken ct = default) =>
             Task.FromResult(new MatchDayFlowSnapshot

@@ -136,8 +136,7 @@ internal static class NativeScreenNavigation
             case "opponent_report":
                 return await OpenSimplePageOutcomeAsync(normalized, OppositionReportPageGuid, ct);
             case "captains":
-                return await OpenSubpageOutcomeAsync(normalized, NativeV101Readers.DynamicsPageGuid, NativeV101Readers.CaptainsPageGuid, ct,
-                    () => NativeV101Readers.ReadCaptains(out _).IsPageOpen);
+                return await OpenCaptainsAsync(ct);
             case "coach_assignments":
                 return await OpenSubpageOutcomeAsync(normalized, NativeV101Readers.TrainingPageGuid, NativeV101Readers.CoachAssignmentsPageGuid, ct,
                     () => NativeV101Readers.ReadCoachAssignments(out _).IsPageOpen);
@@ -556,6 +555,57 @@ internal static class NativeScreenNavigation
         return NavigationOutcome.Failed($"Requested navigation to {screen}, but target page did not become ready.",
             await MainThreadDispatcher.RunAsync(DescribeVisibleNavigationEntriesOnMainThread, ct));
     }
+
+    private static async Task<NavigationOutcome> OpenCaptainsAsync(CancellationToken ct)
+    {
+        if (await MainThreadDispatcher.RunAsync(NativeV101Readers.IsCaptainSelectorMounted, ct))
+            return NavigationOutcome.Reached("none", true, "Captain selectors are ready.");
+        await MainThreadDispatcher.RunAsync(() =>
+        {
+            if (FindFirstTeamMenu() is not null) return;
+            ClosePanelsForPortalOnMainThread();
+            TryClickPrimaryTabOnMainThread(NativeClubAndTransfers.SquadPageGuid);
+        }, ct);
+        IntPtr opened = IntPtr.Zero;
+        var sent = false;
+        for (var attempt = 0; attempt < 24; attempt++)
+        {
+            await Task.Delay(250, ct);
+            var ready = await MainThreadDispatcher.RunAsync(() =>
+            {
+                if (NativeV101Readers.IsCaptainSelectorMounted()) return true;
+                if (sent) return false;
+                var team = FindFirstTeamMenu();
+                if (team is null) return false;
+                if (team.m_choices is { } choices)
+                    for (var i = 0; i < choices.Count; i++)
+                        if (PageGuid(choices[i]) == NativeV101Readers.CaptainsPageGuid &&
+                            team.SelectionEvents is { Count: > 0 } events && BindingAccess.UiEvents is { } queue)
+                        {
+                            team.OnSelectionChangedInternal(i);
+                            queue.QueueEvents(events);
+                            team.CloseSelfAndAllChildren();
+                            sent = true;
+                            return false;
+                        }
+                if (opened != team.Pointer)
+                {
+                    team.LazyBindChoices();
+                    team.ShowDropdown();
+                    opened = team.Pointer;
+                }
+                return false;
+            }, ct);
+            if (ready) return NavigationOutcome.Reached("subtab", true, "First-team captain selectors are ready.");
+        }
+        return NavigationOutcome.Failed(sent ? "The first-team captain controls did not finish loading." :
+            "The first-team menu did not expose the Captains entry.");
+    }
+
+    private static SIDropdown? FindFirstTeamMenu() =>
+        NativeUiTableHelper.AllElements().Where(e => e.name == "SecondaryTabDropdownButton")
+            .Select(e => e.TryCast<SIDropdown>()).FirstOrDefault(dd => dd is { enabledInHierarchy: true } &&
+                NativeUiTableHelper.IsShown(dd) && NativeGameFlow.ReadButtonText(dd).Trim() is "一线队" or "First Team");
 
     internal static async Task<NavigationOutcome> OpenSubpageOutcomeAsync(
         string screen, string parentGuid, string childGuid, CancellationToken ct, Func<bool> readyCheck)
