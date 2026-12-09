@@ -110,9 +110,10 @@ def record(db, name, args, out, row, ctx):
         packet.update(
             kind="checkpoint",
             body={
+                "outsideMatch": flow.get("isDuringMatch") is False,
                 "lastMatch": ctx.get("lastMatch")
                 if ctx.get("scheduleDay") == day
-                else None
+                else None,
             },
         )
     elif name == "story_moment" and info.get("momentId"):

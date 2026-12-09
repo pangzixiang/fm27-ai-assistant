@@ -152,6 +152,8 @@ def project(db, p, at):
     official = {}
     changed = {}
     proofs = {}
+    kickoff = {}
+    saved_attempt = {}
     rows = db.execute("""SELECT p.* FROM packets p JOIN branches b USING(branch,club)
         WHERE kind IN ('result','rewind','checkpoint','kickoff') ORDER BY at,id""")
     for row in rows:
@@ -162,8 +164,12 @@ def project(db, p, at):
         kind = row["kind"]
         if kind == "kickoff":
             proofs.pop(branch, None)
+            saved_attempt.pop(branch, None)
+            kickoff[branch] = (row["attempt"], row["day"], body.get("fixture"))
         elif kind == "rewind":
             proofs.pop(branch, None)
+            kickoff.pop(branch, None)
+            saved_attempt.pop(branch, None)
             last_day = body.get("lastDate")
             for fixture, attempt in list(current.items()):
                 day = attempts[attempt]["day"]
@@ -173,6 +179,16 @@ def project(db, p, at):
         elif kind == "checkpoint":
             proof = body.get("lastMatch") or {}
             proofs[branch] = proof
+            observed = kickoff.get(branch)
+            if (
+                not proof
+                and observed
+                and observed[1] == row["day"]
+                and body.get("outsideMatch")
+            ):
+                saved_attempt[branch] = observed
+            else:
+                saved_attempt.pop(branch, None)
             latest_day = proof.get("matchDate") or row["day"]
             for fixture, attempt in list(current.items()):
                 played = attempts[attempt]
@@ -232,6 +248,9 @@ def project(db, p, at):
             if (
                 proof.get("matchId") == match["matchId"]
                 and proof.get("finalScore") == match["finalScore"]
+            ) or (
+                saved_attempt.get(branch)
+                == (attempt, match["matchDate"], match["matchId"])
             ):
                 official[fixture] = attempt
     db.execute("DELETE FROM matches")

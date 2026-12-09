@@ -125,6 +125,14 @@ class ArchiveTest(unittest.TestCase):
             self.db.execute("select sum(official) from matches").fetchone()[0], 0
         )
 
+    def test_verified_save_just_before_windows_posts_final_score(self):
+        ingest(self.db, self.packet(1, "kickoff", {"fixture": "same-fixture"}, "a"))
+        ingest(self.db, self.packet(2, "checkpoint", {"outsideMatch": True}))
+        ingest(self.db, self.result(3, "a", "1-2"))
+        self.assertEqual(
+            self.db.execute("SELECT official FROM matches").fetchone()[0], 1
+        )
+
     def test_equal_score_distinct_attempts(self):
         for n, at in [(1, "first"), (3, "second")]:
             ingest(self.db, self.result(n, at, "1-1"))
