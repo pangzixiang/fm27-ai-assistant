@@ -112,7 +112,8 @@ internal static class NativeScreenNavigation
                 return await OpenSecondaryPageAsync(normalized, NativeClubAndTransfers.ClubHomePageGuid, "俱乐部愿景", "Club Vision",
                     NativeClubAndTransfers.BoardPageGuid, () => NativeClubAndTransfers.FindMakeBoardRequestDropdownOnMainThread() is not null, ct);
             case "shortlists":
-                return await OpenSimplePageOutcomeAsync(normalized, NativeClubAndTransfers.ShortlistsPageGuid, ct);
+                return await OpenSimplePageOutcomeAsync(normalized, NativeClubAndTransfers.ShortlistsPageGuid, ct,
+                    () => NativeUiTableHelper.AllElements().Any(e => e.name == "create-shortlist-button" && NativeUiTableHelper.IsShown(e)));
             case "job_centre":
             case "job_security":
             {
