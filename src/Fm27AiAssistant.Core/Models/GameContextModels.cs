@@ -371,7 +371,7 @@ public sealed record LiveMatchInjuredPlayerSnapshot
     /// <summary>Major (forced off / red cross), Minor (knock / orange cross), or Injured.</summary>
     public string Severity { get; init; } = "Injured";
     public bool MustSubOff { get; init; }
-    /// <summary>binding, commentary, or visible-bar.</summary>
+    /// <summary>binding, commentary, visible-bar or tactics-table.</summary>
     public string Source { get; init; } = "binding";
 }
 

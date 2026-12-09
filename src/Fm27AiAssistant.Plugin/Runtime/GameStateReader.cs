@@ -2128,6 +2128,7 @@ internal static class GameStateReader
 
             var newlyBound = false;
             var seenIds = new HashSet<int>();
+            var starters = new List<PlayerSnapshot>();
             foreach (var rows in matchPlayers.Values.OrderByDescending(g => g.Count))
             {
                 var foundAny = false;
@@ -2136,6 +2137,7 @@ internal static class GameStateReader
                     var player = GameMatchPlayback.ReadHumanMatchPlayer(path, slot, squad, ref newlyBound);
                     if (player is null) continue;
                     foundAny = true;
+                    starters.Add(player);
 
                     var bindingSeverity = player.IsInjured
                         ? MatchInjuryRules.ParseMatchInjurySeverity(player.InjuryDescription, null, true)
@@ -2161,6 +2163,12 @@ internal static class GameStateReader
                 }
 
                 if (foundAny) break;
+            }
+            if (starters.Count is > 0 and < 11 && GameMatchPlayback.IsInTacticalChanges(nativeUi))
+            {
+                var tactic = ReadGlobalTeamTactic(ref newlyBound, readScreenRoleHints: false);
+                MatchTacticsSelection.AddMissingInjuries(results, squad, tactic.Starters, starters,
+                    starters.Where(p => p.HasRedCard).Select(p => p.Name).ToList());
             }
         }
         catch { }

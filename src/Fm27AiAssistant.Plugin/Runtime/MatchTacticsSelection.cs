@@ -31,7 +31,8 @@ internal static class MatchTacticsSelection
                 }
             }
             if (names < 0 || status < 0 || roles < 0) continue;
-            var rows = table.m_boundElements.GetEnumerator();
+            if (table.m_boundElements is not { } mounted) continue;
+            var rows = mounted.GetEnumerator();
             while (rows.MoveNext())
             {
                 var row = rows.Current.Key;
@@ -91,7 +92,8 @@ internal static class MatchTacticsSelection
         if (menu.panel is null || menu.m_streamedDropdownList is not { } list ||
             menu.m_choices is not { Count: > 0 } choices || menu.SelectionEvents is not { Count: > 0 } events ||
             BindingAccess.UiEvents is not { } queue) return false;
-        var rows = list.m_boundElements.GetEnumerator();
+        if (list.m_boundElements is not { } mounted) return false;
+        var rows = mounted.GetEnumerator();
         while (rows.MoveNext())
         {
             var row = rows.Current.Key;

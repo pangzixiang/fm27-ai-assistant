@@ -2674,16 +2674,27 @@ internal static partial class NativeClubAndTransfers
                 if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
                 if (el.TryCast<SIDropdown>() is not { } dd || dd.SelectionEvents is not { Count: > 0 } selEvents) continue;
 
-                FMMenuOptionQuantiseAndMapEventContext? mapCtx = null;
+                object? mapCtx = null;
                 for (var i = 0; i < selEvents.Count; i++)
                 {
-                    mapCtx = selEvents[i]?.TryCast<FMMenuOptionQuantiseAndMapEventContext>();
+                    var context = selEvents[i];
+                    var typeName = context?.GetIl2CppType().FullName;
+                    if (typeName is not ("FMMenuOptionQuantiseAndMapEventContext" or
+                        "FM.UI.FMMenuOptionQuantiseAndMapEventContext")) continue;
+                    mapCtx = NativeUiTableHelper.WrapIl2Cpp(context!.Pointer, typeName);
                     if (mapCtx is not null) break;
                 }
                 if (mapCtx is null) continue;
-
-                var table = mapCtx.m_loadedDataCollection ?? LoadMenuTable(mapCtx.m_dataCollection?.AssetGUID);
-                if (table is null || string.IsNullOrEmpty(mapCtx.m_menuOptionIDColumn)) continue;
+                // Steam moved this event into FM.UI. Resolve the wrapper from the mounted event
+                // so the same plugin binary can dispatch menu actions on either build.
+                var shape = mapCtx.GetType();
+                var idColumn = shape.GetProperty("m_menuOptionIDColumn")?.GetValue(mapCtx) as string;
+                if (string.IsNullOrEmpty(idColumn)) continue;
+                var table = shape.GetProperty("m_loadedDataCollection")?.GetValue(mapCtx) as DataCollection;
+                if (table is null && shape.GetProperty("m_dataCollection")?.GetValue(mapCtx)
+                    is UnityEngine.AddressableAssets.AssetReferenceT<DataCollection> reference)
+                    table = LoadMenuTable(reference.AssetGUID);
+                if (table is null) continue;
 
                 int? rowKey = null;
                 var keyColumn = table.KeyColumn?.Name;
@@ -2691,7 +2702,7 @@ internal static partial class NativeClubAndTransfers
                 {
                     try
                     {
-                        var cellStr = BindingAccess.FormatTypedValue(table.Get(mapCtx.m_menuOptionIDColumn, row));
+                        var cellStr = BindingAccess.FormatTypedValue(table.Get(idColumn, row));
                         var optName = int.TryParse(cellStr, out var num) &&
                                       Enum.GetName(typeof(FMMenuOptionEvent.FMMenuOption), Enum.ToObject(typeof(FMMenuOptionEvent.FMMenuOption), num)) is { } n
                             ? n : cellStr;
