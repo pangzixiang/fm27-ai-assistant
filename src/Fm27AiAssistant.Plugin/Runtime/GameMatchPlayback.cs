@@ -9,9 +9,18 @@ namespace Fm27AiAssistant.Plugin.Runtime;
 
 internal static class GameMatchPlayback
 {
-    internal static FMMatchUIComponent? GetActiveUi() =>
-        Resources.FindObjectsOfTypeAll<FMMatchUIComponent>()
-            .FirstOrDefault(component => component is not null && component.gameObject.activeInHierarchy);
+    private static FMMatchUIComponent? _activeUi;
+
+    internal static FMMatchUIComponent? GetActiveUi()
+    {
+        // Unity's null comparison also detects destruction when the match scene unloads.
+        if (_activeUi != null && _activeUi.gameObject.activeInHierarchy)
+            return _activeUi;
+
+        _activeUi = Resources.FindObjectsOfTypeAll<FMMatchUIComponent>()
+            .FirstOrDefault(component => component != null && component.gameObject.activeInHierarchy);
+        return _activeUi;
+    }
 
     internal static bool? TryReadIsPlaying(FMMatchUIComponent? nativeUi)
     {

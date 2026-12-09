@@ -104,11 +104,16 @@ internal static class NativeUiTableHelper
         var matches = new List<VisualElement>();
         try
         {
-            foreach (var root in DocumentRoots())
+            var panels = UIElementsRuntimeUtility.GetSortedPlayerPanels();
+            if (panels.Count == 0)
+                return AllElements().Where(element => element.name == "dialog-title");
+
+            // Search mounted panels from front to back, including inactive-looking titles.
+            // The caller checks current visibility so hidden templates cannot mask a modal.
+            for (var index = panels.Count - 1; index >= 0; index--)
             {
-                if (root.panel is null) continue;
-                // A native name query avoids marshalling the whole match UI on each watcher tick.
-                // Query all matches because a hidden dialog can precede the active one.
+                var root = panels[index].visualTree;
+                if (root is null) continue;
                 var titles = root.Query<VisualElement>("dialog-title", (string?)null).ToList();
                 foreach (var title in titles) matches.Add(title);
             }
