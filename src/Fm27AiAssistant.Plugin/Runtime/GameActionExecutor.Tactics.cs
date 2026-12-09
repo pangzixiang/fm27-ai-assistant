@@ -291,15 +291,9 @@ internal static partial class GameActionExecutor
 
     private static bool PressTacticSlotButton(int slot)
     {
-        var buttons = VisibleElements<SIButton>()
-            .Where(b => HasButtonEvent(b, SetTacticSlotEvent))
-            .OrderBy(b => b.worldBound.y).ThenBy(b => b.worldBound.x).ToList();
-        if (buttons.Count == 0) return false;
-        var withNumbers = buttons.Select(b => (Button: b, Slot: ReadButtonSentNumber(b))).Where(x => x.Slot is not null).ToList();
-        var chosen = withNumbers.Count > 0
-            ? withNumbers.FirstOrDefault(x => x.Slot == slot - 1).Button
-            : buttons.Count == 3 ? buttons[slot - 1] : null;
-        return chosen is not null && PressNative(chosen);
+        var button = VisibleElements<SIButton>().FirstOrDefault(candidate =>
+            candidate.enabledInHierarchy && ReadTacticSlotIndex(candidate) == slot - 1);
+        return button is not null && PressNative(button);
     }
 
     private static async Task CloseInMatchOverlayAsync(bool confirmChanges, CancellationToken ct)
@@ -504,22 +498,22 @@ internal static partial class GameActionExecutor
         if (duringMatch) return await ExecuteInMatchSwitchTacticSlotAsync(step, slot, ct);
 
         await MainThreadDispatcher.RunAsync(EnsureTacticsPageOpen, ct);
-        await Task.Delay(500, ct);
-
-        var pressed = await MainThreadDispatcher.RunAsync(() => PressTacticSlotButton(slot), ct);
-        if (!pressed) return Failed($"战术页未找到槽位 {slot} 的切换按钮；请先打开战术页确认该槽位有战术。");
-
-        await Task.Delay(SettleDelayMs, ct);
-        var tactic = await MainThreadDispatcher.RunAsync(GameStateReader.CaptureOnMainThread, ct);
-        var matched = tactic.Tactic.ActiveSlot == slot - 1;
-        return new GameActionApplyResult
+        var deadline = Environment.TickCount64 + 5_000;
+        while (!await MainThreadDispatcher.RunAsync(() => PressTacticSlotButton(slot), ct))
         {
-            Submitted = true,
-            ObservedStatus = matched ? VerificationStatus.Applied : VerificationStatus.Unverified,
-            Message = matched ? $"战术槽已切换为 {slot}。" : $"已点击槽位 {slot}，但回读当前槽为 {tactic.Tactic.ActiveSlot + 1}。",
-            ReadbackBefore = step.Parameters.GetValueOrDefault("before"),
-            ReadbackAfter = tactic.Tactic.TacticName
-        };
+            if (Environment.TickCount64 >= deadline)
+                return Failed($"战术页未找到槽位 {slot} 的可用切换按钮。");
+            await Task.Delay(200, ct);
+        }
+
+        deadline = Environment.TickCount64 + 5_000;
+        GameActionApplyResult result;
+        do
+        {
+            await Task.Delay(200, ct);
+            result = await MainThreadDispatcher.RunAsync(() => ReadTacticSlotResult(step), ct);
+        } while (result.ObservedStatus != VerificationStatus.Applied && Environment.TickCount64 < deadline);
+        return result with { Submitted = true };
     }
 
     private static async Task<GameActionApplyResult> ExecuteCopyTacticSlotAsync(ActionStep step, CancellationToken ct)
@@ -599,8 +593,8 @@ internal static partial class GameActionExecutor
         {
             var switchStep = step with { Kind = AssistantActionKind.SwitchTacticSlot };
             var switched = await ExecuteSwitchTacticSlotAsync(switchStep, ct);
-            if (switched.ObservedStatus is not (VerificationStatus.Applied or VerificationStatus.Unverified))
-                return switched;
+            if (switched.ObservedStatus != VerificationStatus.Applied)
+                return Failed($"未确认已切换到槽位 {slot}，已停止清空。{switched.Message}");
         }
 
         await MainThreadDispatcher.RunAsync(EnsureTacticsPageOpen, ct);
@@ -697,6 +691,9 @@ internal static partial class GameActionExecutor
                           await MainThreadDispatcher.RunAsync(GameStateReader.IsDuringMatchOnMainThread, ct);
         if (duringMatch) return await ReadbackInMatchTacticAsync(step, ct);
 
+        if (step.Kind == AssistantActionKind.SwitchTacticSlot)
+            return await MainThreadDispatcher.RunAsync(() => ReadTacticSlotResult(step), ct);
+
         var tactic = await MainThreadDispatcher.RunAsync(GameStateReader.CaptureOnMainThread, ct);
         return step.Kind switch
         {
@@ -713,13 +710,6 @@ internal static partial class GameActionExecutor
                     StringComparison.OrdinalIgnoreCase) ? VerificationStatus.Applied : VerificationStatus.Unverified,
                 Message = $"当前心态：{tactic.Tactic.Mentality}",
                 ReadbackAfter = tactic.Tactic.Mentality
-            },
-            AssistantActionKind.SwitchTacticSlot => new GameActionApplyResult
-            {
-                ObservedStatus = int.TryParse(step.Parameters.GetValueOrDefault("slot"), out var slot) &&
-                                 tactic.Tactic.ActiveSlot == slot - 1 ? VerificationStatus.Applied : VerificationStatus.Unverified,
-                Message = $"当前战术：{tactic.Tactic.TacticName}",
-                ReadbackAfter = tactic.Tactic.TacticName
             },
             AssistantActionKind.CopyTacticSlot => new GameActionApplyResult
             {
@@ -817,22 +807,24 @@ internal static partial class GameActionExecutor
         };
     }
 
-    private static bool HasButtonEvent(SIButton button, string eventId)
+    private static GameActionApplyResult ReadTacticSlotResult(ActionStep step)
     {
-        try
+        var bound = false;
+        var path = $"fm27ai.g{GameStateReader.PullGen}.tactic.ip.team.Tactic";
+        var raw = BindingAccess.TryReadOrBindString($"{path}.CurrentTacticSlot", ref bound);
+        var name = BindingAccess.TryReadOrBindString($"{path}.CurrentTacticSlotName", ref bound);
+        int? active = int.TryParse(raw, out var index) && index is >= 0 and <= 2 ? index + 1 : null;
+        var matched = int.TryParse(step.Parameters.GetValueOrDefault("slot"), out var slot) && slot == active;
+        return new GameActionApplyResult
         {
-            var events = button.Events;
-            if (events is null) return false;
-            for (var i = 0; i < events.Events.Length; i++)
-                if (events.Events[i] is { } context &&
-                    string.Equals(ReadEventContextId(context), eventId, StringComparison.OrdinalIgnoreCase))
-                    return true;
-        }
-        catch { }
-        return false;
+            ObservedStatus = matched ? VerificationStatus.Applied : VerificationStatus.Unverified,
+            Message = matched ? $"已确认当前战术槽为 {slot}。" : $"未确认已切换到槽位 {slot}，当前槽位：{active?.ToString() ?? "未知"}。",
+            ReadbackBefore = step.Parameters.GetValueOrDefault("before"),
+            ReadbackAfter = active.HasValue ? $"{active} {name}".TrimEnd() : null
+        };
     }
 
-    private static int? ReadButtonSentNumber(SIButton button)
+    private static int? ReadTacticSlotIndex(SIButton button)
     {
         try
         {
@@ -840,16 +832,15 @@ internal static partial class GameActionExecutor
             if (events is null) return null;
             for (var i = 0; i < events.Events.Length; i++)
             {
-                if (events.Events[i] is not { } context) continue;
+                if (events.Events[i] is not { } context || ReadEventContextId(context) != SetTacticSlotEvent)
+                    continue;
+                // Each button binds its slot number relative to its own event source.
+                if (NativeUiTableHelper.ReadEventSentValue(context) is { Props.Length: 0 } sent)
+                    return int.TryParse(BindingAccess.FormatTypedValue(sent.Value), out var slot) ? slot : null;
                 if (ReadEventProperty(context, "m_dataToSendBinding") is BindingPath binding &&
-                    !string.IsNullOrWhiteSpace(binding.Path))
-                {
-                    var text = BindingAccess.TryReadString(binding.Path);
-                    if (int.TryParse(text, out var bound)) return bound;
-                }
-                if (ReadEventProperty(context, "m_dataToSend") is TypedValue value &&
-                    int.TryParse(BindingAccess.FormatTypedValue(value), out var direct))
-                    return direct;
+                    !string.IsNullOrEmpty(binding.Path)) return null;
+                if (ReadEventProperty(context, "m_dataToSend") is TypedValue literal &&
+                    int.TryParse(BindingAccess.FormatTypedValue(literal), out var direct)) return direct;
             }
         }
         catch { }

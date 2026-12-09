@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.13] - 2026-12-09
+
+### Fixed
+
+- Switch between prepared tactics by reading each button's native slot number. The assistant waits for the buttons to appear and verifies the active slot after the switch (issue `3a5651f094`).
+
 ## [2.2.12] - 2026-12-09
 
 ### Fixed
