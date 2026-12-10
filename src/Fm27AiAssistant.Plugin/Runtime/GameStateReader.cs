@@ -450,15 +450,8 @@ internal static class GameStateReader
 
     internal static List<PlayerSearchResultEntry>? ReadRecruitmentNameOnMainThread(string branch, string name, out bool bound)
     {
-        bound = false;
-        var header = CaptureLightHeaderOnMainThread();
-        if (header.Save.SaveBranchKey != branch || !header.CanApplyWrites ||
-            !SamePlayerName(BindingAccess.TryReadOrBindString($"{SearchReferencePath}.Name", ref bound), name) ||
-            !string.Equals(BindingAccess.TryReadOrBindString($"{SearchReferencePath}.SearchIsFinished", ref bound),
-                "True", StringComparison.OrdinalIgnoreCase)) return null;
-
-        var rows = BindingAccess.TryPullList($"{SearchReferencePath}.Results", $"{SearchScope}.rows",
-            ["RowData.IsPlayer"], ref bound, maxItems: 80);
+        var rows = ReadFinishedPersonSearch(branch, name, out bound);
+        if (rows is null) return null;
         var matches = new List<PlayerSearchResultEntry>();
         foreach (var row in rows.Where(row => string.Equals(row.GetValueOrDefault("RowData.IsPlayer"), "True", StringComparison.OrdinalIgnoreCase)))
         {
@@ -470,6 +463,48 @@ internal static class GameStateReader
             }
         }
         return matches;
+    }
+
+    private static List<Dictionary<string, string>>? ReadFinishedPersonSearch(string branch, string name, out bool bound)
+    {
+        bound = false;
+        var header = CaptureLightHeaderOnMainThread();
+        if (header.Save.SaveBranchKey != branch || !header.CanApplyWrites ||
+            !SamePlayerName(BindingAccess.TryReadOrBindString($"{SearchReferencePath}.Name", ref bound), name) ||
+            !string.Equals(BindingAccess.TryReadOrBindString($"{SearchReferencePath}.SearchIsFinished", ref bound),
+                "True", StringComparison.OrdinalIgnoreCase)) return null;
+
+        return BindingAccess.TryPullList($"{SearchReferencePath}.Results", $"{SearchScope}.rows",
+            ["RowData.IsPlayer"], ref bound, maxItems: 80);
+    }
+
+    internal static string StaffSearchPath(int id) => $"{SearchScope}.staff.{id}";
+
+    internal static List<StaffSearchResultEntry>? ReadStaffNameOnMainThread(string branch, string name, out bool bound)
+    {
+        var rows = ReadFinishedPersonSearch(branch, name, out bound);
+        if (rows is null) return null;
+        var results = new List<StaffSearchResultEntry>();
+        foreach (var row in rows)
+        {
+            if (!string.Equals(row.GetValueOrDefault("RowData.IsPlayer"), "False", StringComparison.OrdinalIgnoreCase)) continue;
+            var path = $"{row["_row"]}.RowData";
+            if (BindingAccess.TryGetValue(path)?.Get()?.TryCast<FM.UI.PersonReference>() is not { } person) continue;
+            var id = ParseInt(BindingAccess.TryReadOrBindString($"{path}.UniqueId", ref bound));
+            var fullName = BindingAccess.TryReadOrBindString($"{path}.Name", ref bound);
+            if (id <= 0 || string.IsNullOrWhiteSpace(fullName) || !fullName.Contains(name, StringComparison.OrdinalIgnoreCase)) continue;
+            var pinned = StaffSearchPath(id);
+            if (BindingAccess.TryGetValue(pinned)?.Get()?.TryCast<FM.UI.PersonReference>()?.CombinedIndexAndType != person.CombinedIndexAndType &&
+                !BindingAccess.TrySetNode(pinned, SI.Core.TypedValue.Create(person))) continue;
+            results.Add(new StaffSearchResultEntry
+            {
+                StaffId = id, Name = fullName,
+                Role = BindingAccess.TryReadOrBindString($"{path}.JobString", ref bound) ?? string.Empty,
+                Club = BindingAccess.TryReadOrBindString($"{path}.ContractClub.Name", ref bound) ?? string.Empty,
+                WageText = BindingAccess.TryReadOrBindString($"{path}.FullContract.Wage.DisplayValue", ref bound)
+            });
+        }
+        return results;
     }
 
     private static bool SamePlayerName(string? actual, string expected) =>

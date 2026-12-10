@@ -425,11 +425,14 @@ internal static class NativeScreenNavigation
 
     internal const string StaffAdvertsGuid = "fd9dc01d3924aa744aefe07fdd8472c2";
 
+    internal static bool IsStaffSearchOpenOnMainThread() =>
+        NativeUiTableHelper.AllElements().Any(e => e.name == "include-own-staff-text" && NativeUiTableHelper.IsShown(e));
+
     internal static async Task<NavigationOutcome> OpenStaffPageAsync(string guid, CancellationToken ct)
     {
         bool Ready() => guid == StaffAdvertsGuid
             ? NativeClubAndTransfers.FindStaffAdvertDropdown() is not null
-            : NativeUiTableHelper.AllElements().Any(e => e.name == "include-own-staff-text" && NativeUiTableHelper.IsShown(e));
+            : IsStaffSearchOpenOnMainThread();
         if (await MainThreadDispatcher.RunAsync(Ready, ct))
             return NavigationOutcome.Reached("none", true, "Staff recruitment controls are ready.");
         await MainThreadDispatcher.RunAsync(() =>

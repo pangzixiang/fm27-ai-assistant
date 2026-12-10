@@ -1733,23 +1733,11 @@ internal static partial class NativeClubAndTransfers
         });
     }
 
-    public static StaffSearchSnapshot ReadSearchStaffOnMainThread(string? filterJson, int limit)
+    private static StaffSearchSnapshot ReadSearchStaffOnMainThread(List<StaffSearchResultEntry> named, string? query, string? role, int limit)
     {
+        if (!NativeScreenNavigation.IsStaffSearchOpenOnMainThread())
+            return new StaffSearchSnapshot { NavigationHint = "Navigate to 'staff' via navigate_to_screen first." };
         var snap = GameStateReader.CaptureOnMainThread(out _);
-        string? query = null;
-        string? role = null;
-        try
-        {
-            if (!string.IsNullOrWhiteSpace(filterJson))
-            {
-                using var doc = JsonDocument.Parse(filterJson);
-                var root = doc.RootElement;
-                if (root.TryGetProperty("query", out var q) && q.ValueKind == JsonValueKind.String) query = q.GetString();
-                if (root.TryGetProperty("role", out var r) && r.ValueKind == JsonValueKind.String) role = r.GetString();
-            }
-        }
-        catch { }
-
         var results = snap.Staff.CandidateStaff.Concat(snap.Staff.CurrentStaff)
             .Select(s => new StaffSearchResultEntry
             {
@@ -1758,17 +1746,17 @@ internal static partial class NativeClubAndTransfers
                 Club = s.IsCurrentClubStaff ? snap.Save.ClubName : string.Empty,
                 Summary = s.Department
             })
+            .Concat(named)
             .Where(s => (string.IsNullOrWhiteSpace(query) || s.Name.Contains(query, StringComparison.OrdinalIgnoreCase)) &&
                         (string.IsNullOrWhiteSpace(role) || s.Role.Contains(role, StringComparison.OrdinalIgnoreCase)))
-            .Take(Math.Clamp(limit, 1, 50))
+            .DistinctBy(s => (s.StaffId, s.Name))
             .ToList();
 
         return new StaffSearchSnapshot
         {
-            IsPageOpen = results.Count > 0,
+            IsPageOpen = true,
             TotalMatches = results.Count,
-            Results = results,
-            NavigationHint = results.Count > 0 ? null : "Navigate to 'staff' via navigate_to_screen first."
+            Results = results.Take(Math.Clamp(limit, 1, 50)).ToList()
         };
     }
 

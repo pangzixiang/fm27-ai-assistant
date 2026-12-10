@@ -144,7 +144,15 @@ internal sealed class Fm27GameGateway : IGameGateway
 
     private static string Flag(bool? value) => value is null ? "unknown" : value.Value ? "true" : "false";
 
-    internal async Task<List<PlayerSearchResultEntry>> QueryRecruitmentNameAsync(string name, CancellationToken ct)
+    internal Task<List<PlayerSearchResultEntry>> QueryRecruitmentNameAsync(string name, CancellationToken ct) =>
+        QueryPersonNameAsync<PlayerSearchResultEntry>(name, GameStateReader.ReadRecruitmentNameOnMainThread, row => row.PlayerId, ct);
+
+    internal Task<List<StaffSearchResultEntry>> QueryStaffNameAsync(string name, CancellationToken ct) =>
+        QueryPersonNameAsync<StaffSearchResultEntry>(name, GameStateReader.ReadStaffNameOnMainThread, row => row.StaffId, ct);
+
+    private delegate List<T>? NameReader<T>(string branch, string name, out bool bound);
+
+    private async Task<List<T>> QueryPersonNameAsync<T>(string name, NameReader<T> read, Func<T, int> id, CancellationToken ct)
     {
         if (name.Length is < 1 or > 65 || name.Any(char.IsControl)) return [];
         var before = await CaptureLightHeaderAsync(ct);
@@ -161,18 +169,18 @@ internal sealed class Fm27GameGateway : IGameGateway
                 await Task.Delay(180, ct);
             }
 
-            List<PlayerSearchResultEntry>? found = null;
+            List<T>? found = null;
             for (var attempt = 0; attempt < 16; attempt++)
             {
                 await Task.Delay(180, ct);
                 var (rows, warming) = await MainThreadDispatcher.RunAsync(() =>
                 {
-                    var current = GameStateReader.ReadRecruitmentNameOnMainThread(branch, name, out var bound);
+                    var current = read(branch, name, out var bound);
                     return (current, bound);
                 }, ct);
                 if (rows is null) continue;
                 if (rows.Count > 0 && !warming && found is not null &&
-                    found.Select(row => row.PlayerId).SequenceEqual(rows.Select(row => row.PlayerId)))
+                    found.Select(id).SequenceEqual(rows.Select(id)))
                     return rows;
                 if (rows.Count > 0 || found is null) found = rows;
             }

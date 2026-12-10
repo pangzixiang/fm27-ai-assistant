@@ -87,6 +87,10 @@ internal static class NativeContextMenuHelper
         try
         {
             var bound = false;
+            var staffPath = GameStateReader.StaffSearchPath(playerId);
+            if (BindingAccess.TryGetValue(staffPath)?.Get()?.TryCast<PersonReference>() is { } staff &&
+                BindingAccess.TryReadOrBindString($"{staffPath}.UniqueId", ref bound) == playerId.ToString())
+                return staff;
             if (PinnedCandidateLookup.FindPinnedPathOnMainThread(playerId, ref bound) is { } pinned &&
                 BindingAccess.TryGetValue(pinned)?.Get()?.TryCast<PersonReference>() is { } pinnedPerson)
                 return pinnedPerson;

@@ -250,29 +250,14 @@ internal static partial class NativeClubAndTransfers
 
     public static async Task<StaffSearchSnapshot> QuerySearchStaffAutoNavAsync(string? filterJson, int limit, CancellationToken ct)
     {
-        await NativeScreenNavigation.NavigateAsync("staff", null, ct);
-        await Task.Delay(500, ct);
-
-        string? query = null;
-        try
-        {
-            if (!string.IsNullOrWhiteSpace(filterJson))
-            {
-                using var doc = JsonDocument.Parse(filterJson);
-                if (doc.RootElement.TryGetProperty("query", out var q) && q.ValueKind == JsonValueKind.String)
-                    query = q.GetString();
-            }
-        }
-        catch { }
-
-        if (!string.IsNullOrWhiteSpace(query))
-        {
-            await MainThreadDispatcher.RunAsync(() =>
-                NativeFormAndPersonHelper.SetBindableTextBoxOnMainThread(null, query, submit: true), ct);
-            await Task.Delay(600, ct);
-        }
-
-        return await MainThreadDispatcher.RunAsync(() => ReadSearchStaffOnMainThread(filterJson, limit), ct);
+        var navigation = await NativeScreenNavigation.NavigateOutcomeAsync("staff", null, ct);
+        if (!navigation.Navigated) return new StaffSearchSnapshot { NavigationHint = navigation.Message };
+        using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(filterJson) ? "{}" : filterJson);
+        var query = doc.RootElement.TryGetProperty("query", out var q) ? q.GetString()?.Trim() : null;
+        var role = doc.RootElement.TryGetProperty("role", out var r) ? r.GetString()?.Trim() : null;
+        var named = string.IsNullOrWhiteSpace(query) ? new List<StaffSearchResultEntry>() :
+            await new Fm27GameGateway().QueryStaffNameAsync(query, ct);
+        return await MainThreadDispatcher.RunAsync(() => ReadSearchStaffOnMainThread(named, query, role, limit), ct);
     }
 
     private static TransferOffersSnapshot ReadTransferOffersEnhancedOnMainThread()
@@ -1841,9 +1826,31 @@ internal static partial class NativeClubAndTransfers
         if (op == "place_advert")
             return await PlaceStaffAdvertAsync(step.Parameters.GetValueOrDefault("role"), ct);
 
-        var opened = await NativeFormAndPersonHelper.OpenPersonProfileAsync(null, staffName, ct);
-        if (!opened)
-            return Fail($"Could not open staff profile for '{staffName}'. Run search_staff first.");
+        int? staffId = null;
+        if (op == "hire")
+        {
+            if (string.IsNullOrWhiteSpace(staffName)) return Fail("A staff name is required.");
+            var rows = await new Fm27GameGateway().QueryStaffNameAsync(staffName, ct);
+            var exact = rows.Where(row => row.Name.Equals(staffName, StringComparison.OrdinalIgnoreCase))
+                .DistinctBy(row => row.StaffId).ToList();
+            if (exact.Count != 1) return Fail($"Expected one exact staff match for '{staffName}', found {exact.Count}.");
+            staffId = exact[0].StaffId;
+            var opened = await MainThreadDispatcher.RunAsync(() =>
+            {
+                var bound = false;
+                var path = GameStateReader.StaffSearchPath(exact[0].StaffId);
+                var value = BindingAccess.TryGetValue(path);
+                if (BindingAccess.Events is not { } events || value?.Get()?.TryCast<PersonReference>() is null ||
+                    BindingAccess.TryReadOrBindString($"{path}.UniqueId", ref bound) != exact[0].StaffId.ToString() ||
+                    !string.Equals(BindingAccess.TryReadOrBindString($"{path}.Name", ref bound), staffName, StringComparison.OrdinalIgnoreCase))
+                    return false;
+                events.SendEvent(new EmbeddedDataClickedEvent { Record = EmbeddedDataClickedEvent.PackValueInRecordForEvent(value) });
+                return true;
+            }, ct);
+            if (!opened) return Fail($"Could not verify staff profile for '{staffName}'.");
+        }
+        else if (!await NativeFormAndPersonHelper.OpenPersonProfileAsync(null, staffName, ct))
+            return Fail($"Could not open staff profile for '{staffName}'.");
 
         var (ids, kws, confirm) = op switch
         {
@@ -1853,7 +1860,7 @@ internal static partial class NativeClubAndTransfers
             _ => (Array.Empty<string>(), Array.Empty<string>(), false)
         };
 
-        var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(ids, kws, ct, confirmDialogAfter: confirm);
+        var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(ids, kws, ct, confirmDialogAfter: confirm, personId: staffId);
         return new GameActionApplyResult
         {
             Submitted = ok,
