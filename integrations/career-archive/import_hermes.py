@@ -7,6 +7,7 @@ import sqlite3
 import time
 from pathlib import Path
 
+import board_expectations
 import goals
 import recruitment
 from archive import connect, encode, ingest, initialize, key, read_history
@@ -42,7 +43,7 @@ def accepted(db, branch):
     return row[0] if row else None
 
 
-def record(db, name, args, out, row, ctx):
+def record(db, name, args, out, row, ctx, replay_branch=None):
     if not isinstance(out, dict):
         return
     data = out.get("data") or {}
@@ -58,7 +59,10 @@ def record(db, name, args, out, row, ctx):
         or ctx.get("branch")
     )
     if branch != ctx.get("branch"):
+        offers = ctx.get("boardOffers", {})
         ctx.clear()
+        if offers:
+            ctx["boardOffers"] = offers
     day = (
         flow.get("currentDate")
         or out.get("currentDate")
@@ -67,7 +71,8 @@ def record(db, name, args, out, row, ctx):
     )
     ctx.update(branch=branch, day=day)
     club = accepted(db, branch)
-    if not club or not day:
+    board_expectations.record_receipt(db, name, data, flow, ctx, branch, day, stamp(row["timestamp"]), club, replay_branch)
+    if not club or not day or (replay_branch and branch != replay_branch):
         return
     if name == "get_live_match_state" and isinstance(data, dict):
         ctx["minute"] = data.get("minute") if data.get("isDuringMatch") else None
@@ -216,7 +221,71 @@ def record(db, name, args, out, row, ctx):
         packet.update(kind="operation", body=body)
     else:
         return
+    if replay_branch and db.execute("SELECT 1 FROM packets WHERE id=?", (packet["id"],)).fetchone():
+        return
     ingest(db, packet)
+
+
+def arguments(row):
+    for call in json.loads(row["tool_calls"] or "[]"):
+        fn = call.get("function") or {}
+        if not fn.get("name", "").startswith("mcp__fm27__"):
+            continue
+        raw = fn.get("arguments", {})
+        try:
+            args = json.loads(raw) if isinstance(raw, str) else raw
+        except ValueError:
+            continue
+        if not isinstance(args, dict):
+            continue
+        keep = (
+            "operation",
+            "action",
+            "slot",
+            "slot_index",
+            "off_player_id",
+            "on_player_id",
+            "player_id",
+            "player_name",
+            "fee",
+            "tweak_id",
+            "bid_type",
+            "target",
+            "title",
+            "rationale",
+            "proposal_id",
+            "request_id",
+        )
+        yield str(call.get("id") or call.get("call_id")), {k: args[k] for k in keep if k in args}
+
+
+TOOL_ROWS = """SELECT id,session_id,role,tool_name,tool_call_id,timestamp,
+    CASE WHEN tool_name GLOB 'mcp__fm27__*' THEN content END AS receipt,tool_calls
+    FROM messages WHERE (tool_name GLOB 'mcp__fm27__*' OR tool_calls LIKE '%mcp__fm27__%')"""
+
+
+def recover_enrollment(db, src, since, cursor):
+    # A new manager job can appear in game receipts before Hermes updates STATE.json.
+    # Replay the affected sessions with independent context, including arguments paired across rows.
+    for (branch,) in db.execute("SELECT branch FROM branches"):
+        marker = "recovered-board-receipts:" + branch
+        if value(db, marker):
+            continue
+        sessions = src.execute("""SELECT DISTINCT session_id FROM messages
+            WHERE timestamp>=? AND id<=? AND tool_name IN ('mcp__fm27__get_status',
+            'mcp__fm27__get_game_flow_state','mcp__fm27__manage_save_game') AND instr(content,?)>0""",
+            (since, cursor, branch))
+        for (session,) in sessions:
+            ctx, pending = {}, {}
+            for row in src.execute(TOOL_ROWS + " AND session_id=? AND timestamp>=? AND id<=? ORDER BY id",
+                                   (session, since, cursor)):
+                if row["role"] == "assistant":
+                    pending.update(arguments(row))
+                elif row["role"] == "tool" and row["tool_name"]:
+                    record(db, row["tool_name"].removeprefix("mcp__fm27__"),
+                           pending.pop(row["tool_call_id"], {}), unwrap(row["receipt"] or ""),
+                           row, ctx, replay_branch=branch)
+        save(db, marker, True)
 
 
 def tool_rows(db, source, since):
@@ -228,54 +297,13 @@ def tool_rows(db, source, since):
             cursor = src.execute(
                 "SELECT COALESCE(MAX(id),0) FROM messages WHERE timestamp<?", (since,)
             ).fetchone()[0]
-        # Only public tool outputs and the explicit arguments attached to tool invocations are read.
-        rows = src.execute(
-            """SELECT id,session_id,role,tool_name,tool_call_id,timestamp,
-            CASE WHEN tool_name GLOB 'mcp__fm27__*' THEN content END AS receipt,tool_calls
-            FROM messages WHERE id>? AND (tool_name GLOB 'mcp__fm27__*' OR tool_calls LIKE '%mcp__fm27__%')
-            ORDER BY id LIMIT 1000""",
-            (cursor,),
-        )
+        recover_enrollment(db, src, since, cursor)
+        rows = src.execute(TOOL_ROWS + " AND id>? ORDER BY id LIMIT 1000", (cursor,))
         for row in rows:
             session = row["session_id"]
             if row["role"] == "assistant":
-                for call in json.loads(row["tool_calls"] or "[]"):
-                    fn = call.get("function") or {}
-                    if not fn.get("name", "").startswith("mcp__fm27__"):
-                        continue
-                    raw = fn.get("arguments", {})
-                    try:
-                        args = json.loads(raw) if isinstance(raw, str) else raw
-                    except ValueError:
-                        continue
-                    if not isinstance(args, dict):
-                        continue
-                    keep = (
-                        "operation",
-                        "action",
-                        "slot",
-                        "slot_index",
-                        "off_player_id",
-                        "on_player_id",
-                        "player_id",
-                        "player_name",
-                        "fee",
-                        "tweak_id",
-                        "bid_type",
-                        "target",
-                        "title",
-                        "rationale",
-                        "proposal_id",
-                        "request_id",
-                    )
-                    save(
-                        db,
-                        "args:"
-                        + session
-                        + ":"
-                        + str(call.get("id") or call.get("call_id")),
-                        {k: args[k] for k in keep if k in args},
-                    )
+                for call_id, args in arguments(row):
+                    save(db, "args:" + session + ":" + call_id, args)
             elif row["tool_name"] and row["role"] == "tool":
                 argname = "args:" + session + ":" + str(row["tool_call_id"])
                 ctx = value(db, "context:" + session, {})

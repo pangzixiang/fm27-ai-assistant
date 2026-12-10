@@ -115,10 +115,17 @@ def home(db, p):
         ),
         reverse=True,
     )
+    current_board = db.execute("SELECT value FROM meta WHERE name='coaching_board'").fetchone()
+    board = json.loads(current_board[0]) if current_board else {}
     html = ""
+    if board.get("club") and board.get("day"):
+        html = heading("当前执教") + note(f"{board['club']}　·　游戏日期 {board['day']}")
+        upcoming = board.get("next") or {}
+        if upcoming.get("opponent"):
+            html += note("下一场　" + "　".join(str(upcoming[k]) for k in ("date", "competition", "opponent") if upcoming.get(k)))
     if rows:
         latest = rows[0]
-        html = (
+        html += (
             '<div class="score"><p>'
             + h(latest["day"])
             + "　最近正式赛果</p><strong>"
@@ -222,8 +229,23 @@ def confidence_page(db, p):
     target = p.get("season")
     title = heading("董事会与帅位")
     history = confidence_history(db, club, target)
+    branch = history[-1]["branch"] if history else None
+    period = target or (season(history[-1]["day"]) if history else "")
+    expectations = []
+    for row in record_rows(db, "expectations rewind", club):
+        if row["kind"] == "rewind":
+            expectations = [r for r in expectations if r["branch"] != row["branch"] or r["day"] < row["day"]]
+        elif (not branch or branch == row["branch"]) and (not period or season(row["day"]) == period):
+            expectations.append(row)
+    evidence = expectations[-1] if expectations else None
+    objectives = heading("董事会目标与期望")
+    if evidence:
+        objectives += note(f"{evidence['club']}　·　{evidence['day']}　·　{evidence['body']['source']}")
+        objectives += table(["类别", "董事会原文"], [(h(k), h(v)) for k, v in evidence["body"]["sections"]])
+    else:
+        objectives += note("该任期尚无已归档的董事会目标。")
     if not history:
-        return title + note(
+        return title + objectives + note(
             (club + "　" if club else "") + "尚无已归档的董事会与帅位评价。"
         )
     latest = history[-1]
@@ -244,6 +266,7 @@ def confidence_page(db, p):
             )
         ],
     )
+    out += objectives
     areas = [(h(label), h(body[k])) for k, label in CONFIDENCE_AREAS if body.get(k)]
     if areas:
         out += heading("董事会分项评价") + table(["项目", "评价"], areas)

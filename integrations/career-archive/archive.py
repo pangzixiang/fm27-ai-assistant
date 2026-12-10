@@ -52,6 +52,7 @@ def initialize(path):
 
 
 KINDS = {
+    "expectations",
     "confidence",
     "baseline",
     "kickoff",
@@ -321,17 +322,10 @@ def read_history(db, workspace):
                     "INSERT OR REPLACE INTO history VALUES(?,?,?)",
                     (s, club.strip(), summary.replace("**", "")),
                 )
-    s = str(state.get("season", "")).split()
-    if s and re.fullmatch(r"\d{4}/\d\d", s[0]) and state.get("club"):
-        k = "summary:" + state["save_branch_key"]
-        if not db.execute("SELECT 1 FROM meta WHERE name=?", (k,)).fetchone():
-            rank = state.get("league_position")
-            entry = f"截至游戏日期 {state.get('game_date', '未知')}"
-            if rank:
-                entry += f"，排名第 {rank}"
-            db.execute(
-                "INSERT OR IGNORE INTO history VALUES(?,?,?)",
-                (s[0], state["club"], entry + "。"),
-            )
-            db.execute("INSERT INTO meta VALUES(?,?)", (k, "1"))
+    day = state.get("game_date", "")
+    club = state.get("club")
+    if club and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day or ""):
+        declared = str(state.get("season", "")).split()
+        current_season = declared[0] if declared and re.fullmatch(r"\d{4}/\d{2}", declared[0]) else season(day)
+        db.execute("INSERT OR IGNORE INTO history VALUES(?,?,?)", (current_season, club, ""))
     return state

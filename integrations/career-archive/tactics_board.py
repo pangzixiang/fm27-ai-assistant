@@ -68,7 +68,13 @@ def board_html(db):
         title = f"战术槽 {key}" + (" · 记录中启用" if key == active else "")
         selected = " selected" if key == active else ""
         options.append(f'<option value="{key}"{selected}>{title}</option>')
-        panels.append(formation_panel(key, title, desc, phases(desc)))
+        pair = phases(desc)
+        if key == active or len(slots) == 1:
+            for i, label in enumerate(("ip", "oop")):
+                explicit = tactic.get(label)
+                if isinstance(explicit, str):
+                    pair[i] = phases(label + " " + explicit)[i] or pair[i]
+        panels.append(formation_panel(key, title, desc, pair))
     options.append('<option value="trial">试阵示例 · 双前锋</option>')
     panels.append(formation_panel("trial", "试阵示例 · 双前锋", "对手深守且两名前锋适配时，可在空槽准备 4-4-2。一人回接、一人攻击身后；若中路接连被打穿，回到熟练阵。", ["4-4-2", "4-4-2"]))
     next_game = snapshot.get("next", {})
