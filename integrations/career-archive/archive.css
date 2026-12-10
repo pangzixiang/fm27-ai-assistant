@@ -240,3 +240,7 @@ canvas {
 .pair::-webkit-meter-optimum-value {
   background: var(--pool);
 }
+
+form:has(#goals-text) label { display: block; margin: 1.5rem 0 .5rem; font-weight: 650; }
+#goals-text { box-sizing: border-box; width: 100%; padding: .85rem; font: inherit; line-height: 1.65; resize: vertical; }
+form:has(#goals-text) button { margin: .75rem 0; padding: .55rem 1rem; font: inherit; cursor: pointer; }

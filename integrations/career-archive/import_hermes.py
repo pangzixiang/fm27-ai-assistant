@@ -7,6 +7,7 @@ import sqlite3
 import time
 from pathlib import Path
 
+import goals
 from archive import connect, encode, ingest, initialize, key, read_history
 
 
@@ -347,6 +348,7 @@ def sync(database, workspace, source):
                 )
                 save(db, "order:" + item["season"] + ":" + item["club"], item["order"])
         save(db, "current_club", state.get("club"))
+        goals.sync(db, workspace)
         documents(db, workspace, state, since)
         tool_rows(db, source, since)
 

@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from html import escape
 from urllib.parse import urlencode
 
+import goals
 from archive import score, season
 
 
@@ -955,9 +956,43 @@ def analysis_page(db, view):
     )
 
 
+def goals_page(db, p):
+    row = goals.current(db)
+    out = heading("生涯目标")
+    if not row:
+        return out + note("等待 Hermes 生涯工作区同步目标。")
+    edit = goals.recent(db)
+    pending = edit and edit["status"] == "pending"
+    if pending:
+        out += note("修改已提交，正在同步到 Hermes。") + link("刷新状态", view="goals")
+    elif edit and edit["status"] == "conflict":
+        out += note("同步时原文件已更新。请按当前版本合并后保存。")
+        out += detail("查看上次提交的草稿", "<pre>" + h(edit["content"]) + "</pre>")
+    elif edit and row[0] == edit["content"]:
+        out += note("修改已写入 Hermes 生涯目标文件。")
+    out += note("Hermes 在下次生涯续接时读取这些目标。")
+    marker = goals.revision(row[0])
+    return out + (
+        '<form method="post" action="goals"><input type="hidden" name="base" value="'
+        + h(marker)
+        + '"><input type="hidden" name="csrf" value="'
+        + h(p.get("_csrf", ""))
+        + '">'
+        + '<label for="goals-text">目标与执教要求</label><textarea id="goals-text" name="content" rows="24" required'
+        + (" readonly" if pending else "")
+        + ">"
+        + h(edit["content"] if pending else row[0])
+        + "</textarea>"
+        + '<button type="submit"'
+        + (" disabled" if pending else "")
+        + ">保存目标</button></form>"
+    )
+
+
 NAV = {
     "home": "生涯",
     "standings": "积分榜",
+    "goals": "目标",
     "squad": "球员",
     "tactics": "战术",
     "transfers": "转会",
@@ -973,6 +1008,7 @@ def render(db, p):
         "home": home,
         "season": season_page,
         "standings": standings_page,
+        "goals": goals_page,
         "match": match_page,
         "squad": squad,
         "player": player,

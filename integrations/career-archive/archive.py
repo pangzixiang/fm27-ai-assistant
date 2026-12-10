@@ -36,6 +36,8 @@ def initialize(path):
     with connect(path) as db:
         db.execute("PRAGMA journal_mode=WAL")
         db.executescript("""
+        CREATE TABLE IF NOT EXISTS goal_edits(id INTEGER PRIMARY KEY,base TEXT NOT NULL,content TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('pending','applied','conflict')));
         CREATE TABLE IF NOT EXISTS branches(branch TEXT PRIMARY KEY,club TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS packets(id TEXT PRIMARY KEY,at TEXT NOT NULL,day TEXT NOT NULL,
             branch TEXT NOT NULL,club TEXT NOT NULL,attempt TEXT NOT NULL,kind TEXT NOT NULL,body TEXT NOT NULL);
