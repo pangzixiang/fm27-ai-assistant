@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.23] - 2026-12-10
+
+- 战术职责按原生有球和无球上下文分别解析名称与数字 ID。换职责后必须从目标球员的相应阶段读回目标角色编码才能确认生效。
+
 ## [2.2.22] - 2026-12-10
 
 - 场内战术表未显示伤病文字时，按比赛解说中的强制离场事件、球员 ID 和仍在战术表的首发行识别必须换下的球员。轻伤队友可留场。

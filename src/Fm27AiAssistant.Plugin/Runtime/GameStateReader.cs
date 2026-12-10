@@ -2869,53 +2869,30 @@ internal static class GameStateReader
         }
         var hints = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        // 1. Harvest localized role names directly from Tactics SIDropdown m_choices (RowData -> DisplayValue -> Role + TacticsRoleName/DisplayValue).
-        try
+        // The two columns have independent role IDs, including several identical numbers.
+        foreach (var element in NativeUiTableHelper.AllElements())
         {
-            var roleDropdownIndex = 0;
-            foreach (var doc in Resources.FindObjectsOfTypeAll<UIDocument>())
+            if (element.TryCast<StreamedTable>() is not { } table || table.m_columns is not { } columns ||
+                !NativeUiTableHelper.IsShown(table)) continue;
+            for (var i = 0; i < columns.Count; i++)
             {
-                if (doc?.rootVisualElement is null || !doc.gameObject.activeInHierarchy) continue;
-                var stack = new Stack<VisualElement>();
-                stack.Push(doc.rootVisualElement);
-                while (stack.Count > 0)
+                var column = columns[i];
+                if (column?.ColumnID is not ("ip-role" or "oop-role") || column.Cells is not { } cells) continue;
+                var phase = column.ColumnID == "oop-role" ? "oop:" : "ip:";
+                for (var j = 0; j < cells.Count; j++)
                 {
-                    var cur = stack.Pop();
-                    try
+                    var menu = cells[j]?.Q<SIDropdown>();
+                    if (menu?.panel is null || !NativeUiTableHelper.IsShown(menu)) continue;
+                    if (menu.m_choices is not { Count: > 0 }) menu.LazyBindChoices();
+                    if (menu.m_choices is not { } choices) continue;
+                    for (var k = 0; k < choices.Count; k++)
                     {
-                        var dd = cur.TryCast<SIDropdown>();
-                        if (dd?.m_choices is { Count: > 0 } choices)
-                        {
-                            var foundRoleInDropdown = false;
-                            var phasePrefix = (roleDropdownIndex % 2 == 1) ? "oop:" : "ip:";
-                            for (var c = 0; c < choices.Count && c < 60; c++)
-                            {
-                                var (roleBit, label) = ExtractRoleBitAndLabel(choices[c]);
-                                if (!string.IsNullOrWhiteSpace(roleBit) && !string.IsNullOrWhiteSpace(label))
-                                {
-                                    foundRoleInDropdown = true;
-                                    RoleNameCache[phasePrefix + roleBit] = label;
-                                    RoleNameCache[roleBit] = label;
-                                }
-                            }
-
-                            if (foundRoleInDropdown)
-                            {
-                                roleDropdownIndex++;
-                            }
-                        }
+                        var (bit, label) = ExtractRoleBitAndLabel(choices[k]);
+                        if (!string.IsNullOrWhiteSpace(bit) && !string.IsNullOrWhiteSpace(label))
+                            RoleNameCache[phase + bit] = label;
                     }
-                    catch
-                    {
-                    }
-
-                    var h = cur.hierarchy;
-                    for (var i = 0; i < h.childCount; i++) stack.Push(h.ElementAt(i));
                 }
             }
-        }
-        catch
-        {
         }
 
         // 2. Also harvest English/code role names from on-screen Tactics Position nodes (IPRoleName / OOPRoleName) as fallback.
@@ -2939,7 +2916,6 @@ internal static class GameStateReader
                     if (fields.TryGetValue("IPRole", out var ipBit) && !string.IsNullOrWhiteSpace(ipBit))
                     {
                         hints["ip:" + ipBit] = pretty;
-                        hints[ipBit] = pretty;
                     }
 
                     if (!string.IsNullOrWhiteSpace(idx)) hints[$"slot:{idx}:ip"] = pretty;
@@ -2951,7 +2927,6 @@ internal static class GameStateReader
                     if (fields.TryGetValue("OOPRole", out var oopBit) && !string.IsNullOrWhiteSpace(oopBit))
                     {
                         hints["oop:" + oopBit] = pretty;
-                        hints[oopBit] = pretty;
                     }
 
                     if (!string.IsNullOrWhiteSpace(idx)) hints[$"slot:{idx}:oop"] = pretty;
@@ -2963,6 +2938,26 @@ internal static class GameStateReader
         }
 
         return hints;
+    }
+
+    internal static (int Slot, bool InPossession)? ReadRoleContext(SIDropdown dropdown)
+    {
+        try
+        {
+            var events = dropdown.SelectionEvents?.Events;
+            if (events is null) return null;
+            for (var i = 0; i < events.Length; i++)
+            {
+                if (events[i]?.TryCast<FM.UI.RoleOptionEventContext>() is not { } context) continue;
+                context.BindDataBeforeQueue();
+                if (int.TryParse(BindingAccess.FormatTypedValue(context.m_selectionIndex), out var slot) &&
+                    slot is >= 0 and < 11 &&
+                    bool.TryParse(BindingAccess.FormatTypedValue(context.m_inPossession), out var ip))
+                    return (slot, ip);
+            }
+        }
+        catch { }
+        return null;
     }
 
     internal static (string? RoleBit, string? Label) ExtractRoleBitAndLabel(SI.Core.TypedValue? choice)
@@ -3036,16 +3031,10 @@ internal static class GameStateReader
             return string.Empty;
         }
 
-        var phaseKey = (isOop ? "oop:" : "ip:") + rawRole;
-        if (RoleNameCache.TryGetValue(phaseKey, out var cachedPhase)) return cachedPhase;
-        if (ulong.TryParse(rawRole, out var bits) && bits > 0)
-        {
-            const ulong duties = (ulong)(FM.UI.InPossessionRole.DefendDuty | FM.UI.InPossessionRole.SupportDuty |
-                FM.UI.InPossessionRole.AttackDuty | FM.UI.InPossessionRole.DefendStopperDuty |
-                FM.UI.InPossessionRole.DefendCoveringDuty | FM.UI.InPossessionRole.FloatDuty);
-            bits &= ~duties;
-        }
-        if (screenHints.TryGetValue(phaseKey, out var hintPhase)) return hintPhase;
+        var phase = isOop ? "oop:" : "ip:";
+        var bits = ReadRoleBits(rawRole);
+        if (bits > 0 && RoleNameCache.TryGetValue(phase + bits, out var localized)) return localized;
+        if (screenHints.TryGetValue(phase + rawRole, out var hint)) return hint;
         if (bits > 0)
         {
             var code = isOop ? Enum.GetName((FM.UI.OutOfPossessionRole)bits)
@@ -3053,6 +3042,14 @@ internal static class GameStateReader
             if (code is not null) return FormatRoleCodeName(code);
         }
         return screenHints.GetValueOrDefault($"slot:{slotIndex}:{(isOop ? "oop" : "ip")}", FormatRoleCodeName(rawRole));
+    }
+
+    internal static ulong ReadRoleBits(string? value)
+    {
+        const ulong duties = (ulong)(FM.UI.InPossessionRole.DefendDuty | FM.UI.InPossessionRole.SupportDuty |
+            FM.UI.InPossessionRole.AttackDuty | FM.UI.InPossessionRole.DefendStopperDuty |
+            FM.UI.InPossessionRole.DefendCoveringDuty | FM.UI.InPossessionRole.FloatDuty);
+        return ulong.TryParse(value, out var raw) ? raw & ~duties : 0;
     }
 
     internal static string FormatRoleCodeName(string entry)
@@ -3076,6 +3073,22 @@ internal static class GameStateReader
 
     internal static string? ReadNativeRoleCode(int slot, bool withoutBall) =>
         BindingAccess.TryReadString($"fm27ai.g{_pullGen}.tactic.slot{slot}.team.Tactic.{(withoutBall ? "OOPRole" : "IPRole")}");
+
+    internal static Dictionary<ulong, string> ReadSlotRoleChoices(string path, bool withoutBall)
+    {
+        var options = new Dictionary<ulong, string>();
+        var list = BindingAccess.TryGetValueList(BindingAccess.TryGetValue(path));
+        if (list is null) return options;
+        for (var i = 0; i < list.Count; i++)
+        {
+            var (bit, label) = ExtractRoleBitAndLabel(list[i]);
+            if (!ulong.TryParse(bit, out var code) || code == 0) continue;
+            options[code] = label ?? bit!;
+            if (!string.IsNullOrWhiteSpace(label))
+                RoleNameCache[(withoutBall ? "oop:" : "ip:") + code] = label;
+        }
+        return options;
+    }
 
     internal static List<RoleOptionSnapshot> ReadRoleOptions(bool withoutBall)
     {
@@ -3104,58 +3117,19 @@ internal static class GameStateReader
     internal static bool TryResolveRoleMask(string wanted, bool withoutBall, out ulong mask)
     {
         mask = 0;
-        if (string.IsNullOrWhiteSpace(wanted))
-        {
-            return false;
-        }
-
-        var trimmed = wanted.Trim();
-        if (ulong.TryParse(trimmed, out var numeric) && numeric > 0)
-        {
-            mask = numeric;
-            return true;
-        }
-
         var type = withoutBall ? typeof(FM.UI.OutOfPossessionRole) : typeof(FM.UI.InPossessionRole);
-        if (Enum.TryParse(type, trimmed, ignoreCase: true, out var parsed))
+        var normalized = NormalizeRoleText(wanted);
+        foreach (var option in ReadRoleOptions(withoutBall))
         {
-            mask = Convert.ToUInt64(parsed);
-            return mask > 0;
-        }
-
-        var normalizedWanted = NormalizeRoleText(trimmed);
-        foreach (var raw in Enum.GetValues(type))
-        {
-            var number = Convert.ToUInt64(raw);
-            if (number == 0)
+            var code = ulong.Parse(option.Code);
+            var name = Enum.GetName(type, Enum.ToObject(type, code))!;
+            if (wanted.Trim() == option.Code || NormalizeRoleText(option.Label) == normalized ||
+                NormalizeRoleText(name) == normalized || NormalizeRoleText(FormatRoleCodeName(name)) == normalized)
             {
-                continue;
-            }
-
-            var name = Enum.GetName(type, raw);
-            if (string.IsNullOrWhiteSpace(name))
-            {
-                continue;
-            }
-
-            var label = FormatRoleCodeName(name);
-            if (NormalizeRoleText(name) == normalizedWanted || NormalizeRoleText(label) == normalizedWanted)
-            {
-                mask = number;
-                return true;
-            }
-
-            var phaseKey = (withoutBall ? "oop:" : "ip:") + number;
-            if ((RoleNameCache.TryGetValue(phaseKey, out var cachedPhase) &&
-                 NormalizeRoleText(cachedPhase) == normalizedWanted) ||
-                (RoleNameCache.TryGetValue(number.ToString(), out var cachedPlain) &&
-                 NormalizeRoleText(cachedPlain) == normalizedWanted))
-            {
-                mask = number;
+                mask = code;
                 return true;
             }
         }
-
         return false;
     }
 

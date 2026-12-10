@@ -214,10 +214,8 @@ internal static partial class GameActionExecutor
                 var wantedMask = GameStateReader.TryResolveRoleMask(wanted, phase == "oop", out var resolvedMask)
                     ? resolvedMask
                     : 0UL;
-                var codeMask = ulong.TryParse(code, out var parsedMask) ? parsedMask : 0UL;
                 var matched = found?.PlayerId == step.TargetPlayerId && step.TargetPlayerId is > 0 &&
-                    (RoleLabelEquals(actual, wanted) || code is not null && RoleChoiceEquals(wanted, actual, code, phase == "oop") ||
-                     wantedMask > 0 && codeMask == wantedMask);
+                    wantedMask > 0 && RoleCodeMatches(code, wantedMask);
                 return new GameActionApplyResult
                 {
                     Submitted = false,
@@ -2322,6 +2320,7 @@ internal static partial class GameActionExecutor
         BindingAccess.TrySetIntNode($"{scope}.TeamSelectionIndex", slotIndex);
         var path = $"{scope}.team.Tactic.PositionRole";
         BindingAccess.TryGetOrBindValue(path, ref bound);
+        BindingAccess.TryGetOrBindValue($"{scope}.team.Tactic.AvailableRolesDropdown", ref bound);
         BindingAccess.TryGetOrBindValue($"{scope}.team.Tactic", ref bound);
         return true;
     }
@@ -2383,17 +2382,6 @@ internal static partial class GameActionExecutor
                 return (false, $"槽位 {slotIndex} 当前{(withoutBall ? "无球" : "有球")}角色未读回，无法安全匹配角色下拉。", null, null);
             }
 
-            // Preferred path: write the role card's own native binding, exactly as the tactics screen does.
-            // This works without opening or switching to the tactics page.
-            if (!GameStateReader.TryResolveRoleMask(wantedRole, withoutBall, out var roleMask))
-            {
-                var options = GameStateReader.ReadRoleOptions(withoutBall).Take(8)
-                    .Select(option => $"{option.Label}({option.Code})");
-                return (false,
-                    $"无法解析目标角色「{wantedRole}」。可用角色示例：{string.Join("、", options)}。",
-                    currentRole, null);
-            }
-
             var dummyBound = false;
             var roleScope = $"fm27ai.g{GameStateReader.PullGen}.role.{slotIndex}.{(withoutBall ? "oop" : "ip")}";
             BindingAccess.TryCopyNode($"{roleScope}.Boolean", "const.True", ref dummyBound);
@@ -2404,13 +2392,19 @@ internal static partial class GameActionExecutor
             var rolePath = $"{roleScope}.team.Tactic.PositionRole";
             BindingAccess.TryReadOrBindString(rolePath, ref dummyBound);
 
-            var existingCode = BindingAccess.TryReadString(rolePath) ?? GameStateReader.ReadNativeRoleCode(slotIndex, withoutBall);
-            if (ulong.TryParse(existingCode, out var existingMask) && existingMask == roleMask)
+            var options = GameStateReader.ReadSlotRoleChoices($"{roleScope}.team.Tactic.AvailableRolesDropdown", withoutBall);
+            if (!GameStateReader.TryResolveRoleMask(wantedRole, withoutBall, out var roleMask) ||
+                (options.Count > 0 && !options.ContainsKey(roleMask)))
             {
-                return (false, "目标角色已经生效。", currentRole, roleMask.ToString());
+                var offered = string.Join("、", options.Select(item => $"{item.Value}({item.Key})"));
+                return (false, $"该阶段、位置的原生菜单未提供角色「{wantedRole}」。可用选项：{offered}", currentRole, null);
             }
 
-            if (BindingAccess.TrySetNumericNode(rolePath, unchecked((long)roleMask)))
+            var existingCode = GameStateReader.ReadNativeRoleCode(slotIndex, withoutBall);
+            if (RoleCodeMatches(existingCode, roleMask))
+                return (false, "目标角色已经生效。", currentRole, roleMask.ToString());
+
+            if (options.ContainsKey(roleMask) && BindingAccess.TrySetNumericNode(rolePath, unchecked((long)roleMask)))
             {
                 Plugin.Log?.LogInfo($"[Fm27AiAssistant] Direct pre-match role binding slot {slotIndex} {(withoutBall ? "OOP" : "IP")} {currentRole} -> mask={roleMask}");
                 return (true, null, currentRole, roleMask.ToString());
@@ -2439,7 +2433,7 @@ internal static partial class GameActionExecutor
 
                     SI.Bindable.EventList? events;
                     try { events = dropdown.SelectionEvents; } catch { continue; }
-                    if (events is null || !HasRoleContext(events, slotIndex, inPossession: !withoutBall))
+                    if (events is null || GameStateReader.ReadRoleContext(dropdown) != (slotIndex, !withoutBall))
                     {
                         continue;
                     }
@@ -2447,7 +2441,7 @@ internal static partial class GameActionExecutor
                     for (var i = 0; i < choices.Count; i++)
                     {
                         var (roleCode, label) = GameStateReader.ExtractRoleBitAndLabel(choices[i]);
-                        if (string.IsNullOrWhiteSpace(roleCode) || !RoleChoiceEquals(wantedRole, label, roleCode, withoutBall))
+                        if (!RoleCodeMatches(roleCode, roleMask))
                         {
                             continue;
                         }
@@ -2474,6 +2468,7 @@ internal static partial class GameActionExecutor
                 Submitted = false,
                 ObservedStatus = submit.RoleCode is null ? VerificationStatus.Failed : VerificationStatus.Applied,
                 Message = submit.Error ?? "赛前角色写入失败。",
+                ReadbackAfter = submit.RoleCode is null ? null : submit.Before,
                 ReadbackBefore = submit.Before
             };
         }
@@ -2486,11 +2481,7 @@ internal static partial class GameActionExecutor
             var actual = slot is null ? null : withoutBall ? slot.OutOfPossessionRole : slot.InPossessionRole;
             var actualCode = GameStateReader.ReadNativeRoleCode(slotIndex, withoutBall);
             var matched = slot?.PlayerId == step.TargetPlayerId &&
-                (RoleChoiceEquals(wantedRole, actual, submit.RoleCode ?? string.Empty, withoutBall) ||
-                 submit.RoleCode == actualCode ||
-                 ulong.TryParse(submit.RoleCode, out var expectedMask) &&
-                 ulong.TryParse(actualCode, out var readMask) &&
-                 expectedMask == readMask);
+                ulong.TryParse(submit.RoleCode, out var expectedMask) && RoleCodeMatches(actualCode, expectedMask);
             return new GameActionApplyResult
             {
                 Submitted = true,
@@ -2504,49 +2495,8 @@ internal static partial class GameActionExecutor
         }, cancellationToken);
     }
 
-    private static bool HasRoleContext(SI.Bindable.EventList events, int slot, bool inPossession)
-    {
-        try
-        {
-            for (var i = 0; i < events.Events.Length; i++)
-            {
-                var context = events.Events[i]?.TryCast<FM.UI.RoleOptionEventContext>();
-                if (context is null) continue;
-                context.BindDataBeforeQueue();
-                if (int.TryParse(BindingAccess.FormatTypedValue(context.m_selectionIndex), out var actualSlot) &&
-                    actualSlot == slot &&
-                    bool.TryParse(BindingAccess.FormatTypedValue(context.m_inPossession), out var actualPhase) &&
-                    actualPhase == inPossession)
-                    return true;
-            }
-        }
-        catch
-        {
-        }
-
-        return false;
-    }
-
-    private static bool RoleChoiceEquals(string wanted, string? label, string code, bool withoutBall)
-    {
-        if (wanted == code || RoleLabelEquals(wanted, label)) return true;
-        if (!ulong.TryParse(code, out var number)) return false;
-        var name = withoutBall
-            ? Enum.GetName((FM.UI.OutOfPossessionRole)number)
-            : Enum.GetName((FM.UI.InPossessionRole)number);
-        return name is not null && RoleLabelEquals(wanted, GameStateReader.FormatRoleCodeName(name));
-    }
-
-    private static bool RoleLabelEquals(string? left, string? right)
-    {
-        static string Normalize(string? text) =>
-            new string((text ?? string.Empty).Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
-
-        var a = Normalize(left);
-        var b = Normalize(right);
-        if (a.Length == 0 || b.Length == 0) return false;
-        return a == b;
-    }
+    private static bool RoleCodeMatches(string? actual, ulong expected) =>
+        expected > 0 && GameStateReader.ReadRoleBits(actual) == expected;
 
     private static async Task<GameActionApplyResult> ExecuteIndividualTrainingAsync(
         ActionStep step,
