@@ -78,6 +78,7 @@ public sealed class V220ConsolidatedMcpToolsTests
     [InlineData("get_transfers_and_contracts", """{"section":"contract_negotiation","player":"Ann"}""", "get_contract_negotiation")]
     [InlineData("get_club_management", """{"section":"finances_and_staff"}""", "get_staff_and_finances")]
     [InlineData("get_club_management", """{"section":"responsibilities"}""", "get_staff_responsibilities")]
+    [InlineData("get_club_management", """{"section":"confidence"}""", "get_club_confidence")]
     [InlineData("get_club_management", """{"section":"board_and_vision"}""", "get_board_and_vision")]
     [InlineData("get_club_management", """{"section":"job_centre","view":"security"}""", "get_job_centre")]
     [InlineData("get_ige", """{"mode":"panel","target_type":"club"}""", "get_ige_panel_state")]

@@ -35,7 +35,7 @@ class MCP:
     def __init__(self, url):
         self.url = url
         self.session = ""
-        self.table_supported = None
+        self.schemas = None
         self.http = request.build_opener(request.ProxyHandler({}))
 
     def rpc(self, method, params):
@@ -77,19 +77,27 @@ class MCP:
                     "clientInfo": {"name": "fm27-career-pull", "version": "1"},
                 },
             )
-            self.table_supported = None
-        if name == "get_schedule_and_standings" and (args or {}).get(
+            self.schemas = None
+        wants_table = name == "get_schedule_and_standings" and (args or {}).get(
             "include_league_table"
-        ):
-            if self.table_supported is None:
-                schemas = self.rpc("tools/list", {})["tools"]
-                self.table_supported = any(
-                    t["name"] == name
-                    and "include_league_table" in t["inputSchema"]["properties"]
-                    for t in schemas
-                )
-            if not self.table_supported:
+        )
+        wants_confidence = (
+            name == "get_club_management"
+            and (args or {}).get("section") == "confidence"
+        )
+        if wants_table or wants_confidence:
+            if self.schemas is None:
+                self.schemas = {
+                    t["name"]: t["inputSchema"]["properties"]
+                    for t in self.rpc("tools/list", {})["tools"]
+                }
+            props = self.schemas.get(name, {})
+            if wants_table and "include_league_table" not in props:
                 args = {k: v for k, v in args.items() if k != "include_league_table"}
+            if wants_confidence and "confidence" not in props.get("section", {}).get(
+                "enum", []
+            ):
+                return {"data": {}}
         r = self.rpc("tools/call", {"name": name, "arguments": args or {}})
         v = r.get("structuredContent") or json.loads(r["content"][0]["text"])
         if (
@@ -235,6 +243,9 @@ def sample(read, old, prefix, now, observation=None):
             s.update(
                 month="",
                 windowPeriod="",
+                confidenceDay="",
+                confidenceKey="",
+                confidenceRetry=0,
                 lastReport="",
                 attempt="",
                 players=[],
@@ -295,7 +306,30 @@ def sample(read, old, prefix, now, observation=None):
             )
     else:
         period = day if day[5:] in ("01-31", "08-31") else day[:7]
-        if s.get("month") != period:
+        if (
+            s.get("confidenceDay") != day or now >= s.get("nextConfidence", 0)
+        ) and now >= s.get("confidenceRetry", 0):
+            # The confidence section reads the managed team directly, without opening any game menus.
+            try:
+                feedback = (
+                    read("get_club_management", {"section": "confidence"}).get("data")
+                    or {}
+                )
+            except (OSError, ValueError, RuntimeError):
+                feedback = {}
+            if any(feedback.values()):
+                signature = key(day, flow["clubName"], feedback)
+                if signature != s.get("confidenceKey"):
+                    record("confidence", feedback)
+                s.update(
+                    confidenceKey=signature,
+                    confidenceDay=day,
+                    nextConfidence=now + 300,
+                    confidenceRetry=0,
+                )
+            else:
+                s["confidenceRetry"] = now + 60
+        elif s.get("month") != period:
             squad = read("get_squad", {"limit": 28})["data"]
             if squad.get("players"):
                 record("squad", squad)

@@ -890,6 +890,30 @@ internal static class GameStateReader
         return (fixtures, standing.Length == 0 ? null : standing, ReadLastMatchReport(header.Save, ref newlyBound));
     }
 
+    private static readonly string[] ConfidenceFields = {
+        "BoardConfidenceOverallString", "BoardConfidenceOverallGrade", "SupporterConfidenceOverallString",
+        "BoardMatchString", "BoardSquadConfidenceString", "BoardTacticsString",
+        "BoardTransferConfidenceOverallSummaryText", "BoardVisionString", "BoardCultureProgressString"
+    };
+
+    internal static Dictionary<string, string> ReadClubConfidenceOnMainThread(out bool newlyBound)
+    {
+        newlyBound = false;
+        var result = new Dictionary<string, string>();
+        var header = CaptureLightHeaderOnMainThread();
+        if (!header.Save.IsLoaded || IsDuringMatchOnMainThread()) return result;
+        foreach (var field in ConfidenceFields.Append("JobSecurityStatus"))
+        {
+            var path = field == "JobSecurityStatus" ? "Human.Team." + field : "Human.Team.TeamConfidence." + field;
+            var text = BindingAccess.TryReadOrBindString(path, ref newlyBound);
+            var value = BindingAccess.TryGetValue(path);
+            if (value?.DataType?.Name == "TranslationID")
+                text = BindingAccess.ReadTranslation(value.As<SI.Translation.TranslationID>());
+            if (!string.IsNullOrWhiteSpace(text)) result[field] = text;
+        }
+        return result;
+    }
+
     internal static List<LeagueTableRow> ReadLeagueTableOnMainThread(out bool newlyBound)
     {
         newlyBound = false;

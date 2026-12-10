@@ -52,6 +52,7 @@ def initialize(path):
 
 
 KINDS = {
+    "confidence",
     "baseline",
     "kickoff",
     "live",

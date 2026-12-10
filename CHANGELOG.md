@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.21] - 2026-12-10
+
+- 在 `get_club_management` 新增 `confidence` 分区，直接读取当前执教球队的董事会评价、帅位状态及球迷反馈。Orange Pi 在非比赛时归档，网页可按任期和赛季查看。
+
 ## [2.2.20] - 2026-12-10
 
 - 为 `get_schedule_and_standings` 增加可选的 `include_league_table`。Orange Pi 生涯网页按游戏日期记录全联赛排名、积分和进失球，旧快照显示已归档的本队名次。

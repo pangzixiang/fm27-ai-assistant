@@ -150,6 +150,117 @@ def home(db, p):
     return html
 
 
+CONFIDENCE_AREAS = (
+    ("BoardMatchString", "比赛表现"),
+    ("BoardSquadConfidenceString", "阵容管理"),
+    ("BoardTacticsString", "战术"),
+    ("BoardTransferConfidenceOverallSummaryText", "转会"),
+    ("BoardVisionString", "俱乐部愿景"),
+    ("BoardCultureProgressString", "俱乐部文化"),
+)
+
+
+# FM27's CompManagerJobStatusCollection (translation IDs 19110–19117) and
+# GradesDataCollection (1904–1916), checked against Steam build 27154886.
+JOB_STATUS = dict(
+    enumerate(
+        (
+            "考察中",
+            "岌岌可危",
+            "非常不稳",
+            "不稳",
+            "稳定",
+            "稳固",
+            "非常稳固",
+            "不可动摇",
+        )
+    )
+)
+BOARD_GRADES = dict(
+    enumerate(("—", "F", "E", "D", "C-", "C", "C+", "B-", "B", "B+", "A-", "A", "A+"))
+)
+
+
+def display_code(raw, mapping):
+    text = str(raw).strip() if raw is not None else ""
+    if re.fullmatch(r"-?[0-9]+", text):
+        return mapping.get(int(text), "未识别（游戏值 " + text + "）")
+    return text or "未读到"
+
+
+def confidence_summary(b):
+    grade = display_code(b.get("BoardConfidenceOverallGrade"), BOARD_GRADES)
+    rating = b.get("BoardConfidenceOverallString") or "未读到"
+    if re.fullmatch(r"[A-F][+-]?", grade):
+        rating = f"{grade}　{rating}"
+    return (
+        rating,
+        display_code(b.get("JobSecurityStatus"), JOB_STATUS),
+        b.get("SupporterConfidenceOverallString") or "未读到",
+    )
+
+
+def confidence_history(db, club, target):
+    history = []
+    for row in record_rows(db, "confidence rewind", club):
+        if row["kind"] == "rewind":
+            history = [
+                r
+                for r in history
+                if r["branch"] != row["branch"] or r["day"] < row["day"]
+            ]
+        elif not target or season(row["day"]) == target:
+            history.append(row)
+    return history
+
+
+def confidence_page(db, p):
+    current = db.execute("SELECT value FROM meta WHERE name='current_club'").fetchone()
+    club = p.get("club") or (json.loads(current[0]) if current else "")
+    target = p.get("season")
+    title = heading("董事会与帅位")
+    history = confidence_history(db, club, target)
+    if not history:
+        return title + note(
+            (club + "　" if club else "") + "尚无已归档的董事会与帅位评价。"
+        )
+    latest = history[-1]
+    body = latest["body"]
+
+    board, job, fans = confidence_summary(body)
+    out = title + note(
+        f"{latest['club']}　·　{season(latest['day'])}　·　游戏日期 {latest['day']}"
+    )
+    out += table(
+        ["项目", "游戏评价"],
+        [
+            (h(k), h(v))
+            for k, v in (
+                ("董事会满意度", board),
+                ("帅位稳定性", job),
+                ("球迷满意度", fans),
+            )
+        ],
+    )
+    areas = [(h(label), h(body[k])) for k, label in CONFIDENCE_AREAS if body.get(k)]
+    if areas:
+        out += heading("董事会分项评价") + table(["项目", "评价"], areas)
+    changes = []
+    for r in history:
+        if r["branch"] == latest["branch"] and season(r["day"]) == season(
+            latest["day"]
+        ):
+            top = confidence_summary(r["body"])
+            if not changes or changes[-1][1] != top:
+                changes.append((r["day"], top))
+    if len(changes) > 1:
+        out += heading("本赛季评价变化") + table(
+            ["游戏日期", "董事会", "帅位", "球迷"],
+            [[h(day), *(h(v) for v in values)] for day, values in reversed(changes)],
+        )
+    return out
+
+
 def standings_page(db, p):
     club = p.get("club")
     if not club:
@@ -195,6 +306,30 @@ def standings_page(db, p):
     )
     if position:
         out += "<p><strong>" + h(club) + "　第 " + h(position) + " 名</strong></p>"
+    feedback = next(
+        (
+            r
+            for r in reversed(confidence_history(db, club, target))
+            if r["branch"] == latest["branch"] and r["day"] <= latest["day"]
+        ),
+        None,
+    )
+    if feedback:
+        body = feedback["body"]
+        grade = display_code(body.get("BoardConfidenceOverallGrade"), BOARD_GRADES)
+        job = display_code(body.get("JobSecurityStatus"), JOB_STATUS)
+        out += (
+            "<p>"
+            + link(
+                f"董事会 {grade}　·　帅位{job}",
+                view="confidence",
+                club=club,
+                season=target,
+            )
+            + "　"
+            + h(feedback["day"])
+            + "</p>"
+        )
     if full and full["body"]["standing"].split(" · ")[0] == competition:
         if full["day"] != latest["day"]:
             out += note("最近一次全联赛回读　" + full["day"])
@@ -300,6 +435,8 @@ def season_page(db, p):
     return (
         heading(s + "　" + club)
         + link("查看联赛积分榜", view="standings", club=club, season=s)
+        + "　"
+        + link("董事会与帅位", view="confidence", club=club, season=s)
         + graph
         + (note(summary[0]) if summary else "")
         + (
@@ -992,6 +1129,7 @@ def goals_page(db, p):
 NAV = {
     "home": "生涯",
     "standings": "积分榜",
+    "confidence": "董事会与帅位",
     "goals": "目标",
     "squad": "球员",
     "tactics": "战术",
@@ -1008,6 +1146,7 @@ def render(db, p):
         "home": home,
         "season": season_page,
         "standings": standings_page,
+        "confidence": confidence_page,
         "goals": goals_page,
         "match": match_page,
         "squad": squad,

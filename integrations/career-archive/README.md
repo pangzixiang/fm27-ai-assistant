@@ -16,6 +16,10 @@
 - 将本目录的 service/timer 安装到 `/etc/systemd/system`，执行 `systemctl daemon-reload` 和 `systemctl enable --now fm27-career-import.timer`。任务在私有挂载命名空间读取 Hermes 生涯工作区与 FM27 profile，导入明确的游戏工具参数、回执、故事和新赛报。用 `systemctl show fm27-career-import.service -p Result` 查最近一次状态。
 - 旧赛季摘要来自工作区履历，可在数据库目录添加只含核实摘要的 `season-summaries.json`。它是对象数组，每项含 `season`、`club`、`order`、`summary` 和 `source`。个人历史、访问凭据、存档和数据库均放在仓库外。
 
+## 董事会与帅位
+
+主导航「董事会与帅位」默认显示当前执教球队。赛季页可查看该队在对应赛季的记录。采集器在比赛外读取 `get_club_management(section="confidence")`，按游戏日期归档，并在同日定期复查；页面标出最新快照的游戏日期，以及已观测到的董事会、帅位和球迷评价变化。
+
 ## 玩家目标
 
 主导航「目标」读取 Hermes 生涯工作区的 `GOALS.md`。本人登录后可编辑并保存。网页将带有原版本指纹的修改写入 SQLite，导入服务在下一轮（通常约 15 秒）核对文件版本并替换。Hermes 在下次生涯续接时按项目约定读取该文件。来源已变化时保留网页草稿并提示合并。部署时更新 `fm27-career-import.service`、网页和 Nginx 的专用 POST 路径。

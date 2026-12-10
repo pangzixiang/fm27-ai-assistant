@@ -45,6 +45,30 @@ class ArchiveTest(unittest.TestCase):
             attempt,
         )
 
+    def test_board_feedback_belongs_to_club_and_rewind(self):
+        p = self.packet(
+            1,
+            "confidence",
+            {
+                "BoardConfidenceOverallString": "满意",
+                "JobSecurityStatus": "5",
+                "BoardConfidenceOverallGrade": "7",
+                "BoardTacticsString": "<评价>",
+            },
+        )
+        ingest(self.db, p)
+        page = render(self.db, {"view": "confidence", "club": "主队"})
+        self.assertIn("稳固", page)
+        self.assertIn("B-　满意", page)
+        self.assertIn("&lt;评价&gt;", page)
+        self.assertNotIn(
+            "满意", render(self.db, {"view": "confidence", "club": "其他队"})
+        )
+        ingest(self.db, self.packet(2, "rewind", {}))
+        self.assertNotIn(
+            "满意", render(self.db, {"view": "confidence", "club": "主队"})
+        )
+
     def test_standings_show_real_rows_and_keep_old_rank_only_archives(self):
         first = self.packet(1, "standing", {"standing": "联赛 · 2"})
         ingest(self.db, first)

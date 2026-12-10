@@ -96,6 +96,12 @@ internal sealed partial class AgentToolExecutor
                 VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
                 return Data(resp, resp.IsPageOpen ? $"{resp.Duties.Count} duties" : "Responsibilities page closed");
             }
+            case "get_club_confidence":
+            {
+                var feedback = await _gateway.QueryClubConfidenceAsync(ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                return Data(feedback, "Club confidence and job security");
+            }
             case "get_board_and_vision":
             {
                 var board = await _gateway.QueryBoardAndVisionAsync(ct);

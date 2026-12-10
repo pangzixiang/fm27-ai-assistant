@@ -339,6 +339,9 @@ internal sealed class Fm27GameGateway : IGameGateway
     public Task<StaffResponsibilitiesSnapshot> QueryStaffResponsibilitiesAsync(CancellationToken cancellationToken = default) =>
         NativeClubAndTransfers.QueryStaffResponsibilitiesAutoNavAsync(cancellationToken);
 
+    public Task<Dictionary<string, string>> QueryClubConfidenceAsync(CancellationToken cancellationToken = default) =>
+        ReadWithBindingWarmupAsync(GameStateReader.ReadClubConfidenceOnMainThread, cancellationToken);
+
     public Task<BoardAndVisionSnapshot> QueryBoardAndVisionAsync(CancellationToken cancellationToken = default) =>
         NativeClubAndTransfers.QueryBoardAndVisionAutoNavAsync(cancellationToken);
 

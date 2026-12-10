@@ -102,6 +102,20 @@ class PullTest(unittest.TestCase):
             6,
         )
 
+    def test_club_confidence_is_checked_against_the_same_save(self):
+        flow = dict(self.flow, data=dict(self.flow["data"], isDuringMatch=False))
+        state = dict(self.state, live=False, nextSchedule=500)
+        feedback = {"BoardConfidenceOverallString": "满意", "JobSecurityStatus": "稳定"}
+        read = Mock(side_effect=[flow, {"data": feedback}, flow])
+        new, packets = sample(read, state, "career-", 100)
+        read.assert_any_call("get_club_management", {"section": "confidence"})
+        self.assertEqual([p["kind"] for p in packets], ["confidence"])
+        self.assertEqual(packets[0]["body"], feedback)
+        self.assertEqual(new["confidenceDay"], state["day"])
+        other = dict(flow, data=dict(flow["data"], clubName="other"))
+        read = Mock(side_effect=[flow, {"data": feedback}, other])
+        self.assertEqual(sample(read, state, "career-", 100), (state, []))
+
     def test_noncareer_is_ignored(self):
         read = Mock(return_value=self.flow)
         self.assertEqual(sample(read, self.state, "other-", 100), (self.state, []))

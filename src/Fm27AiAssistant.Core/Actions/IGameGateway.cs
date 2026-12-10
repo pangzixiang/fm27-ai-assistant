@@ -131,6 +131,9 @@ public interface IGameGateway
     Task<StaffResponsibilitiesSnapshot> QueryStaffResponsibilitiesAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(new StaffResponsibilitiesSnapshot());
 
+    Task<Dictionary<string, string>> QueryClubConfidenceAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new Dictionary<string, string>());
+
     Task<BoardAndVisionSnapshot> QueryBoardAndVisionAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(new BoardAndVisionSnapshot());
 

@@ -135,6 +135,9 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
     public Task<StaffResponsibilitiesSnapshot> QueryStaffResponsibilitiesAsync(CancellationToken cancellationToken = default) =>
         RequestAsync<StaffResponsibilitiesSnapshot>(new(GamePipeOperation.StaffResponsibilities), cancellationToken);
 
+    public Task<Dictionary<string, string>> QueryClubConfidenceAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync<Dictionary<string, string>>(new(GamePipeOperation.ClubConfidence), cancellationToken);
+
     public Task<BoardAndVisionSnapshot> QueryBoardAndVisionAsync(CancellationToken cancellationToken = default) =>
         RequestAsync<BoardAndVisionSnapshot>(new(GamePipeOperation.BoardAndVision), cancellationToken);
 

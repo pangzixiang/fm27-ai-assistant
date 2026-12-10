@@ -178,6 +178,8 @@ public sealed class GamePipeServer : IDisposable
                 return await _game.QueryContractNegotiationAsync(request.Query, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.StaffResponsibilities:
                 return await _game.QueryStaffResponsibilitiesAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.ClubConfidence:
+                return await _game.QueryClubConfidenceAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.BoardAndVision:
                 return await _game.QueryBoardAndVisionAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.CaptureScreenshot when !string.IsNullOrWhiteSpace(request.Query):
