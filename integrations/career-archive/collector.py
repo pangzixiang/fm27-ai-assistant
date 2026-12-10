@@ -10,7 +10,7 @@ import time
 import uuid
 from urllib import request
 
-from archive import connect, encode, ingest, initialize
+from archive import connect, encode, ingest, initialize, key
 
 logger = logging.getLogger(__name__)
 CURSOR = "collector:cursor"
@@ -35,6 +35,7 @@ class MCP:
     def __init__(self, url):
         self.url = url
         self.session = ""
+        self.table_supported = None
         self.http = request.build_opener(request.ProxyHandler({}))
 
     def rpc(self, method, params):
@@ -76,6 +77,19 @@ class MCP:
                     "clientInfo": {"name": "fm27-career-pull", "version": "1"},
                 },
             )
+            self.table_supported = None
+        if name == "get_schedule_and_standings" and (args or {}).get(
+            "include_league_table"
+        ):
+            if self.table_supported is None:
+                schemas = self.rpc("tools/list", {})["tools"]
+                self.table_supported = any(
+                    t["name"] == name
+                    and "include_league_table" in t["inputSchema"]["properties"]
+                    for t in schemas
+                )
+            if not self.table_supported:
+                args = {k: v for k, v in args.items() if k != "include_league_table"}
         r = self.rpc("tools/call", {"name": name, "arguments": args or {}})
         v = r.get("structuredContent") or json.loads(r["content"][0]["text"])
         if (
@@ -200,7 +214,10 @@ def sample(read, old, prefix, now, observation=None):
         return s, packets
 
     if day != s.get("day") or s.get("live") or now >= s.get("nextSchedule", 0):
-        schedule = read("get_schedule_and_standings", {"future_count": 4})["data"]
+        schedule = read(
+            "get_schedule_and_standings",
+            {"future_count": 4, "include_league_table": True},
+        )["data"]
         last = schedule.get("lastMatch") or {}
         match = last.get("matchId")
         match_day = last.get("matchDate")
@@ -251,15 +268,25 @@ def sample(read, old, prefix, now, observation=None):
                     },
                 )
                 s.update(lastReport=sig, attempt="", fixture="", anchored=True)
-            if day != s.get("day"):
+            rows = schedule.get("leagueTable") or []
+            signature = key(day, standing, rows) if rows else None
+            if (
+                day != s.get("day")
+                or (signature and signature != s.get("leagueTableKey"))
+                or standing != s.get("leagueSummary")
+            ):
                 record(
                     "standing",
                     {
                         "standing": standing,
                         "upcoming": schedule.get("upcomingFixtures"),
+                        "leagueTable": rows,
                     },
                 )
+            if signature:
+                s["leagueTableKey"] = signature
             s.update(
+                leagueSummary=standing,
                 live=False,
                 settling="",
                 day=day,

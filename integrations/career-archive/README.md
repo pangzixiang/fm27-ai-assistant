@@ -16,6 +16,10 @@
 - 将本目录的 service/timer 安装到 `/etc/systemd/system`，执行 `systemctl daemon-reload` 和 `systemctl enable --now fm27-career-import.timer`。任务在私有挂载命名空间读取 Hermes 生涯工作区与 FM27 profile，导入明确的游戏工具参数、回执、故事和新赛报。用 `systemctl show fm27-career-import.service -p Result` 查最近一次状态。
 - 旧赛季摘要来自工作区履历，可在数据库目录添加只含核实摘要的 `season-summaries.json`。它是对象数组，每项含 `season`、`club`、`order`、`summary` 和 `source`。个人历史、访问凭据、存档和数据库均放在仓库外。
 
+## 联赛积分榜
+
+从主导航「积分榜」查看当前任期，或从赛季页进入历史快照。采集器按 MCP 工具声明选择全榜读取；旧接口保留本队排名，并单列已归档联赛比赛所得积分。同一游戏日其他球队完赛后，榜单变化也会入库。
+
 ## 统计与验收
 
 进入游戏时读到的上一场旧赛果仅作起点。之后的赛果先记录为待核对，保存正式分支获确认后计入赛季。已观测的重赛尝试保留各自的分钟、比分与阵容。缺少比赛过程时仅展示实际读到的赛后数据。积分图从采集启用时起累积，只使用赛事与联赛相符的正式结果。

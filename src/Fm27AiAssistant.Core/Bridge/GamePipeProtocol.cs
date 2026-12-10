@@ -48,7 +48,8 @@ public enum GamePipeOperation
     DevelopmentSquad,
     LineupSnapshot,
     OpponentIntel,
-    ScreenSnapshot
+    ScreenSnapshot,
+    LeagueTable
 }
 
 public sealed record GamePipeRequest(GamePipeOperation Operation, string? Query = null, int Number = 0,

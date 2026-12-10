@@ -53,6 +53,9 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
         return (schedule.UpcomingFixtures, schedule.LeagueStandingSummary, schedule.LastMatch);
     }
 
+    public Task<List<LeagueTableRow>> QueryLeagueTableAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync<List<LeagueTableRow>>(new(GamePipeOperation.LeagueTable), cancellationToken);
+
     public Task<TacticDetailSnapshot?> QueryTacticDetailAsync(CancellationToken cancellationToken = default) =>
         RequestAsync<TacticDetailSnapshot?>(new(GamePipeOperation.TacticDetail), cancellationToken);
 

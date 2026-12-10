@@ -74,6 +74,34 @@ class PullTest(unittest.TestCase):
         )
         self.assertEqual(sample(read, self.state, "career-", 100), (self.state, []))
 
+    def test_standings_update_on_same_game_date(self):
+        self.flow["data"].update(isDuringMatch=False, matchId=None)
+        self.state.update(live=False, anchored=True)
+        schedule = {
+            "leagueStandingSummary": "联赛 · 2",
+            "leagueTable": [
+                {"position": 1, "team": "对手", "points": 3},
+                {"position": 2, "team": "team", "points": 1},
+            ],
+        }
+
+        def read(name, args=None):
+            if name == "get_schedule_and_standings":
+                self.assertTrue(args["include_league_table"])
+                return {"data": schedule}
+            return self.flow
+
+        state, packets = sample(read, self.state, "career-", 100)
+        self.assertEqual([p["kind"] for p in packets], ["standing"])
+        self.assertEqual(sample(read, state, "career-", 140)[1], [])
+        schedule["leagueTable"][0]["points"] = 6
+        self.assertEqual(
+            sample(read, state, "career-", 180)[1][0]["body"]["leagueTable"][0][
+                "points"
+            ],
+            6,
+        )
+
     def test_noncareer_is_ignored(self):
         read = Mock(return_value=self.flow)
         self.assertEqual(sample(read, self.state, "other-", 100), (self.state, []))

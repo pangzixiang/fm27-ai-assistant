@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.20] - 2026-12-10
+
+- 为 `get_schedule_and_standings` 增加可选的 `include_league_table`。Orange Pi 生涯网页按游戏日期记录全联赛排名、积分和进失球，旧快照显示已归档的本队名次。
+
 ## [2.2.19] - 2026-12-10
 
 - 比赛实况条移除伤退球员后，从场内战术表核对伤员和原槽位。换人提案可以从该球员的原生菜单选入替补，并区分战术表待确认与实际登场（`d74334d18a`）。

@@ -243,6 +243,9 @@ internal sealed class Fm27GameGateway : IGameGateway
         return snapshot;
     }
 
+    public Task<List<LeagueTableRow>> QueryLeagueTableAsync(CancellationToken cancellationToken = default) =>
+        ReadWithBindingWarmupAsync(GameStateReader.ReadLeagueTableOnMainThread, cancellationToken);
+
     public Task<TacticDetailSnapshot?> QueryTacticDetailAsync(CancellationToken cancellationToken = default) =>
         ReadWithBindingWarmupAsync<TacticDetailSnapshot?>(GameStateReader.ReadTacticDetailOnMainThread, cancellationToken);
 

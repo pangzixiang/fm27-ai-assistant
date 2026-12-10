@@ -45,6 +45,31 @@ class ArchiveTest(unittest.TestCase):
             attempt,
         )
 
+    def test_standings_show_real_rows_and_keep_old_rank_only_archives(self):
+        first = self.packet(1, "standing", {"standing": "联赛 · 2"})
+        ingest(self.db, first)
+        page = render(self.db, {"view": "standings", "club": "主队"})
+        self.assertIn("主队　第 2 名", page)
+        self.assertIn("全联赛积分表待游戏回读", page)
+        rows = [
+            {"position": 2, "team": "主队", "played": 2, "points": 0},
+            {"position": 1, "team": "对手<队>", "played": 2, "points": 6},
+        ]
+        ingest(
+            self.db,
+            self.packet(2, "standing", {"standing": "联赛 · 2", "leagueTable": rows}),
+        )
+        page = render(self.db, {"view": "standings", "club": "主队"})
+        self.assertLess(
+            page.index("对手&lt;队&gt;"), page.index("<strong>主队</strong>")
+        )
+        self.assertIn("<strong>0</strong>", page)
+        self.assertNotIn("全联赛积分表待游戏回读", page)
+        ingest(self.db, self.packet(3, "rewind", {}))
+        self.assertNotIn(
+            "对手&lt;队&gt;", render(self.db, {"view": "standings", "club": "主队"})
+        )
+
     def test_replay_save_out_of_order_and_duplicate(self):
         records = [
             self.packet(1, "kickoff", {}, "first"),

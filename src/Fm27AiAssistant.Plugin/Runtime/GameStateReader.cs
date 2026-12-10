@@ -890,6 +890,36 @@ internal static class GameStateReader
         return (fixtures, standing.Length == 0 ? null : standing, ReadLastMatchReport(header.Save, ref newlyBound));
     }
 
+    internal static List<LeagueTableRow> ReadLeagueTableOnMainThread(out bool newlyBound)
+    {
+        newlyBound = false;
+        var header = CaptureLightHeaderOnMainThread();
+        if (!header.Save.IsLoaded || IsDuringMatchOnMainThread()) return new();
+        var root = $"fm27ai.g{_pullGen}.leagueStandings";
+        var stage = $"{root}.stage";
+        if (!BindingAccess.TryCopyNode(stage, "Human.Team.Division.CurrentStage", ref newlyBound)) return new();
+        BindingAccess.TrySetIntNode($"{stage}.LeagueTableType", 0); // Overall, including home and away fixtures.
+        var rows = BindingAccess.TryPullList($"{stage}.LeagueTable", $"{root}.rows", new[] {
+            "TablePosition", "Team.Name", "LeagueGamesPlayed", "LeaguePoints", "LeagueGamesWon",
+            "LeagueGamesDrawn", "LeagueGamesLost", "LeagueGoalsFor", "LeagueGoalsAgainst", "LeagueGoalDifference"
+        }, ref newlyBound, maxItems: 129);
+        if (rows.Count is < 2 or > 128) return new();
+        var table = new List<LeagueTableRow>(rows.Count);
+        foreach (var row in rows)
+        {
+            int? Stat(string key) => int.TryParse(row.GetValueOrDefault(key), out var n) ? n : null;
+            if (Stat("TablePosition") is not int rank || Stat("LeaguePoints") is not int points ||
+                Stat("LeagueGamesPlayed") is not int played || played < 0 ||
+                string.IsNullOrWhiteSpace(row.GetValueOrDefault("Team.Name"))) return new();
+            table.Add(new(rank, row["Team.Name"], played, points, Stat("LeagueGamesWon"), Stat("LeagueGamesDrawn"),
+                Stat("LeagueGamesLost"), Stat("LeagueGoalsFor"), Stat("LeagueGoalsAgainst"), Stat("LeagueGoalDifference")));
+        }
+        table.Sort((a, b) => a.Position.CompareTo(b.Position));
+        if (!table.Select(r => r.Position).SequenceEqual(Enumerable.Range(1, table.Count)) ||
+            table.Select(r => r.Team).Distinct(StringComparer.OrdinalIgnoreCase).Count() != table.Count) return new();
+        return table;
+    }
+
     private static bool IsTrue(string path) =>
         string.Equals(BindingAccess.TryReadString(path), "True", StringComparison.OrdinalIgnoreCase);
 

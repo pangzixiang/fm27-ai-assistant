@@ -149,6 +149,108 @@ def home(db, p):
     return html
 
 
+def standings_page(db, p):
+    club = p.get("club")
+    if not club:
+        current = db.execute(
+            "SELECT value FROM meta WHERE name='current_club'"
+        ).fetchone()
+        club = json.loads(current[0]) if current else ""
+    target = p.get("season")
+    records = list(record_rows(db, "standing rewind", club))
+    if not target and records:
+        target = season(records[-1]["day"])
+    latest = None
+    full = None
+    for row in records:
+        if row["kind"] == "rewind":
+            if (
+                latest
+                and latest["branch"] == row["branch"]
+                and latest["day"] >= row["day"]
+            ):
+                latest = None
+            if full and full["branch"] == row["branch"] and full["day"] >= row["day"]:
+                full = None
+            continue
+        if season(row["day"]) != target or not row["body"].get("standing"):
+            continue
+        if latest and (
+            latest["branch"] != row["branch"] or latest["club"] != row["club"]
+        ):
+            full = None
+        latest = row
+        if row["body"].get("leagueTable"):
+            full = row
+    if not latest:
+        return heading("联赛积分榜") + note("这个赛季还没有归档的联赛排名。")
+    summary = latest["body"]["standing"]
+    competition, sep, position = summary.rpartition(" · ")
+    if not sep:
+        competition, position = summary, ""
+    club = latest["club"]
+    out = heading(competition + "积分榜") + note(
+        f"{target}　·　游戏日期 {latest['day']}"
+    )
+    if position:
+        out += "<p><strong>" + h(club) + "　第 " + h(position) + " 名</strong></p>"
+    if full and full["body"]["standing"].split(" · ")[0] == competition:
+        if full["day"] != latest["day"]:
+            out += note("最近一次全联赛回读　" + full["day"])
+        fields = [
+            "position",
+            "team",
+            "played",
+            "won",
+            "drawn",
+            "lost",
+            "goalsFor",
+            "goalsAgainst",
+            "goalDifference",
+            "points",
+        ]
+        rows = []
+        for team in sorted(full["body"]["leagueTable"], key=lambda r: r["position"]):
+            values = [h(team[k]) if team.get(k) is not None else "—" for k in fields]
+            if team["team"] == club:
+                values = ["<strong>" + v + "</strong>" for v in values]
+            rows.append(values)
+        return out + table(
+            ["名次", "球队", "场", "胜", "平", "负", "进", "失", "净胜", "积分"], rows
+        )
+    out += note("当前快照只记录了本队名次，全联赛积分表待游戏回读。")
+    scores = []
+    for r in match_rows(db, club, target):
+        if r["branch"] != latest["branch"] or r["day"] > latest["day"]:
+            continue
+        match = r["body"]["match"]
+        if (match.get("dataHubSummary") or {}).get("Competition") == competition:
+            result = score(match, club)
+            if result:
+                scores.append(result)
+    if scores:
+        wins = sum(a > b for a, b in scores)
+        draws = sum(a == b for a, b in scores)
+        out += heading("已归档的本队联赛比赛") + table(
+            ["场", "胜", "平", "负", "进", "失", "这些场次所得积分"],
+            [
+                [
+                    h(v)
+                    for v in (
+                        len(scores),
+                        wins,
+                        draws,
+                        len(scores) - wins - draws,
+                        sum(a for a, b in scores),
+                        sum(b for a, b in scores),
+                        3 * wins + draws,
+                    )
+                ]
+            ],
+        )
+    return out
+
+
 def season_page(db, p):
     club = p.get("club", "")
     s = p.get("season", "")
@@ -196,6 +298,7 @@ def season_page(db, p):
     )
     return (
         heading(s + "　" + club)
+        + link("查看联赛积分榜", view="standings", club=club, season=s)
         + graph
         + (note(summary[0]) if summary else "")
         + (
@@ -854,6 +957,7 @@ def analysis_page(db, view):
 
 NAV = {
     "home": "生涯",
+    "standings": "积分榜",
     "squad": "球员",
     "tactics": "战术",
     "transfers": "转会",
@@ -868,6 +972,7 @@ def render(db, p):
     pages = {
         "home": home,
         "season": season_page,
+        "standings": standings_page,
         "match": match_page,
         "squad": squad,
         "player": player,

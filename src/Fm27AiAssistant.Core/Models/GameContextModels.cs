@@ -754,3 +754,6 @@ public sealed record GameSnapshot
     public PostMatchReportSnapshot? LastMatchReport { get; init; }
     public List<string> Warnings { get; init; } = new();
 }
+
+public sealed record LeagueTableRow(int Position, string Team, int Played, int Points, int? Won,
+    int? Drawn, int? Lost, int? GoalsFor, int? GoalsAgainst, int? GoalDifference);

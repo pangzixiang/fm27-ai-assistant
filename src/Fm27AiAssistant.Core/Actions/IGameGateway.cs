@@ -48,6 +48,9 @@ public interface IGameGateway
         QueryScheduleAndStandingsAsync(int futureCount, CancellationToken cancellationToken = default) =>
         Task.FromResult((new List<TrainingSessionSlot>(), (string?)null, (PostMatchReportSnapshot?)null));
 
+    Task<List<LeagueTableRow>> QueryLeagueTableAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new List<LeagueTableRow>());
+
     Task<TacticDetailSnapshot?> QueryTacticDetailAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult<TacticDetailSnapshot?>(null);
 

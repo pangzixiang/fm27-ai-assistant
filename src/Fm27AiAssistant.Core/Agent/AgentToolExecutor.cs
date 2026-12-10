@@ -284,12 +284,14 @@ internal sealed partial class AgentToolExecutor
                 return Alerts(alertsSnapshot, Flag(args, "include_messages", true));
             case "get_schedule_and_standings":
                 var schedule = await _gateway.QueryScheduleAndStandingsAsync(Number(args, "future_count", 8, 20), ct);
+                var leagueTable = Flag(args, "include_league_table", false)
+                    ? await _gateway.QueryLeagueTableAsync(ct) : null;
                 VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
                 var includeLast = Flag(args, "include_last_match", true);
                 var last = includeLast ? schedule.LastMatch ?? (await SnapshotAsync()).LastMatchReport : null;
                 var timeline = last is null ? null : PostMatchDevelopmentAnalyzer.BuildUnifiedTimeline(last,
                     _memory?.Load(_header.Save).AppliedActions ?? new List<AppliedActionRecord>());
-                return Data(new { upcomingFixtures = schedule.UpcomingFixtures, leagueStandingSummary = schedule.LeagueStandingSummary,
+                return Data(new { upcomingFixtures = schedule.UpcomingFixtures, leagueStandingSummary = schedule.LeagueStandingSummary, leagueTable,
                     lastMatch = last is null ? null : new { last.MatchId, last.MatchDate, last.OpponentName, last.FinalScore,
                         last.DataHubSummary, last.OfficialAnalysisNotes, timeline = timeline?.Timeline } },
                     $"{schedule.UpcomingFixtures.Count} fixtures · {last?.FinalScore}");

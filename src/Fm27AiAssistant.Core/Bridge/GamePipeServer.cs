@@ -119,6 +119,8 @@ public sealed class GamePipeServer : IDisposable
                 var (fixtures, standing, lastMatch) = await _game.QueryScheduleAndStandingsAsync(request.Number, cancellationToken)
                     .ConfigureAwait(false);
                 return new GamePipeSchedule(fixtures, standing, lastMatch);
+            case GamePipeOperation.LeagueTable:
+                return await _game.QueryLeagueTableAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.TacticDetail:
                 return await _game.QueryTacticDetailAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.SetPieces:
