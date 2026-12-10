@@ -30,6 +30,8 @@ class BoardEnrollmentTest(unittest.TestCase):
                 args = [{"id": "save", "function": {"name": "mcp__fm27__manage_save_game", "arguments": {"operation": "save"}}}]
                 source.execute("INSERT INTO messages VALUES(NULL,'s','assistant',NULL,NULL,1,NULL,?)", (json.dumps(args),))
                 receipt("manage_save_game", {"status": "Applied", "flowState": flow("career-fm-bbb", "乙")}, "save")
+                # Hermes can compact into a new session between reading an offer and starting the job.
+                source.execute("UPDATE messages SET session_id='new' WHERE id>=4")
                 source.commit()
                 enroll(db, "career-fm-aaa", "无业")
                 tool_rows(db, src, 0)

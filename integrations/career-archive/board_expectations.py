@@ -1,8 +1,9 @@
 """Board expectations evidenced by FM27's hiring letter or vision readback."""
 import datetime as dt
+import json
 import re
 
-from archive import ingest, key
+from archive import encode, ingest, key
 
 
 def offer(data):
@@ -35,20 +36,34 @@ def record(db, branch, club, day, at, evidence):
 def record_receipt(db, name, data, flow, ctx, branch, day, at, accepted_club, replay_branch):
     if not branch or not day or not isinstance(data, dict):
         return
+    family = branch.rsplit("-", 1)[0]
+    def pending_key(team):
+        return "board-offer:" + key(family, team)
+
     if name in ("get_inbox", "get_inbox_message"):
         item = offer(data)
         if item:
-            ctx.setdefault("boardOffers", {})[item["club"]] = dict(item, day=day, branch=branch, at=at)
+            candidate = dict(item, day=day, branch=branch, at=at)
+            ctx.setdefault("boardOffers", {})[item["club"]] = candidate
+            if accepted_club and (not replay_branch or replay_branch == branch):
+                db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (pending_key(item["club"]), encode(candidate)))
     if not accepted_club or (replay_branch and replay_branch != branch):
         return
     offers = ctx.get("boardOffers") or {}
-    if flow.get("clubName") == accepted_club and not flow.get("isUnemployed") and accepted_club in offers:
-        item = offers[accepted_club]
+    if flow.get("clubName") == accepted_club and not flow.get("isUnemployed"):
+        stored = db.execute("SELECT value FROM meta WHERE name=?", (pending_key(accepted_club),)).fetchone()
+        candidates = [v for v in (offers.get(accepted_club), json.loads(stored[0]) if stored else None) if v and v["at"] <= at]
+    else:
+        candidates = []
+    if candidates:
+        item = max(candidates, key=lambda v: v["at"])
         # The offer can be read while unemployed. Only attach it after the game identifies the new employer.
         within = (dt.date.fromisoformat(day) - dt.date.fromisoformat(item["day"])).days
         if 0 <= within <= 30 and branch.rsplit("-", 1)[0] == item["branch"].rsplit("-", 1)[0]:
             record(db, branch, accepted_club, day, item["at"], {k: item[k] for k in ("source","messageId","sections")})
-        del offers[accepted_club]
+        offers.pop(accepted_club, None)
+        if stored and json.loads(stored[0])["at"] <= at:
+            db.execute("DELETE FROM meta WHERE name=?", (pending_key(accepted_club),))
     if name in ("get_board_and_vision", "get_club_management"):
         items = data.get("visionObjectives")
         if isinstance(items, list) and any(isinstance(x, str) and x.strip() for x in items):
