@@ -91,9 +91,18 @@ internal static class MatchTacticsSelection
         List<PlayerSnapshot> squad, IReadOnlyList<TacticSlotSnapshot> slots, IReadOnlyList<PlayerSnapshot> live,
         IReadOnlyList<string> sentOff, IReadOnlyDictionary<int, string> frameSeverities)
     {
-        foreach (var row in ReadStarters())
+        var rows = ReadStarters();
+        var vacancy = MatchInjuryRules.FindVacantTacticsSlot(rows.Select(r => (r.Row, r.Name)).ToList(), slots, live);
+        foreach (var row in rows)
         {
-            var injury = MatchInjuryRules.MissingTacticsStarter(row.Name, row.Injured, squad, slots, live, sentOff, frameSeverities);
+            if (live.Any(p => p.Name == row.Name) || rows.Count(r => r.Name == row.Name) != 1) continue;
+            var ip = row.IpRole is null ? null : GameStateReader.ReadRoleContext(row.IpRole);
+            var oop = row.OopRole is null ? null : GameStateReader.ReadRoleContext(row.OopRole);
+            if (ip is { InPossession: false } || oop is { InPossession: true } ||
+                (ip.HasValue && oop.HasValue && ip.Value.Slot != oop.Value.Slot)) continue;
+            int? slot = ip?.Slot ?? oop?.Slot ?? (row.Row == vacancy ? vacancy : null);
+            var injury = MatchInjuryRules.MissingTacticsStarter(row.Name, row.Injured, squad, slots, live,
+                sentOff, frameSeverities, slot);
             if (injury is not null && injuries.All(p => p.PlayerId != injury.PlayerId)) injuries.Add(injury);
         }
     }

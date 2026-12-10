@@ -15,6 +15,41 @@ namespace Fm27AiAssistant.Core.Tests;
 /// </summary>
 public sealed class V132MatchInjuryAndPendingSubsTests
 {
+    [Fact]
+    public void ForcedOffSubstituteUsesOneVerifiedVacancyAfterTheLiveStripCompacts()
+    {
+        var positions = new[] { "GK", "DR", "DCR", "DCL", "DL", "DMR", "DML", "AMR", "AMC", "AML", "ST" };
+        var formation = positions.Select((pos, i) => new TacticSlotSnapshot
+        {
+            SlotIndex = i, PositionLabel = i == 9 ? "AML / 无球:ML" : pos, PlayerId = i + 1
+        }).ToList();
+        var table = positions.Select((_, i) => (Row: i, Name: $"Player {i}")).ToList();
+        var wing = new PlayerSnapshot { Name = "Half-time substitute", PlayerId = 200, SelectionSlotIndex = 14 };
+        table[9] = (9, wing.Name);
+        var live = table.Where(row => row.Row != 9).Select((row, compacted) => new PlayerSnapshot
+        {
+            PlayerId = row.Row + 1, Name = row.Name, Position = positions[row.Row], SelectionSlotIndex = compacted
+        }).ToList();
+        var squad = live.Append(wing).ToList();
+        var frame = new Dictionary<int, string> { [wing.PlayerId] = MatchInjuryRules.SeverityMajor };
+        var slot = MatchInjuryRules.FindVacantTacticsSlot(table, formation, live);
+        Assert.Equal(9, slot);
+        var injury = Assert.IsType<LiveMatchInjuredPlayerSnapshot>(MatchInjuryRules.MissingTacticsStarter(
+            wing.Name, false, squad, formation, live, Array.Empty<string>(), frame, slot));
+        var match = new MatchSnapshot { KickoffLineup = live, InjuredPlayers = { injury } };
+        Assert.Equal(wing.Name, MatchInjuryRules.SubstitutionTargetName(match, 9, wing.PlayerId));
+        Assert.Null(MatchInjuryRules.SubstitutionTargetName(match, 10, wing.PlayerId));
+        Assert.Equal("ST", live.Single(p => p.SelectionSlotIndex == 9).Position);
+        Assert.Null(MatchInjuryRules.MissingTacticsStarter(wing.Name, false, squad, formation, live,
+            Array.Empty<string>(), new Dictionary<int, string> { [wing.PlayerId] = MatchInjuryRules.SeverityMinor }, slot));
+
+        var sorted = table.ToList();
+        (sorted[1], sorted[2]) = ((1, table[2].Name), (2, table[1].Name));
+        Assert.Null(MatchInjuryRules.FindVacantTacticsSlot(sorted, formation, live));
+        Assert.Null(MatchInjuryRules.FindVacantTacticsSlot(table.Skip(1).ToList(), formation, live));
+        Assert.Null(MatchInjuryRules.FindVacantTacticsSlot(table, formation, live.Take(9).ToList()));
+    }
+
     [Theory]
     [InlineData("Major", false, false, true)]
     [InlineData("Minor", false, false, false)]

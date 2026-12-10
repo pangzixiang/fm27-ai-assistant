@@ -10,9 +10,39 @@ public static class MatchInjuryRules
 {
     public const string TacticsTableSource = "tactics-table";
 
+    // FM compacts the live strip after a forced exit. The tactics view may also be sorted.
+    // Use a display row as a slot only if all ten remaining names occupy their actual formation positions.
+    public static int? FindVacantTacticsSlot(IReadOnlyList<(int Row, string Name)> table,
+        IReadOnlyList<TacticSlotSnapshot> formation, IReadOnlyList<PlayerSnapshot> live)
+    {
+        if (table.Count != 11 || formation.Count != 11 || live.Count != 10 ||
+            live.Select(p => p.Name).Distinct().Count() != 10 ||
+            table.Select(r => r.Name).Distinct().Count() != 11) return null;
+
+        var orderedRows = table.OrderBy(r => r.Row).ToList();
+        var orderedSlots = formation.OrderBy(s => s.SlotIndex).ToList();
+        int? vacancy = null;
+        for (var i = 0; i < orderedRows.Count; i++)
+        {
+            var row = orderedRows[i];
+            var slot = orderedSlots[i];
+            if (row.Row != i || slot.SlotIndex != i || string.IsNullOrWhiteSpace(row.Name)) return null;
+            var player = live.FirstOrDefault(p => p.Name == row.Name);
+            if (player is null)
+            {
+                if (vacancy.HasValue) return null;
+                vacancy = i;
+                continue;
+            }
+            var position = slot.PositionLabel.Split('/')[0].Trim();
+            if (position.Length == 0 || position != player.Position) return null;
+        }
+        return vacancy;
+    }
+
     public static LiveMatchInjuredPlayerSnapshot? MissingTacticsStarter(string rowName, bool hasInjuryBadge,
         IReadOnlyList<PlayerSnapshot> squad, IReadOnlyList<TacticSlotSnapshot> slots, IReadOnlyList<PlayerSnapshot> live,
-        IReadOnlyList<string> sentOff, IReadOnlyDictionary<int, string> frameSeverities)
+        IReadOnlyList<string> sentOff, IReadOnlyDictionary<int, string> frameSeverities, int? currentSlot = null)
     {
         var candidates = squad.Where(p => p.Name == rowName).Take(2).ToList();
         if (candidates.Count != 1) return null;
@@ -21,7 +51,9 @@ public static class MatchInjuryRules
             return null;
         if (!hasInjuryBadge && (!frameSeverities.TryGetValue(player.PlayerId, out var severity) || !IsForcedOffSeverity(severity)))
             return null;
-        var slot = slots.FirstOrDefault(s => s.PlayerId == player.PlayerId && s.SlotIndex is >= 0 and < 11);
+        var slot = currentSlot.HasValue
+            ? slots.FirstOrDefault(s => s.SlotIndex == currentSlot && s.SlotIndex is >= 0 and < 11)
+            : slots.FirstOrDefault(s => s.PlayerId == player.PlayerId && s.SlotIndex is >= 0 and < 11);
         return slot is null ? null : new LiveMatchInjuredPlayerSnapshot
         {
             PlayerId = player.PlayerId, Name = player.Name, Position = slot.PositionLabel, SlotIndex = slot.SlotIndex,

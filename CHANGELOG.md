@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.25] - 2026-12-10
+
+- 比赛中替补登场后又被迫伤退的球员，按当前战术行和实况位置识别空缺，允许用剩余名额补位。
+
 ## [2.2.24] - 2026-12-10
 
 - 比赛中可打开原生战术面板，按场上球员、位置和阶段提交职责调整。
