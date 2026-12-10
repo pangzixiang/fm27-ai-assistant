@@ -10,6 +10,25 @@ public static class MatchInjuryRules
 {
     public const string TacticsTableSource = "tactics-table";
 
+    public static LiveMatchInjuredPlayerSnapshot? MissingTacticsStarter(string rowName, bool hasInjuryBadge,
+        IReadOnlyList<PlayerSnapshot> squad, IReadOnlyList<TacticSlotSnapshot> slots, IReadOnlyList<PlayerSnapshot> live,
+        IReadOnlyList<string> sentOff, IReadOnlyDictionary<int, string> frameSeverities)
+    {
+        var candidates = squad.Where(p => p.Name == rowName).Take(2).ToList();
+        if (candidates.Count != 1) return null;
+        var player = candidates[0];
+        if (player.HasRedCard || sentOff.Contains(player.Name) || live.Any(p => p.PlayerId == player.PlayerId))
+            return null;
+        if (!hasInjuryBadge && (!frameSeverities.TryGetValue(player.PlayerId, out var severity) || !IsForcedOffSeverity(severity)))
+            return null;
+        var slot = slots.FirstOrDefault(s => s.PlayerId == player.PlayerId && s.SlotIndex is >= 0 and < 11);
+        return slot is null ? null : new LiveMatchInjuredPlayerSnapshot
+        {
+            PlayerId = player.PlayerId, Name = player.Name, Position = slot.PositionLabel, SlotIndex = slot.SlotIndex,
+            MustSubOff = true, Severity = SeverityMajor, Source = TacticsTableSource
+        };
+    }
+
     public static string? SubstitutionTargetName(MatchSnapshot match, int slot, int playerId)
     {
         var starter = match.KickoffLineup.FirstOrDefault(p => p.PlayerId == playerId);
@@ -160,7 +179,7 @@ public static class MatchInjuryRules
 
         if (!string.IsNullOrWhiteSpace(injuryStopPlayer))
         {
-            return $"{prefix} Injured player(s) still on pitch: {injuryStopPlayer}. Call respond_dialog to dismiss, then substitute the injured player off (or call control_match_flow(action='close_panel', confirm_changes=false) to discard pending draft changes).";
+            return $"{prefix} Injury readback: {injuryStopPlayer}. Call respond_dialog to dismiss, then check injuredPlayers for the player marked mustSubOff before using a substitution (or call control_match_flow(action='close_panel', confirm_changes=false) to discard pending draft changes).";
         }
 
         return $"{prefix} Call respond_dialog first.";

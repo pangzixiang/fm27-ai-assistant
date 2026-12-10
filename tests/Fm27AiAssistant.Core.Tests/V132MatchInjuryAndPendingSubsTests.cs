@@ -16,6 +16,27 @@ namespace Fm27AiAssistant.Core.Tests;
 public sealed class V132MatchInjuryAndPendingSubsTests
 {
     [Theory]
+    [InlineData("Major", false, false, true)]
+    [InlineData("Minor", false, false, false)]
+    [InlineData("None", false, false, false)]
+    [InlineData("None", true, false, true)]
+    [InlineData("Major", false, true, false)]
+    public void MissingWingWithCompressedLiveSlotUsesHisOwnEventOrBadge(string severity, bool badge, bool sentOff, bool expected)
+    {
+        var wing = new PlayerSnapshot { PlayerId = 2000330773, Name = "民修" };
+        var forward = new PlayerSnapshot { PlayerId = 2002091044, Name = "Balland", SelectionSlotIndex = 9 };
+        var frame = new Dictionary<int, string> { [wing.PlayerId] = severity, [27139716] = "Minor" };
+        var match = new MatchSnapshot { KickoffLineup = { forward } };
+        if (sentOff) match.SentOff.Add(wing.Name);
+        var injury = MatchInjuryRules.MissingTacticsStarter(wing.Name, badge, new[] { wing, forward },
+            new[] { new TacticSlotSnapshot { PlayerId = wing.PlayerId, SlotIndex = 9, PositionLabel = "AML" } },
+            match.KickoffLineup, match.SentOff, frame);
+        if (injury is not null) match.InjuredPlayers.Add(injury);
+        Assert.Equal(expected ? wing.Name : null, MatchInjuryRules.SubstitutionTargetName(match, 9, wing.PlayerId));
+        Assert.Null(MatchInjuryRules.SubstitutionTargetName(match, 10, wing.PlayerId));
+    }
+
+    [Theory]
     [InlineData(1, "tactics-table", true, false, "Savona")]
     [InlineData(2, "tactics-table", true, false, null)]
     [InlineData(1, "commentary", true, false, null)]

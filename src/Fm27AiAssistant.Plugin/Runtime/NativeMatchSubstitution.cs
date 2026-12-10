@@ -22,7 +22,7 @@ internal static class NativeMatchSubstitution
 
         var missing = !snapshot.Match.KickoffLineup.Any(p => p.PlayerId == leaving);
         var enteringName = snapshot.Match.Bench.First(p => p.PlayerId == entering).Name;
-        var tableResult = await TryTacticsTableAsync(snapshot, leavingName, enteringName, missing, token);
+        var tableResult = await TryTacticsTableAsync(snapshot, leavingName, enteringName, missing ? slot : null, token);
         if (tableResult is not null) return tableResult;
         if (missing) return Failure("请在场内战术表的伤员行选择游戏提供的可用替补。");
 
@@ -127,7 +127,7 @@ internal static class NativeMatchSubstitution
     }
 
     private static async Task<GameActionApplyResult?> TryTacticsTableAsync(GameSnapshot snapshot,
-        string leaving, string entering, bool requireInjury, CancellationToken token)
+        string leaving, string entering, int? missingSlot, CancellationToken token)
     {
         if (snapshot.Squad.Count(p => p.Name == leaving) != 1 || snapshot.Squad.Count(p => p.Name == entering) != 1)
             return null;
@@ -135,8 +135,13 @@ internal static class NativeMatchSubstitution
         {
             if (!SameMatch(GameStateReader.CaptureLightHeaderOnMainThread(), snapshot) ||
                 NativeGameFlow.FindActiveUiDialogRootOnMainThread() is not null) return null;
-            var rows = MatchTacticsSelection.ReadStarters()
-                .Where(row => row.Name == leaving && (!requireInjury || row.Injured)).Take(2).ToList();
+            // The native table can omit the injury badge. Revalidate the same player and slot
+            // against the mounted starter row and the current frame before opening its menu.
+            if (missingSlot.HasValue && !GameStateReader.ReadLiveInjuredPlayersOnMainThread().Any(injury =>
+                    injury.Source == MatchInjuryRules.TacticsTableSource && injury.MustSubOff &&
+                    injury.Name == leaving && injury.SlotIndex == missingSlot))
+                return null;
+            var rows = MatchTacticsSelection.ReadStarters().Where(row => row.Name == leaving).Take(2).ToList();
             if (rows.Count != 1) return null;
             rows[0].Menu.LazyBindChoices();
             rows[0].Menu.ShowDropdown();

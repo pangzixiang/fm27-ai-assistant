@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.22] - 2026-12-10
+
+- 场内战术表未显示伤病文字时，按比赛解说中的强制离场事件、球员 ID 和仍在战术表的首发行识别必须换下的球员。轻伤队友可留场。
+
 ## [2.2.21] - 2026-12-10
 
 - 在 `get_club_management` 新增 `confidence` 分区，直接读取当前执教球队的董事会评价、帅位状态及球迷反馈。Orange Pi 在非比赛时归档，网页可按任期和赛季查看。

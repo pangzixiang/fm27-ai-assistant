@@ -12,7 +12,7 @@ internal static class MatchTacticsSelection
     internal static List<Starter> ReadStarters()
     {
         var result = new List<Starter>();
-        if (!GameMatchPlayback.IsInTacticalChanges(GameMatchPlayback.GetActiveUi())) return result;
+        if (!GameMatchPlayback.IsInMatchTacticsOverlayOpen()) return result;
 
         foreach (var element in NativeUiTableHelper.AllElements())
         {
@@ -68,22 +68,12 @@ internal static class MatchTacticsSelection
 
     internal static void AddMissingInjuries(List<LiveMatchInjuredPlayerSnapshot> injuries,
         List<PlayerSnapshot> squad, IReadOnlyList<TacticSlotSnapshot> slots, IReadOnlyList<PlayerSnapshot> live,
-        IReadOnlyList<string> sentOff)
+        IReadOnlyList<string> sentOff, IReadOnlyDictionary<int, string> frameSeverities)
     {
-        foreach (var row in ReadStarters().Where(row => row.Injured))
+        foreach (var row in ReadStarters())
         {
-            var candidates = squad.Where(player => player.Name == row.Name).Take(2).ToList();
-            if (candidates.Count != 1) continue;
-            var player = candidates[0];
-            var slot = slots.FirstOrDefault(s => s.PlayerId == player.PlayerId && s.SlotIndex is >= 0 and < 11);
-            if (slot is null || player.HasRedCard || sentOff.Contains(player.Name) ||
-                live.Any(p => p.PlayerId == player.PlayerId) || injuries.Any(p => p.PlayerId == player.PlayerId)) continue;
-            injuries.Add(new LiveMatchInjuredPlayerSnapshot
-            {
-                PlayerId = player.PlayerId, Name = player.Name, Position = slot.PositionLabel,
-                SlotIndex = slot.SlotIndex, MustSubOff = true, Severity = MatchInjuryRules.SeverityMajor,
-                Source = MatchInjuryRules.TacticsTableSource
-            });
+            var injury = MatchInjuryRules.MissingTacticsStarter(row.Name, row.Injured, squad, slots, live, sentOff, frameSeverities);
+            if (injury is not null && injuries.All(p => p.PlayerId != injury.PlayerId)) injuries.Add(injury);
         }
     }
 

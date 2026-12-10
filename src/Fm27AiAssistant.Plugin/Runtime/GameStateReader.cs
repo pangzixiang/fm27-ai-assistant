@@ -2056,8 +2056,8 @@ internal static class GameStateReader
             });
         }
         if (liveStarters is not null && liveStarters.Count + pendingSubstitutions.Count < 11 &&
-            GameMatchPlayback.IsInTacticalChanges(nativeUi))
-            MatchTacticsSelection.AddMissingInjuries(injuredPlayers, squad, tactic.Starters, liveStarters, sentOff);
+            (!isPlaying || GameMatchPlayback.IsInTacticalChanges(nativeUi)))
+            MatchTacticsSelection.AddMissingInjuries(injuredPlayers, squad, tactic.Starters, liveStarters, sentOff, frameInjurySeverities);
         injuredPlayers = injuredPlayers
             .OrderByDescending(p => p.MustSubOff)
             .ThenBy(p => p.SlotIndex ?? int.MaxValue)
@@ -2218,11 +2218,11 @@ internal static class GameStateReader
 
                 if (foundAny) break;
             }
-            if (starters.Count is > 0 and < 11 && GameMatchPlayback.IsInTacticalChanges(nativeUi))
+            if (starters.Count is > 0 and < 11 && GameMatchPlayback.IsInMatchTacticsOverlayOpen())
             {
                 var tactic = ReadGlobalTeamTactic(ref newlyBound, readScreenRoleHints: false);
                 MatchTacticsSelection.AddMissingInjuries(results, squad, tactic.Starters, starters,
-                    starters.Where(p => p.HasRedCard).Select(p => p.Name).ToList());
+                    starters.Where(p => p.HasRedCard).Select(p => p.Name).ToList(), frameSeverities);
             }
         }
         catch { }
