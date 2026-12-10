@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 import goals
+import recruitment
 from archive import connect, encode, ingest, initialize, key, read_history
 
 
@@ -356,6 +357,7 @@ def sync(database, workspace, source):
             "next": upcoming if isinstance(upcoming, dict) else {},
         }
         save(db, "coaching_board", board)
+        recruitment.sync(db, workspace, state)
         goals.sync(db, workspace)
         documents(db, workspace, state, since)
         tool_rows(db, source, since)

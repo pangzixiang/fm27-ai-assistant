@@ -20,6 +20,8 @@ description: 基于当前 FM27 存档比较阵型、试用新打法、做赛前�
 - 当同一空当在可比比赛反复出现、关键角色缺人，或对手暴露了现有站位用不上的空间，把备选落实到合适场次。在已授权的自治模式下，有合适现成槽就试用；需要不同阵型且有空槽时，赛前用 `propose_setup_wizard(target="tactics", style=..., ip_formation=..., oop_formation=...)` 准备。保留可切回的熟练打法，槽满时优先用已有方案。用 `get_tactics` 核实生效槽、两阶段阵型和角色，检查首发及替补再提交阵容。
 - 为试用选一个可观察的信号与回退条件，例如边路失球后后腰能否及时封住中路，代价是否是前锋持续孤立。重要比赛可先用熟练阵，备选留给明确的场面变化；若暂缓，留下适合试用的对手或人员条件，下一次赛前检查。
 
+转会窗备战、换阵出现人员缺口或核心球员变动时，加载 `fm27-squad-planning`，比较两阶段职责和队内替代者，更新阵容深度与引援对比。
+
 ## 临场
 
 - 自治模式下使用 `wait_for_match_event`，沿用默认事件集和 25 秒超时，通常设 `minute_interval=15`、`resume_first=true`、`auto_pause_on_event=true`。逐次传回 `cursorSeq` 给 `since_seq`，遇到 `stage_break` 先处理当前阶段，超时则带光标续等。只读分析用 `get_live_match_state` / `wait_for_match_event(timeout_seconds=0)`。

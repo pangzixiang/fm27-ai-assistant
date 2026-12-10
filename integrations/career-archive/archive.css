@@ -259,3 +259,22 @@ form:has(#goals-text) button { margin: .75rem 0; padding: .55rem 1rem; font: inh
 .formation-pitch .markings { stroke: #729789; stroke-width: 1; fill: none; }
 .formation-pitch .player-dot { fill: #146257; stroke: #fff; stroke-width: 1.5; }
 @media (max-width: 640px) { .board-layout { grid-template-columns: minmax(0, 1fr); gap: .7rem; } }
+
+#depth small { display: block; color: #435660; margin-block: .2rem; }
+#depth td { vertical-align: top; min-width: 6rem; }
+#depth td:first-child { min-width: 9rem; }
+.candidate-options { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,16rem),1fr)); gap: 1rem; }
+.candidate-options article { border-top: 2px solid var(--line); padding-block: .4rem; }
+.candidate-options h4 { margin: .35rem 0; color: var(--pool); }
+.candidate-options dl { margin: .5rem 0; display: grid; grid-template-columns: 5rem 1fr; gap: .45rem; }
+.candidate-options dt { color: #435660; }
+.candidate-options dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  #depth table, #depth tbody, #depth tr, #depth td { display: block; min-width: 0; }
+  #depth thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  #depth tr { border-top: 1px solid var(--line); padding: .5rem 0; }
+  #depth td { border: 0; padding: .15rem 0; }
+  #depth td:nth-child(2)::before { content: "可行人选 · "; }
+  #depth td:nth-child(3)::before { content: "替代 · "; }
+  #depth td:nth-child(4)::before { content: "缺阵复算 · "; }
+}

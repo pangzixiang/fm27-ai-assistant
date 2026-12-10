@@ -5,6 +5,7 @@ from html import escape
 from urllib.parse import urlencode
 
 import goals
+import recruitment
 from tactics_board import board_html
 from archive import score, season
 
@@ -676,11 +677,68 @@ def match_page(db, p):
     return html
 
 
+def review_caption(report):
+    scope = "已结束任期 · 历史评估" if report.get("historical") else "最近一次阵容审阅"
+    return note(" · ".join([report["club"], report["day"], scope])) + note(report["coverage"])
+
+
+def depth_page(db):
+    report = recruitment.current(db)
+    out = '<section id="depth"><h2>按阵型看深度</h2>'
+    if not report:
+        return out + note("本任期尚无阵容审阅；完成评估后将显示各位置和队内替代者。") + "</section>"
+    people = report["people"]
+    out += review_caption(report)
+    for i, plan in enumerate(report["plans"]):
+        assigned = {r["assigned"]: r["position"] for r in plan["roles"] if r.get("assigned")}
+        shared_free = Counter(p for role in plan["roles"] for p in role["free"])
+        def names(ids):
+            return "、".join(people[p]["name"] + ("（共用）" if shared_free[p] > 1 else "") for p in ids) or "无"
+        rows = []
+        for role in plan["roles"]:
+            pid = role.get("assigned")
+            shared = [p for p in role["eligible"] if p in assigned and p != pid]
+            alternatives = "、".join(people[p]["name"] + "（" + assigned[p] + "）" for p in shared)
+            rows.append((
+                h(role["position"]) + "<small>" + h(role["ip"]) + " / " + h(role["oop"]) + "</small>",
+                link(people[pid]["name"], view="player", id=pid) if pid else "空缺",
+                h(names(role["free"])) + ("<small>需调位：" + h(alternatives) + "</small>" if shared else ""),
+                h(role["coverage"]),
+            ))
+        out += ("<details" + (" open" if i == 0 else "") + "><summary>" + h(plan["name"]) +
+                " · 可排 " + h(plan["filled"]) + "/11 人</summary>" +
+                note("共用替补同场只能顶一席；单人缺阵按整套十一人重新排阵。") +
+                note("有球 " + plan["ip"] + " / 无球 " + plan["oop"] + " · " + plan["source"]) +
+                table(["席位 · 有球 / 无球职责", "可行人选", "直接替代与共用人选", "单人缺阵复算"], rows) + "</details>")
+    return out + '<p><a href="?view=transfers#targets">查看这些缺口的候选对比</a></p></section>'
+
+
+def targets_page(db):
+    report = recruitment.current(db)
+    out = '<section id="targets"><h2>候选对比</h2>'
+    if not report:
+        return out + note("本任期尚无引援评估。") + "</section>"
+    out += review_caption(report)
+    for need in report["needs"]:
+        out += ("<h3>" + h(need["role"]) + "</h3>" + note(" / ".join(need["plans"])) +
+                "<p>" + h(need["finding"]) + "</p>")
+        options = []
+        for o in need["options"]:
+            options.append("<article><h4>" + h(o["name"]) + " · " + h(o["route"]) + "</h4><dl>" +
+                           "".join("<dt>" + label + "</dt><dd>" + h(o[key]) + "</dd>" for key, label in
+                                   [("fit", "职责适配"), ("limits", "限制与待查"), ("fee", "引进费用"),
+                                    ("wage", "工资"), ("status", "当前状态"), ("source", "依据")]) + "</dl></article>")
+        out += '<div class="candidate-options">' + "".join(options) + "</div><p><strong>取舍　</strong>" + h(need["decision"]) + "</p>"
+    if not report["needs"]:
+        out += note("本次审阅未列出需跟进的缺口。")
+    return out + '<p><a href="?view=squad#depth">核对各阵型的队内深度</a></p></section>'
+
+
 def squad(db, p):
     clubs = {}
     for row in record_rows(db, "squad"):
         clubs[row["club"]] = row
-    html = heading("球员与阵容")
+    html = heading("球员与阵容") + depth_page(db)
     for club, row in reversed(list(clubs.items())):
         b = row["body"]
         html += (
@@ -954,7 +1012,7 @@ def analysis_page(db, view):
             )
             for r in group
         ]
-        out = heading("转会与建队") + operations(transfer)
+        out = heading("转会与建队") + targets_page(db) + heading("转会操作记录") + operations(transfer)
         for r in reversed(list(record_rows(db, "window"))):
             b = r["body"]
             content = note(
@@ -1071,6 +1129,7 @@ def analysis_page(db, view):
         )
         return (
             board_html(db)
+            + '<p class="planning-links"><a href="?view=squad#depth">按阵型看人员深度</a> · <a href="?view=transfers#targets">比较引援与队内方案</a></p>'
             + heading("最近比赛的变阵记录")
             + observed_switches(db, matches[:5])
             + '<h2 id="tactic-history">战术与用人</h2>'
