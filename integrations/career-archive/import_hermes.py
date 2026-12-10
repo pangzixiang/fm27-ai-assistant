@@ -348,6 +348,14 @@ def sync(database, workspace, source):
                 )
                 save(db, "order:" + item["season"] + ":" + item["club"], item["order"])
         save(db, "current_club", state.get("club"))
+        tactic = state.get("tactic")
+        upcoming = state.get("next_match")
+        board = {
+            "club": state.get("club"), "day": state.get("game_date"),
+            "tactic": tactic if isinstance(tactic, dict) else {},
+            "next": upcoming if isinstance(upcoming, dict) else {},
+        }
+        save(db, "coaching_board", board)
         goals.sync(db, workspace)
         documents(db, workspace, state, since)
         tool_rows(db, source, since)

@@ -26,7 +26,7 @@ if (
         ? "匹配 " + items.filter((item) => !item.hidden).length + " 条"
         : "";
     });
-    main.querySelector("h2")?.after(form);
+    (main.querySelector("#tactic-history") || main.querySelector("h2"))?.after(form);
   }
 }
 for (const canvas of document.querySelectorAll("canvas[data-points]")) {
@@ -59,4 +59,22 @@ for (const canvas of document.querySelectorAll("canvas[data-points]")) {
     );
   };
   new ResizeObserver(paint).observe(canvas);
+}
+
+const board = document.querySelector(".coaching-board");
+if (board) {
+  const slots = board.querySelector("[data-slot-choice]");
+  const phases = board.querySelector("[data-phase-choice]");
+  function showFormation() {
+    for (const panel of board.querySelectorAll("[data-slot]")) {
+      panel.hidden = panel.dataset.slot !== slots.value;
+      for (const phase of panel.querySelectorAll("[data-phase]")) {
+        phase.hidden = phase.dataset.phase !== phases.value;
+      }
+    }
+  }
+  slots.addEventListener("change", showFormation);
+  phases.addEventListener("change", showFormation);
+  showFormation();
+  board.querySelector(".board-controls").hidden = false;
 }

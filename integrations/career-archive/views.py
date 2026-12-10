@@ -5,6 +5,7 @@ from html import escape
 from urllib.parse import urlencode
 
 import goals
+from tactics_board import board_html
 from archive import score, season
 
 
@@ -529,6 +530,30 @@ def compare_stat(value):
     )
 
 
+def observed_switches(db, matches):
+    rows = []
+    for match in matches:
+        previous = None
+        changes = []
+        for slot, minute in db.execute(
+            """SELECT json_extract(body,'$.activeTacticSlot'), json_extract(body,'$.minute')
+               FROM packets WHERE attempt=? AND branch=? AND club=? AND kind='live'
+               ORDER BY at,id""", (match["attempt"], match["branch"], match["club"])
+        ):
+            if slot not in (1, 2, 3) or minute is None:
+                continue
+            if previous is not None and previous != slot:
+                changes.append(f"{minute}′　槽 {previous} → {slot}")
+            previous = slot
+        label = match["body"]["match"]["finalScore"]
+        if changes:
+            summary = h("；".join(changes))
+        else:
+            summary = "未观测到切槽" if previous is not None else "缺少战术槽采样"
+        rows.append((h(match["day"]), link(label, view="match", id=match["attempt"]), summary))
+    return table(["比赛日", "比赛详情", "首次读到新槽的分钟"], rows) if rows else note("尚无已归档的正式比赛。")
+
+
 def attempt_page(db, r):
     m = r["body"]["match"]
     stats = m.get("dataHubSummary") or {}
@@ -570,7 +595,7 @@ def attempt_page(db, r):
                 )
                 last = shape
         if states:
-            out += table(["分钟", "当前战术", "心态"], states)
+            out += heading("战术读回时间线") + table(["观测分钟", "当前战术", "心态"], states)
     out += heading("比赛时间线") + timeline(m.get("timeline") or [])
     seen = set()
     events = []
@@ -996,7 +1021,8 @@ def analysis_page(db, view):
     if view == "tactics":
         changes = Counter()
         tactics = defaultdict(Counter)
-        for match in match_rows(db):
+        matches = match_rows(db)
+        for match in matches:
             first = next(record_rows(db, "live", attempt=match["attempt"]), None)
             result = score(match["body"]["match"], match["club"])
             if first and first["body"].get("minute") in (0, 1) and result:
@@ -1044,7 +1070,10 @@ def analysis_page(db, view):
             else ""
         )
         return (
-            heading("战术与用人")
+            board_html(db)
+            + heading("最近比赛的变阵记录")
+            + observed_switches(db, matches[:5])
+            + '<h2 id="tactic-history">战术与用人</h2>'
             + opening
             + breakdown
             + operations(
@@ -1062,7 +1091,7 @@ def analysis_page(db, view):
                 ]
             )
             + heading("逐场阵容与比赛事件")
-            + fixtures(match_rows(db)[:40])
+            + fixtures(matches[:40])
         )
     stories = list(record_rows(db, "story"))
     out = heading("生涯故事与纪录")
