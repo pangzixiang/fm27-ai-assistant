@@ -42,6 +42,8 @@ internal static partial class GameActionExecutor
                 await ExecuteIndividualTrainingAsync(step, cancellationToken),
             AssistantActionKind.ApplyTeamTrainingIntensity =>
                 await NativeTrainingIntensity.ApplyAsync(step, currentSnapshot.Save.SaveBranchKey, cancellationToken),
+            AssistantActionKind.ApplyPreMatchRole when currentSnapshot.Match.IsDuringMatch =>
+                await ExecuteMatchRoleAsync(step, currentSnapshot, true, cancellationToken),
             AssistantActionKind.ApplyPreMatchRole =>
                 await ExecutePreMatchRoleAsync(step, cancellationToken),
             AssistantActionKind.ApplyTeamTrainingSession when !step.Parameters.ContainsKey("bindingPath") =>
@@ -199,6 +201,9 @@ internal static partial class GameActionExecutor
             var player = step.TargetPlayerId ?? (int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var p) ? p : -1);
             return await VerifyLineupSlotAsync(currentSnapshot, slot, player, submitted: false, cancellationToken);
         }
+
+        if (step.Kind == AssistantActionKind.ApplyPreMatchRole && step.RequiresDuringMatch)
+            return await ExecuteMatchRoleAsync(step, currentSnapshot, false, cancellationToken);
 
         if (step.Kind == AssistantActionKind.ApplyPreMatchRole)
         {

@@ -24,6 +24,18 @@ internal static class NativeScreenNavigation
     /// <summary>Match Day &gt; Opposition Report: the analysts' tiles, team news and previous meetings.</summary>
     internal const string OppositionReportPageGuid = "b96211c5068254e4287314ac009797f1";
 
+    internal static async Task<bool> OpenMatchTacticsAsync(CancellationToken ct)
+    {
+        if (await MainThreadDispatcher.RunAsync(GameMatchPlayback.IsInMatchTacticsOverlayOpen, ct)) return true;
+        if (!await MainThreadDispatcher.RunAsync(GameMatchPlayback.TryOpenInMatchTacticsOverlay, ct)) return false;
+        for (var i = 0; i < 25; i++)
+        {
+            await Task.Delay(200, ct);
+            if (await MainThreadDispatcher.RunAsync(GameMatchPlayback.IsInMatchTacticsOverlayOpen, ct)) return true;
+        }
+        return false;
+    }
+
     public static bool TryOpen(string screen, string? expectedBranch)
     {
         var header = GameStateReader.CaptureLightHeaderOnMainThread();
@@ -79,6 +91,12 @@ internal static class NativeScreenNavigation
         var header = await MainThreadDispatcher.RunAsync(GameStateReader.CaptureLightHeaderOnMainThread, ct);
         if (!header.Save.IsLoaded)
             return NavigationOutcome.Failed("Load a save in FM27 before navigating.");
+        if (header.Match.IsDuringMatch && normalized == "tactics")
+        {
+            var ready = await OpenMatchTacticsAsync(ct);
+            return ready ? NavigationOutcome.Reached("match-tactics", true, "Opened the in-match tactics panel.")
+                : NavigationOutcome.Failed("FM27 could not open the in-match tactics panel.");
+        }
         if (header.Match.IsDuringMatch)
             return NavigationOutcome.Failed("Cannot switch main screens during an active match.");
 

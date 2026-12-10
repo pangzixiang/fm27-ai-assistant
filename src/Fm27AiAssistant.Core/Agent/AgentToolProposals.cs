@@ -495,7 +495,7 @@ internal sealed partial class AgentToolExecutor
     /// </summary>
     private static bool IsTacticalInstruction(AssistantActionKind kind) =>
         kind is AssistantActionKind.ApplyPreMatchTeamInstruction or AssistantActionKind.ApplyPlayerInstruction
-            or AssistantActionKind.SetTacticMentality or AssistantActionKind.SwitchTacticSlot;
+            or AssistantActionKind.SetTacticMentality or AssistantActionKind.SwitchTacticSlot or AssistantActionKind.ApplyPreMatchRole;
 
     private async Task<ActionProposal> BuildTacticProposalAsync(JsonElement args, GameSnapshot live,
         CancellationToken cancellationToken)
@@ -898,7 +898,9 @@ internal sealed partial class AgentToolExecutor
                     if (!int.TryParse(parameters.GetValueOrDefault("slotIndex"), out var roleSlot) || roleSlot is < 0 or > 10)
                         throw new ArgumentException("A valid starter slotIndex (0-10) is required for a role change.");
                     if (step.TargetPlayerId is not > 0 ||
-                        live.Tactic.Starters.All(slot => slot.SlotIndex != roleSlot || slot.PlayerId != step.TargetPlayerId))
+                        (live.Match.IsDuringMatch
+                            ? !live.Match.KickoffLineup.Any(p => p.SelectionSlotIndex == roleSlot && p.PlayerId == step.TargetPlayerId)
+                            : live.Tactic.Starters.All(slot => slot.SlotIndex != roleSlot || slot.PlayerId != step.TargetPlayerId)))
                         throw new InvalidOperationException("The role proposal requires the current player's ID in that slot.");
                     if (string.IsNullOrWhiteSpace(parameters.GetValueOrDefault("role") ?? parameters.GetValueOrDefault("value")))
                         throw new ArgumentException("Specify the target role.");

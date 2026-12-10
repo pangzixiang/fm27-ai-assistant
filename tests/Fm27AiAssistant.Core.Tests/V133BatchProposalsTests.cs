@@ -217,8 +217,24 @@ public sealed class V133BatchProposalsTests
             BatchJson("Mixed", "Live and pre-match",
                 ("propose_live_tweak", """{"tweak_id":"Tweak_1"}"""),
                 ("propose_squad_or_training_action",
-                    """{"action_kind":"ApplyPreMatchRole","target_player_id":106,"parameters":{"slotIndex":"6","role":"DAM","phase":"ip"}}""")),
+                    """{"action_kind":"ApplyPreMatchLineupSlot","target_player_id":106,"parameters":{"slotIndex":"6"}}""")),
             CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task LiveMatchRoleIsScopedToTheCurrentPlayerAndMatch()
+    {
+        var gateway = new BatchGateway { Snapshot = DuringMatchSnapshot() };
+        var result = await GameToolCatalog.ExecuteAsync(gateway, "propose_batch",
+            BatchJson("Role", "Adjust during the game", ("propose_squad_or_training_action",
+                """{"action_kind":"ApplyPreMatchRole","target_player_id":106,"parameters":{"slotIndex":"6","role":"DAM","phase":"ip"}}""")),
+            CancellationToken.None);
+        var proposal = Assert.IsType<ActionProposal>(result.Proposal);
+        var step = Assert.Single(proposal.Steps);
+        Assert.True(step.RequiresDuringMatch);
+        Assert.False(step.RequiresOutsideMatch);
+        Assert.Equal(gateway.Snapshot.Match.StateFingerprint, proposal.ExpectedMatchFingerprint);
+        Assert.Equal(106, step.TargetPlayerId);
     }
 
     // ---------- live-match batches ----------

@@ -360,7 +360,7 @@ public sealed class AssistantSession
                             // In-match mentality and tactic-slot switches are applied from the match bar, not the Portal tactics page.
                             var duringMatch = s.Kind == AssistantActionKind.ToggleTeamTacticalTweak ||
                                               (live.Match.IsDuringMatch &&
-                                               s.Kind is AssistantActionKind.SetTacticMentality or AssistantActionKind.SwitchTacticSlot);
+                                               s.Kind is AssistantActionKind.SetTacticMentality or AssistantActionKind.SwitchTacticSlot or AssistantActionKind.ApplyPreMatchRole);
                             return s with { RequiresDuringMatch = duringMatch, RequiresOutsideMatch = !duringMatch };
                         }).ToList()
                     };

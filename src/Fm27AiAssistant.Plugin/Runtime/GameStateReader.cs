@@ -1019,6 +1019,8 @@ internal static class GameStateReader
         var switchableSlots = saveIdentity.IsLoaded && activeScreen == "Tactics"
             ? GameActionExecutor.ReadSwitchableTacticSlots() : Array.Empty<int>();
         var tactic = saveIdentity.IsLoaded ? ReadTactic(ref newlyBound, switchableSlots) : new TacticSnapshot();
+        if (duringMatch && GameMatchPlayback.IsInMatchTacticsOverlayOpen())
+            tactic = MatchTacticsSelection.WithVisibleMatchRoles(tactic);
         if (saveIdentity.IsLoaded && !duringMatch)
         {
             var respondGroup = BindingAccess.TryReadString("continue.ContinueButtonMustRespondGrouping");

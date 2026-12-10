@@ -7,7 +7,7 @@ namespace Fm27AiAssistant.Plugin.Runtime;
 
 internal static class MatchTacticsSelection
 {
-    internal sealed record Starter(string Name, bool Injured, SIDropdown Menu, int Row);
+    internal sealed record Starter(string Name, bool Injured, SIDropdown Menu, int Row, SIDropdown? IpRole, SIDropdown? OopRole, string IpText, string OopText);
 
     internal static List<Starter> ReadStarters()
     {
@@ -21,6 +21,7 @@ internal static class MatchTacticsSelection
             var names = -1;
             var status = -1;
             var roles = -1;
+            var oopRoles = -1;
             for (var i = 0; i < columns.Count; i++)
             {
                 switch (columns[i]?.ColumnID)
@@ -28,6 +29,7 @@ internal static class MatchTacticsSelection
                     case "name": names = i; break;
                     case "inf": status = i; break;
                     case "ip-role": roles = i; break;
+                    case "oop-role": oopRoles = i; break;
                 }
             }
             if (names < 0 || status < 0 || roles < 0) continue;
@@ -60,10 +62,29 @@ internal static class MatchTacticsSelection
                 var badge = Cell(status)?.Q<SIButton>("pc-status-button");
                 var injured = badge is not null && NativeUiTableHelper.IsShown(badge) &&
                     NativeGameFlow.ReadButtonText(badge) is "受伤" or "受傷" or "Injured" or "Inj";
-                result.Add(new Starter(name, injured, menu, rows.Current.Value));
+                var oopCell = oopRoles >= 0 ? Cell(oopRoles) : null;
+                result.Add(new Starter(name, injured, menu, rows.Current.Value, role.Q<SIDropdown>(),
+                    oopCell?.Q<SIDropdown>(), NativeGameFlow.ReadButtonText(role),
+                    oopCell is null ? "" : NativeGameFlow.ReadButtonText(oopCell)));
             }
         }
         return result;
+    }
+
+    internal static TacticSnapshot WithVisibleMatchRoles(TacticSnapshot tactic)
+    {
+        var byName = ReadStarters().GroupBy(row => row.Name)
+            .Where(group => group.Count() == 1).ToDictionary(group => group.Key, group => group.Single());
+        if (byName.Count == 0) return tactic;
+        return tactic with
+        {
+            Starters = tactic.Starters.Select(slot =>
+                slot.PlayerName is not null && byName.TryGetValue(slot.PlayerName, out var row) ? slot with
+                {
+                    InPossessionRole = row.IpText.Length > 0 ? row.IpText : slot.InPossessionRole,
+                    OutOfPossessionRole = row.OopText.Length > 0 ? row.OopText : slot.OutOfPossessionRole
+                } : slot).ToList()
+        };
     }
 
     internal static void AddMissingInjuries(List<LiveMatchInjuredPlayerSnapshot> injuries,

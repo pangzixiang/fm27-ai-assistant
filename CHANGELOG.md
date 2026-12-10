@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.24] - 2026-12-10
+
+- 比赛中可打开原生战术面板，按场上球员、位置和阶段提交职责调整。
+
 ## [2.2.23] - 2026-12-10
 
 - 战术职责按原生有球和无球上下文分别解析名称与数字 ID。换职责后必须从目标球员的相应阶段读回目标角色编码才能确认生效。
