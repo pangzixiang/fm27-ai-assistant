@@ -241,6 +241,39 @@ class ArchiveTest(unittest.TestCase):
         self.assertIn("已生效", decision)
         self.assertIn("&lt;script&gt;", decision)
 
+    def test_large_analysis_pages(self):
+        # Force SQLite to spill the ORDER BY to disk in the read-only image.
+        for n in range(48):
+            body = {
+                "tool": "propose_tactic_change" if n % 2 else "propose_transfer",
+                "arguments": {"rationale": f"reason-{n:02d}", "snapshot": "x" * 98304},
+                "status": "Applied",
+            }
+            ingest(self.db, self.packet(n, "operation", body))
+        self.db.commit()
+        for view, first, last in (
+            ("tactics", 1, 47),
+            ("transfers", 0, 46),
+            ("decisions", 0, 47),
+            ("quality", 0, 47),
+        ):
+            with self.subTest(view=view):
+                page = render(self.db, {"view": view})
+                self.assertLess(
+                    page.index(f"reason-{last:02d}"), page.index(f"reason-{first:02d}")
+                )
+
+    def test_stories_do_not_scan_operations(self):
+        ingest(self.db, self.packet(1, "story", {"title": "首胜"}))
+        ingest(self.db, self.result(2, "win", "3-0"))
+        ingest(self.db, self.packet(3, "checkpoint", {}))
+        queries = []
+        self.db.set_trace_callback(queries.append)
+        page = render(self.db, {"view": "stories"})
+        self.assertIn("首胜", page)
+        self.assertIn("主队 3-0 对手", page)
+        self.assertNotIn("'operation'", " ".join(queries))
+
     def test_hidden_until_formal_branch_enrolled(self):
         p = self.result(1, "a", "3-0")
         p["branch"] = "new"

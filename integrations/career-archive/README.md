@@ -11,6 +11,7 @@
 ## Orange Pi
 
 - 服务文件放在 `/opt/fm27-career-archive`，数据库位于 `/var/lib/fm27-career-archive/career.sqlite`，目录归 UID/GID 10000 所有，权限 0700。备份运行中的库请用 SQLite backup API。
+- 容器根文件系统只读。镜像设置 `SQLITE_TMPDIR=/data`，大批记录排序时 SQLite 可在已有的私有挂载内创建临时文件。更换挂载点时同步更新该变量。若小页面可用、大页面返回 502 并报 `SQLITE_IOERR_GETTEMPPATH`，检查该目录的写权限和可用空间。
 - `/etc/fm27-career-archive.env` 权限为 0600，含 `ARCHIVE_OWNER`（本人通行密钥账户的电子邮箱）、`ARCHIVE_GATEWAY_TOKEN`（独立的可信反向代理凭据）。代理凭据至少 32 个随机字符。
 - 在服务文件目录执行 `docker compose up --build -d`。端口映射为 `127.0.0.1:9157`。已有 HTTPS 虚拟主机引入 `nginx.conf`，沿用 Pocket ID 登录。由 root 创建 0600 的 `/etc/nginx/snippets/fm27-career-gateway.conf`，用 `proxy_set_header X-Archive-Gateway` 设置可信代理凭据。网页同时核对代理凭据及登录邮箱。旧上传地址返回 410。更新配置后通过 `nginx -t` 再 reload。
 - 将本目录的 service/timer 安装到 `/etc/systemd/system`，执行 `systemctl daemon-reload` 和 `systemctl enable --now fm27-career-import.timer`。任务在私有挂载命名空间读取 Hermes 生涯工作区与 FM27 profile，导入明确的游戏工具参数、回执、故事和新赛报。用 `systemctl show fm27-career-import.service -p Result` 查最近一次状态。

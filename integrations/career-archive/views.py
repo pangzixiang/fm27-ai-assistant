@@ -1175,7 +1175,14 @@ def analysis_page(db, view):
             + heading("逐场阵容与比赛事件")
             + fixtures(matches[:40])
         )
+
+
+def stories_page(db, p):
     stories = list(record_rows(db, "story"))
+    matches = match_rows(db)
+    by_day = defaultdict(list)
+    for match in matches:
+        by_day[match["club"], match["day"]].append(match)
     out = heading("生涯故事与纪录")
     for r in reversed(stories):
         b = r["body"]
@@ -1184,11 +1191,9 @@ def analysis_page(db, view):
             note(b.get("summary"))
             + "".join(
                 link(m["body"]["match"]["finalScore"], view="match", id=m["attempt"])
-                for m in match_rows(db, r["club"])
-                if m["day"] == r["day"]
+                for m in by_day[r["club"], r["day"]]
             ),
         )
-    matches = match_rows(db)
     wins = []
     for r in matches:
         sc = score(r["body"]["match"], r["club"])
@@ -1262,6 +1267,7 @@ def render(db, p):
         "match": match_page,
         "squad": squad,
         "player": player,
+        "stories": stories_page,
     }
     html = (
         pages[view](db, p)
