@@ -8,88 +8,11 @@ using UnityEngine.UIElements;
 namespace Fm27AiAssistant.Plugin.Runtime;
 
 /// <summary>
-/// Captures native FM27 game screenshots via UnityEngine.ScreenCapture and collects
+/// Collects
 /// live Unity UI diagnostic probes for autonomous debugging and issue reporting.
 /// </summary>
 internal static class NativeScreenshotAndDiagnostics
 {
-    public static async Task<ScreenshotResultSnapshot> CaptureScreenshotAsync(string filePath, CancellationToken ct)
-    {
-        var dir = Path.GetDirectoryName(filePath);
-        if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
-        if (File.Exists(filePath))
-        {
-            try { File.Delete(filePath); } catch { }
-        }
-
-        var (header, width, height, started) = await MainThreadDispatcher.RunAsync(() =>
-        {
-            var h = GameStateReader.CaptureLightHeaderOnMainThread();
-            try
-            {
-                ScreenCapture.CaptureScreenshot(filePath);
-                return (h, Screen.width, Screen.height, true);
-            }
-            catch
-            {
-                return (h, Screen.width, Screen.height, false);
-            }
-        }, ct);
-
-        if (!started)
-        {
-            return new ScreenshotResultSnapshot
-            {
-                Captured = false,
-                FilePath = filePath,
-                GameDate = header.CurrentDate,
-                ClubName = header.Save.ClubName,
-                SaveBranchKey = header.Save.SaveBranchKey,
-                ActiveScreen = header.ActiveScreen,
-                Error = "Unity ScreenCapture.CaptureScreenshot failed to start."
-            };
-        }
-
-        // Wait up to 3 seconds for Unity end-of-frame PNG flush
-        var deadline = Environment.TickCount64 + 3000;
-        long size = 0;
-        while (Environment.TickCount64 < deadline)
-        {
-            ct.ThrowIfCancellationRequested();
-            if (File.Exists(filePath))
-            {
-                try
-                {
-                    using var png = File.OpenRead(filePath);
-                    if (png.Length > 0)
-                    {
-                        size = png.Length;
-                        break;
-                    }
-                }
-                catch { }
-            }
-            await Task.Delay(100, ct);
-        }
-
-        return new ScreenshotResultSnapshot
-        {
-            Captured = size > 0,
-            FilePath = filePath,
-            SizeBytes = size,
-            Width = width,
-            Height = height,
-            CaptureMethod = "UnityScreenCapture",
-            GameDate = header.CurrentDate,
-            ClubName = header.Save.ClubName,
-            SaveBranchKey = header.Save.SaveBranchKey,
-            ActiveScreen = header.ActiveScreen,
-            MatchScore = header.Match.IsDuringMatch ? $"{header.Match.HomeTeam} {header.Match.HomeScore}-{header.Match.AwayScore} {header.Match.AwayTeam}" : null,
-            MatchMinute = header.Match.IsDuringMatch ? header.Match.Minute : null,
-            Error = size > 0 ? null : "Timed out waiting for Unity to flush screenshot PNG."
-        };
-    }
-
     // Probe payload ceiling. Real totals and truncation flags are reported, so nothing is dropped silently.
     private const int MaxProbeButtons = 400;
     private const int MaxProbeDropdowns = 200;

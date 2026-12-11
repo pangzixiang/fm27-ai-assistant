@@ -27,13 +27,32 @@ internal sealed partial class GameToolSession
             result = await StatusAsync(arguments, ct);
         else if (name == "get_screen_snapshot")
         {
-            CheckKeys(arguments, "section", "query", "offset", "limit");
+            CheckKeys(arguments, "section", "query", "offset", "limit", "table_id", "filters");
             var section = ReadString(arguments, "section") ?? "all";
             var query = ReadString(arguments, "query") ?? "";
-            if (section is not ("all" or "controls" or "text" or "tables") || query.Length > 120)
+            if (section is not ("all" or "controls" or "text" or "tables" or "rows") || query.Length > 120)
                 throw new ArgumentException("Unsupported section or query longer than 120 characters.");
+            var tableId = arguments.TryGetProperty("table_id", out _) ? ReadInt(arguments, "table_id", 1, 1, int.MaxValue) : (int?)null;
+            Dictionary<string, string[]>? filters = null;
+            if (arguments.TryGetProperty("filters", out var filterObject))
+            {
+                if (filterObject.ValueKind != JsonValueKind.Object)
+                    throw new ArgumentException("filters must map column IDs or labels to arrays of exact values.");
+                filters = new(StringComparer.OrdinalIgnoreCase);
+                foreach (var field in filterObject.EnumerateObject())
+                {
+                    if (string.IsNullOrWhiteSpace(field.Name) || field.Name.Length > 120 || filters.Count >= 20 ||
+                        field.Value.ValueKind != JsonValueKind.Array || field.Value.GetArrayLength() is < 1 or > 40 ||
+                        field.Value.EnumerateArray().Any(v => v.ValueKind != JsonValueKind.String ||
+                            string.IsNullOrWhiteSpace(v.GetString()) || v.GetString()!.Length > 120))
+                        throw new ArgumentException("Invalid row filter column or values.");
+                    filters.Add(field.Name, field.Value.EnumerateArray().Select(v => v.GetString()!.Trim()).ToArray());
+                }
+            }
+            if (section != "rows" && (filters != null || tableId != null))
+                throw new ArgumentException("filters and table_id require section=rows.");
             var request = new ScreenSnapshotRequest(section, query,
-                ReadInt(arguments, "offset", 0, 0, int.MaxValue), ReadInt(arguments, "limit", 100, 1, 300));
+                ReadInt(arguments, "offset", 0, 0, int.MaxValue), ReadInt(arguments, "limit", section == "rows" ? 25 : 100, 1, 300), tableId, filters);
             result = Reply(new { ok = true, data = await game.QueryScreenSnapshotAsync(request, ct) });
         }
         else if (name == "get_match_day_flow")
@@ -49,6 +68,17 @@ internal sealed partial class GameToolSession
         else
             result = await WaitForStateChangeAsync(arguments, ct, reportProgress);
         return FinishCall(name, arguments, result, null, timer.ElapsedMilliseconds, 0);
+    }
+
+    private async Task<(JsonElement, bool)> ScrollScreenTableAsync(JsonElement arguments, CancellationToken ct)
+    {
+        CheckKeys(arguments, "table_id", "direction");
+        var direction = ReadString(arguments, "direction");
+        if (!arguments.TryGetProperty("table_id", out var id) || !id.TryGetInt32(out var tableId) ||
+            tableId < 1 || direction is not ("next" or "previous" or "first"))
+            throw new ArgumentException("A positive table_id and next, previous or first direction are required.");
+        var request = new ScreenSnapshotRequest("rows", Limit: 25, TableId: tableId, Scroll: direction);
+        return Reply(new { ok = true, data = await game.QueryScreenSnapshotAsync(request, ct) });
     }
 
     private sealed record FlowObservation(GameFlowStateSnapshot Flow, long Revision, bool Transient);

@@ -1121,7 +1121,7 @@ internal static partial class NativeClubAndTransfers
         catch { return false; }
     }
 
-    private static ScrollView? FindScrollableViewOnMainThread(StreamedListView table)
+    internal static ScrollView? FindScrollableViewOnMainThread(StreamedListView table)
     {
         ScrollView? view = null;
         try { view = table.ScrollViewToScroll; } catch { }

@@ -14,6 +14,7 @@ internal sealed class NativeScreenSnapshot(ScreenSnapshotRequest request)
     private readonly Dictionary<IntPtr, int> rows = new();
     private readonly Dictionary<IntPtr, Column> columnRoots = new();
     private readonly List<ScreenItem> items = new();
+    private StreamedListView? targetTable;
     private int matched;
     private int tableCount;
     private bool scanTruncated;
@@ -35,9 +36,27 @@ internal sealed class NativeScreenSnapshot(ScreenSnapshotRequest request)
                     capture.Walk(root.panel.visualTree, default);
         }
 
+        if (request.Scroll != null)
+        {
+            if (capture.targetTable is not { } target || VisibleRect(target) is not { } rect ||
+                !InFront(target, rect) || NativeClubAndTransfers.FindScrollableViewOnMainThread(target) is not { } view)
+                throw new InvalidOperationException("The selected visible table has no vertical scrollbar.");
+            var bar = view.verticalScroller;
+            var page = Math.Max(1, Math.Min(rect.Height, view.contentViewport.layout.height) * 0.85f);
+            var offset = request.Scroll switch
+            {
+                "next" => bar.value + page, "previous" => bar.value - page, "first" => bar.lowValue,
+                _ => throw new ArgumentException("Unsupported scroll direction.")
+            };
+            if (Math.Abs(bar.value - Math.Clamp(offset, bar.lowValue, bar.highValue)) < 0.1f)
+                throw new InvalidOperationException("The table is already at the requested boundary.");
+            bar.value = Math.Clamp(offset, bar.lowValue, bar.highValue);
+        }
+
         var next = (long)request.Offset + capture.items.Count;
-        return new ScreenSnapshot(screen, dialog is null ? "screen" : "dialog", Screen.width, Screen.height,
+        var frame = new ScreenSnapshot(screen, dialog is null ? "screen" : "dialog", Screen.width, Screen.height,
             capture.items, capture.matched, next < capture.matched ? (int)next : null, capture.scanTruncated);
+        return request.Section == "rows" ? ScreenRowReader.Read(frame, request) : frame;
     }
 
     private void Walk(VisualElement element, Context context)
@@ -55,6 +74,7 @@ internal sealed class NativeScreenSnapshot(ScreenSnapshotRequest request)
         if (element.TryCast<StreamedListView>() is { } list)
         {
             context = new Context(++tableCount);
+            if (context.TableId == request.TableId) targetTable = list;
             IndexTable(list);
         }
         if (rows.TryGetValue(element.Pointer, out var row))
@@ -110,6 +130,9 @@ internal sealed class NativeScreenSnapshot(ScreenSnapshotRequest request)
     private void ReadItem(VisualElement el, Context context, bool cellRoot)
     {
         if (request.Section == "tables" && context.TableId is null) return;
+        var rowMode = request.Section == "rows";
+        if (rowMode && (!context.Row.HasValue || !context.TableId.HasValue ||
+            (request.TableId != null && request.TableId != context.TableId))) return;
         string role;
         string? text = null;
         bool? enabled = null;
@@ -147,11 +170,11 @@ internal sealed class NativeScreenSnapshot(ScreenSnapshotRequest request)
 
         var name = el.name;
         var column = context.Column;
-        if (request.Query.Length > 0 && !Matches(text) && !Matches(name) &&
+        if (!rowMode && request.Query.Length > 0 && !Matches(text) && !Matches(name) &&
             !Matches(column?.Id) && !Matches(column?.Label)) return;
         // Layout and occlusion checks are needed only for matching candidate items.
         if (VisibleRect(el) is not { } bounds || !InFront(el, bounds)) return;
-        if (matched++ < request.Offset || items.Count >= request.Limit) return;
+        if (!rowMode && (matched++ < request.Offset || items.Count >= request.Limit)) return;
         if (text?.Length > MaxTextLength) text = text[..MaxTextLength] + "…";
         items.Add(new ScreenItem(role, string.IsNullOrEmpty(text) ? null : text,
             string.IsNullOrEmpty(name) ? null : name, bounds, enabled, selected,

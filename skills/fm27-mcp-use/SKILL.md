@@ -22,9 +22,10 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 遇到陌生页面、动作被拒、按钮似乎缺失或回执与预期不符，先调 `get_screen_snapshot()`。读取当前页面或已识别弹窗的文字与控件状态，再选择对应的业务工具。子页以可见标题和表头为准，`activeScreen` 有时只标出上层页面。`bounds` 使用 Unity 面板坐标。读取快照不会点击、滚动或切页。
 
 - 找按钮用 `get_screen_snapshot(section="controls", query="继续")`。看 `enabled` 和可用时的 `selected`。识别到模态弹窗时结果聚焦弹窗。
-- 读名单用 `get_screen_snapshot(section="tables")`。同一 `tableId`、`rowIndex`、`columnId` 的条目属于同一单元格；`columnLabel` 是可读取的表头。普通列表可能只有行号，图标格可能只有列 ID。
+- 球员、职员、战术、报名、赛程和其他表格，先用 `get_screen_snapshot(section="rows")` 读取整行。每行有 tableId、rowIndex 和带列 ID、表头、值的 cells。query 在可见单元格内查文字，命中后返回整行。按原生列名或列 ID 组合筛选，例如 `{"section":"rows","filters":{"现状":["自由身"],"偏好工作":["球探","招募分析师","技术总监"]}}`。不同列同时满足，列内任一值匹配。球员表可把 filters 换成实读的位置、姓名等列。
+- 先沿 nextOffset 读完当前视口。继续翻看名单时用 `scroll_screen_table(table_id=表号,direction="next")`，再用同一组筛选读取新视口，按 tableId 和 rowIndex 去除两屏交界的重复行。previous 返回上一屏，first 回到表首。读原始按钮、勾选状态和坐标仍用 `section="tables"`。
 - 用 `section="text"` 读正文。按 `nextOffset` 翻页，或用 `query` 按文字、控件名、列 ID 或表头缩小结果。每次读取当前帧，页面切换后从头读取。`scanTruncated` 表示到达遍历上限。
-- 需要核对球场画面、纯图形或未映射的视觉细节时再截图。上报文字或控件问题可用 `report_issue(include_screenshot=false)` 附上快照证据。
+- 游戏截图与读图已停用。字段缺失时用原生业务工具或文字快照交叉核对，仍无法读取时用 report_issue 记录缺失字段与页面。
 
 队长任命先读 `get_set_pieces_and_roles(section="captains")` 的 `captainChoices` 或 `viceCaptainChoices`。用 `label` 看游戏原文，用每一行的 `enabled` 判断该球员能否任命。页面级 `canChangeCaptain` 只表示下拉框可用。
 
@@ -86,8 +87,8 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
   - 改：`propose_club_management(section="responsibility"|"staff"|"board"|"interaction"|"career", ...)`。
 - **官方核武（IGE）**：`get_ige(mode="panel"|"hidden_profile")` 与 `propose_ige(mode="edit"|"quick_action")`，仅在开启 IGE 的存档生效。
 
-## 6. 截图、素材与排障
+## 6. 素材与排障
 
-- **截图与高光**：`capture_game_screenshot`、`story_moment(operation="record", take_screenshot=true)`、`report_issue(include_screenshot=true)` 直接以 MCP PNG 图片返回调用方，游戏机不存副本；查记录/导分镜用 `story_moment(operation="query", format="list"|"video_storyboard")`。
+- 用 `story_moment(operation="record")` 记录文字高光，用 `report_issue` 记录文字与控件诊断。
 - **排障与工单**：遇 bug/卡死/UI 不匹配调 `report_issue`；深入排查用 `get_diagnostics_bundle(include_ui_probe=true)`。
 - **断线恢复**：保留原 `request_id`/`proposal_id`，重连后用 `get_status` + `check_proposal(timeout_seconds=0)` 核对现场再继续；检查游戏机 `bootstrap.log`、`mcp.log` 与防火墙规则 `FM27AiAssistant-MCP`。

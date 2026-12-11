@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.28] - 2026-12-11
+
+- 原生界面表格支持按整行读取、跨列筛选和滚动。游戏截图已停用，高光和报障使用文字记录。
+
 ## [2.2.27] - 2026-12-11
 
 - 球员合同无固定到期日时显示游戏说明。解约按球员身份和经理菜单执行；游戏已安排未来转会、无法解约或挂牌时，回执说明原因。

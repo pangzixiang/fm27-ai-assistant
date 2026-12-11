@@ -43,48 +43,7 @@ public sealed class McpBridgeAcceptanceTests
     }
 
     [Fact]
-    public async Task ScreenshotReturnsTheOriginalPngOverMcpAndRejectsIncompleteFiles()
-    {
-        using var owner = Process.GetCurrentProcess();
-        var directory = Directory.CreateTempSubdirectory("fm27-mcp-screenshot-");
-        var port = UnusedPort();
-        var game = new FakeGame();
-        try
-        {
-            using var fixture = new CompanionFixture(owner, game, directory.FullName, port);
-            await fixture.WaitForStartupAsync();
-            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
-            var client = new JsonRpcClient(http);
-            await client.InitializeAsync();
-
-            var result = await client.CallAsync("tools/call", new { name = "capture_game_screenshot", arguments = new { } });
-            Assert.False(result.GetProperty("isError").GetBoolean());
-            var metadata = result.GetProperty("structuredContent");
-            Assert.True(metadata.GetProperty("ok").GetBoolean());
-            var image = Assert.Single(result.GetProperty("content").EnumerateArray(), block => block.GetProperty("type").GetString() == "image");
-            Assert.Equal("image/png", image.GetProperty("mimeType").GetString());
-            Assert.Equal(FakeGame.ScreenshotPng, image.GetProperty("data").GetBytesFromBase64());
-            Assert.Equal(FakeGame.ScreenshotPng.Length, metadata.GetProperty("sizeBytes").GetInt64());
-            Assert.False(metadata.TryGetProperty("filePath", out _));
-            Assert.EndsWith(".png", metadata.GetProperty("suggestedFileName").GetString());
-            // The caller got the frame and the game host kept nothing: the transient capture file is gone.
-            Assert.False(File.Exists(game.LastScreenshotPath!));
-            Assert.Empty(Directory.GetFiles(directory.FullName, "*.png", SearchOption.AllDirectories));
-
-            game.IncompleteScreenshot = true;
-            var failed = await client.CallAsync("tools/call", new { name = "capture_game_screenshot", arguments = new { label = "incomplete" } });
-            Assert.True(failed.GetProperty("isError").GetBoolean());
-            var error = failed.GetProperty("structuredContent");
-            Assert.False(error.GetProperty("ok").GetBoolean());
-            Assert.Contains("complete screenshot PNG", error.GetProperty("error").GetString());
-            Assert.All(failed.GetProperty("content").EnumerateArray(), block => Assert.Equal("text", block.GetProperty("type").GetString()));
-            Assert.False(File.Exists(game.LastScreenshotPath!));
-        }
-        finally { directory.Delete(recursive: true); }
-    }
-
-    [Fact]
-    public async Task StoryMomentAndIssueReportHandTheScreenshotToTheCallerAndKeepNoGameHostCopy()
+    public async Task StoryAndIssueAreTextOnlyEvenWhenAnOldCallerRequestsScreenshots()
     {
         using var owner = Process.GetCurrentProcess();
         var directory = Directory.CreateTempSubdirectory("fm27-mcp-media-");
@@ -99,22 +58,22 @@ public sealed class McpBridgeAcceptanceTests
             await client.InitializeAsync();
 
             var moment = await client.CallAsync("tools/call", new { name = "story_moment",
-                arguments = new { operation = "record", title = "Derby winner", summary = "Scored in stoppage time.", category = "goal" } });
+                arguments = new { operation = "record", title = "Derby winner", summary = "Scored in stoppage time.", category = "goal", take_screenshot = true } });
             Assert.False(moment.GetProperty("isError").GetBoolean());
             var momentData = moment.GetProperty("structuredContent");
             Assert.True(momentData.GetProperty("ok").GetBoolean());
-            Assert.True(momentData.GetProperty("screenshot").GetProperty("delivered").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, momentData.GetProperty("screenshot").ValueKind);
             Assert.Equal(JsonValueKind.Null, momentData.GetProperty("moment").GetProperty("screenshotPath").ValueKind);
-            Assert.Equal(FakeGame.ScreenshotPng, ImageBytes(moment));
+            Assert.All(moment.GetProperty("content").EnumerateArray(), b => Assert.Equal("text", b.GetProperty("type").GetString()));
 
             var issue = await client.CallAsync("tools/call", new { name = "report_issue",
-                arguments = new { category = "bug", title = "Stuck on popup", description = "Continue did nothing.", include_diagnostics = false } });
+                arguments = new { category = "bug", title = "Stuck on popup", description = "Continue did nothing.", include_diagnostics = false, include_screenshot = true } });
             Assert.False(issue.GetProperty("isError").GetBoolean());
             var issueData = issue.GetProperty("structuredContent");
             Assert.True(issueData.GetProperty("ok").GetBoolean());
-            Assert.True(issueData.GetProperty("screenshot").GetProperty("delivered").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, issueData.GetProperty("screenshot").ValueKind);
             Assert.False(issueData.TryGetProperty("screenshotPath", out _));
-            Assert.Equal(FakeGame.ScreenshotPng, ImageBytes(issue));
+            Assert.All(issue.GetProperty("content").EnumerateArray(), b => Assert.Equal("text", b.GetProperty("type").GetString()));
             Assert.False(File.Exists(Path.Combine(issueData.GetProperty("bundleDir").GetString()!, "issue-screenshot.png")));
 
             var textOnly = await client.CallAsync("tools/call", new { name = "story_moment",
@@ -126,8 +85,7 @@ public sealed class McpBridgeAcceptanceTests
             Assert.True(queried.GetProperty("ok").GetBoolean());
             Assert.Equal(2, queried.GetProperty("total").GetInt32());
 
-            // Both images went to the caller and the game host kept neither the capture file nor an archive.
-            Assert.Equal(2, game.ScreenshotCaptures);
+            Assert.Equal(0, game.ScreenshotCaptures);
             Assert.False(File.Exists(game.LastScreenshotPath!));
             Assert.Empty(Directory.GetFiles(directory.FullName, "*.png", SearchOption.AllDirectories));
         }
@@ -377,7 +335,7 @@ public sealed class McpBridgeAcceptanceTests
             Assert.Contains("respond_dialog", names);
             Assert.Contains("control_match_flow", names);
             Assert.Contains("set_autonomy_policy", names);
-            Assert.Contains("capture_game_screenshot", names);
+            Assert.DoesNotContain("capture_game_screenshot", names);
             Assert.Contains("story_moment", names);
             Assert.Contains("report_issue", names);
             Assert.Contains("get_diagnostics_bundle", names);
@@ -626,10 +584,6 @@ public sealed class McpBridgeAcceptanceTests
     }
 
     private static string? Status(JsonElement response) => response.GetProperty("status").GetString();
-
-    private static byte[] ImageBytes(JsonElement result) =>
-        Assert.Single(result.GetProperty("content").EnumerateArray(), block => block.GetProperty("type").GetString() == "image")
-            .GetProperty("data").GetBytesFromBase64();
 
     private static int UnusedPort()
     {
