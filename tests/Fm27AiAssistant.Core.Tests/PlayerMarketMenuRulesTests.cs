@@ -30,6 +30,24 @@ public class PlayerMarketMenuRulesTests
         Assert.Equal(expected, PlayerMarketMenuRules.IsListingConfirmation(dialog, loan, "穆特卢"));
     }
 
+    [Theory]
+    [InlineData("release_free", "PersonReleaseClubFreeTransfer", true)]
+    [InlineData("mutual_termination", "PersonMutualTerminationContract", true)]
+    [InlineData("release_free", "PersonTerminateContract", false)]
+    [InlineData("mutual_termination", "PersonReleaseClubFreeTransfer", false)]
+    [InlineData("release_free", "SetForReleasePlayer", false)]
+    public void ReleaseRequiresExactManagerAction(string operation, string action, bool expected) =>
+        Assert.Equal(expected, PlayerMarketMenuRules.Matches(operation, action, "合同>中止合同"));
+
+    [Theory]
+    [InlineData("和贝利施解约吗?", "马尔科·贝利施", "release_free", true)]
+    [InlineData("和贝利施解约吗?", "其他人", "release_free", false)]
+    [InlineData("和贝利施解约吗?", "马尔科·贝利施", "mutual_termination", false)]
+    [InlineData("协商解约", "马尔科·贝利施", "release_free", false)]
+    public void ReleaseDialogChecksPlayerAndType(string title, string name, string operation, bool expected) =>
+        Assert.Equal(expected, PlayerMarketMenuRules.IsReleaseConfirmation(new ActiveDialogSnapshot
+        { Title = title, Body = "你确定要和马尔科·贝利施解约?", PrimaryLabel = "是" }, operation, name));
+
     [Fact]
     public void TransferRoomAndIntermediaryOffersUseDifferentActions()
     {

@@ -1364,8 +1364,7 @@ internal static class GameStateReader
                 OverallInjuryRisk = injuryRisk is >= 0 ? injuryRisk : null,
                 PerceivedPotential = perceivedPotential is >= 0 ? perceivedPotential : null,
                 AverageRating = TryParseDouble(fields.GetValueOrDefault("AverageRating")),
-                ContractExpiry = ReadPackedIsoDate(fields.GetValueOrDefault("FullContract.EndDate")) ??
-                    fields.GetValueOrDefault("FullContract.EndDateDescription"),
+                ContractExpiry = ReadContractExpiry(fields),
                 WageText = fields.GetValueOrDefault("FullContract.Wage.DisplayValue"),
                 AgreedPlayingTime = fields.GetValueOrDefault("FullContract.AgreedPlayingTime.DisplayValue"),
                 SquadMembership = "first_team", IsYouthProspect = age is > 0 and <= 20,
@@ -3546,6 +3545,15 @@ internal static class GameStateReader
         var priority = bool.TryParse(row.GetValueOrDefault("NewsItemIsPriority"), out var isPriority);
         var important = bool.TryParse(row.GetValueOrDefault("NewsItemIsImportant"), out var isImportant);
         return isPriority || isImportant ? true : priority && important ? false : null;
+    }
+
+    private static string? ReadContractExpiry(IReadOnlyDictionary<string, string> fields)
+    {
+        var date = ReadPackedIsoDate(fields.GetValueOrDefault("FullContract.EndDate"));
+        if (date is not null && !date.StartsWith("1900-", StringComparison.Ordinal)) return date;
+        var description = fields.GetValueOrDefault("FullContract.EndDateDescription");
+        return string.IsNullOrWhiteSpace(description) || description.Contains("1900", StringComparison.Ordinal)
+            ? null : description;
     }
 
     private static string? ReadPackedIsoDate(string? text) =>

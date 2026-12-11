@@ -251,7 +251,7 @@ internal static partial class NativeClubAndTransfers
             ContractExpiry = noContract ? null : expiry,
             ValueText = fields["TransferValueRange.TransferValueRangeString"],
             WageText = fields["ContextContractWeeklyWage.DisplayValue"], ScoutGrade = fields["ShortScoutRecommendation"],
-            IsTransferListed = Status(5), IsLoanListed = Status(7), IsFreeAgent = free, IsRetired = retired,
+            HasFutureTransfer = Status(14), IsTransferListed = Status(5), IsLoanListed = Status(7), IsFreeAgent = free, IsRetired = retired,
             CanBeOfferedContract = bool.TryParse(fields["CanBeOfferedContract"], out var canOffer) ? canOffer : null
         };
     }

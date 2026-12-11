@@ -329,6 +329,7 @@ public sealed record PlayerSearchResultEntry
     public bool? IsFreeAgent { get; init; }
     public bool? IsRetired { get; init; }
     public bool? CanBeOfferedContract { get; init; }
+    public bool? HasFutureTransfer { get; init; }
     public bool? IsContractExpiring { get; init; }
 }
 

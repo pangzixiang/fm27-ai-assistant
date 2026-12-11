@@ -13,8 +13,21 @@ public static class PlayerMarketMenuRules
             : dialog.Title.Trim().ToLowerInvariant() is "设定转会状态" or "设置转会状态" or "set transfer status";
     }
 
+    public static bool IsReleaseConfirmation(ActiveDialogSnapshot dialog, string operation, string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || !dialog.Body.Contains(name, StringComparison.OrdinalIgnoreCase) ||
+            dialog.PrimaryLabel?.Trim().ToLowerInvariant() is not ("是" or "yes")) return false;
+        var text = dialog.Title + " " + dialog.Body;
+        var mutual = text.Contains("协商解约") || text.Contains("mutual", StringComparison.OrdinalIgnoreCase);
+        if (operation == "mutual_termination") return mutual;
+        return operation == "release_free" && !mutual && (dialog.Title.Contains("解约") ||
+            dialog.Title.Contains("release", StringComparison.OrdinalIgnoreCase));
+    }
+
     public static bool Matches(string operation, string action, string path)
     {
+        if (operation == "release_free") return action == "PersonReleaseClubFreeTransfer";
+        if (operation == "mutual_termination") return action == "PersonMutualTerminationContract";
         if (operation == "offer_to_clubs")
             return action == "PersonOfferToClubs";
         if (action != "PersonSetPlayersTransferStatus") return false;

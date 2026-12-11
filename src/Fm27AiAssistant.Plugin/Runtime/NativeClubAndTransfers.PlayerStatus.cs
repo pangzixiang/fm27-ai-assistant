@@ -7,6 +7,64 @@ namespace Fm27AiAssistant.Plugin.Runtime;
 
 internal static partial class NativeClubAndTransfers
 {
+    private static async Task<GameActionApplyResult> RequestPlayerReleaseAsync(
+        int playerId, string expectedName, string operation, CancellationToken ct)
+    {
+        if (await MainThreadDispatcher.RunAsync(() => NativeGameFlow.ReadActiveDialogOnMainThread()?.IsOpen == true, ct))
+            return Fail("Resolve the current FM27 dialog before requesting a contract release.");
+        var player = await MainThreadDispatcher.RunAsync(() => GameStateReader.ReadSquadListOnMainThread()
+            .FirstOrDefault(p => p.PlayerId == playerId), ct);
+        if (player is null || !expectedName.Equals(player.Name, StringComparison.OrdinalIgnoreCase))
+            return Fail($"Could not verify '{expectedName}' ({playerId}) in the current squad.");
+        if (!await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, player.Name, ct))
+            return Fail($"Could not open the profile for {player.Name} ({playerId}).");
+
+        bool Match(NativeMenuEntry entry) => PlayerMarketMenuRules.Matches(operation, entry.Action, entry.Path);
+        var (sent, detail) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync([], [], ct,
+            matchEntry: Match, personId: playerId);
+        if (!sent && detail == "FM27 returned no enabled entries in the menu.")
+            (sent, detail) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync([], [], ct,
+                matchEntry: Match, personId: playerId, verifiedShortcut: true);
+        if (!sent)
+            return RejectRecruitment($"FM27 does not offer an enabled {operation} for {player.Name} ({playerId}). " +
+                $"Contract: {player.ContractExpiry ?? "no fixed end date reported"}; wage: {player.WageText}. {detail}");
+
+        ActiveDialogSnapshot? dialog = null;
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
+            await Task.Delay(200, ct);
+            dialog = await MainThreadDispatcher.RunAsync(NativeGameFlow.ReadActiveDialogOnMainThread, ct);
+            if (dialog is not { IsOpen: true } || string.IsNullOrWhiteSpace(dialog.Body)) continue;
+            if (PlayerMarketMenuRules.IsReleaseConfirmation(dialog, operation, expectedName))
+                await MainThreadDispatcher.RunAsync(() =>
+                    NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true } current &&
+                    current.Body == dialog.Body && PlayerMarketMenuRules.IsReleaseConfirmation(current, operation, expectedName) &&
+                    NativeGameFlow.TryAnswerDialogOnMainThread("primary", null), ct);
+            break;
+        }
+        var readback = await ReadReleaseStatusAsync(playerId, expectedName, ct);
+        if (readback.ObservedStatus == VerificationStatus.Applied) return readback with { Submitted = true };
+
+        return new GameActionApplyResult
+        {
+            Submitted = true, ObservedStatus = VerificationStatus.PendingInGame,
+            Message = $"Requested {operation} for {player.Name} via {detail}. Check the FM27 response before retrying.",
+            ReadbackAfter = dialog is { IsOpen: true } ? $"{dialog.Title}: {dialog.Body}" : null
+        };
+    }
+
+    internal static async Task<GameActionApplyResult> ReadReleaseStatusAsync(int playerId, string name, CancellationToken ct)
+    {
+        var stillInSquad = await MainThreadDispatcher.RunAsync(() =>
+            GameStateReader.ReadSquadListOnMainThread().Any(p => p.PlayerId == playerId), ct);
+        if (!stillInSquad && (await new Fm27GameGateway().QueryRecruitmentNameAsync(name, ct))
+            .Any(p => p.PlayerId == playerId && p.IsFreeAgent == true && p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Applied,
+                Message = $"FM27 confirms {name} ({playerId}) left the squad and is a free agent.", ReadbackAfter = "Free agent" };
+        return new GameActionApplyResult { ObservedStatus = VerificationStatus.PendingInGame,
+            Message = $"Release of {name} ({playerId}) is awaiting FM27 confirmation. Check the player's contract and active dialog." };
+    }
+
     private static async Task<GameActionApplyResult> ChangePlayerMarketStatusAsync(
         int playerId, string operation, long? price, CancellationToken ct)
     {
@@ -39,6 +97,8 @@ internal static partial class NativeClubAndTransfers
         if (!ok && detail == "FM27 returned no enabled entries in the menu.")
             (ok, detail) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync([], [], ct,
                 matchEntry: Match, personId: playerId, verifiedShortcut: true);
+        if (!ok && (status.HasFutureTransfer == true || detail.Contains("agreed future transfer", StringComparison.Ordinal)))
+            return RejectRecruitment($"FM27 did not enable {operation} for {status.Name} ({playerId}), who has an agreed future transfer. Check the transfer page for the destination and move date.");
         if (!ok) return Fail($"FM27 did not enable {operation} for {status.Name} ({playerId}). {detail}");
         if (offer) return await SendPlayerOfferAsync(playerId, price, ct);
 

@@ -146,6 +146,11 @@ internal static partial class GameActionExecutor
         GameSnapshot currentSnapshot,
         CancellationToken cancellationToken)
     {
+        if (step.Kind == AssistantActionKind.ManagePlayerTransferStatus &&
+            step.Parameters.GetValueOrDefault("operation") is "release_free" or "mutual_termination" &&
+            step.TargetPlayerId is { } releaseId && step.Parameters.GetValueOrDefault("expectedCurrent") is { } expectedName)
+            return await NativeClubAndTransfers.ReadReleaseStatusAsync(releaseId, expectedName.Trim(), cancellationToken);
+
         if (step.Kind == AssistantActionKind.MakeMatchSubstitution)
             return await MainThreadDispatcher.RunAsync(() => NativeMatchSubstitution.Readback(step, currentSnapshot), cancellationToken);
 

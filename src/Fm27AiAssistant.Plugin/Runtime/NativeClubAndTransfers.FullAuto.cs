@@ -930,14 +930,19 @@ internal static partial class NativeClubAndTransfers
             return await ChangePlayerMarketStatusAsync(playerId.Value, op, price, ct);
         }
 
+        if (op is "release_free" or "mutual_termination")
+        {
+            if (playerId is not > 0 || string.IsNullOrWhiteSpace(expectedName))
+                return Fail("Contract release requires a player ID and the exact current name.");
+            return await RequestPlayerReleaseAsync(playerId.Value, expectedName.Trim(), op, ct);
+        }
+
         var opened = await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, expectedName, ct);
         if (!opened)
             return Fail($"Could not open player profile for playerId={playerId}.");
 
         var (actionIds, keywords, confirm) = op switch
         {
-            "release_free" => (new[] { "PersonReleaseClubFreeTransfer" }, new[] { "解约", "免费解约", "Release on a Free" }, true),
-            "mutual_termination" => (new[] { "PersonMutualTerminationContract" }, new[] { "协商解约", "Mutual Termination" }, true),
             "recall_loan" => (new[] { "PersonRecallFromLoan", "RecallFromLoan" }, new[] { "召回", "Recall from Loan" }, true),
             "terminate_loan" => (new[] { "PersonTerminateLoan", "TerminateLoan" }, new[] { "终止租借", "Terminate Loan" }, true),
             _ => (Array.Empty<string>(), Array.Empty<string>(), false)

@@ -358,6 +358,10 @@ internal static class NativeFormAndPersonHelper
                     dMsg = $"Matching action '{disabledHit.Path} [{disabledHit.Action}]' is DISABLED in FM27's menu (the player may already have an active/delegated contract offer, a recent refusal cooldown, or a club restriction).";
                 }
 
+                if (personId.HasValue && entries.Any(e => !e.IsFolder && e.Enabled && e.Action == "PlayerCancelFutureTransfer"))
+                    dMsg = (dMsg is null ? "" : dMsg + " ") +
+                        "FM27 shows an agreed future transfer for this player. Check the transfer page for the destination and move date.";
+
                 var enabledItems = entries.Where(e => !e.IsFolder && e.Enabled).ToList();
                 var unique = new List<string>();
                 var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
