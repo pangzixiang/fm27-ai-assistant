@@ -1,5 +1,7 @@
 # FM27 Hermes 集成
 
+这里是独立轮换方案。已启用[助教站 PostgreSQL 续接](../../career-archive/README.md#自动续接)的会话请移出本钩子并替换旧 SOUL 轮换段，避免两个来源同时提交任务。
+
 此包为 Hermes 的 `fm27` profile 提供生涯会话自动轮换和原聊天进度汇报。已用 Hermes Agent v0.23.4（上游 `8fc03744`）验证。轮换钩子调用该版本的网关内部接口。升级 Hermes 后，先用独立会话验证再恢复长时间推进。
 
 ## 安装

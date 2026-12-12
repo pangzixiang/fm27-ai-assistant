@@ -1,0 +1,11 @@
+[Unit]
+Description=Local FM27 career queue submission socket
+[Socket]
+ListenStream=/run/fm27-career-relay/submit.sock
+SocketMode=0600
+ExecStartPost=/usr/bin/chown 10000:10000 /run/fm27-career-relay/submit.sock
+Accept=yes
+MaxConnections=1
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

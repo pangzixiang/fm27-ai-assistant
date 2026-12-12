@@ -1,0 +1,338 @@
+"""Postgres owns continuation. Hermes executes one bounded turn per durable request ID."""
+
+import argparse
+import datetime as dt
+import json
+import logging
+import os
+import socket
+import sqlite3
+import time
+import uuid
+
+import psycopg
+from psycopg.rows import dict_row
+
+from dispatch_proof import (
+    Blocked,
+    Waiting,
+    idle,
+    latest,
+    ledger,
+    observe,
+    receipts,
+    require,
+    verify_round,
+)
+
+LOG = logging.getLogger("fm27.dispatch")
+LOCK = 272702
+
+
+def send(job, probe=False):
+    payload = {
+        "request": job["request_id"],
+        "source": job["source_seq"],
+        "probe": probe,
+        "branch": job["branch"],
+        "day": job["day"].isoformat(),
+    }
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(43)
+        s.connect("/run/fm27-career-relay/submit.sock")
+        s.sendall((json.dumps(payload) + "\n").encode())
+        s.shutdown(socket.SHUT_WR)
+        with s.makefile("rb") as stream:
+            return stream.readline(128).strip().decode()
+
+
+def current(conn):
+    return conn.execute(
+        "SELECT * FROM dispatch_jobs ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+
+
+def control(conn):
+    return conn.execute(
+        "SELECT * FROM dispatch_control WHERE singleton FOR UPDATE"
+    ).fetchone()
+
+
+def event(conn, job, kind, reason):
+    conn.execute(
+        "INSERT INTO dispatch_events(job,kind,reason) VALUES(%s,%s,%s)",
+        (job["id"], kind, reason),
+    )
+    LOG.info("job=%s phase=%s", job["id"], kind)
+
+
+def update(conn, job, phase, reason, row=None):
+    if (
+        job["phase"] == phase
+        and job["reason"] == reason
+        and (not row or job["generation"] == row["generation"])
+    ):
+        return
+    conn.execute(
+        """UPDATE dispatch_jobs SET phase=%s,reason=%s,updated_at=now(),
+        admission_id=coalesce(%s,admission_id),generation=coalesce(%s,generation) WHERE id=%s""",
+        (
+            phase,
+            reason,
+            row["admission_id"] if row else None,
+            row["generation"] if row else None,
+            job["id"],
+        ),
+    )
+    event(conn, job, phase, reason)
+    conn.execute("UPDATE dispatch_control SET revision=revision+1 WHERE singleton")
+
+
+def enqueue(conn, source, live, reason):
+    job = conn.execute(
+        """INSERT INTO dispatch_jobs(request_id,source_seq,branch,day,club,save_stamp,last_match,phase,reason)
+        VALUES(%s,%s,%s,%s,%s,%s,%s,'queued',%s) RETURNING *""",
+        (
+            "fm27-site-" + uuid.uuid4().hex,
+            source,
+            live["branch"],
+            live["day"],
+            live["club"],
+            live["save_stamp"],
+            live["last_match"],
+            reason,
+        ),
+    ).fetchone()
+    event(conn, job, "queued", reason)
+    return job
+
+
+def stop(conn, job, phase, reason, row=None):
+    with conn.transaction():
+        control(conn)
+        update(conn, job, phase, reason, row)
+        conn.execute("UPDATE dispatch_control SET enabled=false WHERE singleton")
+
+
+class Dispatcher:
+    def __init__(self, conn):
+        self.conn = conn
+        self.chat = os.environ["FM27_CHAT"]
+        self.filename = os.environ["FM27_SAVE_NAME"]
+        self.url = os.environ["FM27_MCP_URL"]
+        self.prefix = os.environ["FM27_BRANCH_PREFIX"]
+
+    def live(self):
+        try:
+            return observe(self.url, self.prefix, self.filename)
+        except (OSError, RuntimeError, TimeoutError) as e:
+            raise Waiting("游戏或 MCP 暂不可用，恢复连接后会自动重查。") from e
+
+    def seed(self, source, start_day, start_branch, start_club):
+        """One-time supervised import of an already saved turn. No prompt is submitted."""
+        live, _ = self.live()
+        with ledger() as db:
+            idle(db, self.chat, source)
+            row = latest(db, self.chat)
+            old = {
+                "day": dt.date.fromisoformat(start_day),
+                "branch": start_branch,
+                "club": start_club,
+                "save_stamp": "",
+                "last_match": live["last_match"],
+            }
+            verify_round(old, live, receipts(db, row), self.filename)
+        with self.conn.transaction():
+            mode = control(self.conn)
+            require(
+                not mode["enabled"] and not current(self.conn),
+                "队列已有记录，跳过导入。",
+            )
+            return enqueue(
+                self.conn, source, live, "已核实正式存档和本轮保存回执，等待恢复。"
+            )
+
+    def finish(self, job, row):
+        require(
+            row["outcome"] == "completed", "Hermes 回合未正常完成，已停下避免重复操作。"
+        )
+        live, snap = self.live()
+        decision = snap.get("dispatch")
+        if isinstance(decision, dict):
+            decision = decision.get("decision")
+        reason = str(snap.get("dispatch_reason") or "")[:240].strip()
+        require(
+            decision in ("continue", "pause", "done"),
+            "本轮未记录继续或停止决定，请在原会话核实。",
+        )
+        # A stop without progress is legitimate (approval, user boundary, etc.).
+        # Never manufacture a runnable successor without save evidence.
+        with ledger() as db:
+            idle(db, self.chat, row["seq"])
+            try:
+                changed = verify_round(job, live, receipts(db, row), self.filename)
+            except Blocked as exc:
+                if decision in ("pause", "done") and reason:
+                    raise Blocked(f"{reason} {exc}") from exc
+                raise
+        note = (
+            "任职已变化，已核对同一正式存档。"
+            if changed
+            else "已核对本轮进度和正式存档。"
+        )
+        with self.conn.transaction():
+            control(self.conn)
+            if decision == "done":
+                stop(self.conn, job, "done", reason or "本次目标已完成。", row)
+                return
+            update(self.conn, job, "finished", note, row)
+            if decision == "pause":
+                self.conn.execute(
+                    "UPDATE dispatch_control SET enabled=false WHERE singleton"
+                )
+            enqueue(
+                self.conn,
+                row["seq"],
+                live,
+                reason
+                or ("原会话已暂停。" if decision == "pause" else "等待下一轮分发。"),
+            )
+
+    def tick(self):
+        c = self.conn
+        with c.transaction():
+            mode = control(c)
+            c.execute("UPDATE dispatch_control SET heartbeat=now() WHERE singleton")
+            job = current(c)
+        if (
+            not job
+            or job["phase"] in ("finished", "done")
+            or (job["phase"] == "blocked" and not mode["enabled"])
+        ):
+            return
+        try:
+            self.reconcile(job, mode)
+        except (Waiting, sqlite3.Error, OSError) as e:
+            reason = (
+                str(e)
+                if isinstance(e, Waiting)
+                else "暂时无法读取原会话或项目，稍后自动重查。"
+            )
+            with c.transaction():
+                control(c)
+                update(c, current(c), "waiting", reason)
+        except Blocked as e:
+            stop(c, job, "blocked", str(e))
+        except (KeyError, ValueError, TypeError, IndexError, AttributeError) as e:
+            LOG.warning("Proof incomplete: %s", type(e).__name__)
+            stop(c, job, "blocked", "回执或快照不完整，请在原会话核实。")
+
+    def reconcile(self, job, mode):
+        c = self.conn
+        with ledger() as db:
+            row = db.execute(
+                """SELECT seq,status,outcome,admission_id,generation,request_id FROM session_admissions
+                WHERE target_session_id=? AND request_id=?""",
+                (self.chat, job["request_id"]),
+            ).fetchone()
+            if not row:
+                require(
+                    not job["admission_id"] and job["phase"] != "running",
+                    "已接收的任务缺少回执，已停止重发。",
+                )
+                if not mode["enabled"]:
+                    return
+                idle(db, self.chat, job["source_seq"])
+        if row:
+            if not job["admission_id"]:
+                with c.transaction():
+                    control(c)
+                    update(c, job, "sending", "原会话已接收分发任务。", row)
+                    job = current(c)
+            require(row["status"] != "unknown", "Hermes 回合结果未知，已停止重发。")
+            if row["status"] == "terminal":
+                self.finish(job, row)
+            else:
+                running = row["status"] == "started"
+                with c.transaction():
+                    control(c)
+                    update(
+                        c,
+                        job,
+                        "running" if running else "sending",
+                        "Hermes 正在执行本轮，结束后将核对存档。"
+                        if running
+                        else "Hermes 已接收，正在等候执行。",
+                        row,
+                    )
+            return
+        live, _ = self.live()
+        require(
+            all(live[k] == job[k] for k in ("branch", "day", "club", "save_stamp")),
+            "分发前实机与已核实的存档不一致，未启动游戏操作。",
+        )
+        # Commit the outbox entry before the RPC. A crash uses this same request ID
+        # and the gateway's durable (principal, chat, submission_id) deduplication.
+        with c.transaction():
+            if not control(c)["enabled"]:
+                return
+            c.execute("SELECT pg_advisory_xact_lock(272701)")
+            edit = c.execute(
+                "SELECT status FROM goal_edits ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if edit and edit["status"] == "pending":
+                raise Waiting("正在同步网页上的执教目标，稍后自动重查。")
+            require(
+                not edit or edit["status"] != "conflict",
+                "执教目标同步有冲突，请在目标页核实。",
+            )
+            if job["phase"] != "waiting" or not job["reason"].startswith(
+                "等待网关回执"
+            ):
+                update(c, job, "sending", "正在向原会话提交任务。")
+        try:
+            result = send(job)
+        except (OSError, UnicodeError):
+            result = "uncertain"
+        if result == "changed":
+            raise Blocked("提交前原会话状态已改变，未发放新任务。")
+        if result != "accepted":
+            raise Waiting("等待网关回执。将按原任务编号查重，不会另建回合。")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--seed", nargs=4, metavar=("SEQ", "DAY", "BRANCH", "CLUB"))
+    parser.add_argument("--probe", action="store_true")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO)
+    with psycopg.connect(
+        autocommit=True,
+        connect_timeout=6,
+        row_factory=dict_row,
+        application_name="fm27-dispatch",
+    ) as conn:
+        worker = Dispatcher(conn)
+        if args.probe:
+            job = current(conn)
+            require(job and not control(conn)["enabled"], "只能在暂停时探测。")
+            print("gateway", send(job, True), "live day", worker.live()[0]["day"])
+            return
+        if not conn.execute(
+            "SELECT pg_try_advisory_lock(%s) AS acquired", (LOCK,)
+        ).fetchone()["acquired"]:
+            raise SystemExit("dispatcher already active")
+        if args.seed:
+            job = worker.seed(int(args.seed[0]), *args.seed[1:])
+            print("seeded paused", job["id"], job["day"])
+            return
+        while True:
+            try:
+                worker.tick()
+            except (sqlite3.Error, OSError) as exc:
+                LOG.warning("Waiting for local evidence: %s", type(exc).__name__)
+            time.sleep(6)
+
+
+if __name__ == "__main__":
+    main()

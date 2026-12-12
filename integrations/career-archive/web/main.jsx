@@ -15,6 +15,7 @@ import {
   Menu,
   X,
   RefreshCw,
+  Repeat2,
   CalendarDays,
   ShieldHalf,
   ChevronLeft,
@@ -24,6 +25,7 @@ import { Home, Stories, Standings, Confidence, Season } from "./career";
 import { Match, Operations, Goals } from "./operations";
 import { Player, Squad, Tactics, Transfers } from "./team";
 import { Coach } from "./coach.jsx";
+import { Dispatch } from "./dispatch.jsx";
 import "./main.css";
 import "./coach.css";
 import "./review.css";
@@ -32,6 +34,7 @@ import "./academy.css";
 
 const nav = {
   home: ["生涯", House, Home],
+  dispatch: ["自动续接", Repeat2, Dispatch],
   coach: ["助教分析", ChartNoAxesCombined, Coach],
   academy: ["青训中心", Sprout, Academy],
   standings: ["积分榜", Trophy, Standings],
@@ -88,7 +91,9 @@ function Nav({ view, open, toggle }) {
       </aside>
       <nav className="bottom" aria-label="快捷导航">
         {links
-          .filter((link) => !["coach", "academy"].includes(link.key))
+          .filter(
+            (link) => !["coach", "academy", "dispatch"].includes(link.key),
+          )
           .slice(0, 4)}
         <button onClick={() => toggle(!open)} aria-expanded={open}>
           <Menu size={19} />
@@ -175,6 +180,12 @@ function Screen({ query, refresh }) {
           </h1>
         </div>
         <div className="stamp">
+          {home && (
+            <Link to="dispatch" className="more">
+              <Repeat2 size={16} />
+              自动续接
+            </Link>
+          )}
           {home && gameDay && (
             <span>
               <CalendarDays size={16} />

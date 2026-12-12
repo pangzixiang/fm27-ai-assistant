@@ -26,3 +26,18 @@ services:
       - /etc/fm27-career-pull.env
       - /etc/server-maintain/fm27-career/database.env
     dns: [192.168.1.1]
+  dispatcher:
+    <<: *runtime
+    build:
+      context: .
+      dockerfile: Dockerfile.dispatch
+    env_file:
+      - /etc/fm27-career-pull.env
+      - /etc/server-maintain/fm27-career/database.env
+      - /etc/server-maintain/fm27-career/dispatch.env
+    dns: [192.168.1.1]
+    volumes:
+      - /run/server-maintain-postgresql:/run/server-maintain-postgresql:ro
+      - /run/fm27-career-relay:/run/fm27-career-relay:ro
+      - /var/lib/server-maintain/hermes/profiles/fm27:/profile:ro
+      - /var/lib/server-maintain/hermes/workspace/fm:/career:ro

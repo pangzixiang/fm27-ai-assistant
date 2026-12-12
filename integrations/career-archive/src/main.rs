@@ -1,4 +1,5 @@
 mod data;
+mod dispatch;
 mod operations;
 
 use axum::{
@@ -220,6 +221,7 @@ async fn main() {
         )
         .route("/api", get(data::read))
         .route("/goals", post(save))
+        .route("/dispatch", post(dispatch::change))
         .layer(DefaultBodyLimit::max(100 * 1024))
         .layer(CompressionLayer::new())
         .layer(middleware::from_fn_with_state(app.clone(), guard))

@@ -1,0 +1,279 @@
+"""Exercise receipt validation, and optionally the real SQL in a rolled-back private schema."""
+
+import json
+import os
+import sqlite3
+import unittest
+import uuid
+from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import dispatch_proof as proof
+import relay
+
+FILE = "test.fm"
+ROOT = "test-fm-"
+START = {
+    "day": date(2032, 6, 27),
+    "club": "格拉纳达",
+    "branch": ROOT + "a" * 12,
+    "save_stamp": "previous/100",
+    "last_match": "||",
+}
+END = {
+    **START,
+    "day": date(2032, 7, 4),
+    "club": "Unemployed",
+    "branch": ROOT + "b" * 12,
+    "save_stamp": "current/200",
+}
+
+
+def status(d):
+    return {
+        "isLoaded": True,
+        "saveBranchKey": d["branch"],
+        "clubName": d["club"],
+        "currentDate": d["day"].isoformat(),
+        "isDuringMatch": False,
+    }
+
+
+def evidence(end=END):
+    return [
+        ("get_status", status(START)),
+        (
+            "save",
+            {
+                "ok": True,
+                "status": "Applied",
+                "flowState": status(end),
+                "requestSaveBranchKey": end["branch"],
+            },
+        ),
+        (
+            "list",
+            {
+                "data": {
+                    "isSaveLoaded": True,
+                    "currentSaveName": FILE,
+                    "saves": [
+                        {
+                            "isCurrent": True,
+                            "fileName": FILE,
+                            "lastModifiedUtc": "current",
+                            "sizeBytes": 200,
+                        }
+                    ],
+                }
+            },
+        ),
+    ]
+
+
+class ProofTests(unittest.TestCase):
+    def test_same_save_can_change_club(self):
+        self.assertTrue(proof.verify_round(START, END, evidence(), FILE))
+        same = {**END, "club": START["club"], "branch": START["branch"]}
+        self.assertFalse(proof.verify_round(START, same, evidence(same), FILE))
+
+    def test_no_rewind_replacement_or_empty_run(self):
+        for edit in (
+            {"branch": "other-fm-" + "a" * 12},
+            {"club": START["club"]},
+            {"day": date(2032, 5, 30)},
+            {"day": START["day"]},
+            {"save_stamp": "previous/100"},
+            {"save_stamp": "changed/200"},
+        ):
+            end = {**END, **edit}
+            with self.subTest(edit=edit), self.assertRaises(proof.Blocked):
+                proof.verify_round(START, end, evidence(end), FILE)
+
+    def test_missing_or_failed_receipt(self):
+        failed = evidence()
+        failed[1][1]["status"] = "Pending"
+        for e in (evidence()[1:], evidence()[:-1], failed, evidence()[::-1]):
+            with self.assertRaises(proof.Blocked):
+                proof.verify_round(START, END, e, FILE)
+
+    def test_only_fixed_relay_input(self):
+        data = {
+            "request": "fm27-site-" + "c" * 32,
+            "source": 4,
+            "day": "2032-07-04",
+            "probe": False,
+            "branch": END["branch"],
+        }
+        with patch.dict(os.environ, FM27_BRANCH_PREFIX=ROOT):
+            relay.check_request(data)
+            for extra in (
+                {"chat": "another"},
+                {"text": "test"},
+                {"day": "2032-07-32"},
+                {"branch": "another"},
+                {"request": "test"},
+                {"source": True},
+                {"probe": "true"},
+            ):
+                with self.assertRaises(ValueError):
+                    relay.check_request({**data, **extra})
+
+
+@unittest.skipUnless(os.environ.get("FM27_TEST_DISPATCH") == "1", "requires PostgreSQL")
+class QueueTests(unittest.TestCase):
+    def setUp(self):
+        import psycopg
+        from psycopg.rows import dict_row
+
+        import dispatcher as worker
+
+        self.w = worker
+        self.c = psycopg.connect(autocommit=True, row_factory=dict_row)
+        self.addCleanup(self.c.close)
+        self.enterContext(self.c.transaction(force_rollback=True))
+        schema = "test_fm27_" + uuid.uuid4().hex
+        self.c.execute("CREATE SCHEMA " + schema)
+        self.c.execute("SET LOCAL search_path = " + schema)
+        self.c.execute("CREATE TABLE goal_edits(id integer, status text)")
+        self.c.execute(Path(__file__).with_name("dispatch.sql").read_text())
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                FM27_CHAT="chat",
+                FM27_SAVE_NAME=FILE,
+                FM27_MCP_URL="test",
+                FM27_BRANCH_PREFIX=ROOT,
+            )
+        )
+        self.folder = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(proof, "PROFILE", self.folder))
+        self.db = sqlite3.connect(self.folder / "state.db")
+        self.addCleanup(self.db.close)
+        self.db.executescript("""
+            CREATE TABLE session_admissions(seq,status,outcome,admission_id,request_id,generation,target_session_id);
+            INSERT INTO session_admissions VALUES (4,'terminal','completed','old','previous',1,'chat');
+            CREATE TABLE messages(id INTEGER PRIMARY KEY,session_id DEFAULT 'chat',role,tool_name,tool_call_id,tool_calls,content,active DEFAULT 1,platform_message_id);
+        """)
+        self.job = worker.enqueue(self.c, 4, START, "test")
+        self.live = self.enterContext(
+            patch.object(worker, "observe", return_value=(START, {}))
+        )
+        self.send = self.enterContext(
+            patch.object(worker, "send", return_value="accepted")
+        )
+
+    def tick(self):
+        self.w.Dispatcher(self.c).tick()
+        return self.w.current(self.c)
+
+    def enable(self, mode=True):
+        self.c.execute("UPDATE dispatch_control SET enabled=%s", (mode,))
+
+    def admit(self, status="started"):
+        self.db.execute(
+            "INSERT INTO session_admissions VALUES (5,?,NULL,'admit',?,2,'chat')",
+            (status, self.job["request_id"]),
+        )
+        self.db.commit()
+
+    def complete(self, op="save", decision="continue"):
+        self.db.execute(
+            "UPDATE session_admissions SET status='terminal',outcome='completed' WHERE seq=5"
+        )
+        self.db.execute(
+            "INSERT INTO messages(role,platform_message_id) VALUES ('user','admit')"
+        )
+        for i, (name, detail) in enumerate(evidence()):
+            if name in ("save", "list"):
+                f = {
+                    "name": "mcp__fm27__manage_save_game",
+                    "arguments": {"operation": op if name == "save" else name},
+                }
+                self.db.execute(
+                    "INSERT INTO messages(role,tool_calls) VALUES ('assistant',?)",
+                    (json.dumps([{"function": f, "id": i}]),),
+                )
+                name = "manage_save_game"
+            self.db.execute(
+                "INSERT INTO messages(role,tool_call_id,tool_name,content) VALUES ('tool',?,?,?)",
+                (i, "mcp__fm27__" + name, json.dumps({"result": detail})),
+            )
+        self.db.commit()
+        self.live.return_value = (END, {"dispatch": decision})
+
+    def test_lost_receipt_restart_and_pause_during_run(self):
+        self.assertEqual(self.tick()["phase"], "queued")
+        self.send.assert_not_called()
+        self.enable()
+        self.send.side_effect = TimeoutError
+        self.assertEqual(self.tick()["phase"], "waiting")
+        self.admit()
+        self.assertEqual(self.tick()["phase"], "running")
+        self.enable(False)
+        self.complete()
+        new = self.tick()
+        self.assertEqual(
+            (new["phase"], new["source_seq"], new["branch"]),
+            ("queued", 5, END["branch"]),
+        )
+        self.assertEqual(self.tick(), new)
+        self.send.assert_called_once()
+        self.enable()
+        self.send.side_effect = None
+        self.tick()
+        self.assertEqual(self.send.call_args.args[0]["request_id"], new["request_id"])
+
+    def test_idempotent_retry_before_admission(self):
+        self.enable()
+        self.send.side_effect = TimeoutError
+        for _ in range(3):
+            self.tick()
+        self.assertEqual(
+            [x.args[0]["request_id"] for x in self.send.call_args_list],
+            [self.job["request_id"]] * 3,
+        )
+
+    def test_unknown_is_never_replayed(self):
+        self.admit("unknown")
+        for _ in range(2):
+            self.enable()
+            self.assertEqual(self.tick()["phase"], "blocked")
+            self.assertFalse(self.w.control(self.c)["enabled"])
+        self.send.assert_not_called()
+
+    def test_new_player_turn_is_respected(self):
+        self.enable()
+        self.db.execute(
+            "INSERT INTO session_admissions VALUES (6,'terminal','completed','player','message',3,'chat')"
+        )
+        self.db.commit()
+        self.assertEqual(self.tick()["phase"], "blocked")
+        self.send.assert_not_called()
+
+    def test_load_rejected(self):
+        self.admit()
+        self.complete(op="load")
+        self.assertEqual(self.tick()["phase"], "blocked")
+        self.send.assert_not_called()
+
+    def test_wait_for_goals_and_mcp(self):
+        self.enable()
+        self.c.execute("INSERT INTO goal_edits VALUES(1,'pending')")
+        self.assertEqual(self.tick()["phase"], "waiting")
+        self.c.execute("UPDATE goal_edits SET status='applied'")
+        self.live.side_effect = ConnectionError
+        self.assertEqual(self.tick()["phase"], "waiting")
+        self.live.side_effect = None
+        self.assertEqual(self.tick()["phase"], "sending")
+        self.send.assert_called_once()
+
+    def test_complete_intent(self):
+        self.enable()
+        self.admit()
+        self.complete(decision="done")
+        self.assertEqual(self.tick()["phase"], "done")
+        self.assertFalse(self.w.control(self.c)["enabled"])
+        self.send.assert_not_called()

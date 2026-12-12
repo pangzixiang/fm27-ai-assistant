@@ -1,0 +1,16 @@
+[Unit]
+Description=Submit a single checked FM27 career turn to Hermes
+After=docker.service
+[Service]
+EnvironmentFile=/etc/server-maintain/fm27-career/dispatch.env
+EnvironmentFile=/etc/fm27-career-pull.env
+ExecStart=/bin/sh /opt/fm27-career-archive/relay.sh
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=45
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes

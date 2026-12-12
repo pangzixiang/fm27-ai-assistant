@@ -94,9 +94,27 @@ python3 -m pip download --only-binary=:all: --platform manylinux2014_aarch64 --p
 
 1. 在受保护的 root shell 导出 database.env。运行 `python3 migrate.py /var/lib/fm27-career-archive/career.sqlite --preview`，脚本备份 SQLite 快照，在独立的 rehearsal 模式中导入，重新计算正式赛果并逐行核对六张表。在隔离端口用 `ARCHIVE_SCHEMA=rehearsal` 验证网页。采集器和导入器演练使用 `PGOPTIONS='-c search_path=rehearsal'` 并隔离工作区写入。
 2. 正式切换前停止旧版采集、网页和导入定时器并等当前导入完成。去掉 --preview 再运行一次迁移，保留 0600 快照。目标表必须尚不存在，脚本不覆盖旧表。空白新部署可在专用库执行一次 schema.sql。
-3. 更新服务目录和 systemd 单元，执行 `systemctl daemon-reload`、`docker compose up -d`、`systemctl enable --now fm27-career-import.timer`。确认采集连接时间、Hermes 游标、最近正式赛果及导入单元状态。之后按 PostgreSQL 的方式备份 fm27_career 库。
+3. 在同一库执行 `dispatch.sql` 初始化暂停的续接页。更新服务目录和 systemd 单元，执行 `systemctl daemon-reload`、`docker compose up -d archive collector`、`systemctl enable --now fm27-career-import.timer`。确认采集连接时间、Hermes 游标、最近正式赛果及导入单元状态。之后按 PostgreSQL 的方式备份 fm27_career 库。
 4. 验证阶段仅在主机的受保护 shell 导出网页环境，执行 `python3 verify.py`。可加 `--port` 指定演练端口。`--fixtures` 的标准输出含私人数据，直接通过 SSH 管道送入已构建项目中的 `node web/check.mjs`，不要存入日志。浏览器检查针对已有生涯使用六种视口，可通过 CHROME_BIN 指定 Chromium。
 5. 未接受新写入时可恢复迁移前部署目录、镜像、systemd 单元和 SQLite 原库。接收新数据后先备份 PostgreSQL，核对新增记录、游标和目标编辑，避免直接回切丢失切换后的写入。
+
+## 自动续接
+
+从首页或导航进入 `?view=dispatch`。网页关闭后，后台仍会工作。页面每五秒更新当前任务、游戏日、球队、分发服务心跳和最近 24 条记录。暂停会停止派发后续任务，已提交的一轮按原授权收尾。恢复只处理绑定生涯。修改目标后等同步完成。需要处理时可点「核实后恢复」重新检查原任务，无法确认的结果仍会停住。
+
+网页端 `POST ./dispatch` 只接受当前动作、版本号与专用 CSRF 令牌，需通过原有本人认证。服务器不接受任意提示词、会话或存档路径。`dispatch_control` 保存开关和心跳。`dispatch_jobs` 限制只有一个开放任务，每个来源回合只允许一个后继。`dispatch_events` 保留操作和状态变化。分发服务持有 PostgreSQL 会话锁，先提交任务号，再经本机 Unix 套接字提交给原会话。网关超时先查同一请求号。重启后对账，已接收的回合不会重新提交。
+
+后台读取本轮 Hermes 工具回执、项目 STATE.json 和实机。需有游戏日或比赛进展、原档保存成功和相符的文件时间与大小。任职变化时允许同一文件内球队和分支一起改变。载入、另存、结果未知、玩家插话或缺少可靠回执时停止。游戏或网络短暂离线时自动重查。工程仅对现有正式生涯启用，切换会话或档案前必须暂停、确认无在途任务并独立核对数据。
+
+### 接入原会话
+
+1. 备份数据库和旧部署，在现有档案库执行 `dispatch.sql`。安装 `Dockerfile.dispatch`、`dispatcher.py`、`dispatch_proof.py`、`relay.sh` 和 `relay.py` 至应用目录，文件归 root 所有。更新 Compose、网页构建和 Nginx 的受保护 POST 路由。网页与分发容器都不挂载 Docker 套接字。
+2. 在 `/etc/server-maintain/fm27-career/dispatch.env` 以 root 0600 设置 FM27_CHAT 为原聊天稳定标识，FM27_SAVE_NAME 为正式文件名，沿用采集器的前缀和地址。核对 Compose 只读挂载与实际工作区、profile 一致。将 `fm27-career-relay.socket` 与 `fm27-career-relay@.service` 装入 `/etc/systemd/system`，执行 `systemctl daemon-reload` 和 `systemctl enable --now fm27-career-relay.socket`。只有本机固定脚本可调用 Hermes。套接字由 systemd 启动，若运行时重建挂载目录须重建分发容器。
+3. 在网关空闲时备份并移出旧 `fm27-career-rotation` 钩子和旧交接文件。用 [新的会话指引](../hermes/fm27-career-context/SOUL.md) 替换 SOUL 中旧轮换段。可把相邻的 handler.py 和 HOOK.yaml 放入 profile 的 hooks/fm27-career-context 以控制长会话上下文。它仅在已结算的站点任务超过阈值后轮换上下文，没有分发权限。平稳重载网关并刷新原聊天提示。
+4. 执行 `docker compose build archive dispatcher`。核对最近一次已完成且已存档的回合。首次接入使用 `docker compose run --rm --no-deps dispatcher python dispatcher.py --seed SEQ DAY BRANCH CLUB`，四项为该回合准入序号及回合开始时的游戏日、分支与俱乐部。导入会验证当轮首尾回执和当前实机，只能在空队列执行。暂停时通过 `docker compose run --rm --no-deps dispatcher python dispatcher.py --probe` 验证连接，不提交任务。
+5. 执行 `docker compose up -d --no-deps archive dispatcher`，确认页面显示暂停、服务在线、日期正确且旧分发机制已停用。经授权点恢复后核对唯一准入、保存、后继入队。停用时先在网页暂停，等本轮结算，再停止 dispatcher 和 socket。保留表与事件，回退前核对新增回合，切勿重放旧交接。
+
+在已安装 psycopg 的测试环境中，配置测试库 PG 变量后运行 `FM27_TEST_DISPATCH=1 python3 -m unittest test_dispatch`。测试在独立 schema 内回滚事务，模拟游戏、原会话和网关。构建网页后用 `node web/check-dispatch.mjs` 检查六种宽度和交互。
 
 ## 董事会与帅位
 
@@ -104,7 +122,7 @@ python3 -m pip download --only-binary=:all: --platform manylinux2014_aarch64 --p
 
 ## 玩家目标
 
-主导航「目标」读取 Hermes 生涯工作区的 `GOALS.md`。本人登录后可编辑并保存。网页将带有原版本指纹的修改写入 SQLite，导入服务在下一轮（通常约 15 秒）核对文件版本并替换。Hermes 在下次生涯续接时按项目约定读取该文件。来源已变化时保留网页草稿并提示合并。部署时更新 `fm27-career-import.service`、网页和 Nginx 的专用 POST 路径。
+主导航「目标」读取 Hermes 生涯工作区的 `GOALS.md`。本人登录后可编辑并保存。网页将带有原版本指纹的修改写入 PostgreSQL，导入服务在下一轮（通常约 15 秒）核对文件版本并替换。Hermes 在下次生涯续接时按项目约定读取该文件。来源已变化时保留网页草稿并提示合并。部署时更新 `fm27-career-import.service`、网页和 Nginx 的专用 POST 路径。
 
 ## 联赛积分榜
 
