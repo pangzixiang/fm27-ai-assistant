@@ -17,6 +17,36 @@ namespace Fm27AiAssistant.Core.Tests;
 public sealed class McpBridgeAcceptanceTests
 {
     [Fact]
+    public async Task CompetitionTablesAreIndependentOfDomesticTableAndOptInAcrossThePipe()
+    {
+        using var owner = Process.GetCurrentProcess();
+        var directory = Directory.CreateTempSubdirectory("fm27-mcp-table-");
+        var port = UnusedPort();
+        var game = new FakeGame();
+        game.LeaveMatch();
+        try
+        {
+            using var fixture = new CompanionFixture(owner, game, directory.FullName, port);
+            await fixture.WaitForStartupAsync();
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
+            var client = new JsonRpcClient(http);
+            await client.InitializeAsync();
+            const string tool = "get_schedule_and_standings";
+            await client.ToolAsync(tool, new { include_league_table = true });
+            Assert.Equal(0, game.CompetitionTableReads);
+            var reply = await client.ToolAsync(tool, new { include_competition_tables = true, include_last_match = false });
+            var table = Assert.Single(reply.GetProperty("data").GetProperty("competitionTables").EnumerateArray());
+            Assert.Equal(1, game.CompetitionTableReads);
+            Assert.Equal("欧冠联赛", table.GetProperty("competition").GetString());
+            var rows = table.GetProperty("rows");
+            Assert.Equal(36, rows.GetArrayLength());
+            Assert.Equal("Fixture FC", rows[4].GetProperty("team").GetString());
+            Assert.Equal(5, rows[4].GetProperty("position").GetInt32());
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task FullAutoKickoffRequestsPauseAndPausedHandoffIsReady()
     {
         using var owner = Process.GetCurrentProcess();
@@ -861,6 +891,15 @@ public sealed class McpBridgeAcceptanceTests
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR9sAAAAASUVORK5CYII=");
         public bool IncompleteScreenshot { get; set; }
         public string? LastScreenshotPath { get; private set; }
+        public int CompetitionTableReads { get; private set; }
+        public Task<List<CompetitionTable>> QueryCompetitionTablesAsync(CancellationToken cancellationToken = default)
+        {
+            CompetitionTableReads++;
+            var rows = Enumerable.Range(1, 36).Select(i => new LeagueTableRow(
+                i, i == 5 ? "Fixture FC" : $"Club {i}", 1, 1, 0, 1, 0, 1, 1, 0)).ToList();
+            return Task.FromResult(new List<CompetitionTable> { new("欧冠联赛", rows) });
+        }
+
         public int ScreenshotCaptures { get; private set; }
         public TaskCompletionSource ReleaseTacticWrite { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 

@@ -73,6 +73,9 @@ public sealed class GamePipeGateway(string pipeName, bool passive = false) : IGa
     public Task<List<LeagueTableRow>> QueryLeagueTableAsync(CancellationToken cancellationToken = default) =>
         RequestAsync<List<LeagueTableRow>>(new(GamePipeOperation.LeagueTable), cancellationToken);
 
+    public Task<List<CompetitionTable>> QueryCompetitionTablesAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync<List<CompetitionTable>>(new(GamePipeOperation.CompetitionTables), cancellationToken);
+
     public Task<TacticDetailSnapshot?> QueryTacticDetailAsync(CancellationToken cancellationToken = default) =>
         RequestAsync<TacticDetailSnapshot?>(new(GamePipeOperation.TacticDetail), cancellationToken);
 

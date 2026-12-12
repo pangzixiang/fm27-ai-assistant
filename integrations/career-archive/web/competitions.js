@@ -159,13 +159,32 @@ export function standings(d, p = {}) {
       if (!upcoming.some(same)) upcoming.push(f);
     }
   }
-  const cups = [...groups.values()].map(({ name, matches, upcoming }) => ({
-    name,
-    matches,
-    upcoming: upcoming.sort((a, b) => a.day.localeCompare(b.day)),
-    stats: totals(matches),
-    stages: stages(matches),
-  }));
+  // A schedule and its tables are written together. The connection heartbeat
+  // may still show yesterday until the next health check.
+  const asOf = latest?.day || gameDay;
+  for (const r of d.timeline) {
+    if (
+      r.kind !== "competition_table" ||
+      !inSeason(r) ||
+      r.branch !== branch ||
+      (active && r.day > asOf)
+    )
+      continue;
+    const { competition, rows } = r.body;
+    const ours = rows?.find((t) => t.team === club);
+    if (competition && competition !== division && ours && rows.length > 1)
+      cup(competition).table = { day: r.day, rows, ours };
+  }
+  const cups = [...groups.values()].map(
+    ({ name, matches, upcoming, table }) => ({
+      table,
+      name,
+      matches,
+      upcoming: upcoming.sort((a, b) => a.day.localeCompare(b.day)),
+      stats: totals(matches),
+      stages: stages(matches),
+    }),
+  );
   const league = matches.filter(
     (m) => division && nameOf(m) === division && m.day <= last.day,
   );

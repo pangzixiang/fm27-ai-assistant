@@ -158,3 +158,66 @@ test("historical cups are available without any league snapshot and retain the s
   assert.equal(cups[0].stats.draw, 1);
   assert.equal(annotationText(past), "第4轮 · 点球 3-4 · 出局");
 });
+
+test("native cup tables stay within the active club, season and branch and survive the knockout draw", () => {
+  const ours = { team: club, position: 2, points: 10, played: 4 };
+  const table = {
+    ...board,
+    day: "2032-10-29",
+    kind: "competition_table",
+    body: {
+      competition: "欧冠联赛",
+      rows: [{ team: "客队", position: 1 }, ours],
+    },
+  };
+  const timeline = [
+    table,
+    rank([]),
+    ...[
+      { day: "2032-11-02" },
+      { day: "2031-10-29" },
+      { club: "B" },
+      { branch: "b" },
+    ].map((extra) => ({
+      ...table,
+      ...extra,
+      body: { ...table.body, competition: "其他杯" },
+    })),
+  ];
+  const { cups } = standings({
+    board,
+    timeline,
+    matches: [game("欧冠联赛"), game("意大利杯")],
+  });
+  assert.equal(cups.length, 2);
+  assert.equal(cups[0].table.ours, ours);
+  assert.equal(cups[0].table.day, table.day);
+  assert.equal(cups[1].table, undefined);
+  assert.equal(
+    standings({ board, timeline, matches: [] }).cups[0].table.rows.length,
+    2,
+  );
+});
+
+test("the latest schedule confirms the date before the connection heartbeat catches up", () => {
+  const today = "2032-11-02";
+  const timeline = [
+    rank([], { day: today }),
+    {
+      ...board,
+      day: today,
+      kind: "competition_table",
+      body: {
+        competition: "欧冠联赛",
+        rows: [{ team: club }, { team: "客队" }],
+      },
+    },
+  ];
+  const { cups } = standings({
+    board,
+    connection: { day },
+    timeline,
+    matches: [],
+  });
+  assert.equal(cups[0].table.day, today);
+});

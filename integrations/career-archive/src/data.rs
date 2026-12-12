@@ -204,17 +204,21 @@ async fn page(tx: &Transaction<'_>, p: &Params) -> Result<Value, Error> {
     if matches!(view, "home" | "standings" | "confidence" | "season") {
         // A rewind invalidates only later observations in its own save branch.
         let timeline=rows(tx,"WITH valid AS (
-            SELECT r.* FROM records r WHERE r.club=$1 AND r.kind IN ('standing','confidence','expectations')
+            SELECT r.* FROM records r WHERE r.club=$1 AND (r.kind IN ('standing','confidence','expectations')
+                OR ($3='standings' AND r.kind='competition_table'))
               AND NOT EXISTS (SELECT FROM records w WHERE w.kind='rewind' AND w.branch=r.branch AND w.club=r.club
                  AND (w.at,w.id)>(r.at,r.id) AND w.day<=r.day)
               AND ($2='' OR (left(r.day,4)::int - (substring(r.day,6,2)<'07')::int)::text=left($2,4))
             ), ranked AS (
-              SELECT *,row_number() OVER (PARTITION BY kind,branch,coalesce(nullif(body->'leagueTable','null'::jsonb),'[]'::jsonb)<>'[]'::jsonb ORDER BY at DESC,id DESC) AS n
+              SELECT *,row_number() OVER (PARTITION BY kind,branch,
+                CASE WHEN kind='competition_table' THEN body->>'competition' END,
+                coalesce(nullif(body->'leagueTable','null'::jsonb),'[]'::jsonb)<>'[]'::jsonb ORDER BY at DESC,id DESC) AS n
               FROM valid)
             SELECT json_build_object('day',day,'club',club,'branch',branch,'kind',kind,'body',
               CASE WHEN kind='standing' AND (n>1 OR $3<>'standings') THEN jsonb_build_object('standing',body->'standing')
               ELSE body END)
             FROM ranked WHERE (kind='standing' AND ($3='season' OR n=1))
+                OR (kind='competition_table' AND n=1)
                 OR (kind='confidence' AND ($3='confidence' OR n=1)) OR (kind='expectations' AND $3='confidence')
             ORDER BY at,id",&[&club,&p.season,&view]).await?;
         data["timeline"] = Value::Array(timeline);

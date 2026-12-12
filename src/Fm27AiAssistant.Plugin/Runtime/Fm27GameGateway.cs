@@ -270,6 +270,9 @@ internal sealed class Fm27GameGateway(bool passive = false) : IGameGateway
     public Task<List<LeagueTableRow>> QueryLeagueTableAsync(CancellationToken cancellationToken = default) =>
         ReadWithBindingWarmupAsync(GameStateReader.ReadLeagueTableOnMainThread, cancellationToken);
 
+    public Task<List<CompetitionTable>> QueryCompetitionTablesAsync(CancellationToken cancellationToken = default) =>
+        ReadWithBindingWarmupAsync(GameStateReader.ReadCompetitionTablesOnMainThread, cancellationToken, warmupPasses: 7);
+
     public Task<TacticDetailSnapshot?> QueryTacticDetailAsync(CancellationToken cancellationToken = default) =>
         ReadWithBindingWarmupAsync<TacticDetailSnapshot?>(GameStateReader.ReadTacticDetailOnMainThread, cancellationToken);
 
@@ -405,7 +408,7 @@ internal sealed class Fm27GameGateway(bool passive = false) : IGameGateway
 
     private delegate T ReadWithBindings<T>(out bool newlyBound);
 
-    private static async Task<T> ReadWithBindingWarmupAsync<T>(ReadWithBindings<T> read, CancellationToken cancellationToken)
+    private static async Task<T> ReadWithBindingWarmupAsync<T>(ReadWithBindings<T> read, CancellationToken cancellationToken, int warmupPasses = 4)
     {
         (T Value, bool NewlyBound) Read()
         {
@@ -415,7 +418,7 @@ internal sealed class Fm27GameGateway(bool passive = false) : IGameGateway
         var (value, newlyBound) = await MainThreadDispatcher.RunAsync(Read, cancellationToken);
 
         // Lazy SI.Bindable paths populate over the next few Unity frames after first bind.
-        for (var pass = 0; pass < 4 && newlyBound; pass++)
+        for (var pass = 0; pass < warmupPasses && newlyBound; pass++)
         {
             await Task.Delay(220, cancellationToken);
             (value, newlyBound) = await MainThreadDispatcher.RunAsync(Read, cancellationToken);

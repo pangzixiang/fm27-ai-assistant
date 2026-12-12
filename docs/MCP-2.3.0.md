@@ -21,7 +21,7 @@
 | `propose_match_substitution` | 核对出场球员、下场球员和原槽。待生效时等比赛中断，再查原提案与阵容。 |
 | `propose_match_tweak` | 个人微调同时传 `scope="player"`、`slot_index` 和 `player_id`。省略作用范围却传入个人参数会被拒绝。 |
 | `get_opponent_intel` | 无对手时可返回 `NotReady`。后台读取按需禁止打开报告。 |
-| `get_schedule_and_standings` | 仅需赛程时传 `include_last_match=false`，需要积分榜再开 `include_league_table`。 |
+| `get_schedule_and_standings` | 仅需赛程时传 `include_last_match=false`，国内联赛用 `include_league_table`。2.3.3 起启用 `include_competition_tables` 可从 `competitionTables` 读取本队其他赛事当前阶段的完整排名，无榜或比赛进行中返回空数组。 |
 
 ## 日常推进
 

@@ -78,9 +78,8 @@ class MCP:
                 },
             )
             self.schemas = None
-        wants_table = name == "get_schedule_and_standings" and (args or {}).get(
-            "include_league_table"
-        )
+        table_flags = {"include_league_table", "include_competition_tables"}
+        wants_table = name == "get_schedule_and_standings" and table_flags.intersection(args or {})
         wants_confidence = (
             name == "get_club_management"
             and (args or {}).get("section") == "confidence"
@@ -114,8 +113,8 @@ class MCP:
                 return {"data": {}}  # Older builds can move the foreground UI.
             if name == "wait_for_match_event" and "history_mode" in props:
                 args = dict(args or {}, history_mode="incremental")
-            if wants_table and "include_league_table" not in props:
-                args = {k: v for k, v in args.items() if k != "include_league_table"}
+            if wants_table:
+                args = {k: v for k, v in args.items() if k not in table_flags or k in props}
             if wants_confidence and "confidence" not in props.get("section", {}).get(
                 "enum", []
             ):
@@ -354,6 +353,27 @@ def prepare(read, state, flow, record, now):
     return False
 
 
+def competition_tables(schedule, club):
+    """Only accept complete native rankings for our club, independently of domestic results."""
+    division = (schedule.get("leagueStandingSummary") or "").split("·")[0].strip()
+    for table in schedule.get("competitionTables") or []:
+        name = table.get("competition")
+        rows = table.get("rows") or []
+        if not name or name == division or not 2 <= len(rows) <= 128:
+            continue
+        teams = {r.get("team") for r in rows}
+        if not all(teams) or len(teams) != len(rows) or club not in teams:
+            continue
+        if all(
+            row.get("position") == index
+            and isinstance(row.get("points"), int)
+            and isinstance(row.get("played"), int)
+            and row["played"] >= 0
+            for index, row in enumerate(rows, 1)
+        ):
+            yield name, rows
+
+
 def sample(read, old, prefix, now, observation=None):
     if observation is None:
         observation = read("get_game_flow_state")
@@ -454,7 +474,11 @@ def sample(read, old, prefix, now, observation=None):
     if day != s.get("day") or s.get("live") or now >= s.get("nextSchedule", 0):
         schedule = read(
             "get_schedule_and_standings",
-            {"future_count": 20, "include_league_table": True},
+            {
+                "future_count": 20,
+                "include_league_table": True,
+                "include_competition_tables": True,
+            },
         )["data"]
         last = schedule.get("lastMatch") or {}
         match = last.get("matchId")
@@ -478,6 +502,7 @@ def sample(read, old, prefix, now, observation=None):
                 confidenceKey="",
                 confidenceRetry=0,
                 lastReport="",
+                competitionKeys={},
                 prepToken="",
                 attempt="",
                 players=[],
@@ -532,6 +557,15 @@ def sample(read, old, prefix, now, observation=None):
                 )
             if signature:
                 s["leagueTableKey"] = signature
+            # A day can contain several kickoffs. Keep same-day corrections, but
+            # retain the last complete table if FM switches to a knockout stage.
+            previous = s.get("competitionKeys", {}) if day == s.get("day") else {}
+            for name, ranking in competition_tables(schedule, flow["clubName"]):
+                digest = key(flow["clubName"], ranking)
+                if previous.get(name) != digest:
+                    record("competition_table", {"competition": name, "rows": ranking})
+                    previous[name] = digest
+            s["competitionKeys"] = previous
             s.update(
                 leagueSummary=standing,
                 fixturesKey=fixtures_key,

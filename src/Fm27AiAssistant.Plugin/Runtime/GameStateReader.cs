@@ -990,15 +990,57 @@ internal static class GameStateReader
         newlyBound = false;
         var header = CaptureLightHeaderOnMainThread();
         if (!header.Save.IsLoaded || IsDuringMatchOnMainThread()) return new();
-        var root = $"fm27ai.g{_pullGen}.leagueStandings";
+        return ReadStageTable("Human.Team.Division.CurrentStage", $"fm27ai.g{_pullGen}.leagueStandings", ref newlyBound);
+    }
+
+    internal static List<CompetitionTable> ReadCompetitionTablesOnMainThread(out bool newlyBound)
+    {
+        newlyBound = false;
+        var result = new List<CompetitionTable>();
+        var header = CaptureLightHeaderOnMainThread();
+        if (!header.Save.IsLoaded || IsDuringMatchOnMainThread()) return result;
+        var division = BindingAccess.TryReadOrBindString("Human.Team.Division.Name", ref newlyBound);
+        var team = BindingAccess.TryReadOrBindString("Human.Team.Name", ref newlyBound);
+        if (string.IsNullOrWhiteSpace(division) || string.IsNullOrWhiteSpace(team)) return result;
+
+        // Use a separate fixture window so that a completed round remains discoverable
+        // without moving the ordinary upcoming-fixtures cursor or navigating the UI.
+        var root = $"fm27ai.g{_pullGen}.competitionFixtures";
+        var fixtures = BindingAccess.TryPullList($"{root}.team.FixtureList", root, new[] { "Competition.Name" },
+            ref newlyBound, contextFromPaths: new Dictionary<string, string> { ["team"] = "Human.Team" },
+            contextInts: new Dictionary<string, int>
+            {
+                ["previousamount"] = 20, ["futureamount"] = 20, ["fixturepadding"] = 0, ["yearindex"] = 0
+            }, maxItems: 48);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { division };
+        foreach (var fixture in fixtures)
+        {
+            if (!fixture.TryGetValue("Competition.Name", out var competition) || !seen.Add(competition)) continue;
+            // Fixture slots shift as the calendar advances. Never reuse one competition's
+            // stage/rows for a different competition occupying the same slot.
+            var key = Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(competition));
+            var tableRoot = $"{root}.c{key}";
+            var source = fixture["_row"] + ".Competition";
+            if (!BindingAccess.TryCopyNode($"{tableRoot}.competition", source, ref newlyBound) ||
+                BindingAccess.TryReadOrBindString($"{tableRoot}.competition.Name", ref newlyBound) != competition) continue;
+            var rows = ReadStageTable($"{tableRoot}.competition.CurrentStage", tableRoot, ref newlyBound);
+            if (rows.Any(row => row.Team.Equals(team, StringComparison.OrdinalIgnoreCase)))
+                result.Add(new(competition, rows));
+        }
+        return result;
+    }
+
+    private static List<LeagueTableRow> ReadStageTable(string source, string root, ref bool newlyBound)
+    {
         var stage = $"{root}.stage";
-        if (!BindingAccess.TryCopyNode(stage, "Human.Team.Division.CurrentStage", ref newlyBound)) return new();
+        if (!BindingAccess.TryCopyNode(stage, source, ref newlyBound)) return new();
+        var count = 0;
         BindingAccess.TrySetIntNode($"{stage}.LeagueTableType", 0); // Overall, including home and away fixtures.
         var rows = BindingAccess.TryPullList($"{stage}.LeagueTable", $"{root}.rows", new[] {
             "TablePosition", "Team.Name", "LeagueGamesPlayed", "LeaguePoints", "LeagueGamesWon",
             "LeagueGamesDrawn", "LeagueGamesLost", "LeagueGoalsFor", "LeagueGoalsAgainst", "LeagueGoalDifference"
-        }, ref newlyBound, maxItems: 129);
-        if (rows.Count is < 2 or > 128) return new();
+        }, ref newlyBound, maxItems: 129, reportCount: n => count = n);
+        if (rows.Count != count || count is < 2 or > 128) return new();
         var table = new List<LeagueTableRow>(rows.Count);
         foreach (var row in rows)
         {

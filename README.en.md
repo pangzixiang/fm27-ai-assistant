@@ -4,6 +4,10 @@
 
 An MCP server for Football Manager 27 on Windows. Open the game from Steam and use your own agent session for game data and previews. After you confirm a change, the MCP submits it and reads back the result from FM27.
 
+## v2.3.3
+
+The career archive shows native standings for competitions such as the Champions League. Use `get_schedule_and_standings` with `include_competition_tables=true` for additional competitions and `include_league_table=true` for the domestic league.
+
 ## v2.3.2
 
 The official editor checks the selected person or club, active tabs and control types. Staff reputation has separate current, home and world values under Hidden Attributes. Each verified career task starts with a fresh context in the same chat.

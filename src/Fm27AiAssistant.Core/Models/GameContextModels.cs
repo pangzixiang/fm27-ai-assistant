@@ -763,3 +763,5 @@ public sealed record GameSnapshot
 
 public sealed record LeagueTableRow(int Position, string Team, int Played, int Points, int? Won,
     int? Drawn, int? Lost, int? GoalsFor, int? GoalsAgainst, int? GoalDifference);
+
+public sealed record CompetitionTable(string Competition, List<LeagueTableRow> Rows);

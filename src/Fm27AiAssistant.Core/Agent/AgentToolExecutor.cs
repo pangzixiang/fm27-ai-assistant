@@ -293,11 +293,13 @@ internal sealed partial class AgentToolExecutor
                 var schedule = await _gateway.QueryScheduleAsync(Number(args, "future_count", 8, 20), includeLast, ct);
                 var leagueTable = Flag(args, "include_league_table", false)
                     ? await _gateway.QueryLeagueTableAsync(ct) : null;
+                var competitionTables = Flag(args, "include_competition_tables", false)
+                    ? await _gateway.QueryCompetitionTablesAsync(ct) : null;
                 VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
                 var last = includeLast ? schedule.LastMatch : null;
                 var timeline = last is null ? null : PostMatchDevelopmentAnalyzer.BuildUnifiedTimeline(last,
                     _memory?.Load(_header.Save).AppliedActions ?? new List<AppliedActionRecord>());
-                return Data(new { upcomingFixtures = schedule.UpcomingFixtures, leagueStandingSummary = schedule.LeagueStandingSummary, leagueTable,
+                return Data(new { upcomingFixtures = schedule.UpcomingFixtures, leagueStandingSummary = schedule.LeagueStandingSummary, leagueTable, competitionTables,
                     lastMatchRequested = includeLast, lastMatchAvailable = last != null,
                     lastMatch = last is null ? null : new { last.MatchId, last.MatchDate, last.OpponentName, last.FinalScore,
                         last.DataHubSummary, last.OfficialAnalysisNotes, timeline = timeline?.Timeline } },

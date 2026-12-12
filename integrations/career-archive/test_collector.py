@@ -26,6 +26,17 @@ class PassiveReadTest(unittest.TestCase):
             client.rpc.call_args.args[1]["arguments"]["history_mode"], "incremental"
         )
 
+    def test_competition_table_support_is_negotiated_separately(self):
+        client = MCP("unused")
+        client.session = "test"
+        client.rpc = Mock(return_value={"structuredContent": {"ok": True}})
+        tool = "get_schedule_and_standings"
+        args = {"include_league_table": True, "include_competition_tables": True}
+        for supported in [[], ["include_league_table"], list(args)]:
+            client.schemas = {tool: dict.fromkeys(supported)}
+            client.read(tool, args)
+            self.assertEqual(client.rpc.call_args.args[1]["arguments"], dict.fromkeys(supported, True))
+
     def test_older_mcp_skips_reads_that_can_move_the_ui(self):
         client = MCP("unused")
         client.session = "test"
@@ -138,6 +149,40 @@ class PullTest(unittest.TestCase):
             ],
             6,
         )
+
+    def test_native_rankings_survive_missing_polls_and_update_on_the_same_day(self):
+        self.flow["data"].update(isDuringMatch=False, matchId=None)
+        self.state.update(live=False, anchored=True)
+        a = {"position": 1, "team": "team", "points": 3, "played": 1}
+        b = {"position": 2, "team": "B", "points": 0, "played": 1}
+        table = {"competition": "欧冠联赛", "rows": [a, b]}
+        schedule = {"leagueStandingSummary": "意甲 · 2", "competitionTables": [
+            table, dict(table, competition="意甲"),
+            dict(table, rows=[a]), dict(table, rows=[a, a]),
+            dict(table, rows=[dict(a, team="foreign"), b]),
+            dict(table, rows=[a, dict(b, position=3)]),
+        ]}
+
+        def read(name, args=None):
+            if name == "get_schedule_and_standings":
+                self.assertTrue(args["include_competition_tables"])
+                return {"data": schedule}
+            return self.flow
+
+        state, packets = sample(read, self.state, "career-", 100)
+        self.assertEqual([p["kind"] for p in packets], ["standing", "competition_table"])
+        self.assertEqual(packets[-1]["body"], table)
+        schedule["competitionTables"] = []
+        state, packets = sample(read, state, "career-", 140)
+        self.assertEqual(packets, [])
+        schedule["competitionTables"] = [table]
+        self.assertEqual(sample(read, state, "career-", 180)[1], [])
+        b.update(points=1, played=2)
+        state, packets = sample(read, state, "career-", 220)
+        self.assertEqual([p["kind"] for p in packets], ["competition_table"])
+        self.flow["data"]["currentDate"] = "2030-01-01"
+        _, packets = sample(read, state, "career-", 260)
+        self.assertEqual([p["kind"] for p in packets], ["rewind", "standing", "competition_table"])
 
     def test_cup_draw_and_reschedule_without_rank_change(self):
         self.flow["data"].update(isDuringMatch=False, matchId=None)

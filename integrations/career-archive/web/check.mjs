@@ -194,6 +194,15 @@ try {
       );
       await page.locator(".rank").click();
       await check("current-cup");
+      if (currentCups.table) {
+        assert.equal(
+          await page.locator(".cupDetails tbody tr").count(),
+          currentCups.table.rows.length,
+        );
+        await page
+          .getByRole("button", { name: "赛程与赛果", exact: true })
+          .click();
+      }
       assert.equal(
         await page.locator(".cupDetails .fixture").count(),
         currentCups.matches.length,
@@ -512,6 +521,59 @@ try {
           assert.ok((await button.innerText()).includes(cup.name));
           await button.click();
           await check("expanded-cup");
+          if (cup.table) {
+            const table = page.locator(".cupDetails table");
+            assert.deepEqual(
+              await table
+                .locator("tbody tr")
+                .evaluateAll((rows) =>
+                  rows.map((r) => Array.from(r.cells, (c) => c.textContent)),
+                ),
+              cup.table.rows.map((t) =>
+                [
+                  t.position,
+                  t.team,
+                  t.played,
+                  t.won,
+                  t.drawn,
+                  t.lost,
+                  t.goalsFor,
+                  t.goalsAgainst,
+                  t.goalDifference,
+                  t.points,
+                ].map((v) => String(v ?? "—")),
+              ),
+            );
+            assert.equal(await table.locator("tr.ours").count(), 1);
+            assert.equal(
+              await table.locator("tr.ours td:nth-child(2)").textContent(),
+              scope.club,
+            );
+            assert.ok(
+              (await button.innerText()).includes(
+                "第 " + cup.table.ours.position + " 名",
+              ),
+            );
+            assert.ok(
+              (await page.locator(".cupTabs").innerText()).includes(
+                cup.table.day,
+              ),
+            );
+            if (width <= 390) {
+              assert.equal(await table.locator("th:visible").count(), 5);
+              assert.ok(
+                await table.evaluate(
+                  (t) => t.scrollWidth <= t.parentElement.clientWidth + 1,
+                ),
+              );
+              await page.locator(".cupDetails .rankColumns").click();
+              assert.equal(await table.locator("th:visible").count(), 10);
+              await check("all-stats");
+            }
+            await page
+              .getByRole("button", { name: "赛程与赛果", exact: true })
+              .click();
+          }
           assert.equal(
             await page.locator(".cupDetails .fixture").count(),
             cup.matches.length,

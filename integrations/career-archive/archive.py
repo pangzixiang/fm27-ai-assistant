@@ -76,6 +76,7 @@ KINDS = {
     "squad",
     "player",
     "standing",
+    "competition_table",
     "operation",
     "decision",
     "story",

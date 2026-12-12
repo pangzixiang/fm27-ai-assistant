@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.3] - 2026-12-13
+
+- 赛程工具新增可选参数 `include_competition_tables`，从本队赛程读取欧冠等赛事当前阶段的原生全榜。默认关闭，保持 50 个工具入口。
+- 生涯档案按存档分支、球队、赛季和赛事保留完整排名，显示本队名次、积分、全榜和采集日期。纯淘汰赛保留赛程与赛果。
+
 ## [2.3.2] - 2026-12-12
 
 - 编辑器识别整数输入框、原生标签、勾选按钮及嵌套页签。增加编辑对象、当前页、数值范围与滚动读取。职员隐藏档案使用官方职员面板。

@@ -222,3 +222,60 @@
     font-size: 13px;
   }
 }
+.cupTabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 6px 0 12px;
+}
+.cupTabs small {
+  margin-left: auto;
+}
+.cupTabs button[aria-pressed="true"] {
+  color: white;
+  background: var(--blue);
+  border-color: var(--blue);
+}
+.ranking {
+  font-variant-numeric: tabular-nums;
+}
+.cupDetails .ranking .scroll {
+  max-height: min(65vh, 580px);
+}
+.ranking th {
+  position: sticky;
+  top: 0;
+}
+.ranking :is(th, td) {
+  min-width: 3em;
+  text-align: center;
+  padding: 9px 6px;
+}
+.ranking :is(th, td):nth-child(2) {
+  min-width: 7em;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.rankColumns {
+  display: none;
+}
+@container (max-width: 650px) {
+  .rankColumns {
+    display: block;
+    margin-left: auto;
+    font-size: 13px;
+    color: var(--blue);
+  }
+  .ranking :is(th, td) {
+    font-size: 13px;
+    min-width: 2.5em;
+    padding: 9px 3px;
+  }
+  .ranking:not(.expanded) :is(th, td):nth-child(n + 4):nth-child(-n + 8) {
+    display: none;
+  }
+  .ranking:not(.expanded) :is(th, td):nth-child(2) {
+    min-width: 4em;
+  }
+}

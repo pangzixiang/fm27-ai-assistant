@@ -52,7 +52,8 @@ public enum GamePipeOperation
     LeagueTable,
     ClubConfidence,
     MatchView,
-    TeamView
+    TeamView,
+    CompetitionTables
 }
 
 public sealed record GamePipeRequest(GamePipeOperation Operation, string? Query = null, int Number = 0,

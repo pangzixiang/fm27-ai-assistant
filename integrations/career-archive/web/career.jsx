@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { ChevronRight, CalendarDays, Flag, ArrowUpRight } from "lucide-react";
 import { CoachBrief } from "./coach.jsx";
-import { Cups, useGames } from "./competitions.jsx";
+import { Cups, Ranking, useGames } from "./competitions.jsx";
 import { filterGames, kindOf, standings } from "./competitions.js";
 import { score, history, season, summary, clean } from "./model";
 import {
@@ -373,22 +373,6 @@ function League({ scope }) {
   const { last, full, feedback, club, term, league } = scope;
   const { day } = last;
   const comp = last.body.standing.split("·")[0].trim();
-  const rows = full
-    ? [...full.body.leagueTable]
-        .sort((a, b) => a.position - b.position)
-        .map((t) => [
-          t.position,
-          t.team,
-          t.played,
-          t.won,
-          t.drawn,
-          t.lost,
-          t.goalsFor,
-          t.goalsAgainst,
-          t.goalDifference,
-          <strong>{t.points}</strong>,
-        ])
-    : [];
   return (
     <Panel
       title={term + "　" + comp}
@@ -418,22 +402,7 @@ function League({ scope }) {
       {full ? (
         <>
           {day !== full.day && <p>全联赛最近更新于 {full.day}</p>}
-          <Table
-            cols={[
-              "名次",
-              "球队",
-              "场",
-              "胜",
-              "平",
-              "负",
-              "进",
-              "失",
-              "净胜",
-              "积分",
-            ]}
-            rows={rows}
-            highlight={(r) => r[1] === club}
-          />
+          <Ranking rows={full.body.leagueTable} club={club} />
         </>
       ) : (
         <>

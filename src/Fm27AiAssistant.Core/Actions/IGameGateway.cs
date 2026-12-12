@@ -71,6 +71,9 @@ public interface IGameGateway
     Task<List<LeagueTableRow>> QueryLeagueTableAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(new List<LeagueTableRow>());
 
+    Task<List<CompetitionTable>> QueryCompetitionTablesAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new List<CompetitionTable>());
+
     Task<TacticDetailSnapshot?> QueryTacticDetailAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult<TacticDetailSnapshot?>(null);
 

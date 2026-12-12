@@ -6,6 +6,10 @@
 
 个人生涯网页可以在关闭游戏后查看赛季战绩、逐场复盘和 AI 决策。[生涯档案与部署说明](integrations/career-archive/README.md)
 
+## v2.3.3
+
+积分榜可按赛事展开欧冠等联赛阶段的游戏原生排名。使用 `get_schedule_and_standings` 时，`include_competition_tables=true` 查询本队参加的其他赛事积分榜，`include_league_table=true` 查询国内联赛。
+
 ## v2.3.2
 
 官方编辑器按正在编辑的对象、页签和字段类型读写。主教练声望从职员属性下的隐藏属性读取，分为当前、国内、国际三项。网页每次分发新回合前在原聊天中开启空白上下文，历史记录留存。
