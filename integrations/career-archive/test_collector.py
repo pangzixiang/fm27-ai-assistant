@@ -139,6 +139,27 @@ class PullTest(unittest.TestCase):
             6,
         )
 
+    def test_cup_draw_and_reschedule_without_rank_change(self):
+        self.flow["data"].update(isDuringMatch=False, matchId=None)
+        self.state.update(live=False, anchored=True)
+        fixtures = [{"date": "2030-01-05", "sessionName": "team vs X (联赛)"}]
+
+        def read(name, args=None):
+            if name == "get_schedule_and_standings":
+                self.assertEqual(args["future_count"], 20)
+                return {"data": {"upcomingFixtures": list(fixtures)}}
+            return self.flow
+
+        state, _ = sample(read, self.state, "career-", 100)
+        fixtures.append({"date": "2030-01-09", "sessionName": "team vs Y (足总杯)"})
+        state, packets = sample(read, state, "career-", 140)
+        self.assertEqual([p["kind"] for p in packets], ["standing"])
+        self.assertEqual(packets[0]["body"]["upcoming"], fixtures)
+        self.assertEqual(sample(read, state, "career-", 180)[1], [])
+        fixtures.pop()
+        _, packets = sample(read, state, "career-", 220)
+        self.assertEqual(packets[0]["body"]["upcoming"], fixtures)
+
     def test_club_confidence_is_checked_against_the_same_save(self):
         flow = dict(self.flow, data=dict(self.flow["data"], isDuringMatch=False))
         state = dict(self.state, live=False, nextSchedule=500)

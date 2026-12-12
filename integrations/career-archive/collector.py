@@ -454,7 +454,7 @@ def sample(read, old, prefix, now, observation=None):
     if day != s.get("day") or s.get("live") or now >= s.get("nextSchedule", 0):
         schedule = read(
             "get_schedule_and_standings",
-            {"future_count": 4, "include_league_table": True},
+            {"future_count": 20, "include_league_table": True},
         )["data"]
         last = schedule.get("lastMatch") or {}
         match = last.get("matchId")
@@ -513,8 +513,12 @@ def sample(read, old, prefix, now, observation=None):
                 s.update(lastReport=sig, attempt="", fixture="", anchored=True)
             rows = schedule.get("leagueTable") or []
             signature = key(day, standing, rows) if rows else None
+            upcoming = schedule.get("upcomingFixtures") or []
+            # Draws and postponements can change the cup schedule without moving the table.
+            fixtures_key = key(upcoming)
             if (
                 day != s.get("day")
+                or fixtures_key != s.get("fixturesKey")
                 or (signature and signature != s.get("leagueTableKey"))
                 or standing != s.get("leagueSummary")
             ):
@@ -522,7 +526,7 @@ def sample(read, old, prefix, now, observation=None):
                     "standing",
                     {
                         "standing": standing,
-                        "upcoming": schedule.get("upcomingFixtures"),
+                        "upcoming": upcoming,
                         "leagueTable": rows,
                     },
                 )
@@ -530,6 +534,7 @@ def sample(read, old, prefix, now, observation=None):
                 s["leagueTableKey"] = signature
             s.update(
                 leagueSummary=standing,
+                fixturesKey=fixtures_key,
                 live=False,
                 settling="",
                 day=day,
