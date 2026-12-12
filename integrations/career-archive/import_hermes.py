@@ -49,6 +49,26 @@ def accepted(db, branch):
     return row[0] if row else None
 
 
+def schedule_read(db, checkpoint, at):
+    """Associate a cached previous-day score with its actual read time, without changing the save receipt."""
+    proof = checkpoint["body"].get("lastMatch") or {}
+    if not (
+        at and at < checkpoint["at"]
+        and proof.get("matchDate") and proof["matchDate"] < checkpoint["day"]
+        and checkpoint["body"].get("outsideMatch")
+    ):
+        return
+    ingest(db, {
+        "id": key("schedule_read", checkpoint["id"]),
+        "kind": "schedule_read",
+        "at": at,
+        "branch": checkpoint["branch"],
+        "club": checkpoint["club"],
+        "day": checkpoint["day"],
+        "body": {"checkpoint": checkpoint["id"], "lastMatch": proof},
+    })
+
+
 def record(db, name, args, out, row, ctx, replay_branch=None):
     if not isinstance(out, dict):
         return
@@ -110,6 +130,7 @@ def record(db, name, args, out, row, ctx, replay_branch=None):
         last = data.get("lastMatch") if isinstance(data, dict) else None
         if isinstance(last, dict):
             ctx["scheduleDay"] = day
+            ctx["scheduleAt"] = at
             ctx["lastMatch"] = {
                 k: last.get(k) for k in ("matchId", "matchDate", "finalScore")
             }
@@ -229,6 +250,8 @@ def record(db, name, args, out, row, ctx, replay_branch=None):
         return
     if replay_branch and db.execute("SELECT 1 FROM packets WHERE id=?", (packet["id"],)).fetchone():
         return
+    if packet["kind"] == "checkpoint":
+        schedule_read(db, packet, ctx.get("scheduleAt"))
     ingest(db, packet)
 
 

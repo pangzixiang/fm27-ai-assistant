@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from archive import connect, enroll, ingest, initialize
-from import_hermes import record
+from import_hermes import record, schedule_read
 from reference.views import render
 
 
@@ -181,6 +181,54 @@ class ArchiveTest(unittest.TestCase):
         self.assertEqual(
             self.db.execute("SELECT official FROM matches").fetchone()[0], 1
         )
+
+    def test_previous_fixture_read_before_today_ended_is_not_a_rollback(self):
+        ctx = {"branch": "main", "day": "2030-05-05"}
+        prior = {"matchId": "prior", "matchDate": "2030-05-02", "finalScore": "主队 2-0 甲"}
+        flow = {
+            "isLoaded": True, "saveBranchKey": "main", "currentDate": ctx["day"],
+            "isDuringMatch": False,
+        }
+        row = {"session_id": "s", "id": 1, "timestamp": 1796810520}
+        record(self.db, "get_schedule_and_standings", {}, {"data": {"lastMatch": prior}}, row, ctx)
+        saved = dict(row, id=2, timestamp=row["timestamp"] + 300)
+        record(self.db, "manage_save_game", {"operation": "save"},
+               {"status": "Applied", "flowState": flow}, saved, ctx)
+        # The importer may see both receipts before the collector catches up.
+        ingest(self.db, self.packet(3, "kickoff", {"fixture": "same-fixture"}, "a"))
+        game = self.result(4, "a", "1-1")
+        game["body"]["match"]["dataHubSummary"]["Competition"] = "足总杯"
+        ingest(self.db, game)
+        self.assertEqual(self.db.execute("SELECT official FROM matches").fetchone()[0], 1)
+        self.assertEqual(self.db.execute(
+            "SELECT count(*) FROM packets WHERE kind='schedule_read'"
+        ).fetchone()[0], 1)
+
+    def test_schedule_provenance_must_belong_to_this_save_and_precede_the_final(self):
+        prior = {"matchId": "prior", "matchDate": "2030-05-02", "finalScore": "甲 1-0 主队"}
+        ingest(self.db, self.packet(2, "kickoff", {"fixture": "same-fixture"}, "a"))
+        ingest(self.db, self.result(4, "a", "2-1"))
+        def official():
+            return self.db.execute("SELECT official FROM matches").fetchone()[0]
+        saved = self.packet(6, "checkpoint", {"outsideMatch": True, "lastMatch": prior})
+        ingest(self.db, saved)
+        self.assertEqual(official(), 0)
+        schedule_read(self.db, dict(saved, id="other"), "2026-12-09T10:03:00Z")
+        self.assertEqual(official(), 0)
+        schedule_read(self.db, saved, "2026-12-09T10:05:00Z")
+        self.assertEqual(official(), 0)
+
+    def test_stale_schedule_never_overrides_a_rewind_or_missing_kickoff(self):
+        proof = {"lastMatch": {"matchDate": "2030-05-01"}, "outsideMatch": True}
+        ingest(self.db, self.result(4, "a", "2-1"))
+        saved = self.packet(6, "checkpoint", proof)
+        ingest(self.db, saved)
+        schedule_read(self.db, saved, "2026-12-09T10:01:00Z")
+        self.assertEqual(self.db.execute("SELECT official FROM matches").fetchone()[0], 0)
+        ingest(self.db, self.packet(2, "kickoff", {"fixture": "same-fixture"}, "a"))
+        self.assertEqual(self.db.execute("SELECT official FROM matches").fetchone()[0], 1)
+        ingest(self.db, self.packet(5, "rewind", {}))
+        self.assertEqual(self.db.execute("SELECT official FROM matches").fetchone()[0], 0)
 
     def test_equal_score_distinct_attempts(self):
         for n, at in [(1, "first"), (3, "second")]:

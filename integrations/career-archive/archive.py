@@ -82,6 +82,7 @@ KINDS = {
     "report",
     "window",
     "checkpoint",
+    "schedule_read",
 }
 
 
@@ -160,7 +161,7 @@ def ingest(db, p):
 
 
 def project(db, p, at):
-    if p["kind"] not in {"result", "rewind", "checkpoint", "kickoff"}:
+    if p["kind"] not in {"result", "rewind", "checkpoint", "kickoff", "schedule_read"}:
         return
     # A save receipt and a match observation can arrive in either order. Rebuild from the
     # small lifecycle stream, never from the much larger minute/player tables.
@@ -171,15 +172,18 @@ def project(db, p, at):
     proofs = {}
     kickoff = {}
     saved_attempt = {}
+    schedule_reads = {}
     rows = db.execute("""SELECT p.* FROM packets p JOIN branches b USING(branch,club)
-        WHERE kind IN ('result','rewind','checkpoint','kickoff') ORDER BY at,id""")
+        WHERE kind IN ('result','rewind','checkpoint','kickoff','schedule_read') ORDER BY at,id""")
     for row in rows:
         branch = row["branch"]
         body = json.loads(row["body"])
         current = active.setdefault(branch, {})
         dirty = changed.setdefault(branch, set())
         kind = row["kind"]
-        if kind == "kickoff":
+        if kind == "schedule_read":
+            schedule_reads[(branch, row["day"], body["checkpoint"])] = (row["at"], body["lastMatch"])
+        elif kind == "kickoff":
             proofs.pop(branch, None)
             saved_attempt.pop(branch, None)
             kickoff[branch] = (row["attempt"], row["day"], body.get("fixture"))
@@ -195,8 +199,24 @@ def project(db, p, at):
                     dirty.add(fixture)
         elif kind == "checkpoint":
             proof = body.get("lastMatch") or {}
-            proofs[branch] = proof
             observed = kickoff.get(branch)
+            read = schedule_reads.pop((branch, row["day"], row["id"]), None)
+            # A pre-final schedule can still show yesterday's fixture. Only
+            # discard it when this exact game's kickoff, final and subsequent
+            # outside-match save agree. A later conflicting read still wins.
+            if read and observed and body.get("outsideMatch") and read[1] == proof:
+                attempt, day, match_id = observed
+                final = attempts.get(attempt)
+                if (
+                    final and final["branch"] == branch
+                    and final["day"] == day == row["day"]
+                    and final["match"]["matchId"] == match_id
+                    and current.get(final["fixture"]) == attempt
+                    and proof.get("matchDate") and proof["matchDate"] < day
+                    and read[0] < final["at"] < row["at"]
+                ):
+                    proof = {}
+            proofs[branch] = proof
             if (
                 not proof
                 and observed
