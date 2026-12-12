@@ -1,4 +1,0 @@
-name: fm27-career-context
-description: Limit transcript growth for site-managed FM27 sessions without submitting turns
-events:
-  - agent:end

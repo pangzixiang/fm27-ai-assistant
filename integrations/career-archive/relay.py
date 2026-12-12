@@ -14,10 +14,10 @@ def prompt(day, branch):
     cutoff = datetime.date.fromisoformat(day) + datetime.timedelta(days=7)
     return (
         f"【FM27 助教站续接】正式分支 {branch}，交班游戏日 {day}。"
-        "按玩家最新目标和原授权继续同一生涯。先加载 fm27-career-project，使用原生 FM27 MCP "
+        "本轮使用新上下文，按项目中最新的玩家目标和原授权继续同一生涯。先加载 fm27-career-project，使用原生 FM27 MCP "
         "get_status、get_game_flow_state，读取项目 GOALS.md、STATE.json、BRAIN.md，核对存档、日期、球队和阶段。"
         "玩家插话、提问或补充要求时先回应并按新要求调整，同一回合继续执行，不因聊天暂停或丢弃任务。"
-        "玩家明确要求停止或暂停时立即遵从，并记录 dispatch=pause。"
+        "把玩家新增长期要求写回 GOALS.md 并更新冲突旧条款，待办和结果写入 STATE.json。玩家明确要求停止或暂停时立即遵从，并记录 dispatch=pause。"
         "遇冲突、需要玩家确认、写入结果未知或审批受阻时立即停下汇报，不能绕行。"
         "按原授权在同一连接设置并回读自治策略及赛前备份。只用文字和原生工具，不截图、不读图。"
         "每轮最多完成一场比赛，无比赛最多七个游戏日。"
@@ -85,22 +85,68 @@ async def submit(data):
         return existing
     with outside_restart_wait():
         async with connect_gateway(max_size=64 * 1024 * 1024) as client:
-            await client.rpc("session.resume", session_id=chat)
-            existing = verdict()
-            if existing:
-                return existing
-            if data["probe"]:
-                return "ready"
-            try:
-                await client.rpc(
-                    "prompt.submit",
-                    session_id=chat,
-                    submission_id=data["request"],
-                    text=prompt(data["day"], data["branch"]),
-                )
-            except Exception:  # noqa: BLE001 - a lost RPC response has an unknown outcome
-                return "uncertain"
-            return "accepted"
+            return await deliver(client, chat, data, verdict)
+
+
+async def deliver(client, chat, data, verdict):
+    """Rotate the verified turn's physical transcript, retaining the LOCAL owner and history."""
+
+    async def snapshot():
+        view = await client.rpc("session.resume", session_id=chat, omit_messages=True)
+        if view.get("session_id") != chat or view.get("stored_session_id") != chat:
+            raise ValueError("Unexpected chat binding")
+        return view
+
+    def guard(view):
+        existing = verdict()
+        if existing:
+            return existing
+        if (
+            view["running"]
+            or view["pending"]
+            or view["prompts"]
+            or view["open_requests"]
+        ):
+            return "changed"
+        return None
+
+    before = await snapshot()
+    if state := guard(before):
+        return state
+    if data["probe"]:
+        return "ready"
+    if before["message_count"] != 0:
+        # Native reset is atomic with Hermes' idle, revision and generation checks.
+        # On a lost reply the next attempt first looks for an accepted submission
+        # and an already-empty transcript. Never reset an in-flight successor.
+        rev, gen = before["revision"], before["execution_generation"]
+        try:
+            await client.rpc(
+                "session.mutate",
+                session_id=chat,
+                operation="reset",
+                payload={},
+                request_id=f"{data['request']}-context-{gen}-{rev}",
+                expected_revision=rev,
+                expected_generation=gen,
+            )
+        except (OSError, ValueError, RuntimeError, TimeoutError):
+            return verdict() or "context"
+        fresh = await snapshot()
+        if state := guard(fresh):
+            return state
+        if fresh["message_count"] != 0:
+            return "context"
+    try:
+        await client.rpc(
+            "prompt.submit",
+            session_id=chat,
+            submission_id=data["request"],
+            text=prompt(data["day"], data["branch"]),
+        )
+    except (OSError, ValueError, RuntimeError, TimeoutError):
+        return "uncertain"
+    return "accepted"
 
 
 if __name__ == "__main__":

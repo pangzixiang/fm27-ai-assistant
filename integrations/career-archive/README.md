@@ -106,15 +106,17 @@ python3 -m pip download --only-binary=:all: --platform manylinux2014_aarch64 --p
 
 后台读取本轮 Hermes 工具回执、项目 STATE.json 和实机。需有游戏日或比赛进展、原档保存成功和相符的文件时间与大小。任职变化时允许同一文件内球队和分支一起改变。载入、另存、结果未知或缺少可靠回执时停止。游戏或网络短暂离线时自动重查。工程仅对现有正式生涯启用，切换会话或档案前必须暂停、确认无在途任务并独立核对数据。同轮插话由原会话处理，普通消息不改变开关。两轮之间聊天时后台等原会话空闲，核实没有额外游戏写入，再沿用任务编号和存档。网页暂停或明确停止指令优先。
 
+每次实际派发前，relay 在同一 LOCAL 聊天下执行原生 `session.mutate(reset)`。使用快照的版本和执行代数作为条件，网关在事务中检查空闲状态。通过 `session.resume(omit_messages=true)` 检查当前会话段的消息数为零后，才准许提交本轮。已接收任务、空段、探测和待处理消息都不会重复重置。超时后先重读准入和实际消息数。上一轮工具返回值不再加入新提示。新要求要写入 GOALS，已办与待办在 STATE 和 BRAIN 留简短记录。输入用量以新回合的 provider_usage 为准，模型最大上下文容量不变。
+
 ### 接入原会话
 
 1. 备份数据库和旧部署，在现有档案库执行 `dispatch.sql`。安装 `Dockerfile.dispatch`、`dispatcher.py`、`dispatch_proof.py`、`relay.sh` 和 `relay.py` 至应用目录，文件归 root 所有。更新 Compose、网页构建和 Nginx 的受保护 POST 路由。网页与分发容器都不挂载 Docker 套接字。
 2. 在 `/etc/server-maintain/fm27-career/dispatch.env` 以 root 0600 设置 FM27_CHAT 为原聊天稳定标识，FM27_SAVE_NAME 为正式文件名，沿用采集器的前缀和地址。核对 Compose 只读挂载与实际工作区、profile 一致。将 `fm27-career-relay.socket` 与 `fm27-career-relay@.service` 装入 `/etc/systemd/system`，执行 `systemctl daemon-reload` 和 `systemctl enable --now fm27-career-relay.socket`。只有本机固定脚本可调用 Hermes。套接字由 systemd 启动，若运行时重建挂载目录须重建分发容器。
-3. 在网关空闲时备份并移出旧 `fm27-career-rotation` 钩子和旧交接文件。用 [新的会话指引](../hermes/fm27-career-context/SOUL.md) 替换 SOUL 中旧轮换段。可把相邻的 handler.py 和 HOOK.yaml 放入 profile 的 hooks/fm27-career-context 以控制长会话上下文。它仅在已结算的站点任务超过阈值后轮换上下文，没有分发权限。平稳重载网关并刷新原聊天提示。
+3. 在网关空闲时备份并移出旧 `fm27-career-rotation` 钩子和旧交接文件。用 [新的会话指引](../hermes/fm27-career-context/SOUL.md) 替换 SOUL 中旧轮换段。如果安装过按 42 万 token 轮换的 hooks/fm27-career-context，也请移出该目录。新部署只使用网关原生接口，旧会话记录保留在对应的历史段。平稳重载网关并刷新原聊天提示。
 4. 执行 `docker compose build archive dispatcher`。核对最近一次已完成且已存档的回合。首次接入使用 `docker compose run --rm --no-deps dispatcher python dispatcher.py --seed SEQ DAY BRANCH CLUB`，四项为该回合准入序号及回合开始时的游戏日、分支与俱乐部。导入会验证当轮首尾回执和当前实机，只能在空队列执行。暂停时通过 `docker compose run --rm --no-deps dispatcher python dispatcher.py --probe` 验证连接，不提交任务。
 5. 执行 `docker compose up -d --no-deps archive dispatcher`，确认页面显示暂停、服务在线、日期正确且旧分发机制已停用。经授权点恢复后核对唯一准入、保存、后继入队。停用时先在网页暂停，等本轮结算，再停止 dispatcher 和 socket。保留表与事件，回退前核对新增回合，切勿重放旧交接。
 
-在已安装 psycopg 的测试环境中，配置测试库 PG 变量后运行 `FM27_TEST_DISPATCH=1 python3 -m unittest test_dispatch`。测试在独立 schema 内回滚事务，模拟游戏、原会话和网关。构建网页后用 `node web/check-dispatch.mjs` 检查六种宽度和交互。
+在已安装 psycopg 的测试环境中，配置测试库 PG 变量后运行 `FM27_TEST_DISPATCH=1 python3 -m unittest test_dispatch test_dispatch_context`。测试在独立 schema 内回滚事务，模拟游戏、原会话和网关。构建网页后用 `node web/check-dispatch.mjs` 检查六种宽度和交互。
 
 ## 董事会与帅位
 

@@ -314,6 +314,8 @@ class Dispatcher:
             result = send(job)
         except (OSError, UnicodeError):
             result = "uncertain"
+        if result == "context":
+            raise Waiting("正在核对新上下文，保留原任务并稍后重试。")
         if result == "changed":
             raise Waiting("原会话收到新消息，处理完后按原任务编号自动核对。")
         if result != "accepted":
