@@ -281,7 +281,7 @@ class QueueTests(unittest.TestCase):
         self.assertFalse(self.w.control(self.c)["enabled"])
         self.send.assert_not_called()
 
-    def test_owner_can_acknowledge_inline_steering_without_replaying_the_round(self):
+    def test_inline_steering_never_pauses_or_replays_a_saved_turn(self):
         self.enable()
         self.admit()
         self.complete()
@@ -289,12 +289,99 @@ class QueueTests(unittest.TestCase):
             "INSERT INTO messages(role,display_kind) VALUES ('user','steer')"
         )
         self.db.commit()
-        self.assertEqual(self.tick()["phase"], "blocked")
-        self.assertEqual(self.tick()["phase"], "blocked")
-        self.assertFalse(self.w.control(self.c)["enabled"])
-        self.enable()
         job = self.tick()
         self.assertEqual((job["phase"], job["source_seq"]), ("queued", 5))
+        self.assertTrue(self.w.control(self.c)["enabled"])
+        self.send.assert_not_called()
+
+    def player_message(self, tool="get_status", status="terminal", seq=6):
+        admit = f"player-{seq}"
+        outcome = "completed" if status == "terminal" else None
+        self.db.execute(
+            "INSERT INTO session_admissions VALUES (?,?,?,?,?,3,'chat')",
+            (seq, status, outcome, admit, f"msg-{seq}"),
+        )
+        self.db.execute(
+            "INSERT INTO messages(role,platform_message_id) VALUES ('user',?)", (admit,)
+        )
+        if tool:
+            calls = [{"function": {"name": "mcp__fm27__" + tool, "arguments": {}}}]
+            self.db.execute(
+                "INSERT INTO messages(role,tool_calls) VALUES ('assistant',?)",
+                (json.dumps(calls),),
+            )
+        self.db.commit()
+
+    def test_chat_between_turns_waits_then_reuses_request(self):
+        self.enable()
+        self.player_message(status="started")
+        self.assertEqual(self.tick()["phase"], "waiting")
+        self.send.assert_not_called()
+        self.db.execute(
+            "UPDATE session_admissions SET status='terminal',outcome='completed' WHERE seq=6"
+        )
+        self.db.commit()
+        self.player_message(tool=None, seq=7)
+        self.tick()
+        self.send.assert_called_once()
+        submitted = self.send.call_args.args[0]
+        self.assertEqual(submitted["source_seq"], 7)
+        self.assertEqual(submitted["request_id"], self.job["request_id"])
+
+    def test_messages_after_save_are_not_part_of_the_game_turn(self):
+        self.enable()
+        self.admit()
+        self.complete()
+        self.player_message()
+        self.db.execute(
+            "INSERT INTO messages(role,tool_name,content) VALUES ('tool','mcp__fm27__get_status','outside original receipt')"
+        )
+        self.db.commit()
+        new = self.tick()
+        self.assertEqual((new["phase"], new["source_seq"]), ("queued", 6))
+        self.assertTrue(self.w.control(self.c)["enabled"])
+        self.send.assert_not_called()
+
+    def test_message_during_submit_race_retains_request(self):
+        self.enable()
+        self.send.side_effect = ["changed", "accepted"]
+        self.assertEqual(self.tick()["phase"], "waiting")
+        self.player_message()
+        self.tick()
+        self.assertEqual(
+            [x.args[0]["source_seq"] for x in self.send.call_args_list], [4, 6]
+        )
+        self.assertEqual(
+            len({x.args[0]["request_id"] for x in self.send.call_args_list}), 1
+        )
+
+    def test_external_game_mutation_still_requires_evidence(self):
+        self.enable()
+        self.player_message(tool="advance_game")
+        self.assertEqual(self.tick()["phase"], "blocked")
+        self.send.assert_not_called()
+
+    def test_passive_chat_cannot_resume_explicit_pause(self):
+        self.enable()
+        self.player_message()
+        self.live.return_value = (START, {"dispatch": "pause"})
+        self.assertEqual(self.tick()["phase"], "queued")
+        self.assertFalse(self.w.control(self.c)["enabled"])
+        self.send.assert_not_called()
+        self.enable()
+        self.tick()
+        self.send.assert_called_once()
+
+    def test_steering_cannot_override_website_pause(self):
+        self.enable(False)
+        self.admit()
+        self.complete()
+        self.db.execute(
+            "INSERT INTO messages(role,display_kind) VALUES ('user','steer')"
+        )
+        self.db.commit()
+        self.assertEqual(self.tick()["phase"], "queued")
+        self.assertFalse(self.w.control(self.c)["enabled"])
         self.send.assert_not_called()
 
     def test_recheck_cannot_consume_another_player_message(self):

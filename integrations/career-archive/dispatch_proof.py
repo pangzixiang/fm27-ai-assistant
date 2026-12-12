@@ -54,6 +54,7 @@ def ledger():
     )
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA query_only=1")
+    db.execute("BEGIN")  # admissions and message boundaries from one read snapshot
     return closing(db)
 
 
@@ -68,15 +69,65 @@ def latest(db, chat):
 
 
 def idle(db, chat, source):
-    row = latest(db, chat)
-    require(
-        row["seq"] == source and row["outcome"] == "completed",
-        "原会话已有新指令或未确认的结果，旧任务已停止分发。",
-    )
+    """Return the latest safe RPC cursor and the boundaries of any intervening chats.
+
+    A queue source is a saved game turn, not the latest line in a conversation.
+    Chatting, progress questions and non-mutating FM reads do not invalidate it.
+    """
+    if db.execute(
+        "SELECT 1 FROM session_admissions WHERE status='unknown' LIMIT 1"
+    ).fetchone():
+        raise Blocked("原会话有结果未知的任务，需先核实操作结果。")
     if db.execute(
         "SELECT 1 FROM session_admissions WHERE status!='terminal' LIMIT 1"
     ).fetchone():
-        raise Waiting("Hermes 尚有任务或待确认操作，暂不发放新回合。")
+        raise Waiting("原会话正在处理消息或操作，空闲后自动续接。")
+    rows = db.execute(
+        "SELECT seq,admission_id,request_id,outcome FROM session_admissions "
+        "WHERE target_session_id=? AND seq>=? ORDER BY seq",
+        (chat, source),
+    ).fetchall()
+    require(
+        rows and rows[0]["seq"] == source and rows[0]["outcome"] == "completed",
+        "原存档回合缺少完成回执，未发放新任务。",
+    )
+    boundaries = {}
+    for extra in rows[1:]:
+        require(
+            extra["outcome"] == "completed"
+            and not (extra["request_id"] or "").startswith("fm27-site-"),
+            "出现未完成的操作或其他分发回合，需核实存档。",
+        )
+        message = user_message(db, extra)
+        boundaries.setdefault(message["session_id"], message["id"])
+    for session, first in boundaries.items():
+        for turn in db.execute(
+            "SELECT tool_calls FROM messages WHERE session_id=? AND id>? AND active=1 "
+            "AND role='assistant' AND tool_calls LIKE '%mcp__fm27__%'",
+            (session, first),
+        ):
+            for call in json.loads(turn["tool_calls"]):
+                fn = call["function"]
+                if not fn["name"].startswith("mcp__fm27__"):
+                    continue
+                name = fn["name"].removeprefix("mcp__fm27__")
+                if name.startswith(
+                    ("get_", "list_", "search_", "wait_for_")
+                ) or name in (
+                    "navigate_to_screen",
+                    "scroll_screen_table",
+                    "report_issue",
+                    "set_autonomy_policy",
+                ):
+                    continue
+                if name == "manage_save_game":
+                    args = fn["arguments"]
+                    if (json.loads(args) if isinstance(args, str) else args).get(
+                        "operation"
+                    ) == "list":
+                        continue
+                raise Blocked("聊天期间另有游戏操作，需先核实结果和存档。")
+    return rows[-1]["seq"], boundaries
 
 
 def stamp(item):
@@ -148,33 +199,37 @@ def unpack(raw):
     return json.loads(value) if isinstance(value, str) else value
 
 
-def receipts(db, row, *, reviewed=False):
+def user_message(db, row):
     message = db.execute(
         "SELECT id,session_id FROM messages WHERE role='user' AND active=1 "
         "AND platform_message_id IN (?,?) ORDER BY id DESC LIMIT 1",
         (row["admission_id"], row["request_id"]),
     ).fetchone()
     require(message, "未找到本轮的会话回执，未重复提交。")
+    return message
+
+
+def receipts(db, row, boundaries=None):
+    message = user_message(db, row)
+    end = (boundaries or {}).get(message["session_id"], 2**63 - 1)
+    require(end > message["id"], "会话回执顺序异常。")
     saves = {}
     for m in db.execute(
         """SELECT role, display_kind, platform_message_id, tool_name, tool_call_id, tool_calls,
                   CASE WHEN role='tool' THEN content END AS result FROM messages
-           WHERE session_id=? AND id>? AND active=1 AND
+           WHERE session_id=? AND id>? AND id<? AND active=1 AND
            (role='user' OR (role='assistant' AND tool_calls LIKE '%mcp__fm27__manage_save_game%')
            OR (role='tool' AND tool_name IN
            ('mcp__fm27__get_status','mcp__fm27__get_game_flow_state','mcp__fm27__manage_save_game')))
            ORDER BY id""",
-        (message["session_id"], message["id"]),
+        (message["session_id"], message["id"], end),
     ):
         if m["role"] == "user":
-            # A same-turn steering message has no admission. Only a deliberate owner
-            # recheck may acknowledge it. A separate player turn is never consumed here.
+            # Hermes injects in-turn steering in the same admission. The agent
+            # handles its meaning and records the final decision in STATE.json.
             require(
                 m["display_kind"] == "steer" and not m["platform_message_id"],
-                "原会话出现独立玩家回合，需先核实新目标和进度。",
-            )
-            require(
-                reviewed, "本轮有玩家插话。请先核对原聊天和目标，再点「核实后恢复」。"
+                "出现无法关联的游戏回合，需核实操作回执。",
             )
             continue
         if m["role"] == "assistant":

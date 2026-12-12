@@ -132,7 +132,8 @@ class Dispatcher:
         """One-time supervised import of an already saved turn. No prompt is submitted."""
         live, _ = self.live()
         with ledger() as db:
-            idle(db, self.chat, source)
+            cursor, _ = idle(db, self.chat, source)
+            require(cursor == source, "导入前原会话有更新，请核对来源回合。")
             row = latest(db, self.chat)
             old = {
                 "day": dt.date.fromisoformat(start_day),
@@ -168,14 +169,10 @@ class Dispatcher:
         # A stop without progress is legitimate (approval, user boundary, etc.).
         # Never manufacture a runnable successor without save evidence.
         with ledger() as db:
-            idle(db, self.chat, row["seq"])
+            cursor, boundaries = idle(db, self.chat, row["seq"])
             try:
-                reviewed = (
-                    job["phase"] == "blocked"
-                    and job["admission_id"] == row["admission_id"]
-                )
                 changed = verify_round(
-                    job, live, receipts(db, row, reviewed=reviewed), self.filename
+                    job, live, receipts(db, row, boundaries), self.filename
                 )
             except Blocked as exc:
                 if decision in ("pause", "done") and reason:
@@ -198,7 +195,7 @@ class Dispatcher:
                 )
             enqueue(
                 self.conn,
-                row["seq"],
+                cursor,
                 live,
                 reason
                 or ("原会话已暂停。" if decision == "pause" else "等待下一轮分发。"),
@@ -248,7 +245,7 @@ class Dispatcher:
                 )
                 if not mode["enabled"]:
                     return
-                idle(db, self.chat, job["source_seq"])
+                cursor, _ = idle(db, self.chat, job["source_seq"])
         if row:
             if not job["admission_id"]:
                 with c.transaction():
@@ -272,7 +269,7 @@ class Dispatcher:
                         row,
                     )
             return
-        live, _ = self.live()
+        live, snap = self.live()
         require(
             all(live[k] == job[k] for k in ("branch", "day", "club", "save_stamp")),
             "分发前实机与已核实的存档不一致，未启动游戏操作。",
@@ -282,6 +279,23 @@ class Dispatcher:
         with c.transaction():
             if not control(c)["enabled"]:
                 return
+            if cursor != job["source_seq"]:
+                # Rebind only after live file verification. Keep both the durable
+                # job number and request ID across a race with a chat submission.
+                c.execute(
+                    "UPDATE dispatch_jobs SET source_seq=%s WHERE id=%s",
+                    (cursor, job["id"]),
+                )
+                job = current(c)
+                if snap.get("dispatch") in ("pause", "done"):
+                    phase = "done" if snap["dispatch"] == "done" else "queued"
+                    stop(
+                        c,
+                        job,
+                        phase,
+                        str(snap.get("dispatch_reason") or "已按玩家要求暂停。")[:240],
+                    )
+                    return
             c.execute("SELECT pg_advisory_xact_lock(272701)")
             edit = c.execute(
                 "SELECT status FROM goal_edits ORDER BY id DESC LIMIT 1"
@@ -301,7 +315,7 @@ class Dispatcher:
         except (OSError, UnicodeError):
             result = "uncertain"
         if result == "changed":
-            raise Blocked("提交前原会话状态已改变，未发放新任务。")
+            raise Waiting("原会话收到新消息，处理完后按原任务编号自动核对。")
         if result != "accepted":
             raise Waiting("等待网关回执。将按原任务编号查重，不会另建回合。")
 
