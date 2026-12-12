@@ -237,19 +237,27 @@ def receipts(db, row, boundaries=None):
                 f = call["function"]
                 if f["name"] == "mcp__fm27__manage_save_game":
                     args = f["arguments"]
-                    op = (json.loads(args) if isinstance(args, str) else args)[
-                        "operation"
-                    ]
+                    args = json.loads(args) if isinstance(args, str) else args
+                    op = args["operation"]
                     require(
                         op in ("save", "list"), "本轮发生载入或另存，需核实存档身份。"
                     )
-                    saves[call["id"]] = op
+                    require(call["id"] not in saves, "存档操作编号重复。")
+                    saves[call["id"]] = (op, args.get("request_id"))
             continue
         name = m["tool_name"].removeprefix("mcp__fm27__")
+        result = unpack(m["result"])
         if name == "manage_save_game":
-            name = saves.pop(m["tool_call_id"], None)
-            require(name, "存档回执无法关联到本轮操作。")
-        yield name, unpack(m["result"])
+            pending = saves.pop(m["tool_call_id"], None)
+            require(pending, "存档回执无法关联到本轮操作。")
+            name, requested = pending
+            if name == "save" and requested:
+                require(
+                    result.get("requestId") == requested
+                    and result.get("requestSaveBranchKey"),
+                    "保存请求编号或分支与回执不符。",
+                )
+        yield name, result
     require(not saves, "有未确认的存档操作。")
 
 
@@ -281,6 +289,9 @@ def verify_round(job, live, evidence, filename):
                     current_file(item.get("data") or {}, filename) == live["save_stamp"]
                 )
             continue
+        if name == "save":
+            # A later failed or incomplete save invalidates the previous file proof.
+            saved = confirmed = False
         flow = item.get("flowState") if name == "save" else item.get("data", item)
         if not flow or not flow.get("isLoaded"):
             continue
@@ -306,14 +317,24 @@ def verify_round(job, live, evidence, filename):
         else:
             require(not changed and club == job["club"], "任职变化后又返回旧分支。")
         if name == "save":
+            # WithRequestId adds requestSaveBranchKey only to journalled writes.
+            # Direct saves have the same bound tool_call_id and native flowState.
+            # They must prove submission and an idle, loaded final branch, followed
+            # by a matching current-file listing and an independent live check.
+            direct = "requestId" not in item and "requestSaveBranchKey" not in item
+            provenance = (
+                item.get("submitted") is True and flow.get("isSaving") is False
+                if direct
+                else item.get("requestSaveBranchKey") == branch
+            )
             saved = (
                 item.get("ok") is True
                 and item.get("status") == "Applied"
-                and item.get("requestSaveBranchKey") == branch == new
+                and provenance
+                and branch == new
                 and when == day
                 and flow.get("isDuringMatch") is False
                 and not flow.get("isSaving")
             )
-            confirmed = False
     require(start and saved and confirmed, "未核实本轮保存回执或当前文件，禁止重放。")
     return changed

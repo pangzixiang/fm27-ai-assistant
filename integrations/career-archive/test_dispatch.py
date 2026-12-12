@@ -102,6 +102,31 @@ class ProofTests(unittest.TestCase):
             with self.assertRaises(proof.Blocked):
                 proof.verify_round(START, END, e, FILE)
 
+    def test_direct_save_must_prove_native_submission_and_current_file(self):
+        e = evidence()
+        item = e[1][1]
+        del item["requestSaveBranchKey"]
+        item["submitted"] = True
+        item["flowState"]["isSaving"] = False
+        self.assertTrue(proof.verify_round(START, END, e, FILE))
+        for edit in (
+            {"submitted": False},
+            {"requestId": "keyed"},
+            {"requestSaveBranchKey": START["branch"]},
+            {"requestSaveBranchKey": None},
+            {"flowState": status(END)},
+            {"flowState": {**status(END), "isSaving": True}},
+            {"flowState": {**status(END), "isDuringMatch": True}},
+        ):
+            bad = [e[0], ("save", {**item, **edit}), e[2]]
+            with self.subTest(edit=edit), self.assertRaises(proof.Blocked):
+                proof.verify_round(START, END, bad, FILE)
+        for bad in (e[:-1], e + [("save", {"ok": False})]):
+            with self.assertRaises(proof.Blocked):
+                proof.verify_round(START, END, bad, FILE)
+        with self.assertRaises(proof.Blocked):
+            proof.verify_round(START, {**END, "save_stamp": "another/200"}, e, FILE)
+
     def test_only_fixed_relay_input(self):
         data = {
             "request": "fm27-site-" + "c" * 32,
@@ -206,6 +231,44 @@ class QueueTests(unittest.TestCase):
             )
         self.db.commit()
         self.live.return_value = (END, {"dispatch": decision})
+
+    def test_recheck_direct_save_advances_once_without_resubmission(self):
+        self.admit()
+        self.complete()
+        direct = {
+            "ok": True,
+            "status": "Applied",
+            "submitted": True,
+            "flowState": {**status(END), "isSaving": False},
+        }
+        self.db.execute(
+            "UPDATE messages SET content=? WHERE role='tool' AND tool_call_id=1",
+            (json.dumps({"result": json.dumps(direct)}),),
+        )
+        self.db.commit()
+        self.enable()
+        new = self.tick()
+        self.assertEqual((new["phase"], new["source_seq"]), ("queued", 5))
+        self.send.assert_not_called()
+
+    def test_missing_journal_fields_cannot_downgrade_a_keyed_save(self):
+        self.admit()
+        self.complete()
+        call = {
+            "id": 1,
+            "function": {
+                "name": "mcp__fm27__manage_save_game",
+                "arguments": json.dumps({"operation": "save", "request_id": "keyed"}),
+            },
+        }
+        self.db.execute(
+            "UPDATE messages SET tool_calls=? WHERE role='assistant' AND tool_calls LIKE '%\"save\"%'",
+            (json.dumps([call]),),
+        )
+        self.db.commit()
+        self.enable()
+        self.assertEqual(self.tick()["phase"], "blocked")
+        self.send.assert_not_called()
 
     def test_lost_receipt_restart_and_pause_during_run(self):
         self.assertEqual(self.tick()["phase"], "queued")
