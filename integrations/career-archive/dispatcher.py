@@ -170,7 +170,13 @@ class Dispatcher:
         with ledger() as db:
             idle(db, self.chat, row["seq"])
             try:
-                changed = verify_round(job, live, receipts(db, row), self.filename)
+                reviewed = (
+                    job["phase"] == "blocked"
+                    and job["admission_id"] == row["admission_id"]
+                )
+                changed = verify_round(
+                    job, live, receipts(db, row, reviewed=reviewed), self.filename
+                )
             except Blocked as exc:
                 if decision in ("pause", "done") and reason:
                     raise Blocked(f"{reason} {exc}") from exc

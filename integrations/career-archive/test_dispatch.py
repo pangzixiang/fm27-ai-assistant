@@ -74,6 +74,9 @@ def evidence(end=END):
 
 
 class ProofTests(unittest.TestCase):
+    def test_calendar_budget_across_new_year(self):
+        self.assertIn("2032-01-05", relay.prompt("2031-12-29", START["branch"]))
+
     def test_same_save_can_change_club(self):
         self.assertTrue(proof.verify_round(START, END, evidence(), FILE))
         same = {**END, "club": START["club"], "branch": START["branch"]}
@@ -155,7 +158,7 @@ class QueueTests(unittest.TestCase):
         self.db.executescript("""
             CREATE TABLE session_admissions(seq,status,outcome,admission_id,request_id,generation,target_session_id);
             INSERT INTO session_admissions VALUES (4,'terminal','completed','old','previous',1,'chat');
-            CREATE TABLE messages(id INTEGER PRIMARY KEY,session_id DEFAULT 'chat',role,tool_name,tool_call_id,tool_calls,content,active DEFAULT 1,platform_message_id);
+            CREATE TABLE messages(id INTEGER PRIMARY KEY,session_id DEFAULT 'chat',role,tool_name,tool_call_id,tool_calls,content,active DEFAULT 1,platform_message_id,display_kind);
         """)
         self.job = worker.enqueue(self.c, 4, START, "test")
         self.live = self.enterContext(
@@ -276,4 +279,33 @@ class QueueTests(unittest.TestCase):
         self.complete(decision="done")
         self.assertEqual(self.tick()["phase"], "done")
         self.assertFalse(self.w.control(self.c)["enabled"])
+        self.send.assert_not_called()
+
+    def test_owner_can_acknowledge_inline_steering_without_replaying_the_round(self):
+        self.enable()
+        self.admit()
+        self.complete()
+        self.db.execute(
+            "INSERT INTO messages(role,display_kind) VALUES ('user','steer')"
+        )
+        self.db.commit()
+        self.assertEqual(self.tick()["phase"], "blocked")
+        self.assertEqual(self.tick()["phase"], "blocked")
+        self.assertFalse(self.w.control(self.c)["enabled"])
+        self.enable()
+        job = self.tick()
+        self.assertEqual((job["phase"], job["source_seq"]), ("queued", 5))
+        self.send.assert_not_called()
+
+    def test_recheck_cannot_consume_another_player_message(self):
+        self.enable()
+        self.admit()
+        self.complete()
+        self.db.execute(
+            "INSERT INTO messages(role,platform_message_id) VALUES ('user','other')"
+        )
+        self.db.commit()
+        for _ in range(2):
+            self.enable()
+            self.assertEqual(self.tick()["phase"], "blocked")
         self.send.assert_not_called()

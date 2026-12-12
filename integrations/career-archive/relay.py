@@ -11,13 +11,18 @@ from pathlib import Path
 
 
 def prompt(day, branch):
+    cutoff = datetime.date.fromisoformat(day) + datetime.timedelta(days=7)
     return (
         f"【FM27 助教站续接】正式分支 {branch}，交班游戏日 {day}。"
         "按玩家最新目标和原授权继续同一生涯。先加载 fm27-career-project，使用原生 FM27 MCP "
         "get_status、get_game_flow_state，读取项目 GOALS.md、STATE.json、BRAIN.md，核对存档、日期、球队和阶段。"
         "遇冲突、需要玩家确认、写入结果未知或审批受阻时立即停下汇报，不能绕行。"
         "按原授权在同一连接设置并回读自治策略及赛前备份。只用文字和原生工具，不截图、不读图。"
-        "每轮最多完成一场比赛，无比赛最多七个游戏日。无业时先查职位中心，按玩家求职要求行动。"
+        "每轮最多完成一场比赛，无比赛最多七个游戏日。"
+        f"本轮日常推进用 until_date，目标不得晚于 {cutoff}，"
+        "每段核对实际日期与 targetReached，不重复发送已经过去的日期。玩家更早的停点优先。"
+        "无业时推进前先查职位中心 vacancies，确认 rowsComplete 和空缺总数，按玩家求职要求处理。"
+        "发现符合条件的空缺先核实并按授权行动，禁止批量申请。按本轮实际回读复核旧版缺陷记录。"
         "不续约与主动辞职是两项决定，不擅自扩展玩家授权。"
         "在安全停点调用 manage_save_game(operation=save) 并核对结果，随后用 list 和 get_game_flow_state "
         "回读正式文件、当日状态、球队和分支。按项目规则更新 STATE.json，保存 save_file、save_branch_key、"

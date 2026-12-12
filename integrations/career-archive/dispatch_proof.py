@@ -148,7 +148,7 @@ def unpack(raw):
     return json.loads(value) if isinstance(value, str) else value
 
 
-def receipts(db, row):
+def receipts(db, row, *, reviewed=False):
     message = db.execute(
         "SELECT id,session_id FROM messages WHERE role='user' AND active=1 "
         "AND platform_message_id IN (?,?) ORDER BY id DESC LIMIT 1",
@@ -157,7 +157,7 @@ def receipts(db, row):
     require(message, "未找到本轮的会话回执，未重复提交。")
     saves = {}
     for m in db.execute(
-        """SELECT role, tool_name, tool_call_id, tool_calls,
+        """SELECT role, display_kind, platform_message_id, tool_name, tool_call_id, tool_calls,
                   CASE WHEN role='tool' THEN content END AS result FROM messages
            WHERE session_id=? AND id>? AND active=1 AND
            (role='user' OR (role='assistant' AND tool_calls LIKE '%mcp__fm27__manage_save_game%')
@@ -166,7 +166,17 @@ def receipts(db, row):
            ORDER BY id""",
         (message["session_id"], message["id"]),
     ):
-        require(m["role"] != "user", "本轮收到新的玩家消息，需先核实更新后的目标。")
+        if m["role"] == "user":
+            # A same-turn steering message has no admission. Only a deliberate owner
+            # recheck may acknowledge it. A separate player turn is never consumed here.
+            require(
+                m["display_kind"] == "steer" and not m["platform_message_id"],
+                "原会话出现独立玩家回合，需先核实新目标和进度。",
+            )
+            require(
+                reviewed, "本轮有玩家插话。请先核对原聊天和目标，再点「核实后恢复」。"
+            )
+            continue
         if m["role"] == "assistant":
             for call in json.loads(m["tool_calls"]):
                 f = call["function"]
