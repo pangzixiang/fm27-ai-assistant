@@ -56,7 +56,7 @@ def pair(value, home):
     m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)\s*", str(value))
     if m:
         a, b = map(float, m.groups())
-        return (a, b) if home else (b, a)
+        return [a, b] if home else [b, a]
 
 
 def fixture(match, club):
@@ -82,34 +82,37 @@ def fixture(match, club):
             }
 
 
-def goal_times(matches, club):
-    """Use game event minutes only when team labels reconcile with the final score."""
+def timed_goals(game, match, club):
+    """Return only minutes and sides that reconcile with the final score."""
+    events = []
+    for event in match.get("timeline") or []:
+        if event.get("eventType") != "Goal":
+            continue
+        minute = event.get("minute")
+        text = str(event.get("summary"))
+        if not isinstance(minute, int) or not 1 <= minute <= 90:
+            return None
+        if text.startswith(f"[{club}]"):
+            side = 0
+        elif text.startswith(f"[{match['opponentName']}]"):
+            side = 1
+        else:
+            return None
+        events.append([minute, side])
+    ours = sum(side == 0 for _, side in events)
+    if (ours, len(events) - ours) == (game["gf"], game["ga"]):
+        return events
+
+
+def goal_times(games):
     goals = [[0, 0] for _ in range(6)]
     covered = 0
-    for game, match in matches:
-        events = []
-        for event in match.get("timeline") or []:
-            if event.get("eventType") != "Goal":
-                continue
-            minute = event.get("minute")
-            text = str(event.get("summary"))
-            if not isinstance(minute, int) or not 1 <= minute <= 90:
-                break
-            if text.startswith(f"[{club}]"):
-                side = 0
-            elif text.startswith(f"[{match['opponentName']}]"):
-                side = 1
-            else:
-                break
-            events.append((minute, side))
-        else:
-            ours = sum(side == 0 for _, side in events)
-            if (ours, len(events) - ours) != (game["gf"], game["ga"]):
-                continue
-            covered += 1
-            for minute, side in events:
-                index = (minute - 1) // 15
-                goals[index][side] += 1
+    for game in games:
+        if game["goals"] is None:
+            continue
+        covered += 1
+        for minute, side in game["goals"]:
+            goals[(minute - 1) // 15][side] += 1
     if not covered:
         return ""
     totals = [
@@ -119,7 +122,7 @@ def goal_times(matches, club):
         )
     ]
     return (
-        f"按游戏分钟记进失球（与赛果相符 {covered}/{len(matches)} 场，按回读分钟分组）"
+        f"按游戏分钟记进失球（与赛果相符 {covered}/{len(games)} 场，按回读分钟分组）"
         + "，".join(totals)
     )
 
@@ -185,7 +188,14 @@ def intervals(readings, match, club):
             continue
         if minute - initial[0] >= 15:
             a, b, x, y = (u - v for u, v in zip(metrics, initial[1]))
-            segments.append(f"{initial[0]}–{minute}′ {a:g}∶{b:g} / {x:.2f}∶{y:.2f}")
+            segments.append(
+                {
+                    "start": initial[0],
+                    "end": minute,
+                    "shots": [a, b],
+                    "xg": [round(x, 2), round(y, 2)],
+                }
+            )
             initial = minute, metrics
     return segments
 
@@ -209,7 +219,7 @@ CENTRAL = {
 }
 
 
-def position_checks(xi, team, profiles):
+def positions(xi, team, profiles):
     def ability(pid, position):
         player = team[pid]
         when, detail = profiles.get(pid, (None, {}))
@@ -219,19 +229,30 @@ def position_checks(xi, team, profiles):
         if score.isdigit() and 1 <= int(score) <= 20:
             return int(score)
 
-    flags = []
+    rows = {}
     for pid, slot in xi.items():
         if pid not in team or team[pid][1] != slot[3]:
             continue
         pos = CENTRAL.get(slot[1], slot[1])
         level = ability(pid, pos)
-        if level is None or level >= 15:
+        row = rows[pid] = {
+            "position": slot[1],
+            "family": pos,
+            "ip": slot[4],
+            "oop": slot[5],
+            "level": level,
+            "asOf": profiles[pid][0] if level else None,
+            "review": level is not None and level < 15,
+            "options": [],
+        }
+        if not row["review"]:
             continue
         others = []
         for other, player in team.items():
             status = str(player[14])
             if (
                 other == pid
+                or (other in xi and xi[other][3] != player[1])
                 or "first_team" not in status
                 or any(
                     k in status for k in ("injured", "loan", "suspended", "ineligible")
@@ -241,16 +262,39 @@ def position_checks(xi, team, profiles):
             fit = ability(other, pos)
             if fit and fit >= 15:
                 others.append((other in xi, -fit, other))
-        choices = []
         for occupied in (False, True):
             pool = [p for busy, _, p in sorted(others) if busy == occupied]
             for p in pool[: 1 if occupied else 2]:
-                source = f"从{xi[p][1]}调位，需补原位" if occupied else "未选入十一人"
-                choices.append(f"{team[p][1]} {ability(p, pos)}（{source}）")
+                row["options"].append(
+                    {
+                        "id": p,
+                        "name": team[p][1],
+                        "level": ability(p, pos),
+                        "from": xi[p][1] if occupied else None,
+                        "asOf": profiles[p][0],
+                    }
+                )
+    return rows
+
+
+def position_checks(rows, team, profiles):
+    flags = []
+    for pid, row in rows.items():
+        if not row["review"]:
+            continue
+        choices = []
+        for option in row["options"]:
+            source = (
+                f"从{option['from']}调位，需补原位"
+                if option["from"]
+                else "未选入十一人"
+            )
+            choices.append(f"{option['name']} {option['level']}（{source}）")
+        level = row["level"]
         flags.append(
             (
                 level,
-                f"{slot[1]} {slot[3]} {level}/20，复查 "
+                f"{row['position']} {team[pid][1]} {level}/20，复查 "
                 + ("、".join(choices) or "候选不足或资料缺失"),
             )
         )
@@ -263,7 +307,10 @@ def position_checks(xi, team, profiles):
     ]
 
 
-def training_lines(prep, messages, day, profiles=None):
+def training_lines(prep, messages, day, profiles=None, snapshot=None):
+    profiles = profiles or {}
+    if snapshot is None:
+        snapshot = {}
     training = prep.get("get_training", {})
     tactics = prep.get("get_tactics", {})
     squad = prep.get("get_squad", {})
@@ -286,6 +333,46 @@ def training_lines(prep, messages, day, profiles=None):
     slots = [
         s for s in training.get("weeklySchedule") or [] if s.get("date", "") >= day
     ]
+    selection = positions(xi, team, profiles)
+    roster = {}
+    for pid, player in team.items():
+        flags = str(player[14])
+        entry = roster[pid] = {
+            "id": pid,
+            "name": player[1],
+            "condition": player[4],
+            "sharpness": player[5],
+            "fatigue": player[6],
+            "risk": player[7],
+            "selection": selection.get(pid),
+            "flags": [
+                k for k in ("injured", "loan", "suspended", "ineligible") if k in flags
+            ],
+        }
+        plan = plans.get(pid)
+        if plan and plan[1] == player[1]:
+            ip, _, oop = str(plan[2] or "").partition(" / OOP: ")
+            entry["plan"] = {
+                "ip": ip,
+                "oop": oop,
+                "focus": plan[3],
+                "intensity": plan[4],
+            }
+    snapshot.update(
+        roster=list(roster.values()),
+        truncated=squad.get("total", 0) > len(team),
+        formation={"ip": tactics.get("ip"), "oop": tactics.get("oop")},
+        delegated=training.get("isDelegatedToStaff"),
+        calendar=[
+            {
+                k: slot.get(k)
+                for k in ("date", "slot", "name", "locked", "match", "recovery")
+            }
+            for slot in slots
+        ],
+        mailCount=len(messages),
+        feedback=[],
+    )
     if slots:
         match_days = sorted({s["date"] for s in slots if s.get("match")})
         free = [
@@ -333,7 +420,7 @@ def training_lines(prep, messages, day, profiles=None):
                 "队内疲劳较高者（疲劳值 / 体况）"
                 + "、".join(f"{p[1]} {p[6]}/{p[4]}" for p in fatigue[:3])
             )
-    lines.extend(position_checks(xi, team, profiles or {}))
+    lines.extend(position_checks(selection, team, profiles))
     different = []
     for pid, slot in xi.items():
         plan, player = plans.get(pid), team.get(pid)
@@ -344,6 +431,7 @@ def training_lines(prep, messages, day, profiles=None):
         ip, _, oop = str(plan[2] or "").partition(" / OOP: ")
         ip_diff = "场上位置" not in ip and ip not in ("", "无", "-", "None", slot[4])
         oop_diff = oop not in ("", "无", "-", "None", slot[5])
+        roster[pid]["different"] = ip_diff or oop_diff
         if not ip_diff and not oop_diff:
             continue
         both = ip_diff and oop_diff
@@ -362,12 +450,12 @@ def training_lines(prep, messages, day, profiles=None):
         lines.append("近期未匹配到已读投诉，满意度未知。")
         return lines
     complaints = Counter()
-    latest = {}
+    dates = {}
     for when, item in messages.values():
         reason = item["reason"]
-        for name in item["names"] or ["待核对"]:
+        for name in dict.fromkeys(item["names"] or ["待核对"]):
             complaints[name, reason] += 1
-            latest[name, reason] = max(latest.get((name, reason), ""), when)
+            dates.setdefault((name, reason), []).append(when)
     lines.append(
         f"近八周匹配 {len(messages)} 封反馈，按邮件编号去重。日期为读取时游戏日，未再次提及不代表满意。"
     )
@@ -376,31 +464,51 @@ def training_lines(prep, messages, day, profiles=None):
         key=lambda k: (
             k[1] not in PARTS.values(),
             -complaints[k],
-            -int(latest[k].replace("-", "")),
+            -int(max(dates[k]).replace("-", "")),
         ),
-    )[:6]:
-        evidence = ""
+    ):
+        pid = None
+        current = None
+        status = "unmatched"
         ids = [pid for pid, p in plans.items() if p[1] == name]
-        if len(ids) == 1 and team.get(ids[0], [None, None])[1] == name:
+        if len(ids) == 1 and [i for i, p in team.items() if p[1] == name] == ids:
             pid = ids[0]
             plan = plans[pid]
             ip, _, oop = str(plan[2] or "").partition(" / OOP: ")
             current = {"oop": oop, "role": ip, "focus": plan[3]}.get(reason)
+            status = "unknown"
             if current in ("无", "None", "—"):
+                status = "empty"
                 evidence = "该项已空，勿重清，等新反馈"
             elif current and current != "-":
+                status = "check"
                 evidence = f"目前 {current}，先核是否仍为原项目"
             else:
                 evidence = "逐项核实，勿批量改强度"
         else:
             evidence = "身份或计划待核实"
-        lines.append(
-            f"{name} · {reason} ×{complaints[name, reason]}（末次 {latest[name, reason]}）{evidence}"
+        reads = sorted(dates[name, reason], reverse=True)
+        snapshot["feedback"].append(
+            {
+                "name": name,
+                "id": pid,
+                "reason": reason,
+                "dates": reads,
+                "status": status,
+                "current": current,
+            }
         )
+        if len(snapshot["feedback"]) <= 6:
+            lines.append(
+                f"{name} · {reason} ×{len(reads)}（末次 {reads[0]}）{evidence}"
+            )
     return lines
 
 
-def build(db, state):
+def build(db, state, snapshot=None):
+    if snapshot is None:
+        snapshot = {}
+    snapshot.clear()
     branch, club, day = (state.get(k) for k in ("save_branch_key", "club", "game_date"))
     if not branch or not club or not day:
         return ""
@@ -478,7 +586,15 @@ def build(db, state):
         if close:
             lines.append("相邻 " + "、".join(close) + "。升降级与同分规则另核。")
     games = []
-    timelines = []
+    snapshot.update(
+        branch=branch,
+        club=club,
+        day=day,
+        season=season(day),
+        league=league,
+        played=team.get("played") if team else None,
+        games=games,
+    )
     start = season(day)[:4] + "-07-01"
     for attempt, raw in db.execute(
         """SELECT attempt,body FROM matches WHERE club=? AND branch=?
@@ -490,8 +606,8 @@ def build(db, state):
             continue
         g = fixture(m, club)
         if g:
+            g.update(attempt=attempt, goals=timed_goals(g, m, club))
             games.append(g)
-            timelines.append((g, m))
             last = attempt, m
     if games:
         lines.append(f"## {season(day)} 同分支已保存联赛，含不同对手、人员及打法")
@@ -504,7 +620,7 @@ def build(db, state):
             ("最近", games[-5:]),
         ):
             lines.append(summary(label, subset))
-        timing = goal_times(timelines, club)
+        timing = goal_times(games)
         if timing:
             lines.append(timing)
         attempt, m = last
@@ -519,10 +635,16 @@ def build(db, state):
         )
         parts = intervals(live, m, club)
         if parts:
+            recent["intervals"] = parts
             lines.append(
                 f"{recent['date']} 对{recent['opponent']}，分段新增射门 / xG（仅采到的区间）"
             )
-            lines.append("；".join(parts[:8]))
+            lines.append(
+                "；".join(
+                    f"{p['start']}–{p['end']}′ {p['shots'][0]:g}∶{p['shots'][1]:g} / {p['xg'][0]:.2f}∶{p['xg'][1]:.2f}"
+                    for p in parts[:8]
+                )
+            )
     else:
         lines.append("无可核对的本季同分支联赛结果。")
     upcoming = [
@@ -533,7 +655,7 @@ def build(db, state):
     if upcoming:
         lines.append("赛程 " + "、".join(upcoming[:3]))
     lines.append("## 训练与轮换（当日采样，操作前重读）")
-    lines.extend(training_lines(prep, messages, day, profiles))
+    lines.extend(training_lines(prep, messages, day, profiles, snapshot))
     board_day, board = latest.get("confidence", ("", {}))
     if board.get("BoardCultureProgressString"):
         lines.append(

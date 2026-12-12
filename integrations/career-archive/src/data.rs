@@ -81,6 +81,49 @@ async fn match_page(tx: &Transaction<'_>, id: &str) -> Result<Value, Error> {
     Ok(json!({"attempts":attempts,"interrupted":interrupted,"report":report}))
 }
 
+fn coach_snapshot(board: &Value, club: &str, mut snapshot: Value, home: bool) -> Value {
+    if board["club"] != club
+        || ["club", "day", "branch"].iter().any(|&key| {
+            board[key].as_str().is_none_or(str::is_empty) || board[key] != snapshot[key]
+        })
+    {
+        return Value::Null;
+    }
+    if !home {
+        return snapshot;
+    }
+    let starters = snapshot["roster"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["selection"]["level"].is_number());
+    let checked = starters.clone().count();
+    let flagged = starters
+        .filter(|row| row["selection"]["review"] == true)
+        .count();
+    if let Some(games) = snapshot["games"].as_array_mut() {
+        games.drain(..games.len().saturating_sub(5));
+    }
+    json!({"day": snapshot["day"], "games": snapshot["games"],
+        "checked":checked,"flagged":flagged,"mailCount":snapshot["mailCount"]})
+}
+
+fn player_today(snapshot: &Value, id: &str) -> Option<Value> {
+    let pid = id.parse::<u64>().ok()?;
+    let mut row = snapshot["roster"]
+        .as_array()?
+        .iter()
+        .find(|r| r["id"] == pid)?
+        .clone();
+    let feedback: Vec<_> = snapshot["feedback"]
+        .as_array()?
+        .iter()
+        .filter(|item| item["id"] == pid)
+        .collect();
+    row["feedback"] = json!(feedback);
+    Some(row)
+}
+
 async fn page(tx: &Transaction<'_>, p: &Params) -> Result<Value, Error> {
     let board = meta(tx, "coaching_board").await?;
     let club = if p.club.is_empty() {
@@ -90,6 +133,15 @@ async fn page(tx: &Transaction<'_>, p: &Params) -> Result<Value, Error> {
     };
     let mut data = json!({"board":board,"connection":meta(tx,"collector:connection").await?});
     let view = p.view.as_str();
+    if matches!(view, "home" | "coach" | "player") {
+        let snapshot = meta(tx, "coaching_analysis").await?;
+        let coach = coach_snapshot(&board, club, snapshot, view == "home");
+        if view == "player" {
+            data["today"] = player_today(&coach, &p.id).unwrap_or_default();
+        } else {
+            data["coach"] = coach;
+        }
+    }
     if matches!(
         view,
         "home" | "season" | "stories" | "tactics" | "standings" | "player"
@@ -136,7 +188,8 @@ async fn page(tx: &Transaction<'_>, p: &Params) -> Result<Value, Error> {
         }
     }
     match view {
-        "home" | "season" | "squad" | "confidence" | "standings" | "decisions" | "quality" => {}
+        "home" | "coach" | "season" | "squad" | "confidence" | "standings" | "decisions"
+        | "quality" => {}
         "transfers" => data["windows"] = Value::Array(records(tx, &["window"], "").await?),
         "stories" => data["stories"] = Value::Array(records(tx, &["story"], "").await?),
         "match" => data["match"] = match_page(tx, &p.id).await?,
@@ -198,4 +251,44 @@ pub async fn read(
     };
     tx.commit().await?;
     Ok(Json(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daily_player_only_links_matching_ids() {
+        let data = json!({
+            "roster":[{"id":45,"name":"X"},{"id":56,"name":"X"}],
+            "feedback":[{"id":null},{"id":56},{"id":45,"status":"empty"}]
+        });
+        let player = player_today(&data, "45").unwrap();
+        assert_eq!(player["feedback"], json!([{"id":45,"status":"empty"}]));
+        assert!(player_today(&data, "X").is_none());
+        assert!(player_today(&data, "88").is_none());
+        assert!(player_today(&Value::Null, "45").is_none());
+    }
+
+    #[test]
+    fn coach_requires_same_scope_and_limits_home() {
+        let board = json!({"club":"A","branch":"b","day":"2032-03-01"});
+        let mut sample = board.clone();
+        sample["games"] = json!([1, 2, 3, 4, 5, 6]);
+        sample["roster"] = json!([{"selection":{"level":12,"review":true}},{"selection":null}]);
+        sample["feedback"] = json!([{"name":"X"}]);
+        let home = coach_snapshot(&board, "A", sample.clone(), true);
+        assert_eq!(home["games"], json!([2, 3, 4, 5, 6]));
+        assert_eq!(home["checked"], 1);
+        assert_eq!(home["flagged"], 1);
+        assert!(home.get("feedback").is_none() && home.get("roster").is_none());
+        assert_eq!(coach_snapshot(&board, "A", sample.clone(), false), sample);
+        assert!(coach_snapshot(&board, "B", sample.clone(), false).is_null());
+        assert!(coach_snapshot(&board, "A", Value::Null, false).is_null());
+        for key in ["club", "day", "branch"] {
+            let mut other = board.clone();
+            other[key] = json!("other");
+            assert!(coach_snapshot(&other, "A", sample.clone(), false).is_null());
+        }
+    }
 }

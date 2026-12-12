@@ -21,6 +21,7 @@ import {
   Fixtures,
   Pairs,
 } from "./common";
+import { PlayerToday } from "./coach.jsx";
 import { Operations, Receipts } from "./operations";
 
 function Pitch({ shape }) {
@@ -375,7 +376,7 @@ export function Player({ d, p }) {
   const first = d.profiles[0]?.body,
     last = d.profiles.at(-1)?.body;
   const apps = new Map(d.appearances.map((x) => [x.attempt, x.minute]));
-  if (!snaps.length && !last)
+  if (!snaps.length && !last && !d.today)
     return (
       <Panel>
         <Empty>这名球员还没有档案。</Empty>
@@ -383,8 +384,9 @@ export function Player({ d, p }) {
     );
   return (
     <>
+      {d.today && <PlayerToday row={d.today} board={d.board} />}
       <Panel
-        title={snaps.at(-1)?.name || last.name}
+        title={d.today ? "历史阵容记录" : snaps.at(-1)?.name || last?.name}
         aside={<More to="squad">阵容</More>}
       >
         <Table

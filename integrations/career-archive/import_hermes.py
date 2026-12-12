@@ -454,6 +454,7 @@ def sync(database, workspace, source):
         tactic = state.get("tactic")
         upcoming = state.get("next_match")
         board = {
+            "branch": state.get("save_branch_key"),
             "club": state.get("club"), "day": state.get("game_date"),
             "tactic": tactic if isinstance(tactic, dict) else {},
             "next": upcoming if isinstance(upcoming, dict) else {},
@@ -466,7 +467,10 @@ def sync(database, workspace, source):
     # The brief must never block archival, save receipts or owner goal changes.
     try:
         with connect(database) as db:
-            brief = coaching.build(db, state)
+            snapshot = {}
+            brief = coaching.build(db, state, snapshot)
+            if value(db, "coaching_analysis") != snapshot:
+                save(db, "coaching_analysis", snapshot)
         coaching.publish(workspace, state, brief)
     except Exception:
         logging.getLogger(__name__).exception("FM27 coaching brief skipped")

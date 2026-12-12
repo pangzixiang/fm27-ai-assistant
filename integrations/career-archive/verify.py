@@ -49,11 +49,13 @@ def api(view, **params):
 for path in ("", "main.js", "main.css"):
     get(path)
 get("api?view=home", {}, 403)
+get("api?view=coach", {}, 403)
 get("api?view=goals", {**owner, "X-Authenticated-Email": "unrelated.invalid"}, 403)
 pages = {
     v: api(v)
     for v in [
         "home",
+        "coach",
         "standings",
         "confidence",
         "goals",

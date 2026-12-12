@@ -22,6 +22,19 @@ try {
         const params = u.searchParams,
           view = params.get("view") || "home";
         const key = view + (params.get("page") === "2" ? "2" : "");
+        if (view === "coach" && params.has("empty"))
+          return route.fulfill({ json: { ...pages.coach, coach: null } });
+        if (view === "player" && pages.coach.coach) {
+          const { roster, feedback } = pages.coach.coach;
+          const row = roster.find((r) => String(r.id) === params.get("id"));
+          const today = row
+            ? { ...row, feedback: feedback.filter((m) => m.id === row.id) }
+            : null;
+          const result = { ...pages.player, today };
+          if (params.has("dailyOnly"))
+            Object.assign(result, { squads: [], profiles: [] });
+          return route.fulfill({ json: result });
+        }
         if (!pages[key]) failures.push([width, view, "missing test data"]);
         return route.fulfill({ json: pages[key] || {} });
       }
@@ -41,7 +54,7 @@ try {
       const info = await page.evaluate(() => {
         const problems = [];
         for (const node of document.querySelectorAll(
-          "main, section, .grid, .title, .tools, .teams, .fixture, .panel, .hero, .score, header, .results, .tenure, .receipt summary,nav",
+          "main, section, .grid, .title, .tools, .teams, .fixture, .panel, .hero, .score, header, .results, .tenure, .receipt summary,nav,.coachTop,.coachBrief,.coachBrief a,.coachSwitch,.goalRow,.periodGames a,.coachMetrics > div,.coachOption,.coachWeek > div,.mailEntry,.coachTable .scroll",
         )) {
           if (
             !node.clientWidth ||
@@ -78,6 +91,139 @@ try {
       "matches",
       await page.locator(".fixture").count(),
     );
+    const coach = pages.coach.coach;
+    if (coach) {
+      await page.locator('.coachBrief [href$="scope=recent"]').click();
+      await check("home-recent");
+      if (coach.games.length)
+        assert.equal(
+          await page
+            .getByRole("button", { name: "近五场" })
+            .getAttribute("aria-pressed"),
+          "true",
+        );
+      await page.goBack();
+      await check("home-recent-back");
+      const tab = (key) =>
+        page.locator('.coachTop nav [href$="tab=' + key + '"]');
+      await page.locator('.coachBrief [href$="tab=training"]').click();
+      await check("training");
+      assert.equal(
+        await page.locator(".mailEntry").count(),
+        coach.feedback.length,
+      );
+      assert.equal(
+        await page.locator(".coachWeek > div > span").count(),
+        coach.calendar.length,
+      );
+      await page.getByRole("button", { name: "职责有差异" }).click();
+      assert.equal(
+        await page.locator("tbody tr").count(),
+        coach.roster.filter((r) => r.different).length,
+      );
+      await page.getByRole("button", { name: "有反馈" }).click();
+      assert.equal(
+        await page.locator("tbody tr").count(),
+        coach.roster.filter(
+          (r) => r.plan && coach.feedback.some((m) => m.id === r.id),
+        ).length,
+      );
+      await page.getByRole("button", { name: "全部计划" }).click();
+      const search = page.getByLabel("搜索球员姓名");
+      await search.fill("no-such-player");
+      assert.equal(await page.locator("tbody tr").count(), 0);
+      await search.clear();
+      await tab("lineup").click();
+      await check("lineup");
+      assert.equal(
+        await page.locator(".coachFlag").count(),
+        coach.roster.filter((r) => r.selection?.review).length,
+      );
+      await page.getByRole("button", { name: "有限制" }).click();
+      assert.equal(
+        await page.locator("tbody tr").count(),
+        coach.roster.filter((r) => r.flags.length).length,
+      );
+      if (await page.locator(".coachOption a").count()) {
+        await page.locator(".coachOption a").first().click();
+        await check("lineup-player");
+        await page.goBack();
+        await check("lineup-back");
+      }
+      await tab("games").click();
+      await check("games");
+      if (coach.games.length) {
+        for (const [label, count] of [
+          ["近五场", Math.min(coach.games.length, 5)],
+          ["主场", coach.games.filter((g) => g.home).length],
+          ["客场", coach.games.filter((g) => !g.home).length],
+          ["本赛季", coach.games.length],
+        ]) {
+          await page.getByRole("button", { name: label, exact: true }).click();
+          if (count)
+            assert.ok(
+              (await page.locator(".coachRecord b").innerText()).startsWith(
+                count + " 场",
+              ),
+            );
+        }
+        if (coach.games.some((g) => g.goals)) {
+          const rows = page.locator(".goalRow");
+          assert.equal(await rows.count(), 6);
+          for (let i = 0; i < 6; i++) {
+            if ((await rows.nth(i).getAttribute("aria-pressed")) !== "true")
+              await rows.nth(i).click();
+            const games = coach.games.filter((g) =>
+              g.goals?.some(([m]) => Math.floor((m - 1) / 15) === i),
+            );
+            assert.equal(
+              await page.locator(".periodGames a").count(),
+              games.length,
+            );
+          }
+          await page
+            .getByRole("button", { name: "全部比赛", exact: true })
+            .click();
+          assert.equal(
+            await page.locator(".periodGames a").count(),
+            coach.games.length,
+          );
+          await check("all-matches");
+          await page.locator(".periodGames a").first().click();
+          await check("games-match");
+          await page.goBack();
+          await check("games-back");
+          assert.equal(
+            await page.locator(".periodGames a").count(),
+            coach.games.length,
+          );
+          const hit = coach.games.flatMap((g) => g.goals || [])[0];
+          if (hit) {
+            const period = Math.floor((hit[0] - 1) / 15);
+            await rows.nth(period).click();
+            await page.locator(".periodGames a").first().click();
+            await check("period-match");
+            await page.goBack();
+            await check("period-back");
+            assert.equal(
+              await rows.nth(period).getAttribute("aria-pressed"),
+              "true",
+            );
+          }
+        }
+      }
+      if (coach.roster.length) {
+        const id = coach.feedback.find((m) => m.id)?.id || coach.roster[0].id;
+        await page.goto(url + "?view=player&dailyOnly=1&id=" + id);
+        await check("daily-player");
+        assert.ok(await page.locator(".coachPlayer").isVisible());
+      }
+      await page.goto(url + "?view=coach&empty=1");
+      await check("coach-empty");
+      assert.ok(await page.getByText("等待执教快照").isVisible());
+      await page.goto(url);
+      await check("home-after-coach");
+    }
     await page.locator(".hero").click();
     await check("match");
     await page.goBack();
@@ -85,6 +231,7 @@ try {
     await page.locator(".tenure").first().click();
     await check("season");
     for (const view of [
+      "coach",
       "squad",
       "tactics",
       "standings",
@@ -100,10 +247,16 @@ try {
       await check(view);
       if (view === "squad") {
         const filter = page.locator("input[type=search]");
+        // The separate depth review has its own player links outside roster search.
+        const rosterLinks = page
+          .locator(".panel")
+          .filter({ has: filter })
+          .locator("tbody a");
+        assert.ok(await rosterLinks.count());
         await filter.fill("no-such-player");
-        assert.equal(await page.locator("table tbody a").count(), 0);
+        assert.equal(await rosterLinks.count(), 0);
         await filter.clear();
-        await page.locator("table tbody a").first().click();
+        await rosterLinks.first().click();
         await check("player");
       }
       if (view === "quality") {
@@ -133,7 +286,7 @@ try {
     console.log(
       "verified",
       width,
-      "10 navigation destinations + season, player and match, filters and pagination",
+      "11 navigation destinations + season, player and match, filters and pagination",
     );
   }
   console.log("issues", JSON.stringify(failures.slice(0, 10)));

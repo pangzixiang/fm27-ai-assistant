@@ -75,7 +75,12 @@ export function Table({ cols, rows, highlight = () => false }) {
           {rows.map((row, i) => (
             <tr key={i} className={highlight(row) ? "ours" : ""}>
               {row.map((v, j) => (
-                <td key={j}>{v ?? "—"}</td>
+                <td
+                  key={j}
+                  data-label={typeof cols[j] === "string" ? cols[j] : undefined}
+                >
+                  {v ?? "—"}
+                </td>
               ))}
             </tr>
           ))}

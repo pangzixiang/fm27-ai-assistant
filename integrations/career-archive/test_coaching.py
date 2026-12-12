@@ -90,7 +90,7 @@ class CoachingTest(unittest.TestCase):
     def test_away_and_unknowns(self):
         game = c.fixture(MATCH, "测试队")
         self.assertFalse(game["home"])
-        self.assertEqual(game["shots"], (7, 20))
+        self.assertEqual(game["shots"], [7, 20])
         self.assertIn("进失球 1∶3", c.summary("共", [game]))
         self.assertIsNone(c.fixture(dict(MATCH, opponentName="另一队"), "测试队"))
         self.assertIsNone(c.fixture(MATCH, "测试"))
@@ -119,13 +119,15 @@ class CoachingTest(unittest.TestCase):
                 [*timeline[:-1], dict(timeline[-1], summary="未标队伍")],
             )
         ]
-        line = c.goal_times(samples, "测试队")
+        games = [dict(g, goals=c.timed_goals(g, m, "测试队")) for g, m in samples]
+        line = c.goal_times(games)
+        self.assertEqual(c.timed_goals(dict(game, gf=0, ga=0), MATCH, "测试队"), [])
         self.assertIn("1/4", line)
         self.assertIn(
             "1–15′ 0∶1，16–30′ 0∶1，31–45′ 0∶0，46–60′ 0∶0，61–75′ 1∶0，76–90′ 0∶1",
             line,
         )
-        self.assertFalse(c.goal_times(samples[1:], "测试队"))
+        self.assertFalse(c.goal_times(games[1:]))
 
     def test_only_matched_monotonic_snapshots(self):
         def live(minute, s, x, match="m"):
@@ -146,7 +148,10 @@ class CoachingTest(unittest.TestCase):
         ]
         self.assertEqual(
             c.intervals(data, MATCH, "测试队"),
-            ["1–18′ 2∶4 / 0.10∶0.80", "35–50′ 2∶2 / 0.30∶0.40"],
+            [
+                {"start": 1, "end": 18, "shots": [2, 4], "xg": [0.1, 0.8]},
+                {"start": 35, "end": 50, "shots": [2, 2], "xg": [0.3, 0.4]},
+            ],
         )
 
     def test_central_and_wide_are_distinct_and_busy_players_need_cover(self):
@@ -175,7 +180,13 @@ class CoachingTest(unittest.TestCase):
             )
             for i, p in players.items()
         }
-        text = " ".join(c.position_checks(xi, players, profiles))
+        for slot in xi.values():
+            slot.extend(["role", "role"])
+        rows = c.positions(xi, players, profiles)
+        self.assertEqual([p["from"] for p in rows[1]["options"]], [None, "DMR"])
+        self.assertEqual(rows[1]["family"], "AMC")
+        self.assertFalse(rows[2]["review"])
+        text = " ".join(c.position_checks(rows, players, profiles))
         self.assertIn("甲 7/20", text)
         self.assertIn("乙 18（从DMR调位", text)
         self.assertIn("戊 18（未选入", text)
@@ -218,6 +229,37 @@ class CoachingTest(unittest.TestCase):
         self.assertIn("身份或计划待核实", text)
         self.assertNotIn("职责名称差异", text)
 
+    def test_snapshot_groups_mail_but_never_guesses_at_identity(self):
+        data = {}
+        group = {"reason": "无共同主因", "names": ["球员甲", "球员乙", "球员乙"]}
+        messages = {
+            "1": (DAY, c.feedback(MAIL)),
+            "2": (DAY, group),
+            "3": ("2031-01-04", c.feedback(MAIL)),
+        }
+        c.training_lines(PREP, messages, DAY, snapshot=data)
+        self.assertEqual(data["mailCount"], 3)
+        self.assertEqual(len(data["feedback"]), 3)
+        self.assertEqual(data["feedback"][0]["dates"], [DAY, "2031-01-04"])
+        self.assertEqual(data["feedback"][0]["status"], "empty")
+        self.assertEqual(data["feedback"][0]["id"], 77)
+        self.assertTrue(data["roster"][0]["different"])
+        self.assertTrue(data["calendar"][0]["recovery"])
+        self.assertNotIn(MAIL["body"], json.dumps(data, ensure_ascii=False))
+        players = PREP["get_squad"]["players"]
+        duplicate = dict(
+            PREP,
+            get_squad=dict(
+                PREP["get_squad"], players=[*players, [78, *players[0][1:]]]
+            ),
+        )
+        c.training_lines(duplicate, messages, DAY, snapshot=data)
+        self.assertIsNone(data["feedback"][0]["id"])
+        self.assertEqual(data["feedback"][0]["status"], "unmatched")
+        c.training_lines({}, messages, DAY, snapshot=data)
+        self.assertEqual(data["roster"], [])
+        self.assertEqual(data["feedback"][0]["status"], "unmatched")
+
     def test_scope_rewind_mail_dedup_and_incremental_import(self):
         src = sqlite3.connect(":memory:")
         self.addCleanup(src.close)
@@ -253,7 +295,9 @@ class CoachingTest(unittest.TestCase):
             "INSERT INTO packets VALUES('w','2026',?,'a','测试队','','rewind','{}')",
             (DAY,),
         )
-        self.assertNotIn("球员甲", c.build(self.db, STATE))
+        data = {}
+        self.assertNotIn("球员甲", c.build(self.db, STATE, data))
+        self.assertEqual(data["feedback"], [])
 
     def test_official_current_league_only(self):
         standing = {
@@ -285,7 +329,14 @@ class CoachingTest(unittest.TestCase):
                 "INSERT INTO matches VALUES(?,?,?,'测试队',?,'2026',?,?)",
                 (str(i), str(i), branch, day, official, json.dumps({"match": match})),
             )
-        brief = c.build(self.db, STATE)
+        data = {}
+        brief = c.build(self.db, STATE, data)
+        self.assertEqual(len(data["games"]), 1)
+        self.assertEqual(data["games"][0]["attempt"], "0")
+        self.assertIsNone(data["games"][0]["goals"])
+        self.assertEqual(data, json.loads(json.dumps(data)))
+        c.build(self.db, {}, data)
+        self.assertEqual(data, {})
         self.assertIn("客场1场", brief)
         self.assertIn("共1场", brief)
         self.assertNotIn("降级区", brief)

@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { ChevronRight, CalendarDays, Flag, ArrowUpRight } from "lucide-react";
+import { CoachBrief } from "./coach.jsx";
 import { score, history, season, summary, clean } from "./model";
 import {
   Empty,
@@ -189,6 +190,7 @@ export function Home({ d }) {
           <More to="tactics">备战</More>
         </div>
       )}
+      <CoachBrief d={d} />
       <div className="grid bodyGrid">
         <Panel
           title="比赛记录"
