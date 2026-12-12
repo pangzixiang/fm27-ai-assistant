@@ -1,0 +1,224 @@
+.competition,
+.matchMeta,
+.heroFoot,
+.matchSearch,
+.cupName,
+.cupRecord,
+.cupToggle {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 9px;
+}
+
+.competition {
+  gap: 4px 6px;
+  margin-block: 3px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.competition small {
+  flex-basis: 100%;
+  font-size: 12px;
+}
+.typeLabel {
+  color: #465975;
+  background: #edf1f6;
+  font-weight: 650;
+  font-size: 12px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+  text-shadow: none;
+}
+.typeLabel[data-kind="league"] {
+  color: #1d52ac;
+  background: #e6efff;
+}
+.typeLabel[data-kind="cup"],
+.phasePoints {
+  color: #6939a3;
+  background: #f1eaff;
+}
+.typeLabel[data-kind="friendly"] {
+  color: #735418;
+  background: #fff1d0;
+}
+.heroFoot,
+.heroFoot .competition {
+  justify-content: center;
+}
+.heroFoot .competition,
+.heroFoot small {
+  color: inherit;
+}
+.heroFoot .competition {
+  font-size: inherit;
+}
+.matchSearch {
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.matchSearch .filter {
+  flex: 1 1 150px;
+  max-width: 320px;
+}
+.competitionSelect {
+  padding: 6px 8px;
+  max-width: min(58%, 230px);
+  font-size: 14px;
+  line-height: 1.5;
+  min-height: 36px;
+}
+.overview h2 .more {
+  font-size: inherit;
+  font-weight: 700;
+  color: inherit;
+}
+.fixture .date {
+  line-height: 1.35;
+  min-width: 0;
+}
+@container (min-width: 441px) {
+  .fixture {
+    grid-template-columns: minmax(114px, 24%) minmax(0, 1fr) 28px 16px;
+  }
+}
+@container (max-width: 440px) {
+  .fixture .date {
+    align-items: baseline;
+  }
+  .fixture .competition {
+    flex: 1;
+    font-size: 12px;
+    margin: 0;
+  }
+  .fixture time {
+    white-space: nowrap;
+  }
+  .competitionSelect {
+    font-size: 13px;
+  }
+}
+
+.cups .title {
+  margin-bottom: 10px;
+}
+.cups .more {
+  white-space: normal;
+}
+.cupRow {
+  border-top: 1px solid var(--line);
+}
+.cupRow:last-child {
+  margin-bottom: -8px;
+}
+.cupSummary {
+  width: 100%;
+  border: none;
+  padding: 15px 0;
+  text-align: left;
+  border-radius: 0;
+  display: grid;
+  grid-template-columns:
+    minmax(0, 1.1fr) minmax(134px, 0.85fr) minmax(0, 1.4fr)
+    auto;
+  gap: 12px;
+  font-size: 14px;
+}
+.cupSummary:hover {
+  background: #f6f9ff;
+  color: var(--ink);
+}
+.cupName {
+  font-size: 16px;
+}
+.cupName svg,
+.cupNote {
+  color: #6939a3;
+}
+.phasePoints {
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.cupRecord {
+  column-gap: 16px;
+}
+.cupRecord strong {
+  font-size: 15px;
+}
+.cupLatest {
+  display: grid;
+  gap: 4px;
+}
+.cupLatest small {
+  margin-right: 10px;
+}
+.cupNote {
+  font-size: 13px;
+}
+.cupToggle {
+  color: var(--blue);
+  font-size: 13px;
+  font-weight: 600;
+  gap: 4px;
+}
+.cupSummary[aria-expanded="true"] .cupToggle svg {
+  transform: rotate(180deg);
+}
+.cupDetails {
+  padding: 0 0 12px;
+  max-width: 820px;
+  margin-inline: auto;
+}
+.cupDetails > small {
+  display: block;
+}
+.cupSchedule {
+  padding: 6px 14px;
+  border-radius: 8px;
+  background: #f5f8fd;
+  font-size: 14px;
+}
+.cupSchedule > div {
+  display: grid;
+  align-items: baseline;
+  grid-template-columns: auto 1fr auto;
+  gap: 10px;
+  padding: 6px 0;
+}
+@container (max-width: 760px) {
+  .cupSummary {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 7px;
+  }
+  .cupName,
+  .cupRecord,
+  .cupLatest {
+    grid-column: 1;
+  }
+  .cupToggle {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .cupLatest {
+    grid-column: 1/-1;
+    font-size: 13px;
+  }
+  .cupName {
+    font-size: 15px;
+    gap: 5px;
+  }
+  .cupName svg {
+    display: none;
+  }
+  .cupSchedule {
+    padding-inline: 8px;
+    font-size: 13px;
+  }
+}

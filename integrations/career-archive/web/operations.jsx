@@ -1,8 +1,11 @@
 import React, { useState } from "react";
-import { statusNames, clean, groupBy, tacticName } from "./model";
+import { statusNames, clean, groupBy, tacticName, season } from "./model";
+import { kindOf } from "./competitions.js";
 import {
   Empty,
   Panel,
+  Competition,
+  More,
   Table,
   Filter,
   Pager,
@@ -239,6 +242,11 @@ function Attempt({ r }) {
   const m = r.body.match,
     stats = m.dataHubSummary || {},
     live = r.packets.filter((p) => p.kind === "live").map((p) => p.body);
+  const game = {
+    competition: stats.Competition,
+    standing: r.body.standing,
+    annotation: r.annotation,
+  };
   const first = live.find((b) => b.lineup?.length);
   const states = live
     .map((b) => [b.minute + "′", tacticName(b), b.mentality])
@@ -253,11 +261,30 @@ function Attempt({ r }) {
     <>
       <div className="grid">
         <div>
-          <Panel title={m.finalScore}>
-            <small>
-              {r.day}　{stats.Competition}　
-              {r.official ? "正式赛果" : "未计入正式赛果"}
-            </small>
+          <Panel
+            title={m.finalScore}
+            aside={
+              kindOf(game) === "cup" &&
+              !!r.official && (
+                <More
+                  to="standings"
+                  params={{
+                    club: r.club,
+                    season: season(r.day),
+                    cup: game.competition,
+                  }}
+                >
+                  查看杯赛
+                </More>
+              )
+            }
+          >
+            <div className="matchMeta">
+              <small>
+                {r.day}　{r.official ? "正式赛果" : "未计入正式赛果"}
+              </small>
+              <Competition m={game} />
+            </div>
             <Pairs
               items={[
                 ["Shots", "射门"],

@@ -42,14 +42,54 @@ async fn records(tx: &Transaction<'_>, kinds: &[&str], club: &str) -> Result<Vec
     rows(tx,"SELECT row_to_json(r) FROM records r WHERE kind=ANY($1) AND ($2='' OR club=$2) ORDER BY at,id",&[&kinds,&club]).await
 }
 
+// A report has a branch and a game day but no attempt ID. Do not reuse a report
+// across replays or a second match on the same day, even with an identical score.
+async fn annotate_results(tx: &Transaction<'_>, matches: &mut [Value]) -> Result<(), Error> {
+    let ids: Vec<_> = matches
+        .iter()
+        .filter(|m| m["official"] == 1)
+        .filter_map(|m| m["attempt"].as_str())
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let hints = tx.query(
+        r"SELECT DISTINCT ON (m.attempt) m.attempt, m.day, m.body#>>'{match,dataHubSummary,Competition}',
+              m.body#>>'{match,finalScore}', left(split_part(r.body->>'text',chr(10),1),240)
+           FROM results m JOIN records r USING(branch,club,day)
+           WHERE m.official=1 AND m.attempt=ANY($1) AND r.kind='report' AND r.at>=m.at
+             AND NOT EXISTS (SELECT FROM matches a WHERE a.branch=m.branch AND a.club=m.club
+                              AND a.day=m.day AND a.attempt<>m.attempt)
+           ORDER BY m.attempt,r.at DESC,r.id DESC", &[&ids]).await?;
+    let notes: std::collections::HashMap<_, _> = hints
+        .iter()
+        .map(|r| {
+            let field = |i: usize| r.get::<_, Option<&str>>(i).unwrap_or_default();
+            (
+                field(0),
+                crate::report::annotation(field(4), field(1), field(2), field(3)),
+            )
+        })
+        .filter(|(_, v)| !v.is_null())
+        .collect();
+    for m in matches {
+        if let Some(note) = m["attempt"].as_str().and_then(|id| notes.get(id)) {
+            m["annotation"] = note.clone();
+        }
+    }
+    Ok(())
+}
+
 async fn match_page(tx: &Transaction<'_>, id: &str) -> Result<Value, Error> {
     let mut attempts=rows(tx,"SELECT row_to_json(r) FROM results r WHERE fixture=(SELECT fixture FROM matches WHERE attempt=$1)
                   ORDER BY (attempt=$1) DESC, at DESC",&[&id]).await?;
+    annotate_results(tx, &mut attempts).await?;
     let Some(first) = attempts.first() else {
         return Err(Error(StatusCode::NOT_FOUND, "没有找到这场比赛。"));
     };
     let club = first["club"].as_str().unwrap_or("").to_owned();
     let day = first["day"].as_str().unwrap_or("").to_owned();
+    let selected_branch = first["branch"].as_str().unwrap_or("").to_owned();
     let fixture = first["body"]["match"]["matchId"]
         .as_str()
         .unwrap_or("")
@@ -77,7 +117,7 @@ async fn match_page(tx: &Transaction<'_>, id: &str) -> Result<Value, Error> {
         (SELECT FROM records k WHERE k.club=$1 AND k.day=$2 AND k.kind='kickoff' AND k.body->>'fixture'=$3
           AND k.attempt=r.attempt AND k.branch=r.branch AND NOT EXISTS(SELECT FROM matches WHERE attempt=k.attempt))
         ORDER BY r.at,r.id",&[&club,&day,&fixture]).await?;
-    let report=tx.query_opt("SELECT body->>'text' FROM records WHERE kind='report' AND club=$1 AND day=$2 ORDER BY at DESC,id DESC LIMIT 1",&[&club,&day]).await?.and_then(|r|r.get::<_,Option<String>>(0));
+    let report=tx.query_opt("SELECT body->>'text' FROM records WHERE kind='report' AND club=$1 AND day=$2 AND branch=$3 ORDER BY at DESC,id DESC LIMIT 1",&[&club,&day,&selected_branch]).await?.and_then(|r|r.get::<_,Option<String>>(0));
     Ok(json!({"attempts":attempts,"interrupted":interrupted,"report":report}))
 }
 
@@ -146,12 +186,14 @@ async fn page(tx: &Transaction<'_>, p: &Params) -> Result<Value, Error> {
         view,
         "home" | "season" | "stories" | "tactics" | "standings" | "player"
     ) {
-        data["matches"]=Value::Array(rows(tx,"SELECT json_build_object('day',day,'club',club,'branch',branch,
+        let mut games=rows(tx,"SELECT json_build_object('day',day,'club',club,'branch',branch,
             'attempt',attempt,'official',official,'score',body#>>'{match,finalScore}','opponent',body#>>'{match,opponentName}',
             'competition',body#>>'{match,dataHubSummary,Competition}','standing',body->>'standing')
             FROM results m WHERE official=1 OR ($1 AND NOT EXISTS
                 (SELECT FROM matches f WHERE f.fixture=m.fixture AND f.official=1))
-            ORDER BY day DESC,at DESC",&[&(view=="home")]).await?);
+            ORDER BY day DESC,at DESC",&[&(view=="home")]).await?;
+        annotate_results(tx, &mut games).await?;
+        data["matches"] = Value::Array(games);
     }
     if matches!(view, "home" | "season") {
         data["history"]=Value::Array(rows(tx,"SELECT json_build_object('club',club,'season',season,'summary',summary,'source',s.value::json)

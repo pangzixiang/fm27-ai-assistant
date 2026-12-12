@@ -1,9 +1,12 @@
 import React, { useState } from "react";
 import { ChevronRight, CalendarDays, Flag, ArrowUpRight } from "lucide-react";
 import { CoachBrief } from "./coach.jsx";
+import { Cups, useGames } from "./competitions.jsx";
+import { filterGames, kindOf, standings } from "./competitions.js";
 import { score, history, season, summary, clean } from "./model";
 import {
   Empty,
+  Competition,
   Panel,
   Link,
   More,
@@ -101,7 +104,8 @@ function Hero({ m }) {
         <h2>{m.score}</h2>
       )}
       <div className="heroFoot">
-        {m.day}　{m.competition || ""}
+        <time>{m.day}</time>
+        <Competition m={m} />
       </div>
     </MatchLink>
   );
@@ -127,19 +131,33 @@ function Timeline({ items }) {
     </div>
   );
 }
-export function Home({ d }) {
+export function Home({ d, p }) {
   const [q, set] = useState("");
   const data = history(d),
-    list = d.matches.filter((r) => r.official),
-    pending = d.matches.filter((r) => !r.official);
+    list = d.matches.filter((r) => r.official);
   const b = d.board || {},
     club = b.club || list[0]?.club;
   const period = season(d.connection?.day || b.day || list[0]?.day);
   const current = list.filter(
-    (m) => m.club === club && season(m.day) === period,
+    (m) =>
+      m.club === club &&
+      (!b.branch || m.branch === b.branch) &&
+      season(m.day) === period,
   );
+  const record = useGames(current, p, "record");
+  const results = useGames(d.matches, p);
+  const filtered = filterGames(results.games, "", q);
+  const visible = filtered.filter((m) => m.official);
+  const waiting = filtered.filter((m) => !m.official);
   const game = b.next,
-    latest = d.timeline.filter((r) => r.kind === "standing").at(-1);
+    latest = d.timeline
+      .filter(
+        (r) =>
+          r.kind === "standing" &&
+          (!b.branch || r.branch === b.branch) &&
+          season(r.day) === period,
+      )
+      .at(-1);
   const upcoming =
     game?.opponent &&
     game.date >= (d.connection?.day || b.day || "") &&
@@ -159,19 +177,28 @@ export function Home({ d }) {
           </Panel>
         )}
         <Panel
-          title={period + " 赛季"}
-          aside={
-            <More to="season" params={{ season: period, club }}>
-              赛季详情
+          title={
+            <More
+              to="season"
+              params={{
+                season: period,
+                club,
+                ...(record.filter && { competition: record.filter }),
+              }}
+            >
+              {period} 赛季
             </More>
           }
+          aside={record.control}
         >
-          <Record matches={current} />
-          <Link className="rank" to="standings">
+          <Record matches={record.games} />
+          <Link className="rank" to="standings" params={record.cupParams}>
             <span>
-              {latest?.body.standing
-                ?.replace(" · ", "　第 ")
-                ?.replace(/第 (\d+)$/, "第 $1 名") || "联赛积分榜"}
+              {record.filter === "cup" || record.cupParams.cup
+                ? "查看" + record.label + "赛程与赛果"
+                : latest?.body.standing
+                    ?.replace(" · ", "　第 ")
+                    ?.replace(/第 (\d+)$/, "第 $1 名") || "积分榜与杯赛"}
             </span>
             <ChevronRight size={15} />
           </Link>
@@ -192,22 +219,20 @@ export function Home({ d }) {
       )}
       <CoachBrief d={d} />
       <div className="grid bodyGrid">
-        <Panel
-          title="比赛记录"
-          aside={<Filter value={q} set={set} placeholder="球队、赛事或日期" />}
-        >
-          <Fixtures
-            matches={list.filter((m) =>
-              [m.score, m.competition, m.day]
-                .join(" ")
-                .toLowerCase()
-                .includes(q.trim().toLowerCase()),
-            )}
-          />
-          {pending.length > 0 && (
+        <Panel title="比赛记录" aside={results.control}>
+          <div className="matchSearch">
+            <Filter value={q} set={set} placeholder="球队、赛事或日期" />
+            <small aria-live="polite">{visible.length} 场已归档</small>
+          </div>
+          {visible.length ? (
+            <Fixtures matches={visible} key={results.filter} />
+          ) : (
+            <Empty>没有符合条件的正式赛果。</Empty>
+          )}
+          {waiting.length > 0 && (
             <details>
-              <summary>待核对正式存档　{pending.length}</summary>
-              <Fixtures matches={pending} />
+              <summary>待核对正式存档　{waiting.length}</summary>
+              <Fixtures matches={waiting} />
             </details>
           )}
         </Panel>
@@ -229,11 +254,7 @@ function Progress({ rows }) {
   const points = [0];
   for (const r of [...rows].reverse()) {
     const s = score(r);
-    if (
-      s &&
-      r.competition &&
-      r.standing?.split("·")[0].trim() === r.competition
-    )
+    if (s && kindOf(r) === "league")
       points.push(points.at(-1) + (s.gf > s.ga ? 3 : s.gf === s.ga ? 1 : 0));
   }
   if (points.length === 1) return null;
@@ -282,6 +303,7 @@ export function Season({ d, p }) {
   const matches = d.matches.filter(
     (m) => m.club === p.club && season(m.day) === p.season,
   );
+  const results = useGames(matches, p);
   const h = history(d).find((h) => h.club === p.club && h.season === p.season);
   const ranks = d.timeline.filter(
     (r) => r.kind === "standing" && r.body.standing,
@@ -290,8 +312,8 @@ export function Season({ d, p }) {
     <>
       <Panel title={p.season + "　" + p.club}>
         <div className="actions">
-          <More to="standings" params={params}>
-            查看积分榜
+          <More to="standings" params={{ ...params, ...results.cupParams }}>
+            积分榜与杯赛
           </More>
           <More to="confidence" params={params}>
             董事会与帅位
@@ -307,13 +329,13 @@ export function Season({ d, p }) {
       </Panel>
       <div className="grid">
         <div>
-          <Panel title="正式赛果">
-            <Fixtures matches={matches} full />
+          <Panel title="正式赛果" aside={results.control}>
+            <Fixtures matches={results.games} full />
           </Panel>
         </div>
         <div>
-          <Panel title="赛季战绩">
-            <Record matches={matches} />
+          <Panel title="赛季战绩" aside={<small>{results.label}</small>}>
+            <Record matches={results.games} />
           </Panel>
           <Progress rows={matches} />
           <Panel title="排名变化">
@@ -332,38 +354,25 @@ export function Season({ d, p }) {
     </>
   );
 }
-export function Standings({ d }) {
-  const ranked = d.timeline.filter(
-    (r) => r.kind === "standing" && r.body.standing,
+export function Standings({ d, p }) {
+  const scope = standings(d, p);
+  return (
+    <>
+      <Cups scope={scope} p={p} />
+      {scope.last ? (
+        <League scope={scope} />
+      ) : (
+        <Panel title="联赛积分榜">
+          <Empty>该赛季尚无联赛排名记录。</Empty>
+        </Panel>
+      )}
+    </>
   );
-  const last = ranked.at(-1);
-  if (!last)
-    return (
-      <Panel>
-        <Empty>该赛季尚无积分榜记录。</Empty>
-      </Panel>
-    );
-  const { club, branch, day } = last,
-    term = season(day),
-    comp = last.body.standing.split(" · ")[0];
-  const full = ranked
-    .filter(
-      (r) =>
-        r.branch === branch &&
-        season(r.day) === term &&
-        r.body.leagueTable?.length &&
-        r.body.standing.split(" · ")[0] === comp,
-    )
-    .at(-1);
-  const feedback = d.timeline
-    .filter(
-      (r) =>
-        r.kind === "confidence" &&
-        r.branch === branch &&
-        season(r.day) === term &&
-        r.day <= day,
-    )
-    .at(-1);
+}
+function League({ scope }) {
+  const { last, full, feedback, club, term, league } = scope;
+  const { day } = last;
+  const comp = last.body.standing.split("·")[0].trim();
   const rows = full
     ? [...full.body.leagueTable]
         .sort((a, b) => a.position - b.position)
@@ -384,9 +393,17 @@ export function Standings({ d }) {
     <Panel
       title={term + "　" + comp}
       aside={
-        <More to="confidence" params={{ club, season: term }}>
-          董事会与帅位
-        </More>
+        <div className="actions">
+          <More
+            to="season"
+            params={{ club, season: term, competition: "league" }}
+          >
+            联赛赛果
+          </More>
+          <More to="confidence" params={{ club, season: term }}>
+            董事会与帅位
+          </More>
+        </div>
       }
     >
       <p>
@@ -421,15 +438,7 @@ export function Standings({ d }) {
       ) : (
         <>
           <Empty>当前快照仅有本队名次。下面统计已归档的联赛比赛。</Empty>
-          <Record
-            matches={d.matches.filter(
-              (r) =>
-                r.branch === branch &&
-                r.competition === comp &&
-                season(r.day) === term &&
-                r.day <= day,
-            )}
-          />
+          <Record matches={league} />
         </>
       )}
     </Panel>

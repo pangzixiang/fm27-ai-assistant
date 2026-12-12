@@ -1,3 +1,4 @@
+import { useGames } from "./competitions.jsx";
 import React, { useState } from "react";
 import {
   players,
@@ -170,6 +171,7 @@ function Board({ board }) {
   );
 }
 export function Tactics({ d, p }) {
+  const results = useGames(d.matches, p);
   const samples = groupBy(d.samples, (s) => s.attempt);
   const opening = new Map();
   for (const m of d.matches) {
@@ -216,8 +218,8 @@ export function Tactics({ d, p }) {
         />
       </details>
       <Operations d={d} p={p} />
-      <Panel title="逐场阵容与比赛事件">
-        <Fixtures matches={d.matches} />
+      <Panel title="逐场阵容与比赛事件" aside={results.control}>
+        <Fixtures key={results.filter} matches={results.games} />
       </Panel>
     </>
   );

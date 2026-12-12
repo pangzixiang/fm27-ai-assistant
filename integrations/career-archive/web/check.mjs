@@ -2,7 +2,10 @@
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { season, totals } from "./model.js";
+import { kindOf, standings } from "./competitions.js";
 const pages = JSON.parse(readFileSync(0, "utf8"));
+const shootout = pages.cupMatch?.match.attempts[0];
 const chromiumPath = process.env.CHROME_BIN;
 const browser = await chromium.launch({ executablePath: chromiumPath });
 const failures = [];
@@ -22,6 +25,18 @@ try {
         const params = u.searchParams,
           view = params.get("view") || "home";
         const key = view + (params.get("page") === "2" ? "2" : "");
+        if (shootout) {
+          if (view === "match" && params.get("id") === shootout.attempt)
+            return route.fulfill({ json: pages.cupMatch });
+          if (
+            params.get("club") === shootout.club &&
+            params.get("season") === season(shootout.day) &&
+            ["standings", "season"].includes(view)
+          )
+            return route.fulfill({
+              json: view === "standings" ? pages.cupStandings : pages.cupSeason,
+            });
+        }
         if (view === "coach" && params.has("empty"))
           return route.fulfill({ json: { ...pages.coach, coach: null } });
         if (view === "player" && pages.coach.coach) {
@@ -54,7 +69,7 @@ try {
       const info = await page.evaluate(() => {
         const problems = [];
         for (const node of document.querySelectorAll(
-          "main, section, .grid, .title, .tools, .teams, .fixture, .panel, .hero, .score, header, .results, .tenure, .receipt summary,nav,.coachTop,.coachBrief,.coachBrief a,.coachSwitch,.goalRow,.periodGames a,.coachMetrics > div,.coachOption,.coachWeek > div,.mailEntry,.coachTable .scroll,.reviewNav,.reviewPage,.reviewPage .scroll,.reviewSelect,.reviewEvent,.reviewLine,.reviewAdvice,.planResult summary,.yheader,.ystamp,.yfacts,.ynotes,.ycall",
+          "main, section, .grid, .title, .tools, .teams, .fixture, .panel, .hero, .score, header, .results, .tenure, .receipt summary,nav,.coachTop,.coachBrief,.coachBrief a,.coachSwitch,.goalRow,.periodGames a,.coachMetrics > div,.coachOption,.coachWeek > div,.mailEntry,.coachTable .scroll,.reviewNav,.reviewPage,.reviewPage .scroll,.reviewSelect,.reviewEvent,.reviewLine,.reviewAdvice,.planResult summary,.yheader,.ystamp,.yfacts,.ynotes,.ycall,.cupSummary,.cupLatest,.cupRecord,.cupSchedule,.cupSchedule > div,.cupName,.cupDetails,.competition,.matchMeta,.matchSearch,.date",
         )) {
           if (
             !node.clientWidth ||
@@ -91,6 +106,103 @@ try {
       "matches",
       await page.locator(".fixture").count(),
     );
+    const cupResults = pages.home.matches.filter(
+      (m) => m.official && kindOf(m) === "cup",
+    );
+    const chooser = page.getByLabel("按赛事筛选比赛");
+    if (cupResults.length) {
+      await chooser.selectOption("cup");
+      await check("filtered-cups");
+      assert.equal(
+        await page.locator(".bodyGrid .fixture:visible").count(),
+        Math.min(8, cupResults.length),
+      );
+      assert.equal(
+        await page
+          .locator(".bodyGrid .fixture:visible [data-kind=cup]")
+          .count(),
+        Math.min(8, cupResults.length),
+      );
+      const name =
+        shootout?.body.match.dataHubSummary.Competition ||
+        cupResults[0].competition;
+      await chooser.selectOption("name:" + name);
+      const search = page.getByLabel("球队、赛事或日期");
+      await search.fill("no-such-opponent");
+      assert.equal(await page.locator(".bodyGrid .fixture:visible").count(), 0);
+      await search.clear();
+      if (shootout) {
+        if (await page.locator(".bodyGrid .all:visible").count())
+          await page.locator(".bodyGrid .all:visible").click();
+        await page
+          .locator('.bodyGrid .fixture[href*="' + shootout.attempt + '"]')
+          .click();
+        await check("shootout");
+        assert.ok(
+          (await page.locator(".matchMeta").first().innerText()).includes(
+            "点球 " + shootout.annotation.penalties,
+          ),
+        );
+        await page.getByText("查看杯赛", { exact: true }).first().click();
+        await check("historical-cup");
+        assert.ok(
+          (await page.locator(".cupDetails").innerText()).includes(
+            "点球 " + shootout.annotation.penalties,
+          ),
+        );
+        await page.locator(".cups .more").click();
+        await check("historical-season");
+        assert.equal(await chooser.inputValue(), "cup");
+        const cupGames = cupResults.filter(
+          (m) =>
+            m.club === shootout.club && season(m.day) === season(shootout.day),
+        );
+        assert.equal(await page.locator(".fixture").count(), cupGames.length);
+        const result = totals(cupGames);
+        assert.deepEqual(
+          await page.locator(".results b").allTextContents(),
+          [result.win, result.draw, result.loss].map(String),
+        );
+        const league = await page
+          .locator(".chart")
+          .first()
+          .getAttribute("aria-label");
+        await chooser.selectOption("league");
+        assert.equal(
+          await page.locator(".chart").first().getAttribute("aria-label"),
+          league,
+        );
+        assert.equal(await page.locator(".fixture [data-kind=cup]").count(), 0);
+        for (const section of ["historical-cup", "shootout", "filtered-home"]) {
+          await page.goBack();
+          await check("back-to-" + section);
+        }
+        assert.equal(await chooser.inputValue(), "name:" + name);
+      }
+      await chooser.selectOption("");
+    }
+    const currentCups = standings(pages.standings).cups.find(
+      (c) => c.matches.length,
+    );
+    if (currentCups) {
+      const current = page.getByLabel("本赛季战绩筛选");
+      await current.selectOption("name:" + currentCups.name);
+      const { win, draw, loss } = currentCups.stats;
+      assert.deepEqual(
+        await page.locator(".overview .results b").allTextContents(),
+        [win, draw, loss].map(String),
+      );
+      await page.locator(".rank").click();
+      await check("current-cup");
+      assert.equal(
+        await page.locator(".cupDetails .fixture").count(),
+        currentCups.matches.length,
+      );
+      await page.goBack();
+      await check("back-from-current-cup");
+      assert.equal(await current.inputValue(), "name:" + currentCups.name);
+      await current.selectOption("");
+    }
     const coach = pages.coach.coach;
     if (coach) {
       await page.locator('.coachBrief [href$="scope=recent"]').click();
@@ -388,8 +500,30 @@ try {
         await page.getByLabel("上一页").click();
         await check("page1");
       }
-      if (view === "standings")
+      if (view === "standings") {
         assert.ok((await page.locator("tr.ours").count()) >= 1);
+        const scope = standings(pages.standings);
+        assert.equal(
+          await page.locator(".cupSummary").count(),
+          scope.cups.length,
+        );
+        for (const [i, cup] of scope.cups.entries()) {
+          const button = page.locator(".cupSummary").nth(i);
+          assert.ok((await button.innerText()).includes(cup.name));
+          await button.click();
+          await check("expanded-cup");
+          assert.equal(
+            await page.locator(".cupDetails .fixture").count(),
+            cup.matches.length,
+          );
+          assert.equal(
+            await page.locator(".cupSchedule > div").count(),
+            cup.upcoming.length,
+          );
+          await button.click();
+          assert.equal(await page.locator(".cupDetails").count(), 0);
+        }
+      }
       if (view === "goals")
         assert.ok(await page.locator("textarea").isVisible());
       if (view === "tactics") {

@@ -1,6 +1,7 @@
 mod data;
 mod dispatch;
 mod operations;
+mod report;
 
 use axum::{
     Json, Router,

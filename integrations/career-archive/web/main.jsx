@@ -27,6 +27,7 @@ import { Player, Squad, Tactics, Transfers } from "./team";
 import { Coach } from "./coach.jsx";
 import { Dispatch } from "./dispatch.jsx";
 import "./main.css";
+import "./competitions.css";
 import "./coach.css";
 import "./review.css";
 import { Academy } from "./academy";

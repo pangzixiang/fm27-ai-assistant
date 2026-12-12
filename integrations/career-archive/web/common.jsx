@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { ChevronRight, Search, ChevronLeft, ArrowUpRight } from "lucide-react";
 import { score, totals, clean } from "./model";
+import { annotationText, kinds, kindOf, nameOf } from "./competitions.js";
 
 export const url = (view, params = {}) =>
   "?" + new URLSearchParams({ view, ...params });
@@ -48,9 +49,27 @@ export const PlayerLink = ({ id, children }) =>
   ) : (
     children
   );
+export function Competition({ m }) {
+  const kind = kindOf(m);
+  const note = annotationText(m);
+  return (
+    <span className="competition">
+      <span className="typeLabel" data-kind={kind}>
+        {kinds[kind]}
+      </span>
+      {nameOf(m) && nameOf(m) !== kinds[kind] && <span>{nameOf(m)}</span>}
+      {note && <small>赛报　{note}</small>}
+    </span>
+  );
+}
 export const MatchLink = ({ m, children, ...rest }) => (
   <Link to="match" params={{ id: m.attempt }} {...rest}>
-    {children || m.score}
+    {children || (
+      <>
+        {m.score}
+        <Competition m={m} />
+      </>
+    )}
   </Link>
 );
 export const More = ({ to, params, children, hash }) => (
@@ -143,8 +162,8 @@ export function Fixtures({ matches, full = false }) {
         return (
           <MatchLink key={m.attempt} m={m} className="fixture">
             <span className="date">
-              {m.day}
-              <small>{m.competition || "赛事未记录"}</small>
+              <time>{m.day}</time>
+              <Competition m={m} />
             </span>
             {s ? (
               <>
@@ -211,6 +230,9 @@ export function Record({ matches }) {
           进 {gf} 球　失 {ga} 球
         </span>
       </div>
+      {matches.some((m) => m.annotation?.penalties) && (
+        <small>胜平负按终场比分统计，点球大战单列。</small>
+      )}
     </div>
   );
 }
