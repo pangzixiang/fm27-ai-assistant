@@ -4,6 +4,10 @@
 
 An MCP server for Football Manager 27 on Windows. Open the game from Steam and use your own agent session for game data and previews. After you confirm a change, the MCP submits it and reads back the result from FM27.
 
+## Connecting to v2.3.0
+
+All 50 tool names remain available. Each new MCP session starts in `assisted` mode. Check the active save after reconnecting and use `set_autonomy_policy` in the same session with the player's consent. Direct actions such as advancing, loading and saving require `supervised` or `full_auto`. The latter also confirms proposals automatically. Background clients should pass `allow_navigation=false` where supported. After a disconnect, check the original request with `check_proposal` and verify the game state before retrying.
+
 ## Install and connect
 
 Download the full package and checksum from the [v2.1.7 release](https://github.com/pangzixiang/fm27-ai-assistant/releases/tag/v2.1.7). Copy the [installation prompt](INSTALL.md) to your agent to verify and install the package on Windows.

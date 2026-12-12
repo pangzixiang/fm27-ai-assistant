@@ -36,6 +36,15 @@ internal static partial class NativeClubAndTransfers
         }
     }
 
+    internal static PlayerSearchSnapshot ReadVisibleMarket(string? json, int limit)
+    {
+        var criteria = SearchCriteria.Read(json);
+        if (!string.IsNullOrWhiteSpace(criteria.Query))
+            return new PlayerSearchSnapshot { NavigationHint = "Name search requires allow_navigation=true." };
+        return ReadMarketOnMainThread(criteria, limit, []) with
+            { NavigationHint = "Current market rows only. Native filters were not changed." };
+    }
+
     public static async Task<PlayerSearchSnapshot> QuerySearchPlayersAutoNavAsync(string? filterJson, int limit, CancellationToken ct)
     {
         var criteria = SearchCriteria.Read(filterJson);

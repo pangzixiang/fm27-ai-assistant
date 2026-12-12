@@ -28,7 +28,7 @@ internal static class NativeJobCentreController
         (string.IsNullOrWhiteSpace(header.Save.ClubId) || header.Save.ClubId == "0") &&
         !string.IsNullOrWhiteSpace(header.Save.ManagerName);
 
-    public static async Task<JobCentreSnapshot> QueryJobCentreAsync(string? requestJson, CancellationToken ct)
+    public static async Task<JobCentreSnapshot> QueryJobCentreAsync(string? requestJson, CancellationToken ct, bool passive = false)
     {
         var view = "vacancies";
         string? search = null;
@@ -46,6 +46,7 @@ internal static class NativeJobCentreController
         }
         catch { }
 
+        if (passive) return await MainThreadDispatcher.RunAsync(() => ReadJobCentreOnMainThread(view, search), ct);
         await NavigateToJobCentreAsync(view, ct);
         return await WaitForJobCentreRowsAsync(view, search, ct);
     }

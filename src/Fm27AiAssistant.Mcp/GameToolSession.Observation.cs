@@ -53,12 +53,15 @@ internal sealed partial class GameToolSession
                 throw new ArgumentException("filters and table_id require section=rows.");
             var request = new ScreenSnapshotRequest(section, query,
                 ReadInt(arguments, "offset", 0, 0, int.MaxValue), ReadInt(arguments, "limit", section == "rows" ? 25 : 100, 1, 300), tableId, filters);
-            result = Reply(new { ok = true, data = await game.QueryScreenSnapshotAsync(request, ct) });
+            var frame = await game.QueryScreenSnapshotAsync(request, ct);
+            if (tableId is { } id && frame.TableKey is { } key) _caller.Value!.Tables[id] = key;
+            result = Reply(new { ok = true, data = frame });
         }
         else if (name == "get_match_day_flow")
         {
             CheckKeys(arguments);
-            result = Reply(new { ok = true, data = await game.QueryMatchDayFlowAsync(ct) });
+            var match = await game.QueryMatchDayFlowAsync(ct);
+            result = Reply(new { ok = true, data = match, matchStateKey = Hash(JsonSerializer.Serialize(match, Json))[..16] });
         }
         else if (name == "get_game_flow_state")
         {
@@ -72,12 +75,14 @@ internal sealed partial class GameToolSession
 
     private async Task<(JsonElement, bool)> ScrollScreenTableAsync(JsonElement arguments, CancellationToken ct)
     {
-        CheckKeys(arguments, "table_id", "direction");
+        CheckKeys(arguments, "table_id", "direction", "table_key");
         var direction = ReadString(arguments, "direction");
         if (!arguments.TryGetProperty("table_id", out var id) || !id.TryGetInt32(out var tableId) ||
             tableId < 1 || direction is not ("next" or "previous" or "first"))
             throw new ArgumentException("A positive table_id and next, previous or first direction are required.");
-        var request = new ScreenSnapshotRequest("rows", Limit: 25, TableId: tableId, Scroll: direction);
+        var key = ReadString(arguments, "table_key") ?? _caller.Value!.Tables.GetValueOrDefault(tableId);
+        if (string.IsNullOrEmpty(key)) throw new ArgumentException("Read get_screen_snapshot(section=rows, table_id) before scrolling.");
+        var request = new ScreenSnapshotRequest("rows", Limit: 25, TableId: tableId, Scroll: direction, ExpectedTableKey: key);
         return Reply(new { ok = true, data = await game.QueryScreenSnapshotAsync(request, ct) });
     }
 
@@ -91,6 +96,7 @@ internal sealed partial class GameToolSession
     private async Task<FlowObservation> ObserveFlowAsync(CancellationToken ct)
     {
         var flow = await game.QueryGameFlowStateAsync(ct);
+        _auditBranch = flow.SaveBranchKey;
         lock (_flowRevisionGate)
         {
             var inconsistent = !flow.IsLoaded && (flow.IsProcessing || flow.IsDuringMatch ||
@@ -108,7 +114,7 @@ internal sealed partial class GameToolSession
             {
                 flow.SaveBranchKey, flow.CurrentDate, flow.Stage, flow.ContinueState, flow.IsProcessing, flow.IsSaving,
                 flow.IsDuringMatch, flow.MatchId, flow.MatchPeriod, flow.MatchIsPaused, flow.MustRespondGrouping, flow.MustRespondCount, flow.ActiveConversationType,
-                dialog = flow.ActiveDialog?.Title,
+                flow.IsLoaded, flow.ActiveScreen, flow.UnreadInboxCount, dialog = flow.ActiveDialog,
                 blockers = flow.Blockers.Select(b => new { b.Kind, b.TargetId, b.GroupingCode })
             }, Json);
             if (key != _flowStateKey)

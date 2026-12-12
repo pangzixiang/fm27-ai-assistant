@@ -89,13 +89,15 @@ internal sealed partial class AgentToolExecutor
                     .Value is { ValueKind: JsonValueKind.Number or JsonValueKind.String } slotValue
                 && int.TryParse(slotValue.ToString(), out var lineupSlot)
                 ? await _gateway.CaptureLineupSnapshotAsync(player, lineupSlot, cancellationToken)
-                : await SnapshotAsync();
+                : name is "propose_match_substitution" or "propose_player_tweak" or "propose_live_tweak"
+                    ? await _gateway.CaptureViewAsync(SnapshotView.Tactics, cancellationToken)
+                    : await SnapshotAsync();
             VerifyBranch(snapshot);
-            var live = await PrepareSetupPageAsync(name, args, snapshot, cancellationToken);
+            var (live, navigation) = await PrepareSetupPageAsync(name, args, snapshot, cancellationToken);
             BeginStagingScope();
             var proposal = await BuildProposal(name, args, live, cancellationToken);
             ValidateProposal(proposal, live);
-            return new GameToolResult(null, proposal, live);
+            return new GameToolResult(null, proposal, live, navigation);
         }
 
         var value = await ReadAsync(name, args, cancellationToken);
@@ -164,15 +166,18 @@ internal sealed partial class AgentToolExecutor
     private static string StagingReadKey(string? kind) =>
         string.IsNullOrWhiteSpace(kind) ? string.Empty : kind.Trim().ToLowerInvariant();
 
-    private async Task<GameSnapshot> PrepareSetupPageAsync(string name, JsonElement args, GameSnapshot live, CancellationToken ct)
+    private async Task<(GameSnapshot, NavigationResultSnapshot?)> PrepareSetupPageAsync(string name, JsonElement args, GameSnapshot live, CancellationToken ct)
     {
         if (name != "propose_setup_wizard" || Read(args, "target") != "set_pieces" ||
             !live.Save.IsLoaded || !live.CanApplyWrites || live.Match.IsDuringMatch || live.Tactic.NeedsSetPieceSetup)
-            return live;
+            return (live, null);
 
         var navigation = await _gateway.NavigateToScreenAsync("set_pieces", null, ct);
         if (!navigation.Navigated) throw new InvalidOperationException(navigation.Message);
-        return await CaptureTurnSnapshotAsync(ct);
+        var refreshed = await CaptureTurnSnapshotAsync(ct);
+        if (!refreshed.Tactic.NeedsSetPieceSetup)
+            throw new InvalidOperationException($"Opened set_pieces via {navigation.Route}, but setup is not required or not yet ready. Check get_set_pieces_and_roles.");
+        return (refreshed, navigation);
     }
 
     private void VerifyBranch(GameSnapshot snapshot)
@@ -202,7 +207,8 @@ internal sealed partial class AgentToolExecutor
             {
                 var live = await _gateway.CaptureSnapshotAsync(ct);
                 VerifyBranch(live);
-                live = await PrepareSetupPageAsync(call.Name, args, live, ct);
+                var (prepared, previewNavigation) = await PrepareSetupPageAsync(call.Name, args, live, ct);
+                live = prepared;
                 BeginStagingScope();
                 var proposal = await BuildProposal(call.Name, args, live, ct);
                 ValidateProposal(proposal, live);
@@ -210,7 +216,7 @@ internal sealed partial class AgentToolExecutor
                     step.Parameters.GetValueOrDefault("part") == "intensity");
                 value = new ToolValue(new
                 {
-                    ok = true, staged = true, proposal.ProposalId, warnings = proposal.PreApplyWarnings,
+                    ok = true, staged = true, proposal.ProposalId, previewNavigation, warnings = proposal.PreApplyWarnings,
                     navigationHint = intensityPreview ? ToolNavigationHints.ForMissingScreen(ToolNavigationHints.TrainingScreen, _english
                         ? "If the Training Intensity page is closed, click Open Training, then select Training Intensity before confirming."
                         : "若尚未打开训练强度页，先点击打开训练，再进入「训练强度」后确认。") : null
@@ -283,15 +289,16 @@ internal sealed partial class AgentToolExecutor
                 var alertsSnapshot = await SnapshotAsync();
                 return Alerts(alertsSnapshot, Flag(args, "include_messages", true));
             case "get_schedule_and_standings":
-                var schedule = await _gateway.QueryScheduleAndStandingsAsync(Number(args, "future_count", 8, 20), ct);
+                var includeLast = Flag(args, "include_last_match", true);
+                var schedule = await _gateway.QueryScheduleAsync(Number(args, "future_count", 8, 20), includeLast, ct);
                 var leagueTable = Flag(args, "include_league_table", false)
                     ? await _gateway.QueryLeagueTableAsync(ct) : null;
                 VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
-                var includeLast = Flag(args, "include_last_match", true);
-                var last = includeLast ? schedule.LastMatch ?? (await SnapshotAsync()).LastMatchReport : null;
+                var last = includeLast ? schedule.LastMatch : null;
                 var timeline = last is null ? null : PostMatchDevelopmentAnalyzer.BuildUnifiedTimeline(last,
                     _memory?.Load(_header.Save).AppliedActions ?? new List<AppliedActionRecord>());
                 return Data(new { upcomingFixtures = schedule.UpcomingFixtures, leagueStandingSummary = schedule.LeagueStandingSummary, leagueTable,
+                    lastMatchRequested = includeLast, lastMatchAvailable = last != null,
                     lastMatch = last is null ? null : new { last.MatchId, last.MatchDate, last.OpponentName, last.FinalScore,
                         last.DataHubSummary, last.OfficialAnalysisNotes, timeline = timeline?.Timeline } },
                     $"{schedule.UpcomingFixtures.Count} fixtures · {last?.FinalScore}");
@@ -311,7 +318,7 @@ internal sealed partial class AgentToolExecutor
                 int? slotFilter = args.TryGetProperty("slot_index", out var slotValue) && slotValue.ValueKind == JsonValueKind.Number
                     ? slotValue.GetInt32() : null;
                 var team = scope is "team" or "all"
-                    ? detail.TeamInstructions.Select(i => new { i.Id, i.Name, i.Phase, i.Value, i.ValueId, i.Locked,
+                    ? detail.TeamInstructions.Where(i => phase == "both" || i.Phase == phase).Select(i => new { i.Id, i.Name, i.Phase, i.Value, i.ValueId, i.Locked,
                         options = i.Options.Select(o => new { o.Id, o.Name }).ToList() }).ToList() : null;
                 var players = scope is "players" or "all"
                     ? detail.Players.Where(p => slotFilter is null || p.SlotIndex == slotFilter.Value).Select(p => new
@@ -331,15 +338,15 @@ internal sealed partial class AgentToolExecutor
                 var overview = await _gateway.QuerySetPiecesAsync(requestedKind, ct);
                 VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
                 if (overview is null)
-                    return new ToolValue(new { ok = false, error = _english
+                    return new ToolValue(new { ok = false, pageReady = false, nextAction = "navigate_to_screen", error = _english
                         ? "FM27 did not return set-piece routines."
                         : "FM27 没有返回定位球 routine。", navigationHint = ToolNavigationHints.SetPieces(_english) },
                         "Set pieces unavailable", Success: false);
                 if (!string.IsNullOrWhiteSpace(overview.Error))
-                    return new ToolValue(new { ok = false, error = overview.Error,
+                    return new ToolValue(new { ok = false, pageReady = false, nextAction = "navigate_to_screen", error = overview.Error,
                         navigationHint = ToolNavigationHints.SetPieces(_english) }, "Set pieces unavailable", Success: false);
                 if (overview.NeedsSetup)
-                    return Data(new { needsSetup = true, overview.Routines, overview.NavigationHint }, "Set-piece setup required");
+                    return Data(new { needsSetup = true, pageReady = false, nextAction = "propose_setup_wizard", overview.Routines, overview.NavigationHint }, "Set-piece setup required");
                 var kind = requestedKind;
                 var routines = overview.Routines
                     .Where(r => string.IsNullOrWhiteSpace(kind) || kind.Equals("all", StringComparison.OrdinalIgnoreCase) ||
@@ -349,7 +356,7 @@ internal sealed partial class AgentToolExecutor
                         r.Kind, r.Delivery, r.Aim, r.AimChoices, r.Taker,
                         duties = r.Duties.Select(d => new { d.Place, d.Group, d.Task, d.Otherwise, d.Choices }).ToList()
                     }).ToList();
-                return Data(new { routines, navigationHint = overview.NavigationHint },
+                return Data(new { routines, pageReady = routines.Count > 0, nextAction = routines.Count > 0 ? null : "navigate_to_screen", navigationHint = overview.NavigationHint },
                     $"{routines.Count} set-piece routines");
             }
             case "get_set_piece_takers":
@@ -360,7 +367,7 @@ internal sealed partial class AgentToolExecutor
                 if (takers is null || !takers.IsOpen || !string.IsNullOrWhiteSpace(takers.Error))
                     return new ToolValue(new
                     {
-                        ok = false,
+                        ok = false, pageReady = false, nextAction = "navigate_to_screen",
                         error = takers?.Error ?? (_english
                             ? "FM27's Set Piece Takers lists are not open."
                             : "FM27 当前未打开定位球主罚者列表。"),
@@ -369,7 +376,7 @@ internal sealed partial class AgentToolExecutor
                     }, "Set piece takers unavailable", Success: false);
                 return Data(new
                 {
-                    takers.ActiveKind,
+                    pageReady = true, takers.ActiveKind,
                     takers.IsOpen,
                     sides = takers.Sides.Select(side => new
                     {
@@ -385,7 +392,7 @@ internal sealed partial class AgentToolExecutor
                 if (penalties is null || !penalties.IsOpen || !string.IsNullOrWhiteSpace(penalties.Error))
                     return new ToolValue(new
                     {
-                        ok = false,
+                        ok = false, pageReady = false, nextAction = "navigate_to_screen",
                         error = penalties?.Error ?? (_english
                             ? "FM27's Penalties page is not open."
                             : "FM27 当前未打开点球页面。"),
@@ -393,7 +400,7 @@ internal sealed partial class AgentToolExecutor
                     }, "Penalties unavailable", Success: false);
                 return Data(new
                 {
-                    penalties.IsOpen,
+                    pageReady = true, penalties.IsOpen,
                     takers = penalties.Takers.Select(t => new { t.Order, t.Name, t.PlayerId, t.LineupStatus }).ToList(),
                     rules = penalties.Rules.Select(r => new { r.Key, r.Label, r.Enabled }).ToList()
                 }, $"{penalties.Takers.Count} penalty takers · {penalties.Rules.Count} rules");
@@ -405,7 +412,7 @@ internal sealed partial class AgentToolExecutor
                 if (captains is null || !string.IsNullOrWhiteSpace(captains.Error))
                     return new ToolValue(new
                     {
-                        ok = false,
+                        ok = false, pageReady = false, nextAction = "navigate_to_screen",
                         error = captains?.Error ?? (_english
                             ? "FM27 did not return captain information."
                             : "FM27 未返回队长信息。"),
@@ -416,6 +423,7 @@ internal sealed partial class AgentToolExecutor
                     captain = new { name = captains.CaptainName, id = captains.CaptainId },
                     viceCaptain = new { name = captains.ViceCaptainName, id = captains.ViceCaptainId },
                     standIns = captains.StandIns.Select(st => new { st.Rank, st.Name, st.PlayerId }).ToList(),
+                    pageReady = captains.IsPageOpen, nextAction = captains.IsPageOpen ? null : "navigate_to_screen",
                     captains.IsPageOpen,
                     captains.CanChangeCaptain,
                     captains.CanChangeViceCaptain,
@@ -542,7 +550,7 @@ internal sealed partial class AgentToolExecutor
                 if (intel is null)
                     return new ToolValue(new
                     {
-                        ok = false,
+                        ok = false, status = "NotReady",
                         error = _english ? "FM27 did not return opponent intel." : "FM27 未返回对手情报。"
                     }, "Opponent intel unavailable", Success: false);
                 return Data(intel, _english
@@ -604,14 +612,23 @@ internal sealed partial class AgentToolExecutor
                 if (!nav.Navigated)
                     return new ToolValue(new { ok = false, nav.Navigated, nav.Screen, nav.Target, nav.PageReady, nav.Route, nav.AvailableEntries, error = nav.Message },
                         nav.Message, Success: false);
-                return Data(new { nav.Navigated, nav.Screen, nav.Target, nav.PageReady, nav.Route, nav.AvailableEntries, nav.Message }, nav.Message);
+                return Data(new { nav.Navigated, nav.Screen, nav.Target, nav.PageReady, nav.Route, nav.AvailableEntries, nav.Message, nextAction = nav.PageReady ? null : "get_screen_snapshot" }, nav.Message);
             }
         }
 
         if (await TryReadOrDirectV200Async(name, args, ct) is { } v200Result)
             return v200Result;
 
-        var s = await SnapshotAsync();
+        var view = name switch
+        {
+            "get_live_match_state" => SnapshotView.Match,
+            "get_squad" => SnapshotView.Squad,
+            "get_tactics" => SnapshotView.Tactics,
+            "get_training_overview" => SnapshotView.Training,
+            _ => SnapshotView.Full
+        };
+        var s = _memory != null || view == SnapshotView.Full ? await SnapshotAsync() : await _gateway.CaptureViewAsync(view, ct);
+        VerifyBranch(s);
         return name switch
         {
             "get_tactics" => Tactics(s, Flag(args, "include_bench", true)),
@@ -648,8 +665,9 @@ internal sealed partial class AgentToolExecutor
                 teamIntensity = s.Training.TeamIntensitySettings,
                 individualPlans = Flag(args, "include_individual", true) ? s.Training.IndividualPlans.Select(p =>
                     new object?[] { p.PlayerId, p.PlayerName, p.PositionRoleFocus, p.AdditionalFocus, p.Intensity,
-                        p.IntensityCode, p.IsIntensityAutomatic, p.CanEditIntensity }).ToList() : null,
-                individualFields = "id,name,role,focus,intensity,intensity code,is automatic,can edit intensity",
+                        p.IntensityCode, p.IsIntensityAutomatic, p.CanEditIntensity, p.InPossessionRole, p.OutOfPossessionRole }).ToList() : null,
+                individualFields = "id,name,role,focus,intensity,intensity code,is automatic,can edit intensity,ipRole,oopRole",
+                s.SquadSourceCount, s.SquadTruncated, individualCount = s.Training.IndividualPlans.Count,
                 playersAvailableForTraining = s.Alerts.PlayersAvailableForTraining,
                 customTrainingScheduleName = s.Alerts.CustomTrainingScheduleName,
                 calendarSource = s.Alerts.CalendarSessions.Count > 0 ? "global TrainingCalendar" : "active screen",
@@ -658,6 +676,7 @@ internal sealed partial class AgentToolExecutor
             "get_staff_and_finances" => Data(new { s.Scouting.TransferBudgetText, s.Scouting.WageBudgetRemainingText, s.Scouting.ScoutingBudgetText,
                 s.Staff.StaffBudgetSummary, s.Staff.CategoryCoverage, departments = s.Staff.CurrentStaff.GroupBy(p => p.Department)
                     .ToDictionary(g => g.Key, g => g.Count()), staff = s.Staff.CurrentStaff.Select(p => new[] { p.Name, p.Role, p.Department }).ToList(),
+                staffIds = s.Staff.CurrentStaff.Select(p => p.StaffId).ToList(),
                 candidateStaff = s.Staff.CandidateStaff.Select(c => new { c.StaffId, c.Name, c.Role, c.Department, c.WageText,
                     attributes = c.Attributes.ToDictionary(a => a.Key, a => a.Value.FormatDisplay()) }).ToList(),
                 debtsAndLoans = s.Alerts.DebtsAndLoans,
@@ -710,11 +729,19 @@ internal sealed partial class AgentToolExecutor
         if (player is null && !verifyName)
         {
             var snapshot = await SnapshotAsync();
-            player = snapshot.Squad.Concat(snapshot.Scouting.Candidates).FirstOrDefault(p =>
-                int.TryParse(effectiveQuery, out var id) ? p.PlayerId == id : p.Name.Equals(effectiveQuery, StringComparison.OrdinalIgnoreCase));
+            var matches = snapshot.Squad.Concat(snapshot.Scouting.Candidates).Where(p =>
+                int.TryParse(effectiveQuery, out var id) ? p.PlayerId == id : p.Name.Equals(effectiveQuery, StringComparison.OrdinalIgnoreCase))
+                .DistinctBy(p => p.PlayerId).Take(2).ToList();
+            if (matches.Count > 1) throw new ArgumentException("Multiple players share this name. Pass player_id.");
+            player = matches.FirstOrDefault();
             if (player is not null)
             {
-                player = player with { IndividualTraining = snapshot.Training.IndividualPlans.FirstOrDefault(t => t.PlayerId == player.PlayerId) };
+                player = player with
+                {
+                    Source = snapshot.Squad.Contains(player) ? "squad" : "recruitment_row",
+                    ProfileOpened = false,
+                    IndividualTraining = snapshot.Training.IndividualPlans.FirstOrDefault(t => t.PlayerId == player.PlayerId)
+                };
             }
         }
         if (player is null)
@@ -798,7 +825,7 @@ internal sealed partial class AgentToolExecutor
             System.Text.Encoding.UTF8.GetBytes($"{s.Save.SaveBranchKey}|{s.CurrentDate}|{filter}|{identity}")));
         return Data(new
             {
-                total = squad.Count, offset, rosterKey, hasMore = next < squad.Count,
+                total = squad.Count, s.SquadSourceCount, s.SquadTruncated, offset, rosterKey, hasMore = next < squad.Count,
                 nextOffset = next < squad.Count ? (int?)next : null,
                 development = Flag(args, "include_development", false) ? page.Select(p => new {
                     id = p.PlayerId, p.LoanClub, p.AgreedPlayingTime, p.AverageRating

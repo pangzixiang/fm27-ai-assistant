@@ -320,7 +320,7 @@ internal static class BindingAccess
         ref bool boundAny,
         IReadOnlyDictionary<string, string>? contextFromPaths = null,
         IReadOnlyDictionary<string, int>? contextInts = null,
-        int maxItems = 40)
+        int maxItems = 40, System.Action<int>? reportCount = null)
     {
         var results = new List<Dictionary<string, string>>();
         if (string.IsNullOrWhiteSpace(listPath) || string.IsNullOrWhiteSpace(targetRoot))
@@ -367,6 +367,7 @@ internal static class BindingAccess
             return results;
         }
 
+        reportCount?.Invoke(entries.Count);
         var count = Math.Min(entries.Count, maxItems);
         for (var i = 0; i < count; i++)
         {

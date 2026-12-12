@@ -15,8 +15,15 @@ public sealed record AutonomyPolicyState
     public string? LastCheckpointSave { get; init; }
 }
 
+internal static class InteractionKey
+{
+    public static string Of(object value) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+        System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(value)))[..24];
+}
+
 public sealed record ActiveDialogSnapshot
 {
+    public string DialogKey => InteractionKey.Of(new { IsOpen, Title, Body, PrimaryLabel, SecondaryLabel, CancelLabel, Buttons });
     public bool IsOpen { get; init; }
     public string Title { get; init; } = string.Empty;
     public string Body { get; init; } = string.Empty;
@@ -170,6 +177,8 @@ public sealed record InboxActionOption
 
 public sealed record InboxMessageDetailSnapshot
 {
+    public bool Selected { get; init; }
+    public bool NavigationAttempted { get; init; }
     public bool Found { get; init; }
     public string MessageId { get; init; } = string.Empty;
     public string Date { get; init; } = string.Empty;
@@ -193,6 +202,8 @@ public sealed record ConversationOption
 
 public sealed record ConversationSnapshot
 {
+    public string ConversationKey => InteractionKey.Of(new { IsActive, ConversationType, Title, Speaker, PromptText, Options,
+        AvailableGestures, TargetGroups, CanDelegateToAssistant, CanEndTalk });
     public bool IsActive { get; init; }
     public string ConversationType { get; init; } = "None"; // None, PressConference, TeamTalk, PlayerChat, BoardMeeting
     public string Title { get; init; } = string.Empty;
@@ -383,6 +394,7 @@ public sealed record TransferOfferEntry
 
 public sealed record TransferOffersSnapshot
 {
+    public bool? PageReady { get; init; }
     public List<TransferOfferEntry> Offers { get; init; } = new();
     public string? TransferBudgetText { get; init; }
     public string? WageBudgetText { get; init; }
@@ -505,6 +517,7 @@ public sealed record UiDiagnosticsProbeSnapshot
 
 public sealed record McpToolAuditEntry
 {
+    public string? SaveBranchKey { get; init; }
     public DateTimeOffset TimestampUtc { get; init; } = DateTimeOffset.UtcNow;
     public string ToolName { get; init; } = string.Empty;
     public string ArgumentsSummary { get; init; } = string.Empty;

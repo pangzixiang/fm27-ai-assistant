@@ -3,19 +3,24 @@ name: fm27-mcp-use
 description: Connect an Agent to Football Manager 27 MCP, verify the active save, read game data, and preview and confirm game actions. Use for first connection, errors after restarting FM27, or a request about the running save.
 ---
 
-# 使用 FM27 MCP（v2.2.16）
+# 使用 FM27 MCP（v2.3.0）
 
 > **维护边界（只读）**：本技能由 `fm27-ai-assistant` 发版维护，升级时直接覆盖。游玩实战偏好与战术经验请写入 `fm27-play-notes`（并保持 ≤ 8 KB，已修 bug 及时删除）。
 
 ## 1. 连接与基础规范
 
 - **连接**：玩家在游戏机从 Steam 启动 FM27 并载入存档；同机连 `http://127.0.0.1:5728/mcp`，局域网连 `http://<游戏机IPv4>:5728/mcp`（默认监听 `0.0.0.0:5728`，防火墙用 `fm27-mcp-maintenance` 管理）。
-- **开场核对**：先调 `get_status` 确认 `isLoaded`、`clubName`、`currentDate`、`saveBranchKey`、`canApplyWrites`；自治策略用 `set_autonomy_policy`（`assisted` / `supervised` / `full_auto`）。
+- **每次连接先核对** `get_status` 和 `get_game_flow_state`，检查 `gameVersion`、`saveBranchKey`、`clubName`、`currentDate`、`canApplyWrites` 和当前阻塞。每条新 MCP 会话从 `assisted` 开始。按玩家授权在同一条连接调 `set_autonomy_policy`，再回读 `autonomyPolicy` 和 `autoCheckpointBeforeMatch`。切档、交接、重连后重新核对。
+- **授权范围** `assisted` 允许预览和显式确认。推进、读写存档、比赛控制等直接动作需 `supervised` 或 `full_auto`，其中 `full_auto` 还会自动确认提案。列出存档可在辅助模式执行。同一会话再次设置策略时，省略赛前备份开关会保留已明确设置的值。
 - **预览确认与批量**：
   - 写入前先调 `propose_*` 生成预览，确认后带原 `proposalId` + `previewVersion` 调 `confirm_proposal`（`full_auto` 下自动确认）；未提交前可 `cancel_proposal`。
   - 同一次决策的多个独立改动用 `propose_batch`（`items[{tool, arguments}]` 裸工具名，≤ 30 项，禁嵌套、禁混比赛内外）；纯战术/首发/角色/对手指令批量可直接用 `propose_tactic_change(operation="batch", changes=[...])`。
   - 返回 `Processing`/`Queued` 时用 `check_proposal(proposal_id=..., timeout_seconds=25)` 等待结果；瞬时回读或断线恢复用 `check_proposal(proposal_id=... 或 request_id=..., timeout_seconds=0)`；`PartialStopped` 先回读再仅重提剩余步。
-- **只读与切页**：只读 `get_*` 不静默切页；需要特定页面时显式调用 `navigate_to_screen`（返回 `navigated`/`pageReady`/`route`）。
+- **保护当前界面** 后台读取先看工具参数。对支持 `allow_navigation` 的查询传 `false`，避免切页、选中邮件或打开菜单。返回缺数据时查看 `pageReady`、`isPageOpen` 和导航提示。需要时显式调 `navigate_to_screen`。默认查询可能切页，定位球向导的预览也可能打开设置页。
+- **避免重复操作** 支持 `request_id` 的写入使用唯一请求号。超时、断线或收到 `PendingInGame`、`Unverified` 后先查原回执和游戏状态。在原存档和比赛确认结果，勿重复提交。批次失败看 `firstFailedStep` 和每步回读。
+- **核对操作对象** 弹窗和对话优先带回 `expected_dialog_key`、`expected_conversation_key`。回复必须传本题的 `option_index`，回执已有下一题时沿用新选项和键。报名可传 `expected_competition`，职员操作尽量传 `staff_id`。指定日期推进要传真实的 `target_date`，游戏一次继续可能跨多天，核对实际日期。等待状态变化时成对传 `after_rev` 和 `state_epoch`。
+- **名单与个人调整** 按 ID 去重。分页核对 `rosterKey`，遇到 `squadTruncated` 保留上次完整名单。个人临场调整同时传 `scope="player"`、`player_id` 和 `slot_index`。赛前按 `teamSubmitted` 和当前阶段判断是否真正提交。
+- **事件增量** 历史回放传 `timeout_seconds=0, history_mode="incremental"`，从上次 `cursorSeq` 继续，按 `hasMore` 逐页读取。遇到 `gap`、`cursorReset`、进程或比赛变化时重建基线。长等待可回传 `lineup_key`，遇到 `lineupUnchanged` 时复用上一份阵容。
 
 ### 界面排障优先读原生快照
 
@@ -23,7 +28,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 
 - 找按钮用 `get_screen_snapshot(section="controls", query="继续")`。看 `enabled` 和可用时的 `selected`。识别到模态弹窗时结果聚焦弹窗。
 - 球员、职员、战术、报名、赛程和其他表格，先用 `get_screen_snapshot(section="rows")` 读取整行。每行有 tableId、rowIndex 和带列 ID、表头、值的 cells。query 在可见单元格内查文字，命中后返回整行。按原生列名或列 ID 组合筛选，例如 `{"section":"rows","filters":{"现状":["自由身"],"偏好工作":["球探","招募分析师","技术总监"]}}`。不同列同时满足，列内任一值匹配。球员表可把 filters 换成实读的位置、姓名等列。
-- 先沿 nextOffset 读完当前视口。继续翻看名单时用 `scroll_screen_table(table_id=表号,direction="next")`，再用同一组筛选读取新视口，按 tableId 和 rowIndex 去除两屏交界的重复行。previous 返回上一屏，first 回到表首。读原始按钮、勾选状态和坐标仍用 `section="tables"`。
+- rows 默认 25 行。先沿 nextOffset 读完当前视口，核对 tableKey 和 viewportKey。继续翻看名单时用 `scroll_screen_table(table_id=表号,table_key=原表键,direction="next")`，再用同一组筛选读取新视口，按 tableId 和 rowIndex 去除两屏交界的重复行。previous 返回上一屏，first 回到表首。读原始按钮、勾选状态和坐标仍用 `section="tables"`。
 - 用 `section="text"` 读正文。按 `nextOffset` 翻页，或用 `query` 按文字、控件名、列 ID 或表头缩小结果。每次读取当前帧，页面切换后从头读取。`scanTruncated` 表示到达遍历上限。
 - 游戏截图与读图已停用。字段缺失时用原生业务工具或文字快照交叉核对，仍无法读取时用 report_issue 记录缺失字段与页面。
 

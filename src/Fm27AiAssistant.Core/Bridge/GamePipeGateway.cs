@@ -5,8 +5,9 @@ using Fm27AiAssistant.Core.Models;
 
 namespace Fm27AiAssistant.Core.Bridge;
 
-public sealed class GamePipeGateway(string pipeName) : IGameGateway
+public sealed class GamePipeGateway(string pipeName, bool passive = false) : IGameGateway
 {
+    public IGameGateway ForPassiveReads() => new GamePipeGateway(pipeName, true);
     private static readonly JsonSerializerOptions QueryJson = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     public async Task WatchLifetimeAsync(TaskCompletionSource<bool> ready, CancellationToken cancellationToken)
@@ -34,6 +35,18 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
     public Task<GameSnapshot> CaptureSnapshotAsync(CancellationToken cancellationToken = default) =>
         RequestAsync<GameSnapshot>(new(GamePipeOperation.Snapshot), cancellationToken);
 
+    public async Task<GameSnapshot> CaptureMatchReadbackContextAsync(CancellationToken cancellationToken)
+    {
+        var header = await CaptureLightHeaderAsync(cancellationToken);
+        return header.Match.IsDuringMatch && string.IsNullOrEmpty(header.Match.MatchId)
+            ? await CaptureViewAsync(SnapshotView.Tactics, cancellationToken)
+            : header;
+    }
+
+    public Task<GameSnapshot> CaptureViewAsync(SnapshotView view, CancellationToken cancellationToken = default) =>
+        RequestAsync<GameSnapshot>(new(view == SnapshotView.Match ? GamePipeOperation.MatchView : GamePipeOperation.TeamView,
+            Number: (int)view), cancellationToken);
+
     public Task<GameSnapshot> CaptureLineupSnapshotAsync(int playerId, int slotIndex, CancellationToken cancellationToken = default) =>
         RequestAsync<GameSnapshot>(new(GamePipeOperation.LineupSnapshot, Query: slotIndex.ToString(System.Globalization.CultureInfo.InvariantCulture), Number: playerId), cancellationToken);
 
@@ -47,9 +60,13 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
         RequestAsync<PlayerSnapshot?>(new(GamePipeOperation.PlayerById, Query: playerName, Number: id), cancellationToken);
 
     public async Task<(List<TrainingSessionSlot> UpcomingFixtures, string? LeagueStandingSummary, PostMatchReportSnapshot? LastMatch)>
-        QueryScheduleAndStandingsAsync(int futureCount, CancellationToken cancellationToken = default)
+        QueryScheduleAndStandingsAsync(int futureCount, CancellationToken cancellationToken = default) =>
+        await QueryScheduleAsync(futureCount, true, cancellationToken);
+
+    public async Task<(List<TrainingSessionSlot> UpcomingFixtures, string? LeagueStandingSummary, PostMatchReportSnapshot? LastMatch)>
+        QueryScheduleAsync(int futureCount, bool includeLast, CancellationToken cancellationToken)
     {
-        var schedule = await RequestAsync<GamePipeSchedule>(new(GamePipeOperation.Schedule, Number: futureCount), cancellationToken);
+        var schedule = await RequestAsync<GamePipeSchedule>(new(GamePipeOperation.Schedule, Query: includeLast ? null : "fixtures", Number: futureCount), cancellationToken);
         return (schedule.UpcomingFixtures, schedule.LeagueStandingSummary, schedule.LastMatch);
     }
 
@@ -158,7 +175,7 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
 
     public Task<WaitForMatchEventResult> WaitForMatchEventAsync(WaitForMatchEventRequest request, CancellationToken cancellationToken = default) =>
         RequestAsync<WaitForMatchEventResult>(new(GamePipeOperation.WaitForMatchEvent,
-            Query: JsonSerializer.Serialize(request), Number: Math.Clamp(request.TimeoutSeconds, 5, 45)), cancellationToken);
+            Query: JsonSerializer.Serialize(request), Number: Math.Clamp(request.TimeoutSeconds, 1, 45)), cancellationToken);
 
     public Task<MatchEventsQueryResult> QueryMatchEventsAsync(long sinceSeq, int limit, CancellationToken cancellationToken = default) =>
         RequestAsync<MatchEventsQueryResult>(new(GamePipeOperation.MatchEvents,
@@ -180,19 +197,19 @@ public sealed class GamePipeGateway(string pipeName) : IGameGateway
         using var pipe = CreateClient(observation ? GamePipeProtocol.ObserverPipe(pipeName) : pipeName);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var seconds = observation ? 10 : request.Operation == GamePipeOperation.WaitForMatchEvent
-            ? Math.Clamp(request.Number, 5, 45) + 15
+            ? Math.Clamp(request.Number, 1, 45) + 15
             : request.Step?.Kind is AssistantActionKind.AdvanceGame or AssistantActionKind.ManageSaveGame ? 120
             : request.Step?.Kind == AssistantActionKind.SubmitTransferOrLoanBid ? 75
             : request.Step?.Kind == AssistantActionKind.ManageContractOffer &&
                 request.Step.Parameters.GetValueOrDefault("operation") == "start_free_agent" ? 45 : 30;
         timeout.CancelAfter(TimeSpan.FromSeconds(seconds));
         await pipe.ConnectAsync(observation ? 8_000 : 4_000, timeout.Token);
-        await GamePipeProtocol.WriteAsync(pipe, request, timeout.Token);
+        await GamePipeProtocol.WriteAsync(pipe, request with { Passive = passive }, timeout.Token);
         var response = await GamePipeProtocol.ReadAsync<GamePipeResponse>(pipe, timeout.Token);
         if (response.Error is { } error) throw new InvalidOperationException(error);
         if (response.Data is not { } data)
         {
-            if (request.Operation is GamePipeOperation.Player or GamePipeOperation.PlayerById) return default!;
+            if (request.Operation is GamePipeOperation.Player or GamePipeOperation.PlayerById or GamePipeOperation.OpponentIntel) return default!;
             throw new InvalidDataException("FM27 returned an empty response for this operation.");
         }
         return data.Deserialize<T>()!;

@@ -126,6 +126,8 @@ internal sealed partial class AgentToolExecutor
         var title = Required(args, "title");
         var rationale = Required(args, "rationale");
         var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["operation"] = op };
+        if (Read(args, "expected_competition") is { Length: > 0 } competition)
+            parameters["competition"] = competition;
         if (Read(args, "player_ids") is { Length: > 0 } ids) parameters["playerIds"] = ids;
         if (op is "register" or "unregister" && !parameters.ContainsKey("playerIds"))
             throw new ArgumentException("player_ids is required for register/unregister.");
@@ -263,6 +265,7 @@ internal sealed partial class AgentToolExecutor
         var title = Required(args, "title");
         var rationale = Required(args, "rationale");
         var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["operation"] = op };
+        if (args.TryGetProperty("staff_id", out var id)) parameters["staffId"] = id.GetInt32().ToString();
         if (Read(args, "staff_name") is { Length: > 0 } staffName) parameters["staffName"] = staffName;
         var role = Read(args, "role");
         if (!string.IsNullOrWhiteSpace(role)) parameters["role"] = role;

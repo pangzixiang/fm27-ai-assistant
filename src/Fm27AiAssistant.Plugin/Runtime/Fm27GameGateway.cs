@@ -3,8 +3,9 @@ using Fm27AiAssistant.Core.Models;
 
 namespace Fm27AiAssistant.Plugin.Runtime;
 
-internal sealed class Fm27GameGateway : IGameGateway
+internal sealed class Fm27GameGateway(bool passive = false) : IGameGateway
 {
+    public IGameGateway ForPassiveReads() => new Fm27GameGateway(true);
     private static readonly SemaphoreSlim PlayerSearchGate = new(1);
 
     public async Task<PlayerSnapshot?> QueryPlayerDetailByIdAsync(int id, string playerName,
@@ -21,6 +22,7 @@ internal sealed class Fm27GameGateway : IGameGateway
         if (known is not null && (known.Name.Equals(name, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(known.EnglishName, name, StringComparison.OrdinalIgnoreCase))) return known;
 
+        if (passive) return null;
         await PlayerSearchGate.WaitAsync(cancellationToken);
         try
         {
@@ -68,11 +70,12 @@ internal sealed class Fm27GameGateway : IGameGateway
     /// </summary>
     private async Task<PlayerSnapshot?> ReadPinnedCandidateAsync(int playerId, CancellationToken cancellationToken)
     {
+        var mayOpen = !passive;
         var pinned = await MainThreadDispatcher.RunAsync(() =>
         {
             var bound = false;
             var row = PinnedCandidateLookup.ReadPinnedRowOnMainThread(playerId, ref bound);
-            return (Row: row, Opened: row is not null && PinnedCandidateLookup.TryOpenPinnedProfileOnMainThread(playerId));
+            return (Row: row, Opened: mayOpen && row is not null && PinnedCandidateLookup.TryOpenPinnedProfileOnMainThread(playerId));
         }, cancellationToken);
 
         if (pinned.Opened)
@@ -220,6 +223,7 @@ internal sealed class Fm27GameGateway : IGameGateway
         if (int.TryParse(nameOrId, out var id))
             return id > 0 ? await ReadPinnedCandidateAsync(id, cancellationToken) : null;
 
+        if (passive) return null;
         var branch = (await CaptureLightHeaderAsync(cancellationToken)).Save.SaveBranchKey;
         var rows = await QueryRecruitmentNameAsync(nameOrId, cancellationToken);
         var exact = rows.Where(row => string.Equals(row.Name.Trim(), nameOrId.Trim(), StringComparison.OrdinalIgnoreCase))
@@ -233,18 +237,30 @@ internal sealed class Fm27GameGateway : IGameGateway
         QueryScheduleAndStandingsAsync(int futureCount, CancellationToken cancellationToken = default) =>
         ReadWithBindingWarmupAsync((out bool bound) => GameStateReader.QueryScheduleAndStandingsOnMainThread(futureCount, out bound), cancellationToken);
 
-    public async Task<GameSnapshot> CaptureSnapshotAsync(CancellationToken cancellationToken = default)
+    public Task<(List<TrainingSessionSlot> UpcomingFixtures, string? LeagueStandingSummary, PostMatchReportSnapshot? LastMatch)>
+        QueryScheduleAsync(int count, bool includeLast, CancellationToken cancellationToken) =>
+        ReadWithBindingWarmupAsync((out bool bound) => GameStateReader.QueryScheduleAndStandingsOnMainThread(count, out bound, includeLast), cancellationToken);
+
+    public Task<GameSnapshot> CaptureSnapshotAsync(CancellationToken cancellationToken = default) =>
+        CaptureViewAsync(SnapshotView.Full, cancellationToken);
+
+    public async Task<GameSnapshot> CaptureViewAsync(SnapshotView view, CancellationToken cancellationToken = default)
     {
-        var snapshot = await ReadWithBindingWarmupAsync<GameSnapshot>(GameStateReader.CaptureOnMainThread, cancellationToken);
+        var snapshot = await ReadWithBindingWarmupAsync<GameSnapshot>(
+            (out bool bound) => GameStateReader.CaptureViewOnMainThread(view, out bound), cancellationToken);
 
         // The live-statistics temp scopes populate a few frames after the first bind, so one light re-read
         // off the main thread lets a single get_live_match_state return them instead of an empty stats block.
-        var statsPending = snapshot.Match.IsDuringMatch && snapshot.Match.LiveStats is null &&
+        var statsPending = view is SnapshotView.Match or SnapshotView.Full &&
+                           snapshot.Match.IsDuringMatch && snapshot.Match.LiveStats is null &&
                            NativeLiveMatchStatsReader.LastReadBoundStatsPaths;
         for (var attempt = 0; attempt < 2 && statsPending; attempt++)
         {
             await Task.Delay(250, cancellationToken);
-            snapshot = await MainThreadDispatcher.RunAsync(GameStateReader.CaptureOnMainThread, cancellationToken);
+            var refreshed = await MainThreadDispatcher.RunAsync(() => GameStateReader.CaptureViewOnMainThread(SnapshotView.Match, out _), cancellationToken);
+            if (refreshed.Save.SaveBranchKey != snapshot.Save.SaveBranchKey || refreshed.Match.MatchId != snapshot.Match.MatchId)
+                break;
+            snapshot = snapshot with { Match = refreshed.Match };
             if (snapshot.Match.LiveStats is not null) break;
         }
 
@@ -286,7 +302,8 @@ internal sealed class Fm27GameGateway : IGameGateway
             NativeV101Readers.ReadMentoringGroups(out newlyBound), cancellationToken);
 
     public async Task<PlayerTraitsSnapshot?> QueryPlayerTraitsAsync(string? playerQuery, CancellationToken cancellationToken = default) =>
-        await NativeV101Readers.ReadPlayerTraitsAsync(playerQuery, cancellationToken);
+        passive ? new PlayerTraitsSnapshot { Error = "Reading traits requires opening the player menu." }
+            : await NativeV101Readers.ReadPlayerTraitsAsync(playerQuery, cancellationToken);
 
     public Task<OppositionInstructionsSnapshot?> QueryOppositionInstructionsAsync(CancellationToken cancellationToken = default) =>
         ReadWithBindingWarmupAsync<OppositionInstructionsSnapshot?>((out bool newlyBound) =>
@@ -294,7 +311,9 @@ internal sealed class Fm27GameGateway : IGameGateway
 
     /// <summary>The next opponent's full intelligence package: team data, fixtures, squad, report page and inbox.</summary>
     public Task<OpponentIntelSnapshot?> QueryOpponentIntelAsync(OpponentIntelQueryOptions? options = null, CancellationToken cancellationToken = default) =>
-        NativeOpponentIntelReader.QueryOpponentIntelAsync(options ?? new OpponentIntelQueryOptions(), cancellationToken);
+        NativeOpponentIntelReader.QueryOpponentIntelAsync(passive
+            ? (options ?? new OpponentIntelQueryOptions()) with { IncludeReportPage = false, IncludeInboxReports = false, IncludeOppositionInstructions = false }
+            : options ?? new OpponentIntelQueryOptions(), cancellationToken);
 
     public Task<NavigationResultSnapshot> NavigateToScreenAsync(string screen, string? target = null, CancellationToken cancellationToken = default) =>
         NativeScreenNavigation.NavigateAsync(screen, target, cancellationToken);
@@ -311,7 +330,8 @@ internal sealed class Fm27GameGateway : IGameGateway
         MainThreadDispatcher.RunAsync(() => NativeInboxAndTalk.ReadInboxListOnMainThread(filter, limit), cancellationToken);
 
     public Task<InboxMessageDetailSnapshot> QueryInboxMessageAsync(string messageId, CancellationToken cancellationToken = default) =>
-        NativeInboxAndTalk.ReadInboxMessageAsync(messageId, cancellationToken);
+        passive ? MainThreadDispatcher.RunAsync(() => NativeInboxAndTalk.ReadSelectedInboxMessageOnMainThread(messageId), cancellationToken)
+            : NativeInboxAndTalk.ReadInboxMessageAsync(messageId, cancellationToken);
 
     public Task<ConversationSnapshot> QueryActiveConversationAsync(CancellationToken cancellationToken = default) =>
         MainThreadDispatcher.RunAsync(NativeInboxAndTalk.ReadActiveConversationOnMainThread, cancellationToken);
@@ -324,51 +344,58 @@ internal sealed class Fm27GameGateway : IGameGateway
             GameStateReader.ReadDevelopmentSquadOnMainThread(squad, out bound), cancellationToken);
 
     public Task<SquadRegistrationSnapshot> QuerySquadRegistrationAsync(CancellationToken cancellationToken = default) =>
-        NativeClubAndTransfers.QuerySquadRegistrationAutoNavAsync(cancellationToken);
+        passive ? MainThreadDispatcher.RunAsync(NativeClubAndTransfers.ReadVisibleRegistrationOnMainThread, cancellationToken)
+            : NativeClubAndTransfers.QuerySquadRegistrationAutoNavAsync(cancellationToken);
 
     public Task<ShirtNumbersSnapshot> QueryShirtNumbersAsync(CancellationToken cancellationToken = default) =>
-        NativeClubAndTransfers.QueryShirtNumbersAutoNavAsync(cancellationToken);
+        passive ? MainThreadDispatcher.RunAsync(NativeClubAndTransfers.ReadShirtNumbersOnMainThread, cancellationToken)
+            : NativeClubAndTransfers.QueryShirtNumbersAutoNavAsync(cancellationToken);
 
     public Task<SaveListSnapshot> QuerySaveListAsync(CancellationToken cancellationToken = default) =>
         MainThreadDispatcher.RunAsync(NativeClubAndTransfers.ReadSaveListOnMainThread, cancellationToken);
 
     public Task<PlayerSearchSnapshot> QuerySearchPlayersAsync(string? filterJson, int limit, CancellationToken cancellationToken = default) =>
-        NativeClubAndTransfers.QuerySearchPlayersAutoNavAsync(filterJson, limit, cancellationToken);
+        passive ? MainThreadDispatcher.RunAsync(() => NativeClubAndTransfers.ReadVisibleMarket(filterJson, limit), cancellationToken)
+            : NativeClubAndTransfers.QuerySearchPlayersAutoNavAsync(filterJson, limit, cancellationToken);
 
     public Task<StaffSearchSnapshot> QuerySearchStaffAsync(string? filterJson, int limit, CancellationToken cancellationToken = default) =>
-        NativeClubAndTransfers.QuerySearchStaffAutoNavAsync(filterJson, limit, cancellationToken);
+        NativeClubAndTransfers.QuerySearchStaffAutoNavAsync(filterJson, limit, cancellationToken, passive);
 
     public Task<TransferOffersSnapshot> QueryTransferOffersAsync(CancellationToken cancellationToken = default) =>
-        NativeClubAndTransfers.QueryTransferOffersAutoNavAsync(cancellationToken);
+        passive ? MainThreadDispatcher.RunAsync(NativeClubAndTransfers.ReadPassiveOffersOnMainThread, cancellationToken)
+            : NativeClubAndTransfers.QueryTransferOffersAutoNavAsync(cancellationToken);
 
     public Task<ContractNegotiationSnapshot> QueryContractNegotiationAsync(string? playerQuery, CancellationToken cancellationToken = default) =>
         MainThreadDispatcher.RunAsync(() => NativeClubAndTransfers.ReadContractNegotiationOnMainThread(playerQuery), cancellationToken);
 
     public Task<StaffResponsibilitiesSnapshot> QueryStaffResponsibilitiesAsync(CancellationToken cancellationToken = default) =>
-        NativeClubAndTransfers.QueryStaffResponsibilitiesAutoNavAsync(cancellationToken);
+        passive ? MainThreadDispatcher.RunAsync(NativeClubAndTransfers.ReadStaffResponsibilitiesOnMainThread, cancellationToken)
+            : NativeClubAndTransfers.QueryStaffResponsibilitiesAutoNavAsync(cancellationToken);
 
     public Task<Dictionary<string, string>> QueryClubConfidenceAsync(CancellationToken cancellationToken = default) =>
         ReadWithBindingWarmupAsync(GameStateReader.ReadClubConfidenceOnMainThread, cancellationToken);
 
     public Task<BoardAndVisionSnapshot> QueryBoardAndVisionAsync(CancellationToken cancellationToken = default) =>
-        NativeClubAndTransfers.QueryBoardAndVisionAutoNavAsync(cancellationToken);
+        passive ? MainThreadDispatcher.RunAsync(NativeClubAndTransfers.ReadBoardAndVisionOnMainThread, cancellationToken)
+            : NativeClubAndTransfers.QueryBoardAndVisionAutoNavAsync(cancellationToken);
 
     public async Task<ScreenSnapshot> QueryScreenSnapshotAsync(ScreenSnapshotRequest request, CancellationToken cancellationToken = default)
     {
         var frame = await MainThreadDispatcher.RunAsync(() => NativeScreenSnapshot.Read(request), cancellationToken);
-        if (request.Scroll == null) return frame;
+        if (request.Scroll == null || frame.AtBoundary == true) return frame;
         await Task.Delay(250, cancellationToken);
-        return await MainThreadDispatcher.RunAsync(() => NativeScreenSnapshot.Read(request with { Scroll = null }), cancellationToken);
+        var after = await MainThreadDispatcher.RunAsync(() => NativeScreenSnapshot.Read(request with { Scroll = null }), cancellationToken);
+        return after with { AtBoundary = false };
     }
 
     public Task<UiDiagnosticsProbeSnapshot> QueryUiDiagnosticsProbeAsync(CancellationToken cancellationToken = default) =>
         MainThreadDispatcher.RunAsync(NativeScreenshotAndDiagnostics.ReadUiDiagnosticsProbeOnMainThread, cancellationToken);
 
     public Task<IgePanelStateSnapshot> QueryIgePanelStateAsync(string? requestJson, CancellationToken cancellationToken = default) =>
-        NativeIgeController.QueryIgePanelStateAsync(requestJson, cancellationToken);
+        NativeIgeController.QueryIgePanelStateAsync(requestJson, cancellationToken, passive);
 
     public Task<JobCentreSnapshot> QueryJobCentreAsync(string? requestJson, CancellationToken cancellationToken = default) =>
-        NativeJobCentreController.QueryJobCentreAsync(requestJson, cancellationToken);
+        NativeJobCentreController.QueryJobCentreAsync(requestJson, cancellationToken, passive);
 
     public Task<WaitForMatchEventResult> WaitForMatchEventAsync(WaitForMatchEventRequest request, CancellationToken cancellationToken = default) =>
         LiveMatchEventWatcher.WaitForEventAsync(request, cancellationToken);

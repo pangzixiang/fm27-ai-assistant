@@ -89,6 +89,7 @@ internal static class NativeInboxAndTalk
     public static async Task<InboxMessageDetailSnapshot> ReadInboxMessageAsync(string messageId, CancellationToken ct)
     {
         InboxMessageDetailSnapshot? lastFound = null;
+        var interacted = false;
         for (var attempt = 0; attempt < 2; attempt++)
         {
             if (attempt == 1)
@@ -117,6 +118,8 @@ internal static class NativeInboxAndTalk
                         return (current, false);
                     }, ct);
                 if (clicked) clickedOnAttempt = true;
+                interacted |= clicked || attempt == 1;
+                detail = detail with { NavigationAttempted = interacted };
 
                 if (detail.Found &&
                     (lastFound is null ||
@@ -580,12 +583,18 @@ internal static class NativeInboxAndTalk
     public static async Task<GameActionApplyResult> ExecuteRespondConversationAsync(ActionStep step, CancellationToken ct)
     {
         var action = step.Parameters.GetValueOrDefault("action", "reply").Trim().ToLowerInvariant();
-        var optionIndex = int.TryParse(step.Parameters.GetValueOrDefault("optionIndex"), out var idx) ? idx : 0;
+        var optionIndex = int.TryParse(step.Parameters.GetValueOrDefault("optionIndex"), out var idx) ? idx : -1;
+        if (action == "reply" && optionIndex < 0 || step.Parameters.ContainsKey("targetGroup"))
+            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected, Message = "reply requires option_index. target_group is unsupported." };
         var gesture = step.Parameters.GetValueOrDefault("gesture");
 
         var before = await MainThreadDispatcher.RunAsync(ReadActiveConversationOnMainThread, ct);
         if (!before.IsActive)
             return new GameActionApplyResult { Submitted = false, ObservedStatus = VerificationStatus.Failed, Message = "No active conversation in FM27." };
+
+        if (step.Parameters.TryGetValue("expectedConversationKey", out var key) && key != before.ConversationKey ||
+            !string.IsNullOrWhiteSpace(gesture) && before.AvailableGestures.Count(g => string.Equals(g, gesture, StringComparison.OrdinalIgnoreCase)) != 1)
+            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Stale, Message = "Question, choices or gesture changed. Read the returned conversation." };
 
         if (action == "reply")
         {
@@ -609,7 +618,9 @@ internal static class NativeInboxAndTalk
             }
         }
 
-        var ok = await MainThreadDispatcher.RunAsync(() => TryRespondConversationOnMainThread(action, optionIndex, gesture), ct);
+        var ok = await MainThreadDispatcher.RunAsync(() =>
+            ReadActiveConversationOnMainThread().ConversationKey == before.ConversationKey &&
+            TryRespondConversationOnMainThread(action, optionIndex, gesture, action == "reply" ? before.Options[optionIndex].Text : null), ct);
         if (!ok)
             return new GameActionApplyResult { Submitted = false, ObservedStatus = VerificationStatus.Failed, Message = $"Could not execute conversation action '{action}'." };
 
@@ -771,7 +782,7 @@ internal static class NativeInboxAndTalk
 
             return new InboxMessageDetailSnapshot
             {
-                Found = true,
+                Found = true, Selected = IsNewsItemSelectedInHandlerOnMainThread(messageId),
                 MessageId = messageId,
                 Date = date,
                 Subject = subject,
@@ -1004,7 +1015,7 @@ internal static class NativeInboxAndTalk
         return prefix is not null && IsPrefixAwaitingResponse(prefix);
     }
 
-    internal static bool TryRespondConversationOnMainThread(string action, int optionIndex, string? gesture)
+    internal static bool TryRespondConversationOnMainThread(string action, int optionIndex, string? gesture, string? expectedText = null)
     {
         try
         {
@@ -1031,7 +1042,7 @@ internal static class NativeInboxAndTalk
                     for (var i = 0; i < count; i++)
                     {
                         var choice = BindingAccess.CleanRichText(dd.m_choices![i]?.ToString() ?? string.Empty);
-                        if (choice.Contains(gesture, StringComparison.OrdinalIgnoreCase))
+                        if (choice.Equals(gesture, StringComparison.OrdinalIgnoreCase))
                         {
                             dd.OnSelectionChangedInternal(i);
                             if (dd.SelectionEvents is not null) BindingAccess.UiEvents?.QueueEvents(dd.SelectionEvents);
@@ -1056,7 +1067,7 @@ internal static class NativeInboxAndTalk
             if (action == "reply" && optionIndex >= 0 && optionIndex < options.Count)
             {
                 var target = options[optionIndex];
-                if (!target.IsEnabled)
+                if (!target.IsEnabled || expectedText != null && target.Text != expectedText)
                     return false;
                 if (target.Button is not null)
                     return NativeUiTableHelper.ClickButton(target.Button);

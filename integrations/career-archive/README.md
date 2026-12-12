@@ -2,6 +2,8 @@
 
 网页入口为个人 HTTPS 站点下的 `/fm-career/`。Orange Pi 上的采集容器通过局域网轮询游戏机已有的 MCP。赛中读取事件和阵容，赛后读取最近一场赛果，按月及一月、八月末的游戏日期记录阵容、合同、转会和球员属性。Hermes 的操作与决策从 Orange Pi 本地导入。
 
+v2.3.0 的采集器根据 `tools/list` 选择被动查询和增量事件分页。可能打开页面的查询使用 `allow_navigation=false`，旧版接口缺少该参数时跳过有风险的读取。前台没有打开董事会或报价页面时，相关快照可能暂缺，采集器稍后重试。遇到 `squadTruncated` 或分页成员变化时，保留前一次完整名单。
+
 ## 采集服务
 
 在 Orange Pi 建立权限 0600 的 `/etc/fm27-career-pull.env`，设置 `FM27_MCP_URL=http://shawn:5728/mcp` 和正式生涯的 `FM27_BRANCH_PREFIX`。采集容器使用与 Hermes 相同的局域网 DNS 解析游戏机主机名。游戏机只需运行原有 FM27 助手。

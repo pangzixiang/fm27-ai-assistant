@@ -6,7 +6,8 @@ using Fm27AiAssistant.Core.Models;
 
 namespace Fm27AiAssistant.Core.Agent;
 
-public sealed record GameToolResult(JsonElement? Data, ActionProposal? Proposal, GameSnapshot? PreviewSnapshot);
+public sealed record GameToolResult(JsonElement? Data, ActionProposal? Proposal, GameSnapshot? PreviewSnapshot,
+    NavigationResultSnapshot? PreviewNavigation = null);
 
 /// <summary>Gameplay tools shared by local clients, with no model or preference store.</summary>
 public static class GameToolCatalog
@@ -26,20 +27,9 @@ public static class GameToolCatalog
     public static async Task<GameToolResult> ExecuteAsync(IGameGateway gateway, string name, JsonElement arguments,
         CancellationToken cancellationToken)
     {
-        string targetTool;
-        JsonElement targetArguments;
-        if (McpToolConsolidation.TryGetDefinition(name, out var mcpDefinition))
-        {
-            ValidateArguments(mcpDefinition.ParametersJsonSchema, arguments);
-            (targetTool, targetArguments) = McpToolConsolidation.Resolve(name, arguments);
-            ValidateToolArguments(targetTool, targetArguments);
-        }
-        else
-        {
-            if (!ByName.TryGetValue(name, out var definition)) throw new ArgumentException("Unknown FM27 tool.");
-            ValidateArguments(definition.ParametersJsonSchema, arguments);
-            (targetTool, targetArguments) = (name, arguments);
-        }
+        var (targetTool, targetArguments) = ValidateCall(name, arguments);
+        if (arguments.TryGetProperty("allow_navigation", out var nav) && !nav.GetBoolean())
+            gateway = gateway.ForPassiveReads();
         var header = await gateway.CaptureLightHeaderAsync(cancellationToken);
         if (!header.Save.IsLoaded && !AgentToolRegistry.AllowsUnloadedSave(targetTool) &&
             !McpToolConsolidation.AllowsUnloadedSave(name))
@@ -53,6 +43,29 @@ public static class GameToolCatalog
         var english = AssistantLanguage.IsEnglish("auto", header.Save.Language);
         var executor = new AgentToolExecutor(gateway, header, english, cancellationToken);
         return await executor.ExecuteGameToolAsync(targetTool, targetArguments, cancellationToken);
+    }
+
+    public static (string Target, JsonElement Arguments) ValidateCall(string name, JsonElement arguments)
+    {
+        string targetTool;
+        JsonElement targetArguments;
+        if (McpToolConsolidation.TryGetDefinition(name, out var mcpDefinition))
+        {
+            ValidateArguments(mcpDefinition.ParametersJsonSchema, arguments);
+            McpArgumentRules.Check(name, arguments);
+            if (arguments.TryGetProperty("allow_navigation", out _))
+                arguments = JsonSerializer.SerializeToElement(arguments.EnumerateObject()
+                    .Where(p => p.Name != "allow_navigation").ToDictionary(p => p.Name, p => p.Value));
+            (targetTool, targetArguments) = McpToolConsolidation.Resolve(name, arguments);
+            ValidateToolArguments(targetTool, targetArguments);
+        }
+        else
+        {
+            if (!ByName.TryGetValue(name, out var definition)) throw new ArgumentException("Unknown FM27 tool.");
+            ValidateArguments(definition.ParametersJsonSchema, arguments);
+            (targetTool, targetArguments) = (name, arguments);
+        }
+        return (targetTool, targetArguments);
     }
 
     private static LlmToolDefinition ForExternalClient(LlmToolDefinition tool)
@@ -75,44 +88,66 @@ public static class GameToolCatalog
         ValidateArguments(definition.ParametersJsonSchema, arguments);
     }
 
-    internal static void ValidateArguments(string schemaJson, JsonElement arguments)
+    public static void ValidateArguments(string schemaJson, JsonElement arguments)
     {
-        if (arguments.ValueKind != JsonValueKind.Object) throw new ArgumentException("Tool arguments must be an object.");
         using var document = JsonDocument.Parse(schemaJson);
-        var schema = document.RootElement;
-        foreach (var required in schema.GetProperty("required").EnumerateArray())
+        ValidateValue(document.RootElement, arguments, "arguments");
+    }
+
+    private static void ValidateValue(JsonElement schema, JsonElement value, string path)
+    {
+        var types = schema.GetProperty("type");
+        bool Matches(string? kind) => kind switch
         {
-            if (!arguments.TryGetProperty(required.GetString()!, out _))
-                throw new ArgumentException($"Missing {required.GetString()}.");
+            "string" => value.ValueKind == JsonValueKind.String,
+            "object" => value.ValueKind == JsonValueKind.Object,
+            "boolean" => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
+            "number" => value.ValueKind == JsonValueKind.Number,
+            "integer" => value.ValueKind == JsonValueKind.Number && (path is "since_seq" or "after_rev" ? value.TryGetInt64(out _) : value.TryGetInt32(out _)),
+            "array" => value.ValueKind == JsonValueKind.Array,
+            _ => false
+        };
+        var type = types.ValueKind == JsonValueKind.Array
+            ? types.EnumerateArray().Select(t => t.GetString()).FirstOrDefault(Matches)
+            : types.GetString();
+        if (!Matches(type)) throw new ArgumentException($"Expected {types} for {path}.");
+        if (schema.TryGetProperty("enum", out var values) && !values.EnumerateArray().Any(v => v.ToString() == value.ToString()))
+            throw new ArgumentException($"Unsupported value for {path}. Allowed: {string.Join(", ", values.EnumerateArray())}.");
+        if (schema.TryGetProperty("const", out var constant) && value.ToString() != constant.ToString())
+            throw new ArgumentException($"Expected {constant} for {path}.");
+        if (type == "integer" && (schema.TryGetProperty("minimum", out var min) && value.GetInt64() < min.GetInt64() ||
+                                  schema.TryGetProperty("maximum", out var max) && value.GetInt64() > max.GetInt64()))
+            throw new ArgumentException($"Out of range: {path}.");
+        if (type == "string" && schema.TryGetProperty("maxLength", out var length) && value.GetString()!.Length > length.GetInt32())
+            throw new ArgumentException($"Too long: {path}.");
+        if (type == "array")
+        {
+            var size = value.GetArrayLength();
+            if (schema.TryGetProperty("minItems", out var lower) && size < lower.GetInt32())
+                throw new ArgumentException($"Expected at least {lower} items for {path}.");
+            if (schema.TryGetProperty("maxItems", out var upper) && size > upper.GetInt32())
+                throw new ArgumentException($"Expected at most {upper} items for {path}.");
+            if (schema.TryGetProperty("items", out var item) && item.TryGetProperty("type", out _))
+                for (var index = 0; index < size; index++) ValidateValue(item, value[index], $"{path}[{index + 1}]");
         }
-        foreach (var property in arguments.EnumerateObject())
+        if (type != "object") return;
+        if (!schema.TryGetProperty("properties", out var fields))
         {
-            if (!schema.GetProperty("properties").TryGetProperty(property.Name, out var definition))
+            if (schema.TryGetProperty("additionalProperties", out var child) && child.ValueKind == JsonValueKind.Object)
+                foreach (var property in value.EnumerateObject())
+                    ValidateValue(child, property.Value, $"{path}.{property.Name}");
+            return;
+        }
+        if (schema.TryGetProperty("required", out var required))
+            foreach (var key in required.EnumerateArray())
+                if (!value.TryGetProperty(key.GetString()!, out var supplied) ||
+                    supplied.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(supplied.GetString()))
+                    throw new ArgumentException($"Missing {key}.");
+        foreach (var property in value.EnumerateObject())
+        {
+            if (!fields.TryGetProperty(property.Name, out var field))
                 throw new ArgumentException($"Unknown argument: {property.Name}.");
-            var type = definition.GetProperty("type").GetString();
-            var isExpectedType = type switch
-            {
-                "string" => property.Value.ValueKind == JsonValueKind.String,
-                "object" => property.Value.ValueKind == JsonValueKind.Object,
-                "boolean" => property.Value.ValueKind is JsonValueKind.True or JsonValueKind.False,
-                "integer" => property.Value.ValueKind == JsonValueKind.Number && property.Value.TryGetInt32(out _),
-                "array" => property.Value.ValueKind == JsonValueKind.Array,
-                _ => false
-            };
-            if (!isExpectedType) throw new ArgumentException($"Expected {type} for {property.Name}.");
-            if (type == "array")
-            {
-                var count = property.Value.GetArrayLength();
-                if (definition.TryGetProperty("minItems", out var minItems) && minItems.TryGetInt32(out var minimum) &&
-                    count < minimum)
-                    throw new ArgumentException($"Expected at least {minimum} items for {property.Name}.");
-                if (definition.TryGetProperty("maxItems", out var maxItems) && maxItems.TryGetInt32(out var maximum) &&
-                    count > maximum)
-                    throw new ArgumentException($"Expected at most {maximum} items for {property.Name}.");
-            }
-            if (definition.TryGetProperty("enum", out var values) && property.Value.ValueKind == JsonValueKind.String &&
-                !values.EnumerateArray().Any(value => value.GetString() == property.Value.GetString()))
-                throw new ArgumentException($"Unsupported value for {property.Name}.");
+            ValidateValue(field, property.Value, property.Name);
         }
     }
 }

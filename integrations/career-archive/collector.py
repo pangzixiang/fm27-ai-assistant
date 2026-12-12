@@ -85,13 +85,35 @@ class MCP:
             name == "get_club_management"
             and (args or {}).get("section") == "confidence"
         )
-        if wants_table or wants_confidence:
+        passive = name in {
+            "get_player_detail",
+            "get_transfers_and_contracts",
+            "get_club_management",
+            "get_opponent_intel",
+            "get_inbox",
+            "get_training",
+            "get_registration_and_numbers",
+            "get_ige",
+            "search_database",
+        }
+        if wants_table or wants_confidence or passive or name == "wait_for_match_event":
             if self.schemas is None:
                 self.schemas = {
                     t["name"]: t["inputSchema"]["properties"]
                     for t in self.rpc("tools/list", {})["tools"]
                 }
             props = self.schemas.get(name, {})
+            if passive and "allow_navigation" in props:
+                args = dict(args or {}, allow_navigation=False)
+            elif passive and (
+                name != "get_club_management"
+                or (args or {}).get("section") in {
+                    "board_and_vision", "responsibilities", "job_centre"
+                }
+            ):
+                return {"data": {}}  # Older builds can move the foreground UI.
+            if name == "wait_for_match_event" and "history_mode" in props:
+                args = dict(args or {}, history_mode="incremental")
             if wants_table and "include_league_table" not in props:
                 args = {k: v for k, v in args.items() if k != "include_league_table"}
             if wants_confidence and "confidence" not in props.get("section", {}).get(
@@ -184,6 +206,8 @@ def roster(read, group):
             "include_development": True,
         }
         data = read("get_squad", args)["data"]
+        if data.get("squadTruncated"):
+            raise ValueError("Incomplete FM27 roster")
         batch = data["players"]
         signature = (data["total"], data.get("rosterKey"), data["fields"])
         if first is None:
@@ -275,6 +299,9 @@ def academy(read, state, flow, record, now):
             else:
                 tool, args, fields = spec
                 data = read(tool, args)["data"]
+                if name == "board" and not data.get("isPageOpen") and not data.get("visionObjectives"):
+                    retry[name] = now + 180
+                    continue
                 data = {k: data[k] for k in fields if k in data}
                 if not data:
                     raise ValueError("No academy fields")
@@ -386,9 +413,10 @@ def sample(read, old, prefix, now, observation=None):
                         "fixture": fixture,
                         "events": current,
                         "epoch": epoch,
-                        "gap": bool(cursor and events[0]["seq"] > cursor + 1),
+                        "gap": bool(batch.get("gap") or (cursor and events[0]["seq"] > cursor + 1)),
                     },
                 )
+        if events or batch.get("cursorReset"):
             s["cursor"] = batch["cursorSeq"]
         live = read("get_live_match_state")["data"]
         if live.get("isDuringMatch") and live.get("matchId") == fixture:
@@ -540,13 +568,15 @@ def sample(read, old, prefix, now, observation=None):
             if squad.get("players"):
                 record("squad", squad)
                 s.update(month=period, players=[row[0] for row in squad["players"]])
-        elif s.get("windowPeriod") != period:
+        elif s.get("windowPeriod") != period and now >= s.get("windowRetry", 0):
             offers = read("get_transfers_and_contracts", {"section": "offers"}).get(
                 "data"
             )
-            if offers is not None:
+            if offers and (offers.get("pageReady") or offers.get("offers")):
                 record("window", offers)
                 s["windowPeriod"] = period
+            else:
+                s["windowRetry"] = now + 180
         elif s.get("players") or (
             s.get("academyQueue")
             and flow.get("stage") == "Daily"

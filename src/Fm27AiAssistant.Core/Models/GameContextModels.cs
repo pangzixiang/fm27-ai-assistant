@@ -131,9 +131,9 @@ public sealed record PlayerSnapshot
     public string? ScoutGrade { get; init; }
     public string? SquadMembership { get; init; }
     public bool IsYouthProspect { get; init; }
-    /// <summary>profile, recruitment_row or squad.</summary>
+    /// <summary>Origin of the data, e.g. profile, squad, development, search, binding or recruitment_row.</summary>
     public string? Source { get; init; }
-    /// <summary>False when only the recruitment row could be read and the native profile was not opened.</summary>
+    /// <summary>True for a native player card. Reading a bound squad or recruitment row does not open one.</summary>
     public bool ProfileOpened { get; init; } = true;
     public bool IsOnLoan { get; init; }
     public string? LoanClub { get; init; }
@@ -568,6 +568,8 @@ public sealed record TrainingSessionSlot
 
 public sealed record IndividualTrainingRecord
 {
+    public string? InPossessionRole { get; init; }
+    public string? OutOfPossessionRole { get; init; }
     public int PlayerId { get; init; }
     public string PlayerName { get; init; } = string.Empty;
     public string PositionRoleFocus { get; init; } = string.Empty;
@@ -734,8 +736,12 @@ public sealed record ScreenContextSnapshot
         !string.IsNullOrWhiteSpace(TrainingWeekLabel);
 }
 
+public enum SnapshotView { Full, Match, Tactics, Squad, Training }
+
 public sealed record GameSnapshot
 {
+    public int? SquadSourceCount { get; init; }
+    public bool SquadTruncated { get; init; }
     public DateTimeOffset CapturedAtUtc { get; init; } = DateTimeOffset.UtcNow;
     public SaveIdentity Save { get; init; } = new();
     public string CurrentDate { get; init; } = string.Empty;

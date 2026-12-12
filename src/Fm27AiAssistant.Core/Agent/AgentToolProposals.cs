@@ -247,28 +247,7 @@ internal sealed partial class AgentToolExecutor
         for (var index = 0; index < items.Count; index++)
         {
             var item = items[index];
-            if (item.ValueKind != JsonValueKind.Object)
-                throw new ArgumentException($"Batch item {index + 1} must be an object.");
-            if (!item.TryGetProperty("tool", out var toolElement) || toolElement.ValueKind != JsonValueKind.String ||
-                string.IsNullOrWhiteSpace(toolElement.GetString()))
-                throw new ArgumentException($"Batch item {index + 1} needs a tool name.");
-            var itemTool = toolElement.GetString()!.Trim();
-            if (itemTool == "propose_batch")
-                throw new ArgumentException("A batch cannot contain another batch.");
-            var consolidated = McpToolConsolidation.TryGetDefinition(itemTool, out var mcpDefinition) &&
-                McpToolConsolidation.IsConsolidatedProposal(itemTool);
-            if (!consolidated && (!AgentToolRegistry.IsProposal(itemTool) || !AgentToolRegistry.Tools.Any(tool => tool.Name == itemTool)))
-                throw new ArgumentException($"'{itemTool}' is not a proposal tool.");
-            if (!item.TryGetProperty("arguments", out var itemArguments) || itemArguments.ValueKind != JsonValueKind.Object)
-                throw new ArgumentException($"Batch item {index + 1} needs an arguments object.");
-            var normalized = NormalizeBatchItem(itemTool, itemArguments, title, rationale, index);
-            if (consolidated)
-            {
-                normalized = EnsureConsolidatedText(normalized, mcpDefinition.ParametersJsonSchema, title, rationale, index);
-                GameToolCatalog.ValidateArguments(mcpDefinition.ParametersJsonSchema, normalized);
-                (itemTool, normalized) = McpToolConsolidation.Resolve(itemTool, normalized);
-            }
-            GameToolCatalog.ValidateToolArguments(itemTool, normalized);
+            var (itemTool, normalized) = ResolveBatchItem(item, title, rationale, index);
             subProposals.Add(await BuildProposal(itemTool, normalized, live, cancellationToken));
         }
 
@@ -279,10 +258,38 @@ internal sealed partial class AgentToolExecutor
         return MergeBatchProposal(subProposals, steps, live, title, rationale);
     }
 
-    /// <summary>
-    /// Copies one batch item's arguments and fills in the inherited title and rationale when the target tool
-    /// requires them and the item left them out.
-    /// </summary>
+    internal static (string Tool, JsonElement Arguments) ResolveBatchItem(JsonElement item, string title, string rationale, int index)
+    {
+        if (item.ValueKind != JsonValueKind.Object)
+            throw new ArgumentException($"Batch item {index + 1} must be an object.");
+        if (!item.TryGetProperty("tool", out var toolElement) || toolElement.ValueKind != JsonValueKind.String ||
+            string.IsNullOrWhiteSpace(toolElement.GetString()))
+            throw new ArgumentException($"Batch item {index + 1} needs a tool name.");
+        var itemTool = toolElement.GetString()!.Trim();
+        if (itemTool == "propose_batch")
+            throw new ArgumentException("A batch cannot contain another batch.");
+        var consolidated = McpToolConsolidation.TryGetDefinition(itemTool, out var mcpDefinition) &&
+            McpToolConsolidation.IsConsolidatedProposal(itemTool);
+        if (!consolidated && (!AgentToolRegistry.IsProposal(itemTool) || !AgentToolRegistry.Tools.Any(tool => tool.Name == itemTool)))
+            throw new ArgumentException($"'{itemTool}' is not a proposal tool.");
+        if (!item.TryGetProperty("arguments", out var itemArguments) || itemArguments.ValueKind != JsonValueKind.Object)
+            throw new ArgumentException($"Batch item {index + 1} needs an arguments object.");
+        var normalized = NormalizeBatchItem(itemTool, itemArguments, title, rationale, index);
+        if (consolidated)
+        {
+            normalized = EnsureConsolidatedText(normalized, mcpDefinition.ParametersJsonSchema, title, rationale, index);
+            GameToolCatalog.ValidateArguments(mcpDefinition.ParametersJsonSchema, normalized);
+            if (itemTool == "propose_tactic_change" && Read(normalized, "operation") == "batch")
+                throw new ArgumentException("A batch cannot contain another batch.");
+            McpArgumentRules.Check(itemTool, normalized);
+            (itemTool, normalized) = McpToolConsolidation.Resolve(itemTool, normalized);
+            if (itemTool == "propose_batch") throw new ArgumentException("Nested batch after projection.");
+        }
+        GameToolCatalog.ValidateToolArguments(itemTool, normalized);
+        if (!consolidated) McpArgumentRules.Check(itemTool, normalized);
+        return (itemTool, normalized);
+    }
+
     /// <summary>
     /// Fills in the inherited batch title and rationale for a consolidated propose_* item whose own schema
     /// requires them, so the item validates before it is resolved to its underlying registry tool.

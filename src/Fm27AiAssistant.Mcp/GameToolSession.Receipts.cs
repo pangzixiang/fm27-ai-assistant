@@ -25,6 +25,15 @@ internal sealed partial class GameToolSession
         // A game-state refusal is a normal reply with an application status. Hermes reserves its
         // transport breaker for failures to obtain a usable reply.
         var status = ReadString(outcome.Data, "status");
+        if (status is null && outcome.Data.TryGetProperty("result", out var nested) && nested.ValueKind == JsonValueKind.Object &&
+            ReadString(nested, "status") is { } innerStatus)
+        {
+            var response = JsonNode.Parse(outcome.Data.GetRawText())!.AsObject();
+            response["status"] = status = innerStatus;
+            foreach (var key in new[] { "message", "submitted", "flowStateNeedsRefresh", "changedSlot", "teamSubmitted", "nextAction", "targetReached", "daysElapsed", "stopReason" })
+                if (nested.TryGetProperty(key, out var value)) response[key] = JsonNode.Parse(value.GetRawText());
+            outcome.Data = JsonSerializer.SerializeToElement(response, Json);
+        }
         outcome = (AnnotateDirectFlow(outcome.Data), outcome.Error);
         var error = outcome.Error && status is not ("Busy" or "Rejected" or "Stale" or "Unverified" or "PartialStopped" or "UnknownOutcome" or "NotReady");
         if (name != "get_diagnostics_bundle")
@@ -32,9 +41,9 @@ internal sealed partial class GameToolSession
         return (outcome.Data, error, png);
     }
 
-    private List<McpToolAuditEntry> ReadAudit(int count)
+    private List<McpToolAuditEntry> ReadAudit(int count, string branch)
     {
-        lock (_auditTrail) return _auditTrail.TakeLast(count).ToList();
+        lock (_auditTrail) return _auditTrail.Where(x => x.SaveBranchKey == branch).TakeLast(count).ToList();
     }
 
     private async Task<(JsonElement, bool)> WaitForProposalAsync(JsonElement arguments, CancellationToken ct,
@@ -43,41 +52,48 @@ internal sealed partial class GameToolSession
         CheckKeys(arguments, "proposal_id", "request_id", "timeout_seconds");
         var timeout = TimeSpan.FromSeconds(ReadInt(arguments, "timeout_seconds", 25, 1, 40));
         var timer = Stopwatch.StartNew();
-        if (!await _gate.WaitAsync(timeout, ct))
-            return Reply(new
+        (JsonElement, bool) last = Reply(new { ok = false, status = "Busy", retryAfterMs = 1000 });
+        var announced = false;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(timeout);
+        try
+        {
+            while (timer.Elapsed < timeout)
             {
-                ok = false, status = "Busy", proposalId = ReadString(arguments, "proposal_id"),
-                requestId = ReadString(arguments, "request_id"), retryAfterMs = 1000,
-                message = "The MCP proposal session is still busy."
-            });
-        ProposalRecord entry;
-        Task? completion;
-        (JsonElement, bool) lastReceipt;
-        try
-        {
-            if (TryResolveRequestReceipt(arguments, out var receipt, isWait: true)) return receipt;
-            entry = Find(arguments);
-            completion = entry.IsQueued ? entry.QueueCompletion.Task : entry.Execution;
-            lastReceipt = Show(entry);
-            if (completion is null || entry.Result is not null) return lastReceipt;
+                Task? completion;
+                string proposalId;
+                await _gate.WaitAsync(budget.Token);
+                try
+                {
+                    if (TryResolveRequestReceipt(arguments, out var receipt, isWait: true)) return receipt;
+                    var entry = Find(arguments);
+                    proposalId = entry.Proposal.ProposalId;
+                    last = Show(entry);
+                    completion = entry.IsQueued && entry.Result is null ? entry.QueueCompletion.Task :
+                        entry.Execution is { IsCompleted: false } ? entry.Execution : null;
+                    if (completion is null && _activeProposal is null)
+                    {
+                        last = await ReadbackAsync(arguments, budget.Token);
+                        if (ReadString(last.Item1, "status") is not ("PendingInGame" or "Unverified")) return last;
+                    }
+                    else if (completion is null && entry.Result?.OverallStatus is not
+                        (VerificationStatus.PendingInGame or VerificationStatus.Unverified) && entry.Result != null)
+                        return last;
+                    else if (completion is null && entry.Execution is null && entry.Result is null)
+                        return last;
+                }
+                finally { _gate.Release(); }
+                if (!announced && reportProgress is not null)
+                {
+                    announced = true;
+                    await reportProgress($"Waiting for FM27 proposal {proposalId}.", budget.Token);
+                }
+                if (completion is not null) await completion.WaitAsync(budget.Token);
+                else await Task.Delay(500, budget.Token);
+            }
         }
-        finally { _gate.Release(); }
-
-        if (reportProgress is not null)
-            await reportProgress($"Waiting for FM27 proposal {entry.Proposal.ProposalId}.", ct);
-        var remaining = timeout - timer.Elapsed;
-        if (remaining <= TimeSpan.Zero) return lastReceipt;
-        try { await completion.WaitAsync(remaining, ct); }
-        catch (TimeoutException) { return lastReceipt; }
-
-        if (!await _gate.WaitAsync(TimeSpan.FromSeconds(1), ct)) return lastReceipt;
-        try
-        {
-            if (entry.Execution is { IsCompletedSuccessfully: true } finished)
-                entry.Result ??= finished.Result;
-            return Show(entry);
-        }
-        finally { _gate.Release(); }
+        catch (OperationCanceledException) when (budget.IsCancellationRequested && !ct.IsCancellationRequested) { }
+        return last;
     }
 
     private (JsonElement, bool) QueueConfirmation(JsonElement arguments)
@@ -117,6 +133,7 @@ internal sealed partial class GameToolSession
                     if (!allowNext || queued.Entry.Result is not null)
                     {
                         queued.Entry.Result ??= Stale(queued.Entry, "The preceding proposal did not finish as Applied. Review the current game state.");
+                        PersistReceipt(queued.Entry);
                         queued.Entry.QueueCompletion.TrySetResult();
                         continue;
                     }
@@ -128,6 +145,7 @@ internal sealed partial class GameToolSession
                         queued.Entry.Result = Stale(queued.Entry, ex.Message);
                     }
                     if (_activeProposal is not null) break;
+                    PersistReceipt(queued.Entry);
                     queued.Entry.QueueCompletion.TrySetResult();
                     allowNext = queued.Entry.Result?.OverallStatus == VerificationStatus.Applied;
                 }
@@ -141,7 +159,7 @@ internal sealed partial class GameToolSession
     }
 
     private sealed record RequestIdentity(string Id, string Fingerprint);
-    private sealed record RequestIntent(string Fingerprint, string? ProposalId);
+    private sealed record RequestIntent(string Fingerprint, string? ProposalId, string? SaveBranchKey = null);
 
     private static RequestIdentity? ReadRequestIdentity(string name, JsonElement arguments)
     {
@@ -206,7 +224,7 @@ internal sealed partial class GameToolSession
         return false;
     }
 
-    private void ReserveRequest(RequestIdentity identity, string? proposalId)
+    private void ReserveRequest(RequestIdentity identity, string? proposalId, string? branch)
     {
         Directory.CreateDirectory(_requestJournal);
         var destination = IntentPath(identity.Id);
@@ -215,7 +233,7 @@ internal sealed partial class GameToolSession
         {
             using (var stream = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                JsonSerializer.Serialize(stream, new RequestIntent(identity.Fingerprint, proposalId), Json);
+                JsonSerializer.Serialize(stream, new RequestIntent(identity.Fingerprint, proposalId, branch), Json);
                 stream.Flush(flushToDisk: true);
             }
             File.Move(stage, destination);
@@ -263,7 +281,9 @@ internal sealed partial class GameToolSession
             var path = ReceiptPath(id);
             if (!File.Exists(path)) return false;
             if (JsonSerializer.Deserialize<JournalReceipt>(File.ReadAllBytes(path), Json) is not { } stored) return false;
-            receipt = (stored.Data, stored.Error);
+            var data = JsonNode.Parse(stored.Data.GetRawText())!.AsObject();
+            data["journalReplay"] = true;
+            receipt = (JsonSerializer.SerializeToElement(data, Json), stored.Error);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -290,14 +310,15 @@ internal sealed partial class GameToolSession
         if (TryFindIntent(id, out var intent) && intent.Fingerprint == fingerprint &&
             intent.ProposalId == entry.Proposal.ProposalId)
             return;
-        ReserveRequest(new RequestIdentity(id, fingerprint), entry.Proposal.ProposalId);
+        ReserveRequest(new RequestIdentity(id, fingerprint), entry.Proposal.ProposalId, entry.Proposal.SaveBranchKey);
     }
 
-    private static JsonElement WithRequestId(JsonElement data, string requestId)
+    private JsonElement WithRequestId(JsonElement data, string requestId)
     {
         if (data.ValueKind != JsonValueKind.Object) return data;
         var response = JsonNode.Parse(data.GetRawText())!.AsObject();
         response["requestId"] = requestId;
+        if (TryFindIntent(requestId, out var intent)) response["requestSaveBranchKey"] = intent.SaveBranchKey;
         return JsonSerializer.SerializeToElement(response, Json);
     }
 

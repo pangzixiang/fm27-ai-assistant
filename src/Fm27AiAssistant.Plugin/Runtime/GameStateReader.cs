@@ -363,7 +363,9 @@ internal static class GameStateReader
         bool Matches(PlayerSnapshot player) => numeric ? player.PlayerId == id :
             player.Name.Equals(query, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(player.EnglishName, query, StringComparison.OrdinalIgnoreCase);
-        var found = squad.FirstOrDefault(Matches);
+        var matches = squad.Where(Matches).Take(2).ToArray();
+        if (matches.Length > 1) return null;
+        var found = matches.FirstOrDefault();
         if (found is null)
         {
             if (card is not null && Matches(card))
@@ -405,12 +407,13 @@ internal static class GameStateReader
             }
             var visible = ReadVisibleRecruitmentPlayers(squad, ref newlyBound).FirstOrDefault(Matches);
             if (visible is not null)
-                return EnrichWithOmniscientProfile(visible, ref newlyBound);
+                return EnrichWithOmniscientProfile(visible with { Source = "recruitment_row", ProfileOpened = false }, ref newlyBound);
             return numeric && id > 0 ? ReadBoundExternalPlayer(id, ref newlyBound) : null;
         }
+        found = found with { Source = "squad", ProfileOpened = false };
         if (card is not null && (card.PlayerId > 0 ? card.PlayerId == found.PlayerId :
                 found.Name.Equals(card.Name, StringComparison.OrdinalIgnoreCase)))
-            found = found with { Attributes = card.Attributes, UnknownScoutFields = card.UnknownScoutFields };
+            found = found with { Source = "profile", ProfileOpened = true, Attributes = card.Attributes, UnknownScoutFields = card.UnknownScoutFields };
         return EnrichWithOmniscientProfile(
             found with { IndividualTraining = training.FirstOrDefault(p => p.PlayerId == found.PlayerId) },
             ref newlyBound);
@@ -472,7 +475,7 @@ internal static class GameStateReader
             SquadRowPaths[id] = pinned;
             return EnrichWithOmniscientProfile(new PlayerSnapshot
             {
-                PlayerId = id,
+                PlayerId = id, Source = "search", ProfileOpened = false,
                 Name = row.GetValueOrDefault("RowData.Name") ?? row.GetValueOrDefault("Name") ?? name,
                 Position = position,
                 Age = ParseInt(BindingAccess.TryReadOrBindString($"{pinned}.Age", ref newlyBound))
@@ -559,7 +562,7 @@ internal static class GameStateReader
             SquadRowPaths[id] = person;
             return EnrichWithOmniscientProfile(new PlayerSnapshot
             {
-                PlayerId = id,
+                PlayerId = id, Source = "binding", ProfileOpened = false,
                 Name = name,
                 Position = position,
                 Age = ParseInt(BindingAccess.TryReadOrBindString($"{person}.Age", ref newlyBound))
@@ -945,7 +948,7 @@ internal static class GameStateReader
     }
 
     public static (List<TrainingSessionSlot> UpcomingFixtures, string? LeagueStandingSummary, PostMatchReportSnapshot? LastMatch)
-        QueryScheduleAndStandingsOnMainThread(int futureCount, out bool newlyBound)
+        QueryScheduleAndStandingsOnMainThread(int futureCount, out bool newlyBound, bool includeLast = true)
     {
         newlyBound = false;
         var header = CaptureLightHeaderOnMainThread();
@@ -955,7 +958,7 @@ internal static class GameStateReader
         var position = BindingAccess.TryReadOrBindString("Human.Team.LeaguePosition", ref newlyBound)
             ?? BindingAccess.TryReadOrBindString("Human.Team.DivisionPosition", ref newlyBound);
         var standing = string.Join(" · ", new[] { division, position }.Where(s => !string.IsNullOrWhiteSpace(s)));
-        return (fixtures, standing.Length == 0 ? null : standing, ReadLastMatchReport(header.Save, ref newlyBound));
+        return (fixtures, standing.Length == 0 ? null : standing, includeLast ? ReadLastMatchReport(header.Save, ref newlyBound) : null);
     }
 
     private static readonly string[] ConfidenceFields = {
@@ -1052,8 +1055,13 @@ internal static class GameStateReader
 
     public static GameSnapshot CaptureOnMainThread() => CaptureOnMainThread(out _);
 
-    public static GameSnapshot CaptureOnMainThread(out bool newlyBound)
+    public static GameSnapshot CaptureOnMainThread(out bool newlyBound) =>
+        CaptureViewOnMainThread(SnapshotView.Full, out newlyBound);
+
+    public static GameSnapshot CaptureViewOnMainThread(SnapshotView view, out bool newlyBound)
     {
+        var full = view == SnapshotView.Full;
+        var includeTraining = full || view == SnapshotView.Training;
         newlyBound = false;
         var warnings = new List<string>();
         var bindings = BindingAccess.Bindings;
@@ -1099,8 +1107,9 @@ internal static class GameStateReader
                 tactic = tactic with { NeedsSetPieceSetup = true };
             }
         }
-        var (squad, individualTraining) = saveIdentity.IsLoaded
-            ? ReadSquadAndIndividualTraining(ref newlyBound)
+        int? sourceCount = null;
+        var (squad, individualTraining) = saveIdentity.IsLoaded && (view != SnapshotView.Match || duringMatch)
+            ? ReadSquadAndIndividualTraining(ref newlyBound, reportCount: count => sourceCount = count)
             : (new List<PlayerSnapshot>(), new List<IndividualTrainingRecord>());
 
         // Cross-reference tactic starter/bench slot indices onto Squad players so selection order is visible everywhere.
@@ -1118,16 +1127,16 @@ internal static class GameStateReader
             {
                 var p = squad[i];
                 if (slotByPlayerId.TryGetValue(p.PlayerId, out var slotIdx) ||
-                    slotByName.TryGetValue(p.Name, out slotIdx))
+                    (p.PlayerId <= 0 && slotByName.TryGetValue(p.Name, out slotIdx)))
                 {
                     squad[i] = p with { SelectionSlotIndex = slotIdx };
                 }
             }
         }
-        var (nextOpponent, matchesThisWeek, upcomingMatchSlots) = saveIdentity.IsLoaded
+        var (nextOpponent, matchesThisWeek, upcomingMatchSlots) = includeTraining && saveIdentity.IsLoaded
             ? ReadNextOpponentAndFixtures(saveIdentity, currentDate, ref newlyBound)
             : (null, 0, new List<TrainingSessionSlot>());
-        var lastMatchReport = saveIdentity.IsLoaded
+        var lastMatchReport = full && saveIdentity.IsLoaded
             ? ReadLastMatchReport(saveIdentity, ref newlyBound)
             : null;
         var match = duringMatch ? ReadMatch(squad, tactic, ref newlyBound) : new MatchSnapshot { IsDuringMatch = false };
@@ -1135,10 +1144,10 @@ internal static class GameStateReader
             tactic = TacticSlotRules.WithActiveSlot(tactic, match.ActiveTacticSlot);
         else if (activeScreen == "Tactics" && MatchKickoffRules.IsPreMatchLineupContinueState(flowState))
             tactic = TacticSlotRules.WithActiveSlot(tactic, GameActionExecutor.ReadSelectedTactic()?.Slot);
-        var alerts = saveIdentity.IsLoaded ? ReadGlobalAlerts(ref newlyBound) : new GlobalAlertsSnapshot();
-        var training = ReadTraining(individualTraining, matchesThisWeek, upcomingMatchSlots, alerts.CalendarSessions, ref newlyBound);
-        var scouting = saveIdentity.IsLoaded ? ReadScouting(squad, ref newlyBound) : new ScoutingOverviewSnapshot();
-        var staff = saveIdentity.IsLoaded ? ReadStaff(ref newlyBound) : new StaffOverviewSnapshot();
+        var alerts = includeTraining && saveIdentity.IsLoaded ? ReadGlobalAlerts(ref newlyBound) : new GlobalAlertsSnapshot();
+        var training = includeTraining ? ReadTraining(individualTraining, matchesThisWeek, upcomingMatchSlots, alerts.CalendarSessions, ref newlyBound) : new TrainingSnapshot();
+        var scouting = full && saveIdentity.IsLoaded ? ReadScouting(squad, ref newlyBound) : new ScoutingOverviewSnapshot();
+        var staff = full && saveIdentity.IsLoaded ? ReadStaff(ref newlyBound) : new StaffOverviewSnapshot();
         if (saveIdentity.IsLoaded && !string.IsNullOrWhiteSpace(tactic.TacticName) &&
             (tactic.ActiveSlot < 0 || tactic.TacticSlots.Any(slot => !slot.AvailabilityKnown)))
             newlyBound = true;
@@ -1155,7 +1164,9 @@ internal static class GameStateReader
             Match = match,
             NextOpponent = nextOpponent,
             Tactic = tactic,
-            Squad = squad,
+            Squad = view == SnapshotView.Match ? new() : squad,
+            SquadSourceCount = sourceCount,
+            SquadTruncated = sourceCount > squad.Count,
             Training = training,
             Scouting = scouting,
             Staff = staff,
@@ -1293,11 +1304,12 @@ internal static class GameStateReader
     }
 
     private static (List<PlayerSnapshot> Squad, List<IndividualTrainingRecord> IndividualPlans) ReadSquadAndIndividualTraining(
-        ref bool newlyBound, bool allowScreenFallback = true, bool lineupOnly = false)
+        ref bool newlyBound, bool allowScreenFallback = true, bool lineupOnly = false, System.Action<int>? reportCount = null)
     {
         var players = new List<PlayerSnapshot>();
         var individualPlans = new List<IndividualTrainingRecord>();
-        var byName = new Dictionary<string, PlayerSnapshot>(StringComparer.OrdinalIgnoreCase);
+        var identities = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        static string Identity(int id, string name) => id > 0 ? $"id:{id}" : $"name:{name}";
 
         var context = new Dictionary<string, string>
         {
@@ -1352,7 +1364,7 @@ internal static class GameStateReader
             props,
             ref newlyBound,
             contextFromPaths: context,
-            maxItems: 45);
+            maxItems: 512, reportCount: reportCount);
 
         foreach (var fields in rows)
         {
@@ -1420,11 +1432,8 @@ internal static class GameStateReader
                     SquadPlayerIdsByNativeIndex[person.Index] = pid;
             }
 
-            if (!byName.ContainsKey(name))
-            {
-                byName[name] = player;
-                players.Add(player);
-            }
+            if (!identities.Add(Identity(pid, name))) continue;
+            players.Add(player);
 
             if (lineupOnly) continue;
 
@@ -1433,7 +1442,7 @@ internal static class GameStateReader
             var trainFocus = fields.GetValueOrDefault("PlayerTraining.AdditionalFocus.IndividualTrainingTypeRow.DisplayValue", string.Empty);
             var trainVisible = string.Equals(fields.GetValueOrDefault("PlayerTraining.IsVisible"), "True", StringComparison.OrdinalIgnoreCase);
 
-            if (trainVisible || !string.IsNullOrWhiteSpace(trainPos) || !string.IsNullOrWhiteSpace(trainFocus))
+            if (trainVisible || !string.IsNullOrWhiteSpace(trainOop) || !string.IsNullOrWhiteSpace(trainPos) || !string.IsNullOrWhiteSpace(trainFocus))
             {
                 var roleFocus = string.IsNullOrWhiteSpace(trainOop)
                     ? trainPos
@@ -1442,7 +1451,7 @@ internal static class GameStateReader
                 {
                     PlayerId = pid,
                     PlayerName = name,
-                    PositionRoleFocus = roleFocus,
+                    PositionRoleFocus = roleFocus, InPossessionRole = trainPos, OutOfPossessionRole = trainOop,
                     AdditionalFocus = trainFocus,
                     Intensity = fields.GetValueOrDefault("PlayerTraining.TrainingIntensityOrRest.IndividualTrainingIntensityRow.DisplayValue", string.Empty),
                     IntensityCode = TryParseInt(fields.GetValueOrDefault("PlayerTraining.TrainingIntensityOrRest.IndividualTrainingIntensityRow.PropertyValue")),
@@ -1475,7 +1484,7 @@ internal static class GameStateReader
                     continue;
                 }
 
-                if (byName.ContainsKey(name))
+                if (!identities.Add(Identity(ParseInt(fields.GetValueOrDefault("UniqueId")), name)))
                 {
                     continue;
                 }
@@ -1495,12 +1504,11 @@ internal static class GameStateReader
                     AverageRating = TryParseDouble(fields.GetValueOrDefault("AverageRating")),
                     IsYouthProspect = age is > 0 and <= 20
                 };
-                byName[name] = player;
                 players.Add(player);
             }
         }
 
-        return (players.Take(45).ToList(), individualPlans.Take(40).ToList());
+        return (players, individualPlans);
     }
 
     private static (OpponentIntelSnapshot? NextOpponent, int MatchesThisWeek, List<TrainingSessionSlot> UpcomingMatchSlots)

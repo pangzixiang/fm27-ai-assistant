@@ -191,6 +191,7 @@ internal sealed partial class AgentToolExecutor
                     ["action"] = Required(args, "action")
                 };
                 if (Read(args, "button_label") is { Length: > 0 } label) parameters["buttonLabel"] = label;
+                if (Read(args, "expected_dialog_key") is { } key) parameters["expectedDialogKey"] = key;
                 if (Read(args, "expected_title") is { Length: > 0 } title) parameters["expectedTitle"] = title;
                 return await ExecuteDirectStepAsync(AssistantActionKind.RespondDialog, "Respond to dialog", parameters, ct, returnFlowState: true);
             }
@@ -220,7 +221,7 @@ internal sealed partial class AgentToolExecutor
                 if (args.TryGetProperty("option_index", out var opt) && opt.ValueKind == JsonValueKind.Number)
                     parameters["optionIndex"] = opt.GetInt32().ToString();
                 if (Read(args, "gesture") is { Length: > 0 } gesture) parameters["gesture"] = gesture;
-                if (Read(args, "target_group") is { Length: > 0 } group) parameters["targetGroup"] = group;
+                if (Read(args, "expected_conversation_key") is { } key) parameters["expectedConversationKey"] = key;
                 var result = await ExecuteDirectStepAsync(AssistantActionKind.RespondConversation, "Respond in conversation", parameters, ct, returnFlowState: false);
                 var conv = await _gateway.QueryActiveConversationAsync(ct);
                 var ok = result.Success;
@@ -329,7 +330,9 @@ internal sealed partial class AgentToolExecutor
         {
             ok,
             status = outcome.ObservedStatus.ToString(),
-            outcome.Submitted,
+            outcome.Submitted, outcome.TargetReached, outcome.DaysElapsed, outcome.StopReason,
+            outcome.ChangedSlot, outcome.TeamSubmitted, outcome.NextAction, outcome.Details,
+            messageId = parameters.GetValueOrDefault("messageId"),
             outcome.Message,
             outcome.ReadbackBefore,
             outcome.ReadbackAfter,

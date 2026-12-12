@@ -140,7 +140,7 @@ public sealed class IssueReportStore
         return finalRecord;
     }
 
-    public List<JsonElement> ListRecentIssues(int limit = 20)
+    public List<JsonElement> ListRecentIssues(int limit = 20, string? branch = null)
     {
         var indexPath = Path.Combine(_issuesDirectory, "INDEX.jsonl");
         if (!File.Exists(indexPath)) return new List<JsonElement>();
@@ -148,7 +148,12 @@ public sealed class IssueReportStore
         foreach (var line in File.ReadLines(indexPath, Encoding.UTF8))
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
-            try { items.Add(JsonDocument.Parse(line).RootElement.Clone()); }
+            try
+            {
+                using var document = JsonDocument.Parse(line);
+                if (branch == null || document.RootElement.TryGetProperty("saveBranchKey", out var key) && key.GetString() == branch)
+                    items.Add(document.RootElement.Clone());
+            }
             catch { }
         }
         return items.TakeLast(Math.Clamp(limit, 1, 100)).ToList();
@@ -171,7 +176,11 @@ public sealed class IssueReportStore
         {
             if (!File.Exists(path)) return;
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            const int tailBytes = 256 * 1024;
+            var clipped = fs.Length > tailBytes;
+            if (clipped) fs.Seek(-tailBytes, SeekOrigin.End);
             using var sr = new StreamReader(fs, Encoding.UTF8);
+            if (clipped) sr.ReadLine(); // Ignore the leading partial UTF-8 line.
             var ring = new Queue<string>(count + 1);
             while (sr.ReadLine() is { } line)
             {

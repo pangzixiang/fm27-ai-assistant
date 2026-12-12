@@ -164,6 +164,8 @@ public sealed class V100AcceptanceTests
         using var args = JsonDocument.Parse("""{"target":"set_pieces"}""");
         var result = await executor.ExecuteGameToolAsync("propose_setup_wizard", args.RootElement, CancellationToken.None);
         Assert.Equal(AssistantActionKind.InitializeSetPieces, Assert.Single(result.Proposal!.Steps).Kind);
+        Assert.True(result.PreviewNavigation?.Navigated);
+        Assert.Equal("set_pieces", result.PreviewNavigation?.Screen);
 
         var read = await executor.ExecuteAsync(new LlmToolCall("read", "get_set_pieces", "{}"), CancellationToken.None);
         using var response = JsonDocument.Parse(read.Json);

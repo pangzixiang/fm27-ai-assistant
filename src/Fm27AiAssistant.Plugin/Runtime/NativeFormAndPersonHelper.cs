@@ -131,6 +131,29 @@ internal static class NativeFormAndPersonHelper
         return false;
     }
 
+    internal static FMCombobox? WageControl()
+    {
+        var matches = NativeUiTableHelper.AllElements().Where(el => NativeUiTableHelper.IsShown(el) && el.enabledInHierarchy &&
+            el.TryCast<FMCombobox>() is { m_numericInput: not null } &&
+            MatchesAncestorOrName(el, ["工资", "薪资", "Basic Wage", "Wage"])).Take(2).ToList();
+        return matches.Count == 1 ? matches[0].TryCast<FMCombobox>() : null;
+    }
+
+    internal static bool ContractLengthSelected(int years)
+    {
+        foreach (var element in NativeUiTableHelper.AllElements())
+        {
+            if (!NativeUiTableHelper.IsShown(element) || !element.enabledInHierarchy ||
+                element.TryCast<SIDropdown>() is not { m_choices: { Count: > 0 } choices } dd ||
+                dd.SelectedIndex < 0 || dd.SelectedIndex >= choices.Count ||
+                !MatchesAncestorOrName(element, ["合同长度", "Contract Length", "长度"])) continue;
+            var choice = GameActionExecutor.ExtractChoiceText(choices[dd.SelectedIndex]).Trim();
+            if (Fm27AiAssistant.Core.Domain.ContractNegotiationRules.MatchContractLengthChoiceIndex([choice], years) == 0)
+                return true;
+        }
+        return false;
+    }
+
     private static bool MatchesAncestorOrName(VisualElement el, string[] keywords)
     {
         var name = el.name ?? string.Empty;
@@ -274,7 +297,7 @@ internal static class NativeFormAndPersonHelper
         Func<NativeMenuEntry, bool>? matchEntry = null,
         int? personId = null,
         bool verifiedShortcut = false,
-        bool readSelectedOnly = false)
+        bool readSelectedOnly = false, bool readEnabledOnly = false)
     {
         var menuCount = 1;
         if (personId is { } targetPersonId)
@@ -336,6 +359,11 @@ internal static class NativeFormAndPersonHelper
             {
                 var entries = NativeContextMenuHelper.ReadOpenMenuEntries();
                 var hit = FindMatchingMenuEntry(entries, candidateActionIds, fallbackKeywords, matchEntry, enabledOnly: true);
+                if (readEnabledOnly)
+                {
+                    NativeContextMenuHelper.CloseMenu();
+                    return (hit != null, hit?.Path ?? "not found", (string?)null);
+                }
                 if (readSelectedOnly)
                 {
                     var entry = hit ?? FindMatchingMenuEntry(entries, candidateActionIds, fallbackKeywords, matchEntry, enabledOnly: false);

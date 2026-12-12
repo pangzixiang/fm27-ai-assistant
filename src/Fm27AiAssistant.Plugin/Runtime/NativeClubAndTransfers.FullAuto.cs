@@ -46,6 +46,12 @@ internal static partial class NativeClubAndTransfers
         return await MainThreadDispatcher.RunAsync(ReadBoardAndVisionOnMainThread, ct);
     }
 
+    internal static TransferOffersSnapshot ReadPassiveOffersOnMainThread()
+    {
+        var offers = ReadTransferOffersEnhancedOnMainThread();
+        return offers with { PageReady = IsTransferActivityPageReadyOnMainThread() };
+    }
+
     public static async Task<TransferOffersSnapshot> QueryTransferOffersAutoNavAsync(CancellationToken ct)
     {
         var (continueState, grouping) = await MainThreadDispatcher.RunAsync(() =>
@@ -248,14 +254,17 @@ internal static partial class NativeClubAndTransfers
         return false;
     }
 
-    public static async Task<StaffSearchSnapshot> QuerySearchStaffAutoNavAsync(string? filterJson, int limit, CancellationToken ct)
+    public static async Task<StaffSearchSnapshot> QuerySearchStaffAutoNavAsync(string? filterJson, int limit, CancellationToken ct, bool passive = false)
     {
-        var navigation = await NativeScreenNavigation.NavigateOutcomeAsync("staff", null, ct);
-        if (!navigation.Navigated) return new StaffSearchSnapshot { NavigationHint = navigation.Message };
+        if (!passive)
+        {
+            var navigation = await NativeScreenNavigation.NavigateOutcomeAsync("staff", null, ct);
+            if (!navigation.Navigated) return new StaffSearchSnapshot { NavigationHint = navigation.Message };
+        }
         using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(filterJson) ? "{}" : filterJson);
         var query = doc.RootElement.TryGetProperty("query", out var q) ? q.GetString()?.Trim() : null;
         var role = doc.RootElement.TryGetProperty("role", out var r) ? r.GetString()?.Trim() : null;
-        var named = string.IsNullOrWhiteSpace(query) ? new List<StaffSearchResultEntry>() :
+        var named = passive || string.IsNullOrWhiteSpace(query) ? new List<StaffSearchResultEntry>() :
             await new Fm27GameGateway().QueryStaffNameAsync(query, ct);
         return await MainThreadDispatcher.RunAsync(() => ReadSearchStaffOnMainThread(named, query, role, limit), ct);
     }
@@ -272,7 +281,7 @@ internal static partial class NativeClubAndTransfers
             return baseSnap with
             {
                 Offers = TransferOfferRules.OrderOffersForDisplay(fromInbox),
-                Note = "Entries with inboxMessageId are inbox messages. Use get_inbox_message for the actual choices and respond_inbox_message for the exact confirmed action. One message may cover several bids."
+                Note = "Entries with inboxMessageId are inbox messages. Use get_inbox(mode=message) for the actual choices and respond_inbox_message for the exact confirmed action. One message may cover several bids."
             };
         }
 
@@ -286,7 +295,7 @@ internal static partial class NativeClubAndTransfers
         {
             Offers = fromInbox,
             Note = fromInbox.Count == 0 ? baseSnap.Note
-                : "Entries with inboxMessageId are inbox messages. Use get_inbox_message for the actual choices and respond_inbox_message for the exact confirmed action. One message may cover several bids."
+                : "Entries with inboxMessageId are inbox messages. Use get_inbox(mode=message) for the actual choices and respond_inbox_message for the exact confirmed action. One message may cover several bids."
         };
     }
 
@@ -756,7 +765,7 @@ internal static partial class NativeClubAndTransfers
         if (step.Parameters.ContainsKey("clauses") || step.Parameters.ContainsKey("wagePercent"))
             return RejectRecruitment("Specifying loan wage contributions or custom clauses requires the native offer editor.");
 
-        const string FreeAgentUnknown = "freeAgentUnknown: FM27 could not confirm from the recruitment database whether this player is unattached. Run search_players(free_agent=true) first, or use propose_contract_offer(operation=start_free_agent).";
+        const string FreeAgentUnknown = "freeAgentUnknown: FM27 could not confirm from the recruitment database whether this player is unattached. Run search_database(free_agent=true) first, or use propose_contract_offer(operation=start_free_agent).";
         var target = await VerifyRecruitmentTargetAsync(playerId, playerName, ct);
         if (target.Player is null)
             return RejectRecruitment($"Could not verify the supplied player ID and name in FM27. {FreeAgentUnknown}");
@@ -1050,7 +1059,7 @@ internal static partial class NativeClubAndTransfers
                 ObservedStatus = pendingDialog is null ? VerificationStatus.Unverified : VerificationStatus.PendingInGame,
                 ReadbackAfter = pendingDialog,
                 Message = pendingDialog is null
-                    ? $"Started '{detail}' for '{target.Player.Name}'. Check get_contract_negotiation for the resulting stage."
+                    ? $"Started '{detail}' for '{target.Player.Name}'. Check get_transfers_and_contracts(section=contract_negotiation) for the resulting stage."
                     : $"Started the approach for '{target.Player.Name}'. FM27 is waiting on its dialog '{pendingDialog}'."
             };
         }
@@ -1308,7 +1317,8 @@ internal static partial class NativeClubAndTransfers
             return Fail($"Could not execute contract '{op}' on current screen. No contract negotiation panel is open. Call propose_contract_offer(operation=\"start_renewal\") first, then read get_transfers_and_contracts(section=\"contract_negotiation\") before retrying.");
         }
 
-        if (op != "walk_away" && !string.IsNullOrWhiteSpace(playerName) && preState.ForPlayer.PlayerMismatch)
+        if (!string.IsNullOrWhiteSpace(playerName) && preState.ForPlayer.PlayerMismatch ||
+            playerId.HasValue && preState.Any.PlayerId.HasValue && preState.Any.PlayerId != playerId)
         {
             return new GameActionApplyResult
             {
@@ -1514,8 +1524,8 @@ internal static partial class NativeClubAndTransfers
             {
                 var wageSet = false;
                 if (wage.HasValue)
-                    wageSet = NativeFormAndPersonHelper.SetVisibleComboboxLongByKeywordsOnMainThread(
-                        wage.Value, "工资", "薪资", "Basic Wage", "Wage");
+                    wageSet = NativeFormAndPersonHelper.WageControl() is { } box &&
+                        NativeFormAndPersonHelper.SetComboboxLongOnMainThread(box, wage.Value);
 
                 string? selectedLength = null;
                 if (lengthYears.HasValue)
@@ -1535,6 +1545,12 @@ internal static partial class NativeClubAndTransfers
 
             var submitClick = await MainThreadDispatcher.RunAsync(() =>
             {
+                var latest = ReadContractNegotiationOnMainThread(playerName);
+                if (latest.PlayerMismatch || playerId.HasValue && latest.PlayerId.HasValue && latest.PlayerId != playerId ||
+                    NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true } ||
+                    wage.HasValue && (!edits.WageSet || NativeFormAndPersonHelper.WageControl()?.m_numericInput?.value != wage.Value) ||
+                    lengthYears.HasValue && (edits.SelectedLength == null || !NativeFormAndPersonHelper.ContractLengthSelected(lengthYears.Value)))
+                    return (Ok: false, Label: (string?)"unverified", ReadyToFinalizeAlready: false, Snap: (ContractNegotiationSnapshot?)latest);
                 if (ClickContractActionButtonOnMainThread(ContractActionKind.SuggestTerms, out var label))
                     return (Ok: true, Label: label, ReadyToFinalizeAlready: false, Snap: (ContractNegotiationSnapshot?)null);
                 if (ClickButtonWithEvent("EventFmxSuggestTerms"))
@@ -1547,6 +1563,10 @@ internal static partial class NativeClubAndTransfers
 
             if (!submitClick.Ok)
             {
+                if (submitClick.Label == "unverified")
+                    return new GameActionApplyResult { ObservedStatus = VerificationStatus.Unverified,
+                        Message = "The draft may have changed. Player, wage or contract length could not be verified. Offer not submitted.",
+                        ReadbackAfter = submitClick.Snap?.Stage };
                 var snap = submitClick.Snap ?? preState.Any;
                 if (submitClick.ReadyToFinalizeAlready)
                 {
@@ -1832,11 +1852,14 @@ internal static partial class NativeClubAndTransfers
             return await PlaceStaffAdvertAsync(step.Parameters.GetValueOrDefault("role"), ct);
 
         int? staffId = null;
-        if (op == "hire")
+        if (op is "hire" or "renew" or "terminate")
         {
+            if (op == "terminate" && !string.Equals(staffName, step.Parameters.GetValueOrDefault("expectedCurrent"), StringComparison.OrdinalIgnoreCase))
+                return Fail("expected_current must match the staff name.");
             if (string.IsNullOrWhiteSpace(staffName)) return Fail("A staff name is required.");
             var rows = await new Fm27GameGateway().QueryStaffNameAsync(staffName, ct);
-            var exact = rows.Where(row => row.Name.Equals(staffName, StringComparison.OrdinalIgnoreCase))
+            var exact = rows.Where(row => row.Name.Equals(staffName, StringComparison.OrdinalIgnoreCase) && row.StaffId > 0 &&
+                (!step.Parameters.TryGetValue("staffId", out var requestedId) || row.StaffId.ToString() == requestedId))
                 .DistinctBy(row => row.StaffId).ToList();
             if (exact.Count != 1) return Fail($"Expected one exact staff match for '{staffName}', found {exact.Count}.");
             staffId = exact[0].StaffId;
@@ -1854,10 +1877,9 @@ internal static partial class NativeClubAndTransfers
             }, ct);
             if (!opened) return Fail($"Could not verify staff profile for '{staffName}'.");
         }
-        else if (!await NativeFormAndPersonHelper.OpenPersonProfileAsync(null, staffName, ct))
-            return Fail($"Could not open staff profile for '{staffName}'.");
+        else return Fail("Unsupported staff action.");
 
-        var (ids, kws, confirm) = op switch
+        var (ids, kws, _) = op switch
         {
             "hire" => (new[] { "PersonApproachToSign", "PersonOfferContract" }, new[] { "接洽签约", "提供合同", "Approach to Sign", "Offer Contract" }, false),
             "renew" => (new[] { "PersonOfferContract" }, new[] { "提供新合同", "续约", "Offer New Contract" }, false),
@@ -1865,11 +1887,12 @@ internal static partial class NativeClubAndTransfers
             _ => (Array.Empty<string>(), Array.Empty<string>(), false)
         };
 
-        var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(ids, kws, ct, confirmDialogAfter: confirm, personId: staffId);
+        var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(ids, kws, ct, confirmDialogAfter: false, personId: staffId);
         return new GameActionApplyResult
         {
             Submitted = ok,
-            ObservedStatus = ok ? VerificationStatus.Applied : VerificationStatus.Failed,
+            ObservedStatus = ok ? VerificationStatus.Unverified : VerificationStatus.Failed,
+            ReadbackAfter = $"staffId={staffId}. Inspect the negotiation, dialog and current staff before retrying.",
             Message = ok ? $"Staff action '{op}' invoked via {matched}." : $"Could not invoke staff action '{op}': {matched}"
         };
     }
@@ -1926,7 +1949,9 @@ internal static partial class NativeClubAndTransfers
         var op = step.Parameters.GetValueOrDefault("operation", string.Empty).Trim().ToLowerInvariant();
         if (op == "list_shortlist")
         {
-            await NativeScreenNavigation.NavigateAsync("shortlists", null, ct);
+            var nav = await NativeScreenNavigation.NavigateOutcomeAsync("shortlists", null, ct);
+            if (!nav.Navigated || !nav.PageReady)
+                return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected, Message = nav.Message };
             await Task.Delay(500, ct);
             var players = await MainThreadDispatcher.RunAsync(() =>
             {
@@ -1935,34 +1960,62 @@ internal static partial class NativeClubAndTransfers
             }, ct);
             return new GameActionApplyResult
             {
-                Submitted = true,
+                Submitted = false,
                 ObservedStatus = VerificationStatus.Applied,
                 Message = $"Opened Shortlists ({players.Count} visible players).",
-                ReadbackAfter = string.Join(", ", players.Take(10).Select(p => $"{p.Name}({p.PlayerId})"))
+                Details = JsonSerializer.SerializeToElement(new { visibleOnly = true,
+                    players = players.Select(p => new { id = p.PlayerId, name = p.Name }) })
             };
         }
 
         int? playerId = int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var pid) ? pid : null;
         var playerName = step.Parameters.GetValueOrDefault("playerName");
-        var opened = await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, playerName, ct);
-        if (!opened)
-            return Fail($"Could not open player profile for '{playerName ?? playerId?.ToString()}'.");
+        var gateway = new Fm27GameGateway();
+        var player = await gateway.QueryPlayerDetailAsync(playerId?.ToString() ?? playerName ?? "", ct);
+        if (player is not { PlayerId: > 0 } || playerId.HasValue && player.PlayerId != playerId ||
+            !string.IsNullOrWhiteSpace(playerName) && !string.Equals(player.Name, playerName, StringComparison.OrdinalIgnoreCase))
+            return Fail("Could not verify this profile. Provide the permanent player_id and exact name.");
+        playerId = player.PlayerId;
+        if (op == "get_scout_report")
+        {
+            var available = !string.IsNullOrWhiteSpace(player.ScoutGrade);
+            return new GameActionApplyResult
+            {
+                ObservedStatus = available ? VerificationStatus.Applied : VerificationStatus.Unverified,
+                Message = available ? "Read the available scouting summary." : "No scout grade available. Use scout_player to request scouting.",
+                Details = JsonSerializer.SerializeToElement(new { id = player.PlayerId, name = player.Name, reportAvailable = available,
+                    grade = player.ScoutGrade, knowledge = player.ScoutKnowledgePercent, unknown = player.UnknownScoutFields,
+                    source = player.Source, player.RiskNotes })
+            };
+        }
+        if (!await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, player.Name, ct))
+            return Fail($"Could not open the verified player profile for '{player.Name}'.");
 
         var (ids, kws) = op switch
         {
             "add_shortlist" => (new[] { "PersonAddToShortlist", "AddToShortlist" }, new[] { "加入候选名单", "Add to Shortlist" }),
             "remove_shortlist" => (new[] { "PersonRemoveFromShortlist", "RemoveFromShortlist" }, new[] { "移出候选名单", "Remove from Shortlist" }),
             "scout_player" => (new[] { "PersonScoutPlayer", "ScoutPlayer" }, new[] { "考察球员", "派球探", "Scout Player" }),
-            "get_scout_report" => (new[] { "PersonGetScoutReport", "GetScoutReport" }, new[] { "获取球探报告", "Get Scout Report" }),
             _ => (Array.Empty<string>(), Array.Empty<string>())
         };
 
-        var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(ids, kws, ct);
+        var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(ids, kws, ct, personId: playerId);
+        if (!ok) return Fail($"Could not execute '{op}': {matched}");
+        var verified = false;
+        if (op is "add_shortlist" or "remove_shortlist")
+        {
+            await Task.Delay(500, ct);
+            var inverse = op == "add_shortlist" ? "RemoveFromShortlist" : "AddToShortlist";
+            var read = await NativeFormAndPersonHelper.InvokePersonContextActionAsync([], [], ct, personId: playerId,
+                matchEntry: entry => entry.Action.EndsWith(inverse, StringComparison.Ordinal), readEnabledOnly: true);
+            verified = read.Ok;
+        }
         return new GameActionApplyResult
         {
-            Submitted = ok,
-            ObservedStatus = ok ? VerificationStatus.Applied : VerificationStatus.Failed,
-            Message = ok ? $"Executed '{op}' via {matched}." : $"Could not execute '{op}': {matched}"
+            Submitted = true,
+            ObservedStatus = verified ? VerificationStatus.Applied : VerificationStatus.Unverified,
+            Details = JsonSerializer.SerializeToElement(new { id = playerId, requested = op, verified }),
+            Message = verified ? $"Verified {op} for {player.Name}." : $"Sent {op} via {matched}. Check FM27 before retrying."
         };
     }
 
@@ -2006,14 +2059,26 @@ internal static partial class NativeClubAndTransfers
             _ => []
         };
         var availability = op is "available_youth" or "available_reserves";
-        var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync([], [], ct, personId: player.PlayerId, matchEntry: entry =>
+        bool Matches(NativeMenuEntry entry) =>
             (availability
                 ? entry.Action.Equals("PersonMakePlayersAvailableForReserves", StringComparison.Ordinal)
                 : entry.Action.Equals("PersonChangePlayersClubSquad", StringComparison.Ordinal)) &&
             destination.Any(label => entry.Name.Equals(label, StringComparison.OrdinalIgnoreCase) ||
                 entry.Name.EndsWith(" " + label, StringComparison.OrdinalIgnoreCase) ||
                 entry.Name.Equals("转到" + label, StringComparison.OrdinalIgnoreCase) ||
-                entry.Name.Equals("移至" + label, StringComparison.OrdinalIgnoreCase)));
+                entry.Name.Equals("移至" + label, StringComparison.OrdinalIgnoreCase));
+        Task<(bool Ok, string MatchedEntry)> Check() => NativeFormAndPersonHelper.InvokePersonContextActionAsync([], [], ct,
+            personId: player.PlayerId, matchEntry: Matches, readSelectedOnly: true);
+        if (availability && (await Check()).Ok)
+            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Applied, Message = "Availability already selected." };
+        var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync([], [], ct, personId: player.PlayerId, matchEntry: Matches);
+        if (ok && availability)
+        {
+            await Task.Delay(400, ct);
+            var selection = await Check();
+            if (selection.Ok) return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied,
+                Message = $"Confirmed availability for {player.Name}.", ReadbackAfter = selection.MatchedEntry };
+        }
 
         if (!ok) return Fail($"Could not execute '{op}': {matched}");
         if (!availability)

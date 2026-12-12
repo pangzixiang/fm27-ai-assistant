@@ -36,6 +36,17 @@ internal sealed class NativeScreenSnapshot(ScreenSnapshotRequest request)
                     capture.Walk(root.panel.visualTree, default);
         }
 
+        bool? nextPage = null, previousPage = null, boundary = null;
+        var scope = dialog is null ? "screen" : "dialog";
+        if (request.ExpectedTableKey is { } expected && expected != ScreenRowReader.TableIdentity(screen, scope, request.TableId,
+            capture.items.Where(i => i.RowIndex.HasValue)))
+            throw new InvalidOperationException("The active page or table headers changed. Read get_screen_snapshot again.");
+        if (capture.targetTable is { } table && NativeClubAndTransfers.FindScrollableViewOnMainThread(table) is { } scroll)
+        {
+            var current = scroll.verticalScroller;
+            previousPage = current.value > current.lowValue + 0.1f;
+            nextPage = current.value < current.highValue - 0.1f;
+        }
         if (request.Scroll != null)
         {
             if (capture.targetTable is not { } target || VisibleRect(target) is not { } rect ||
@@ -48,14 +59,14 @@ internal sealed class NativeScreenSnapshot(ScreenSnapshotRequest request)
                 "next" => bar.value + page, "previous" => bar.value - page, "first" => bar.lowValue,
                 _ => throw new ArgumentException("Unsupported scroll direction.")
             };
-            if (Math.Abs(bar.value - Math.Clamp(offset, bar.lowValue, bar.highValue)) < 0.1f)
-                throw new InvalidOperationException("The table is already at the requested boundary.");
-            bar.value = Math.Clamp(offset, bar.lowValue, bar.highValue);
+            boundary = Math.Abs(bar.value - Math.Clamp(offset, bar.lowValue, bar.highValue)) < 0.1f;
+            if (boundary == false) bar.value = Math.Clamp(offset, bar.lowValue, bar.highValue);
         }
 
         var next = (long)request.Offset + capture.items.Count;
         var frame = new ScreenSnapshot(screen, dialog is null ? "screen" : "dialog", Screen.width, Screen.height,
-            capture.items, capture.matched, next < capture.matched ? (int)next : null, capture.scanTruncated);
+            capture.items, capture.matched, next < capture.matched ? (int)next : null, capture.scanTruncated)
+            { CanScrollNext = nextPage, CanScrollPrevious = previousPage, AtBoundary = boundary };
         return request.Section == "rows" ? ScreenRowReader.Read(frame, request) : frame;
     }
 

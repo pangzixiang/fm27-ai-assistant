@@ -483,9 +483,14 @@ internal static class NativeGameFlow
         }
 
         var startDate = startState.CurrentDate;
+        static bool ParseDay(string? text, out DateOnly date) => DateOnly.TryParseExact(text, "yyyy-MM-dd",
+            System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out date);
+        var goal = default(DateOnly);
+        if (!ParseDay(startDate, out var firstDay) || mode == "until_date" && !ParseDay(targetDate, out goal))
+            return Fail("Cannot advance without a valid current date and (for until_date) target_date in yyyy-MM-dd format.");
         var didAnyProcess = false;
         var targetReached = false;
-        var maxPresses = mode == "step" ? 1 : maxDays * 3;
+        var maxPresses = mode == "step" ? 1 : 180; // Separate guard against looping on one day.
         var stopReason = "Advanced";
         var pendingMessagesNote = string.Empty;
         var pendingMessagesHold = false;
@@ -497,6 +502,17 @@ internal static class NativeGameFlow
             if (!current.IsLoaded || current.SaveBranchKey != startState.SaveBranchKey || current.ClubName != startState.ClubName)
             {
                 stopReason = "The active career or club changed. Inspect the returned flow state before continuing.";
+                break;
+            }
+            if (!ParseDay(current.CurrentDate, out var today) || today < firstDay)
+            {
+                stopReason = "Cannot verify the current career date.";
+                break;
+            }
+            if (mode == "until_date" && today >= goal || today.DayNumber - firstDay.DayNumber >= maxDays)
+            {
+                targetReached = mode == "until_date" && today >= goal;
+                stopReason = targetReached ? "Reached target date." : "Reached max_days.";
                 break;
             }
             if (current.IsProcessing || current.IsSaving)
@@ -522,13 +538,6 @@ internal static class NativeGameFlow
             if (current.Stage == "MatchReplay" || current.Blockers.Any(b => b.Kind == "MatchReplay"))
             {
                 stopReason = "Stopped: a match highlights/replay viewer is open. Call control_match_flow(action=\"leave_match\") to exit it.";
-                break;
-            }
-            if (mode == "until_date" && !string.IsNullOrWhiteSpace(targetDate) &&
-                string.Compare(current.CurrentDate, targetDate, StringComparison.Ordinal) >= 0)
-            {
-                targetReached = true;
-                stopReason = $"Reached target date {current.CurrentDate}";
                 break;
             }
             var nativeResponse = current.Blockers.FirstOrDefault(b => b.Kind == "NativeResponseRequired");
@@ -682,6 +691,13 @@ internal static class NativeGameFlow
         }
 
         var endState = progress.Latest!;
+        int? daysElapsed = null;
+        if (endState.SaveBranchKey == startState.SaveBranchKey && ParseDay(endState.CurrentDate, out var lastDay))
+        {
+            daysElapsed = lastDay.DayNumber - firstDay.DayNumber;
+            targetReached = mode == "until_date" && lastDay >= goal ||
+                mode == "until_match" && (endState.IsDuringMatch || MatchDayContinueStates.Contains(endState.ContinueState));
+        }
         var presses = progress.Presses;
         var noProgress = presses > 0 && !didAnyProcess && !endState.IsProcessing &&
                          endState.CurrentDate == startDate &&
@@ -695,7 +711,10 @@ internal static class NativeGameFlow
 
         return new GameActionApplyResult
         {
-            Submitted = presses > 0,
+            Submitted = presses > 0, DaysElapsed = daysElapsed, StopReason = stopReason,
+            TargetReached = mode == "step" ? null : targetReached,
+            NextAction = endState.ActiveDialog is { IsOpen: true } ? "respond_dialog" :
+                endState.UnreadInboxCount > 0 ? "get_inbox" : "get_game_flow_state",
             ObservedStatus = endState.IsProcessing && presses > 0 ? VerificationStatus.PendingInGame
                 : pendingMessagesHold ? VerificationStatus.Rejected
                 : noProgress ? VerificationStatus.Unverified
@@ -938,7 +957,7 @@ internal static class NativeGameFlow
             return Fail("No native modal dialog is currently open in FM27.");
 
         if (!string.IsNullOrWhiteSpace(expectedTitle) &&
-            !before.Title.Contains(expectedTitle, StringComparison.OrdinalIgnoreCase))
+            !before.Title.Equals(expectedTitle, StringComparison.OrdinalIgnoreCase))
         {
             return new GameActionApplyResult
             {
@@ -949,8 +968,14 @@ internal static class NativeGameFlow
             };
         }
 
+        if (step.Parameters.TryGetValue("expectedDialogKey", out var key) && key != before.DialogKey ||
+            action == "button_label" && before.Buttons.Count(b => b.Trim().Equals(buttonLabel?.Trim(), StringComparison.OrdinalIgnoreCase)) != 1)
+            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Stale,
+                Message = $"Dialog changed or button not unique. Available: {string.Join(" | ", before.Buttons)}",
+                FlowState = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct) };
         var beforeIdentity = DialogIdentity.From(before);
-        var submitted = await MainThreadDispatcher.RunAsync(() => TryAnswerDialogOnMainThread(action, buttonLabel), ct);
+        var submitted = await MainThreadDispatcher.RunAsync(() =>
+            ReadActiveDialogOnMainThread()?.DialogKey == before.DialogKey && TryAnswerDialogOnMainThread(action, buttonLabel), ct);
         if (!submitted)
             return Fail($"Could not invoke dialog action '{action}' on '{before.Title}'.");
 
@@ -1336,11 +1361,10 @@ internal static class NativeGameFlow
             {
                 SIButton? target = action switch
                 {
-                    "primary" => candidates.FirstOrDefault(b => IsPrimaryDialogButtonName(b.name)) ?? candidates.FirstOrDefault(),
-                    "secondary" or "cancel" => candidates.FirstOrDefault(b => IsSecondaryDialogButtonName(b.name)) ?? (candidates.Count > 1 ? candidates[^1] : null),
+                    "primary" => candidates.SingleOrDefault(b => IsPrimaryDialogButtonName(b.name)) ?? (candidates.Count == 1 ? candidates[0] : null),
+                    "secondary" or "cancel" => candidates.SingleOrDefault(b => IsSecondaryDialogButtonName(b.name)),
                     "button_label" when !string.IsNullOrWhiteSpace(buttonLabel) =>
-                        candidates.FirstOrDefault(b => ReadButtonText(b).Equals(buttonLabel.Trim(), StringComparison.OrdinalIgnoreCase)) ??
-                        candidates.FirstOrDefault(b => ReadButtonText(b).Contains(buttonLabel.Trim(), StringComparison.OrdinalIgnoreCase)),
+                        candidates.SingleOrDefault(b => ReadButtonText(b).Trim().Equals(buttonLabel.Trim(), StringComparison.OrdinalIgnoreCase)),
                     _ => null
                 };
                 if (target is not null)

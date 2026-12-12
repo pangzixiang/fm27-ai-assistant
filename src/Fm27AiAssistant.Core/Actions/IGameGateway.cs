@@ -5,6 +5,13 @@ namespace Fm27AiAssistant.Core.Actions;
 public sealed record GameActionApplyResult
 {
     public bool Submitted { get; init; }
+    public bool? TeamSubmitted { get; init; }
+    public int? ChangedSlot { get; init; }
+    public bool? TargetReached { get; init; }
+    public int? DaysElapsed { get; init; }
+    public string? NextAction { get; init; }
+    public string? StopReason { get; init; }
+    public System.Text.Json.JsonElement? Details { get; init; }
     public VerificationStatus ObservedStatus { get; init; }
     public string Message { get; init; } = string.Empty;
     public string? ReadbackBefore { get; init; }
@@ -26,7 +33,20 @@ public sealed record GameActionApplyResult
 /// </summary>
 public interface IGameGateway
 {
+    IGameGateway ForPassiveReads() => throw new InvalidOperationException("Passive reading is unavailable on this gateway.");
     Task<GameSnapshot> CaptureSnapshotAsync(CancellationToken cancellationToken = default);
+
+    // A remote gateway can defer lineup capture until its game-side readback. Local gateways need
+    // the lineup here as they receive the snapshot itself in ReadbackStepAsync.
+    Task<GameSnapshot> CaptureMatchReadbackContextAsync(CancellationToken cancellationToken) =>
+        CaptureViewAsync(SnapshotView.Tactics, cancellationToken);
+
+    Task<GameSnapshot> CaptureViewAsync(SnapshotView view, CancellationToken cancellationToken = default) =>
+        CaptureSnapshotAsync(cancellationToken);
+
+    Task<(List<TrainingSessionSlot> UpcomingFixtures, string? LeagueStandingSummary, PostMatchReportSnapshot? LastMatch)>
+        QueryScheduleAsync(int count, bool includeLast, CancellationToken cancellationToken) =>
+        QueryScheduleAndStandingsAsync(count, cancellationToken);
 
     Task<GameSnapshot> CaptureLineupSnapshotAsync(int playerId, int slotIndex, CancellationToken cancellationToken = default) =>
         CaptureSnapshotAsync(cancellationToken);

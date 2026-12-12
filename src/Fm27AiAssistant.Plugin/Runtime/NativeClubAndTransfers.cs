@@ -39,6 +39,16 @@ internal static partial class NativeClubAndTransfers
     private static bool IsRegistrationCompetitionSelector(VisualElement element) =>
         element.name == "futureSelectionr-dropdown" && NativeUiTableHelper.IsShown(element);
 
+    internal static SquadRegistrationSnapshot ReadVisibleRegistrationOnMainThread()
+    {
+        var header = ReadRegistrationHeaderOnMainThread();
+        return header with
+        {
+            Players = header.IsPageOpen ? ReadVisibleRegistrationRowsOnMainThread(BuildSquadIdLookupOnMainThread()) : [],
+            NavigationHint = header.IsPageOpen ? "Visible rows only. Allow navigation for a full scroll." : header.NavigationHint
+        };
+    }
+
     public static async Task<SquadRegistrationSnapshot> ReadSquadRegistrationScrolledAsync(CancellationToken ct)
     {
         await EnsureRegistrationPageOpenAsync(ct);
@@ -470,6 +480,11 @@ internal static partial class NativeClubAndTransfers
         var op = step.Parameters.GetValueOrDefault("operation", string.Empty).Trim().ToLowerInvariant();
         await EnsureRegistrationPageOpenAsync(ct);
         var header = await MainThreadDispatcher.RunAsync(ReadRegistrationHeaderOnMainThread, ct);
+        var competition = step.Parameters.GetValueOrDefault("competition", header.CompetitionName);
+        bool SameCompetition() => !string.IsNullOrWhiteSpace(competition) &&
+            string.Equals(ReadRegistrationHeaderOnMainThread().CompetitionName, competition, StringComparison.OrdinalIgnoreCase);
+        if (!await MainThreadDispatcher.RunAsync(SameCompetition, ct))
+            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Stale, Message = "Registration competition changed or unreadable." };
         if (!header.IsPageOpen || header.IsWindowOpen == false)
         {
             return new GameActionApplyResult
@@ -481,6 +496,11 @@ internal static partial class NativeClubAndTransfers
             };
         }
 
+        var beforeDraft = await ReadSquadRegistrationScrolledAsync(ct);
+        if (!await MainThreadDispatcher.RunAsync(SameCompetition, ct))
+            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Stale, Message = "Competition changed during registration scan." };
+        static string Selected(SquadRegistrationSnapshot value) =>
+            $"{value.CompetitionName} [{string.Join(",", value.Players.Where(p => p.IsRegistered).Select(p => p.PlayerId).OrderBy(id => id))}]";
         var ok = false;
         var confirmClicked = false;
         List<string> missingTargets = [];
@@ -488,7 +508,7 @@ internal static partial class NativeClubAndTransfers
 
         if (op == "auto_select")
         {
-            ok = await MainThreadDispatcher.RunAsync(() => ClickButtonWithEvent("EventFmxAutoSelect"), ct);
+            ok = await MainThreadDispatcher.RunAsync(() => SameCompetition() && ClickButtonWithEvent("EventFmxAutoSelect"), ct);
             if (!ok)
             {
                 detail = "Could not find or click FM27's Auto Select registration button.";
@@ -526,7 +546,7 @@ internal static partial class NativeClubAndTransfers
         {
             for (var attempt = 0; attempt < 6 && !confirmClicked; attempt++)
             {
-                confirmClicked = await MainThreadDispatcher.RunAsync(TryClickConfirmRegistrationButtonOnMainThread, ct);
+                confirmClicked = await MainThreadDispatcher.RunAsync(() => SameCompetition() && TryClickConfirmRegistrationButtonOnMainThread(), ct);
                 if (!confirmClicked) await Task.Delay(250, ct);
             }
 
@@ -545,13 +565,17 @@ internal static partial class NativeClubAndTransfers
                     if (dlg is { IsOpen: true })
                     {
                         sawDialog = true;
+                        var text = dlg.Title + " " + dlg.Body;
+                        if (!text.Contains(competition, StringComparison.OrdinalIgnoreCase) ||
+                            !new[] { "注册", "报名", "registration", "register" }.Any(x => text.Contains(x, StringComparison.OrdinalIgnoreCase)))
+                            break;
                         var dlgStep = new ActionStep
                         {
                             Kind = AssistantActionKind.RespondDialog,
-                            Parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["action"] = "primary" }
+                            Parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["action"] = "primary", ["expectedDialogKey"] = dlg.DialogKey }
                         };
                         var dlgResult = await NativeGameFlow.ExecuteRespondDialogAsync(dlgStep, ct);
-                        ok = dlgResult.Submitted;
+                        ok = dlgResult.ObservedStatus == VerificationStatus.Applied;
                         await Task.Delay(500, ct);
                         break;
                     }
@@ -607,15 +631,20 @@ internal static partial class NativeClubAndTransfers
             detail += $" Editable player IDs on {after.CompetitionName}: [{string.Join(", ", availableIds)}].";
         }
         var registeredCount = after.Players.Count(p => p.IsRegistered);
+        var verified = ok && (op == "confirm" ? !after.IsPageOpen :
+            after.IsPageOpen && after.CompetitionName == competition && after.Players.Count > 0 &&
+            (op == "auto_select" ? registeredCount > 0 : step.Parameters["playerIds"].Split(',').All(token =>
+                int.TryParse(token, out var id) && after.Players.Any(p => p.PlayerId == id && p.IsRegistered == (op == "register")))));
         return new GameActionApplyResult
         {
             Submitted = ok || confirmClicked,
-            ObservedStatus = ok ? VerificationStatus.Applied :
-                confirmClicked ? VerificationStatus.Unverified : VerificationStatus.Failed,
-            Message = detail,
+            ObservedStatus = verified ? VerificationStatus.Applied :
+                ok || confirmClicked ? VerificationStatus.Unverified : VerificationStatus.Failed,
+            Message = verified ? detail : $"Unverified registration. {detail} Re-read the competition and selection.",
+            ReadbackBefore = "draft " + Selected(beforeDraft),
             ReadbackAfter = op == "confirm" && ok && !after.IsPageOpen
-                ? "confirmed, pageClosed=true"
-                : $"allRulesMet={after.AllRulesMet}, canConfirm={after.CanConfirm}, selected={registeredCount}/{after.Players.Count}, rules=[{string.Join("; ", after.Rules)}]"
+                ? "confirmation accepted, pageClosed=true, submitted " + Selected(beforeDraft)
+                : $"draft {Selected(after)}, allRulesMet={after.AllRulesMet}, canConfirm={after.CanConfirm}, selected={registeredCount}/{after.Players.Count}, rules=[{string.Join("; ", after.Rules)}]"
         };
     }
 
@@ -1818,7 +1847,7 @@ internal static partial class NativeClubAndTransfers
             {
                 Submitted = false,
                 ObservedStatus = VerificationStatus.Rejected,
-                Message = $"'{requestedId}' is a transfer inbox message. Call get_inbox_message with this ID and use respond_inbox_message for the exact confirmed action. The message may contain more than one bid."
+                Message = $"'{requestedId}' is a transfer inbox message. Call get_inbox(mode=message) with this ID and use respond_inbox_message for the exact confirmed action. The message may contain more than one bid."
             };
 
         int? targetPlayerIdx = null;
@@ -2433,16 +2462,11 @@ internal static partial class NativeClubAndTransfers
             var dd = FindMakeBoardRequestDropdownOnMainThread();
             if (dd is null) return (false, "MakeBoardRequestButton dropdown not found on Board screen.");
             var items = WalkCascadingDropdownChoices(dd);
-            var hit = items.FirstOrDefault(x =>
-                (!string.IsNullOrEmpty(category) && !string.IsNullOrEmpty(request) &&
-                 x.FullLabel.Contains(category, StringComparison.OrdinalIgnoreCase) &&
-                 x.FullLabel.Contains(request, StringComparison.OrdinalIgnoreCase)));
-            if (hit.LeafValue is null)
-            {
-                hit = items.FirstOrDefault(x =>
-                    x.FullLabel.Equals(request, StringComparison.OrdinalIgnoreCase) ||
-                    x.FullLabel.Contains(request, StringComparison.OrdinalIgnoreCase));
-            }
+            if (NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true }) return (false, "An unrelated dialog is open.");
+            var matches = items.Where(x => x.FullLabel.Contains(category, StringComparison.OrdinalIgnoreCase) &&
+                x.FullLabel.Contains(request, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (matches.Length > 1) return (false, "Ambiguous board request. Provide a unique category and request.");
+            var hit = matches.SingleOrDefault();
             if (hit.LeafValue is null)
             {
                 var sample = string.Join(" | ", items.Take(12).Select(x => x.FullLabel));
@@ -2479,8 +2503,7 @@ internal static partial class NativeClubAndTransfers
             if (dlg is { IsOpen: true })
             {
                 var msg = string.IsNullOrWhiteSpace(dlg.Body) ? dlg.Title : $"{dlg.Title}: {dlg.Body}";
-                FMDialogHandler.Instance?.PressPrimaryButton(null);
-                return $"Dialog acknowledged ({msg})";
+                return $"Review the dialog via get_game_flow_state and respond_dialog ({msg}).";
             }
             var conv = NativeInboxAndTalk.ReadActiveConversationOnMainThread();
             if (conv.IsActive)
@@ -2491,8 +2514,8 @@ internal static partial class NativeClubAndTransfers
         return new GameActionApplyResult
         {
             Submitted = true,
-            ObservedStatus = VerificationStatus.Applied,
-            Message = $"Submitted board request '{matchedLabel}'. {responseSummary}",
+            ObservedStatus = VerificationStatus.Unverified,
+            Message = $"Sent board request '{matchedLabel}'. {responseSummary}",
             ReadbackAfter = responseSummary
         };
     }

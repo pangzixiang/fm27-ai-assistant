@@ -5,7 +5,44 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from archive import connect, initialize
-from collector import CURSOR, sample, save
+from collector import CURSOR, MCP, roster, sample, save
+
+
+class PassiveReadTest(unittest.TestCase):
+    def test_passive_switch_and_forward_cursor_are_forced(self):
+        client = MCP("unused")
+        client.session = "test"
+        client.schemas = {
+            "get_club_management": {"allow_navigation": {}},
+            "wait_for_match_event": {"history_mode": {}},
+        }
+        client.rpc = Mock(return_value={"structuredContent": {"ok": True}})
+        args = {"section": "board_and_vision", "allow_navigation": True}
+        client.read("get_club_management", args)
+        self.assertTrue(args["allow_navigation"])
+        self.assertFalse(client.rpc.call_args.args[1]["arguments"]["allow_navigation"])
+        client.read("wait_for_match_event", {"timeout_seconds": 0})
+        self.assertEqual(
+            client.rpc.call_args.args[1]["arguments"]["history_mode"], "incremental"
+        )
+
+    def test_older_mcp_skips_reads_that_can_move_the_ui(self):
+        client = MCP("unused")
+        client.session = "test"
+        client.schemas = {}
+        client.rpc = Mock()
+        for name, args in [
+            ("get_player_detail", {"player_id": 1}),
+            ("get_transfers_and_contracts", {"section": "offers"}),
+            ("get_club_management", {"section": "board_and_vision"}),
+            ("get_inbox", {"mode": "message", "message_id": "1"}),
+        ]:
+            self.assertEqual(client.read(name, args), {"data": {}})
+        client.rpc.assert_not_called()
+
+    def test_source_truncation_invalidates_entire_roster(self):
+        with self.assertRaisesRegex(ValueError, "Incomplete FM27 roster"):
+            roster(Mock(return_value={"data": {"squadTruncated": True}}), "all")
 
 
 class PullTest(unittest.TestCase):

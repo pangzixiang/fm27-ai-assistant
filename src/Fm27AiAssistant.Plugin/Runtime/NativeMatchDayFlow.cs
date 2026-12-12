@@ -515,6 +515,8 @@ internal static class NativeMatchDayFlow
             return new GameActionApplyResult
             {
                 Submitted = true,
+                TeamSubmitted = submitStatus == VerificationStatus.Applied && after.Phase != "PreMatchLineup",
+                NextAction = "get_match_day_flow",
                 ObservedStatus = submitStatus,
                 Message = submitMessage,
                 ReadbackBefore = $"{before.Phase} (continueState={continueStateBefore}, paused={before.IsPaused})",
@@ -618,17 +620,23 @@ internal static class NativeMatchDayFlow
         var scope = step.Parameters.GetValueOrDefault("scope", "all").Trim().ToLowerInvariant();
         var scopeIdx = scope switch { "team" => 0, "individual" => 1, _ => 2 };
 
+        var before = await MainThreadDispatcher.RunAsync(() => GameStateReader.CaptureViewOnMainThread(SnapshotView.Match, out _).Match, ct);
+        if (!before.IsDuringMatch) return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected, Message = "No live match." };
         await MainThreadDispatcher.RunAsync(TryOpenTweaksPopupOnMainThread, ct);
         await Task.Delay(300, ct);
         var ok = await MainThreadDispatcher.RunAsync(() => TryTriggerResetTweaksOnMainThread(scopeIdx), ct);
         await Task.Delay(450, ct);
 
+        var after = await MainThreadDispatcher.RunAsync(() => GameStateReader.CaptureViewOnMainThread(SnapshotView.Match, out _).Match, ct);
+        var cleared = after.IsDuringMatch && before.MatchId == after.MatchId &&
+            (scope == "individual" || after.AvailableTeamTweaks.Count > 0 && after.ActiveTeamTweaks.Count + after.PendingTeamTweaks.Count == 0) &&
+            (scope == "team" || after.AvailablePlayerTweaks.Count > 0 && after.ActivePlayerTweaks.Count + after.PendingPlayerTweaks.Count == 0);
         return new GameActionApplyResult
         {
             Submitted = ok,
-            ObservedStatus = ok ? VerificationStatus.Applied : VerificationStatus.Failed,
-            Message = ok ? $"Reset match tweaks (scope={scope})." : "Could not locate match tweaks reset control.",
-            ReadbackAfter = ok ? $"reset:{scope}" : "unchanged"
+            ObservedStatus = !ok ? VerificationStatus.Failed : cleared ? VerificationStatus.Applied : VerificationStatus.Unverified,
+            Message = !ok ? "Could not locate match tweaks reset control." : cleared ? $"Reset match tweaks ({scope})." : "Check get_live_match_state before retrying.",
+            ReadbackAfter = $"team={after.ActiveTeamTweaks.Count}, player={after.ActivePlayerTweaks.Count}, pending={after.PendingPlayerTweaks.Count + after.PendingTeamTweaks.Count}"
         };
     }
 
@@ -755,10 +763,12 @@ internal static class NativeMatchDayFlow
             await Task.Delay(250, ct);
             var after = await MainThreadDispatcher.RunAsync(() => GameStateReader.ReadPreMatchSelection(out _), ct);
             if (original.OnlyRemoved(removed, after.Slots))
-                return Reject("未提交阵容。" + description + "已单独移出并核对其余球员。回读 get_tactics 后可重新提交。如需补选，" + PreMatchSelection.Repair);
+                return Reject("未提交阵容。" + description + "已单独移出并核对其余球员。回读 get_tactics 后可重新提交。如需补选，" + PreMatchSelection.Repair)
+                    with { Submitted = true, ChangedSlot = removed, TeamSubmitted = false, NextAction = "get_tactics" };
         }
         return new GameActionApplyResult
         {
+            TeamSubmitted = false, NextAction = "get_tactics",
             Submitted = true, ObservedStatus = VerificationStatus.Unverified,
             Message = "未提交阵容，无法核实移出结果。" + description + "先回读 get_tactics 和 get_match_day_flow，勿重复操作。"
         };

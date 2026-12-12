@@ -29,7 +29,9 @@ public sealed class ActionExecutionEngine
                    proposal.Steps[0].TargetPlayerId is > 0 and { } lineupPlayerId &&
                    int.TryParse(proposal.Steps[0].Parameters.GetValueOrDefault("slotIndex"), out var lineupSlot)
             ? await _gateway.CaptureLineupSnapshotAsync(lineupPlayerId, lineupSlot, cancellationToken)
-            : await _gateway.CaptureSnapshotAsync(cancellationToken);
+            : !includeReadbackSnapshot && proposal.Steps.Count > 0 && proposal.Steps.All(IsLiveLineupAction)
+                ? await _gateway.CaptureViewAsync(SnapshotView.Tactics, cancellationToken)
+                : await _gateway.CaptureSnapshotAsync(cancellationToken);
         observeTiming?.Invoke("validation", validationTimer.ElapsedMilliseconds);
 
         // 1. Save-branch isolation check.
@@ -306,6 +308,10 @@ public sealed class ActionExecutionEngine
             or AssistantActionKind.ApplyIndividualTraining
             or AssistantActionKind.ClearIndividualTraining;
 
+    internal static bool IsLiveLineupAction(ActionStep step) => step.RequiresDuringMatch &&
+        step.Kind is AssistantActionKind.MakeMatchSubstitution or AssistantActionKind.ToggleTeamTacticalTweak
+            or AssistantActionKind.TogglePlayerTacticalTweak;
+
     public async Task<ActionExecutionResult> RecheckUnverifiedAsync(
         ActionProposal proposal,
         CancellationToken cancellationToken = default,
@@ -325,9 +331,11 @@ public sealed class ActionExecutionEngine
         var stepsToRecheck = proposal.Steps.Where(NeedsRecheck).ToList();
         var useFullSnapshot = proposal.Steps.Any(s => s.RequiresDuringMatch) ||
                               stepsToRecheck.Any(NeedsFullSnapshotForReadback);
-        var current = useFullSnapshot
-            ? await _gateway.CaptureSnapshotAsync(cancellationToken)
-            : await _gateway.CaptureLightHeaderAsync(cancellationToken);
+        var current = stepsToRecheck.Count > 0 && stepsToRecheck.All(IsLiveLineupAction)
+            ? await _gateway.CaptureMatchReadbackContextAsync(cancellationToken)
+            : useFullSnapshot
+                ? await _gateway.CaptureSnapshotAsync(cancellationToken)
+                : await _gateway.CaptureLightHeaderAsync(cancellationToken);
         var matchId = proposal.ExpectedMatchFingerprint?.Split('|', 2)[0];
         if ((proposal.SaveBranchKey.Length > 0 && proposal.SaveBranchKey != current.Save.SaveBranchKey) ||
             (proposal.Steps.Any(s => s.RequiresDuringMatch) && (!current.Match.IsDuringMatch ||

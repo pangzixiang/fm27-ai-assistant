@@ -296,6 +296,7 @@ public sealed class McpBridgeAcceptanceTests
             Assert.DoesNotContain(MatchEventWatchKinds.DugoutAdvice, defaultWatchSet);
 
             // End-to-end live event watch: emit dugout_advice (ignored by default) then goal (triggers + auto-pauses)
+            await client.ToolAsync("set_autonomy_policy", new { policy = "supervised" });
             var watchTask = client.ToolAsync("wait_for_match_event", new
             {
                 since_seq = 0,
@@ -583,6 +584,76 @@ public sealed class McpBridgeAcceptanceTests
         finally { directory.Delete(recursive: true); }
     }
 
+    [Fact]
+    public async Task SessionsKeepConsentSeparateAndObserversCanPageWhileWatching()
+    {
+        using var owner = Process.GetCurrentProcess();
+        var directory = Directory.CreateTempSubdirectory("fm27-watch-");
+        var port = UnusedPort();
+        var game = new FakeGame();
+        try
+        {
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
+            using (var fixture = new CompanionFixture(owner, game, directory.FullName, port))
+            {
+                await fixture.WaitForStartupAsync();
+                var writer = new JsonRpcClient(http);
+                var observer = new JsonRpcClient(http);
+                await writer.InitializeAsync();
+                await observer.InitializeAsync();
+                await writer.ToolAsync("set_autonomy_policy", new { policy = "full_auto", auto_checkpoint_before_match = false });
+                var policy = await writer.ToolAsync("set_autonomy_policy", new { policy = "full_auto" });
+                Assert.False(policy.GetProperty("autoCheckpointBeforeMatch").GetBoolean());
+                Assert.Equal("assisted", (await observer.ToolAsync("get_status", new { })).GetProperty("autonomyPolicy").GetString());
+                Assert.Equal("Rejected", Status(await observer.ToolAsync("control_match_flow", new { action = "pause" })));
+                Assert.Equal("Rejected", Status(await writer.ToolAsync("manage_save_game", new { operation = "load", request_id = "load" })));
+                Assert.Equal("NotFound", Status(await writer.ToolAsync("check_proposal", new { request_id = "load" })));
+                Assert.Equal("Rejected", Status(await writer.ToolAsync("report_issue", new { category = "bug", title = "qa", description = "qa", operation = "record", summary = "qa" })));
+                Assert.Equal(0, (await writer.ToolAsync("story_moment", new { operation = "query" })).GetProperty("total").GetInt32());
+                Assert.Equal(0, game.Submissions);
+
+                var watch = writer.ToolAsync("wait_for_match_event", new { timeout_seconds = 45, auto_pause_on_event = false });
+                await Task.Delay(250);
+                var live = await observer.ToolAsync("get_live_match_state", new { });
+                Assert.True(live.GetProperty("data").GetProperty("isDuringMatch").GetBoolean());
+                Assert.Equal(0, (await observer.ToolAsync("wait_for_match_event", new { timeout_seconds = 0 })).GetProperty("total").GetInt32());
+                Assert.False(watch.IsCompleted);
+                for (var i = 1; i <= 4; i++) game.EmitMatchEvent("goal", i, "Goal");
+                var trigger = await watch;
+                Assert.True(trigger.GetProperty("triggered").GetBoolean());
+                var lineupKey = trigger.GetProperty("liveState").GetProperty("lineupKey").GetString();
+                var repeat = await writer.ToolAsync("wait_for_match_event", new { timeout_seconds = 1, lineup_key = lineupKey, since_seq = 4 });
+                Assert.True(repeat.GetProperty("liveState").GetProperty("lineupUnchanged").GetBoolean());
+                var page = await observer.ToolAsync("wait_for_match_event", new { timeout_seconds = 0, history_mode = "incremental", limit = 2 });
+                Assert.Equal(2, page.GetProperty("cursorSeq").GetInt32());
+                Assert.True(page.GetProperty("hasMore").GetBoolean());
+                var more = await observer.ToolAsync("wait_for_match_event", new { timeout_seconds = 0, history_mode = "incremental", since_seq = 2, limit = 2 });
+                Assert.Equal(3, more.GetProperty("events")[0].GetProperty("seq").GetInt32());
+                Assert.False(more.GetProperty("hasMore").GetBoolean());
+                var latest = await observer.ToolAsync("wait_for_match_event", new { timeout_seconds = 0, limit = 2 });
+                Assert.True(latest.GetProperty("omittedEarlier").GetBoolean());
+
+                object Tweak(string id) => new { scope = "team", tweak_id = "EaseOffPressing", rationale = "Test", request_id = id };
+                var staged = await observer.ToolAsync("propose_match_tweak", Tweak("cancel"));
+                await observer.ToolAsync("cancel_proposal", new { proposal_id = staged.GetProperty("proposalId").GetString() });
+                var pending = await observer.ToolAsync("propose_match_tweak", Tweak("goal"));
+                await observer.ToolAsync("confirm_proposal", new { proposal_id = pending.GetProperty("proposalId").GetString(), preview_version = 1 });
+                game.ActivateTweak();
+                Assert.Equal("Applied", Status(await observer.ToolAsync("check_proposal", new { request_id = "goal", timeout_seconds = 2 })));
+                await fixture.StopBridgeAsync();
+            }
+            using var restarted = new CompanionFixture(owner, game, directory.FullName, port);
+            await restarted.WaitForStartupAsync();
+            var after = new JsonRpcClient(http);
+            await after.InitializeAsync();
+            Assert.Equal("Applied", Status(await after.ToolAsync("check_proposal", new { request_id = "goal" })));
+            Assert.Equal("Cancelled", Status(await after.ToolAsync("check_proposal", new { request_id = "cancel" })));
+            Assert.Equal(1, game.Submissions);
+            await restarted.StopBridgeAsync();
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     private static string? Status(JsonElement response) => response.GetProperty("status").GetString();
 
     private static int UnusedPort()
@@ -863,7 +934,7 @@ public sealed class McpBridgeAcceptanceTests
         {
             var watchSet = MatchEventWatchKinds.ResolveWatchSet(request.WatchEvents);
             var sw = Stopwatch.StartNew();
-            var timeout = TimeSpan.FromSeconds(Math.Clamp(request.TimeoutSeconds, 5, 90));
+            var timeout = TimeSpan.FromSeconds(Math.Clamp(request.TimeoutSeconds, 1, 45));
             while (true)
             {
                 List<LiveMatchEventRecord> matched;
@@ -906,6 +977,7 @@ public sealed class McpBridgeAcceptanceTests
                         Ok = true,
                         Triggered = false,
                         Reason = "timeout",
+                        LiveMatch = request.IncludeLiveState ? _snapshot.Match : null,
                         CursorSeq = cursor,
                         IsDuringMatch = _snapshot.Match.IsDuringMatch,
                         IsPaused = _snapshot.Match.IsPaused,

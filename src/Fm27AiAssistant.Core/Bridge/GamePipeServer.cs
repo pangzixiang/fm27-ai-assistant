@@ -58,7 +58,9 @@ public sealed class GamePipeServer : IDisposable
                     var request = await GamePipeProtocol.ReadAsync<GamePipeRequest>(pipe, timeout.Token).ConfigureAwait(false);
                     if (observationOnly && !GamePipeProtocol.IsObservation(request.Operation))
                         throw new ArgumentException("The observation pipe only accepts read-only status requests.");
-                    var value = await DispatchAsync(request, timeout.Token).ConfigureAwait(false);
+                    var value = request.Operation == GamePipeOperation.WaitForMatchEvent
+                        ? await WatchUntilDisconnectedAsync(request, pipe, timeout).ConfigureAwait(false)
+                        : await DispatchAsync(request, timeout.Token).ConfigureAwait(false);
                     await GamePipeProtocol.WriteAsync(pipe, new GamePipeResponse(JsonSerializer.SerializeToElement(value)), timeout.Token)
                         .ConfigureAwait(false);
                 }
@@ -100,98 +102,123 @@ public sealed class GamePipeServer : IDisposable
         }
     }
 
+    // One request per connection. A cancelled HTTP wait closes the client pipe. Do not let an
+    // abandoned watch pause a later match, or monopolise the command channel until the deadline.
+    private async Task<object?> WatchUntilDisconnectedAsync(GamePipeRequest request, Stream pipe, CancellationTokenSource timeout)
+    {
+        using var monitor = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+        var closed = pipe.ReadAsync(new byte[1].AsMemory(), monitor.Token).AsTask();
+        var watch = DispatchAsync(request, timeout.Token);
+        try
+        {
+            if (await Task.WhenAny(watch, closed).ConfigureAwait(false) == closed) timeout.Cancel();
+            return await watch.ConfigureAwait(false);
+        }
+        finally
+        {
+            monitor.Cancel();
+            try { await closed.ConfigureAwait(false); }
+            catch (Exception ex) when (ex is IOException or OperationCanceledException) { }
+        }
+    }
+
     private async Task<object?> DispatchAsync(GamePipeRequest request, CancellationToken cancellationToken)
     {
+        var reader = request.Passive ? _game.ForPassiveReads() : _game;
         switch (request.Operation)
         {
             case GamePipeOperation.LineupSnapshot:
-                return await _game.CaptureLineupSnapshotAsync(request.Number,
+                return await reader.CaptureLineupSnapshotAsync(request.Number,
                     int.TryParse(request.Query, out var slot) ? slot : -1, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.Header:
-                return await _game.CaptureLightHeaderAsync(cancellationToken).ConfigureAwait(false);
+                return await reader.CaptureLightHeaderAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.MatchView:
+                return await reader.CaptureViewAsync(SnapshotView.Match, cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.TeamView when Enum.IsDefined(typeof(SnapshotView), request.Number):
+                return await reader.CaptureViewAsync((SnapshotView)request.Number, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.Snapshot:
-                return await _game.CaptureSnapshotAsync(cancellationToken).ConfigureAwait(false);
+                return await reader.CaptureSnapshotAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.Player when !string.IsNullOrWhiteSpace(request.Query):
-                return await _game.QueryPlayerDetailAsync(request.Query, cancellationToken).ConfigureAwait(false);
+                return await reader.QueryPlayerDetailAsync(request.Query, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.PlayerById when request.Number > 0 && !string.IsNullOrWhiteSpace(request.Query):
-                return await _game.QueryPlayerDetailByIdAsync(request.Number, request.Query, cancellationToken).ConfigureAwait(false);
+                return await reader.QueryPlayerDetailByIdAsync(request.Number, request.Query, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.Schedule when request.Number is >= 1 and <= 20:
-                var (fixtures, standing, lastMatch) = await _game.QueryScheduleAndStandingsAsync(request.Number, cancellationToken)
+                var (fixtures, standing, lastMatch) = await reader.QueryScheduleAsync(request.Number, request.Query != "fixtures", cancellationToken)
                     .ConfigureAwait(false);
                 return new GamePipeSchedule(fixtures, standing, lastMatch);
             case GamePipeOperation.LeagueTable:
-                return await _game.QueryLeagueTableAsync(cancellationToken).ConfigureAwait(false);
+                return await reader.QueryLeagueTableAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.TacticDetail:
-                return await _game.QueryTacticDetailAsync(cancellationToken).ConfigureAwait(false);
+                return await reader.QueryTacticDetailAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.SetPieces:
-                return await _game.QuerySetPiecesAsync(request.Query, cancellationToken).ConfigureAwait(false);
+                return await reader.QuerySetPiecesAsync(request.Query, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.SetPieceTakers:
-                return await _game.QuerySetPieceTakersAsync(request.Query, cancellationToken).ConfigureAwait(false);
+                return await reader.QuerySetPieceTakersAsync(request.Query, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.Penalties:
-                return await _game.QueryPenaltiesAsync(cancellationToken).ConfigureAwait(false);
+                return await reader.QueryPenaltiesAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.Captains:
-                return await _game.QueryCaptainsAsync(cancellationToken).ConfigureAwait(false);
+                return await reader.QueryCaptainsAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.TrainingWeekStyles:
-                return await _game.QueryTrainingWeekStylesAsync(cancellationToken).ConfigureAwait(false);
+                return await reader.QueryTrainingWeekStylesAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.CoachAssignments:
-                return await _game.QueryCoachAssignmentsAsync(cancellationToken).ConfigureAwait(false);
+                return await reader.QueryCoachAssignmentsAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.MentoringGroups:
-                return await _game.QueryMentoringGroupsAsync(cancellationToken).ConfigureAwait(false);
+                return await reader.QueryMentoringGroupsAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.PlayerTraits:
-                return await _game.QueryPlayerTraitsAsync(request.Query, cancellationToken).ConfigureAwait(false);
+                return await reader.QueryPlayerTraitsAsync(request.Query, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.OppositionInstructions:
-                return await _game.QueryOppositionInstructionsAsync(cancellationToken).ConfigureAwait(false);
+                return await reader.QueryOppositionInstructionsAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.Navigate when !string.IsNullOrWhiteSpace(request.Query):
-                return await _game.NavigateToScreenAsync(request.Query, request.MatchId, cancellationToken).ConfigureAwait(false);
+                return await reader.NavigateToScreenAsync(request.Query, request.MatchId, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.OpponentIntel:
             {
                 var options = string.IsNullOrWhiteSpace(request.Query)
                     ? new OpponentIntelQueryOptions()
                     : JsonSerializer.Deserialize<OpponentIntelQueryOptions>(request.Query, QueryJson) ?? new OpponentIntelQueryOptions();
-                return await _game.QueryOpponentIntelAsync(options, cancellationToken).ConfigureAwait(false);
+                return await reader.QueryOpponentIntelAsync(options, cancellationToken).ConfigureAwait(false);
             }
             case GamePipeOperation.GameFlowState:
-                return await _game.QueryGameFlowStateAsync(cancellationToken).ConfigureAwait(false);
+                return await reader.QueryGameFlowStateAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.InboxList:
-                return await _game.QueryInboxListAsync(request.Query, request.Number > 0 ? request.Number : 30, cancellationToken).ConfigureAwait(false);
+                return await reader.QueryInboxListAsync(request.Query, request.Number > 0 ? request.Number : 30, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.InboxMessage when !string.IsNullOrWhiteSpace(request.Query):
-                return await _game.QueryInboxMessageAsync(request.Query, cancellationToken).ConfigureAwait(false);
+                return await reader.QueryInboxMessageAsync(request.Query, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.ActiveConversation:
-                return await _game.QueryActiveConversationAsync(cancellationToken).ConfigureAwait(false);
+                return await reader.QueryActiveConversationAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.MatchDayFlow:
-                return await _game.QueryMatchDayFlowAsync(cancellationToken).ConfigureAwait(false);
+                return await reader.QueryMatchDayFlowAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.DevelopmentSquad:
-                return await _game.QueryDevelopmentSquadAsync(request.Query ?? "youth", cancellationToken).ConfigureAwait(false);
+                return await reader.QueryDevelopmentSquadAsync(request.Query ?? "youth", cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.SquadRegistration:
-                return await _game.QuerySquadRegistrationAsync(cancellationToken).ConfigureAwait(false);
+                return await reader.QuerySquadRegistrationAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.ShirtNumbers:
-                return await _game.QueryShirtNumbersAsync(cancellationToken).ConfigureAwait(false);
+                return await reader.QueryShirtNumbersAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.SaveList:
-                return await _game.QuerySaveListAsync(cancellationToken).ConfigureAwait(false);
+                return await reader.QuerySaveListAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.SearchPlayers:
-                return await _game.QuerySearchPlayersAsync(request.Query, request.Number > 0 ? request.Number : 25, cancellationToken).ConfigureAwait(false);
+                return await reader.QuerySearchPlayersAsync(request.Query, request.Number > 0 ? request.Number : 25, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.SearchStaff:
-                return await _game.QuerySearchStaffAsync(request.Query, request.Number > 0 ? request.Number : 25, cancellationToken).ConfigureAwait(false);
+                return await reader.QuerySearchStaffAsync(request.Query, request.Number > 0 ? request.Number : 25, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.TransferOffers:
-                return await _game.QueryTransferOffersAsync(cancellationToken).ConfigureAwait(false);
+                return await reader.QueryTransferOffersAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.ContractNegotiation:
-                return await _game.QueryContractNegotiationAsync(request.Query, cancellationToken).ConfigureAwait(false);
+                return await reader.QueryContractNegotiationAsync(request.Query, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.StaffResponsibilities:
-                return await _game.QueryStaffResponsibilitiesAsync(cancellationToken).ConfigureAwait(false);
+                return await reader.QueryStaffResponsibilitiesAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.ClubConfidence:
-                return await _game.QueryClubConfidenceAsync(cancellationToken).ConfigureAwait(false);
+                return await reader.QueryClubConfidenceAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.BoardAndVision:
-                return await _game.QueryBoardAndVisionAsync(cancellationToken).ConfigureAwait(false);
+                return await reader.QueryBoardAndVisionAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.CaptureScreenshot when !string.IsNullOrWhiteSpace(request.Query):
-                return await _game.CaptureScreenshotAsync(request.Query, cancellationToken).ConfigureAwait(false);
+                return await reader.CaptureScreenshotAsync(request.Query, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.ScreenSnapshot:
-                return await _game.QueryScreenSnapshotAsync(request.Screen ?? new(), cancellationToken).ConfigureAwait(false);
+                return await reader.QueryScreenSnapshotAsync(request.Screen ?? new(), cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.UiDiagnosticsProbe:
-                return await _game.QueryUiDiagnosticsProbeAsync(cancellationToken).ConfigureAwait(false);
+                return await reader.QueryUiDiagnosticsProbeAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.IgePanelState:
-                return await _game.QueryIgePanelStateAsync(request.Query, cancellationToken).ConfigureAwait(false);
+                return await reader.QueryIgePanelStateAsync(request.Query, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.JobCentre:
-                return await _game.QueryJobCentreAsync(request.Query, cancellationToken).ConfigureAwait(false);
+                return await reader.QueryJobCentreAsync(request.Query, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.WaitForMatchEvent:
                 var watchReq = string.IsNullOrWhiteSpace(request.Query)
                     ? new WaitForMatchEventRequest()
@@ -214,15 +241,16 @@ public sealed class GamePipeServer : IDisposable
         if (!Enum.IsDefined(typeof(AssistantActionKind), step.Kind) || step.Parameters.ContainsKey("bindingPath"))
             throw new ArgumentException("This FM27 bridge accepts only supported game actions and their semantic parameters.");
 
-        // A readback always works from the full snapshot. A write only needs it for in-match steps and for the
-        // team training write, which resolves its target slot from the weekly schedule of the snapshot; every
-        // other write is decided by the save branch, the match state and the write-ready flag alone.
+        // The tactics view retains the live fingerprint and both player lists for substitution readback.
+        // Other snapshot-backed actions can also depend on training or scouting data.
         var needsFullSnapshot = request.Operation == GamePipeOperation.Readback
             ? ActionExecutionEngine.NeedsFullSnapshotForReadback(step)
             : step.RequiresDuringMatch || step.Kind == AssistantActionKind.ApplyTeamTrainingSession;
-        var live = needsFullSnapshot
-            ? await _game.CaptureSnapshotAsync(cancellationToken).ConfigureAwait(false)
-            : await _game.CaptureLightHeaderAsync(cancellationToken).ConfigureAwait(false);
+        var live = ActionExecutionEngine.IsLiveLineupAction(step)
+            ? await _game.CaptureViewAsync(SnapshotView.Tactics, cancellationToken).ConfigureAwait(false)
+            : needsFullSnapshot
+                ? await _game.CaptureSnapshotAsync(cancellationToken).ConfigureAwait(false)
+                : await _game.CaptureLightHeaderAsync(cancellationToken).ConfigureAwait(false);
         // FM27 applies mentality and tactic-slot switches from the match bar while a match runs, so a step that
         // arrives with pre-match flags must not be rejected as "outside match only".
         if (live.Match.IsDuringMatch &&

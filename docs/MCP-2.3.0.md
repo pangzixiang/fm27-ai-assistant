@@ -1,0 +1,91 @@
+# FM27 MCP 2.3.0 接入与回读
+
+共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
+
+## 连接与恢复
+
+首次连接和重连后在同一 MCP 会话中依次读取 `get_status` 和 `get_game_flow_state`，核对存档分支、日期和俱乐部，再按玩家授权设置策略并回读。HTTP 客户端需保留初始化返回的会话 ID。每次工具调用都重新初始化的客户端无法沿用上一步的授权。
+
+`assisted` 支持查询、生成预览和玩家明确确认。直接操作需要 `supervised` 或 `full_auto`。后者还会自动确认提案，首次启用时如无明确配置会开启赛前备份。同一会话可显式关闭赛前备份，后续省略参数时保留设置。自治策略控制工具行为，网络访问权限仍由游戏机单独管理。
+
+对于声明了 `request_id` 的写入，给每次决策分配唯一请求号并在发起前记下。遇到连接中断先查原请求。若回执为 `PendingInGame` 或 `Unverified`，结合原存档和游戏状态核对结果。`UnknownOutcome` 表示无法确定原操作结果，禁止盲目重发。服务重启后可查已持久化的回执，无法恢复全部内存中的执行上下文。
+
+## 比赛
+
+| 工具 | 使用与核对 |
+| --- | --- |
+| `wait_for_match_event` | 传 1–45 秒等待事件，0 秒读历史。默认看最近记录，按顺序追赶用 `history_mode="incremental"`。下一页传 `since_seq=cursorSeq`。检查 `hasMore`、`gap`、`cursorReset`、`stateEpoch` 和比赛身份。历史缓冲最多 200 条。长等待可传 `lineup_key` 复用未变化的阵容。 |
+| `get_live_match_state` | 比赛观察可以在另一个客户端长等待期间读取。核对球员 ID、槽位、当前与待生效调整。 |
+| `get_match_day_flow` | 保留独立阶段查询。以 `readiness`、可用动作和弹窗判断下一步。原生 Continue 文本可能滞后。 |
+| `control_match_flow` | 投递、移出伤员和提交整队可分别判断。查 `submitted`、`changedSlot`、`teamSubmitted` 和 `nextAction`。重置微调后核对实际状态。 |
+| `propose_match_substitution` | 核对出场球员、下场球员和原槽。待生效时等比赛中断，再查原提案与阵容。 |
+| `propose_match_tweak` | 个人微调同时传 `scope="player"`、`slot_index` 和 `player_id`。省略作用范围却传入个人参数会被拒绝。 |
+| `get_opponent_intel` | 无对手时可返回 `NotReady`。后台读取按需禁止打开报告。 |
+| `get_schedule_and_standings` | 仅需赛程时传 `include_last_match=false`，需要积分榜再开 `include_league_table`。 |
+
+## 日常推进
+
+| 工具 | 使用与核对 |
+| --- | --- |
+| `advance_game` | `until_date` 要求有效的 `YYYY-MM-DD` 日期。依据实际经过天数判断上限。单次继续可能跨日，核对 `daysElapsed`、`targetReached` 和 `stopReason`。 |
+| `respond_conversation` | `reply` 必须传当前选项的 `option_index`。建议同时传 `expected_conversation_key`，避免答错题。 |
+| `get_active_conversation` | 读取题目、可选答复和 `conversationKey`。回复已返回下一题且状态未变时可以复用。 |
+| `respond_dialog` | 只按唯一按钮或可确定的动作响应。建议传 `expected_dialog_key`，过期后重新读取。 |
+| `get_inbox` | 根据需要读取列表、正文或提醒。读取正文可能选中邮件，后台传 `allow_navigation=false`。 |
+| `respond_inbox_message` | 单封操作传消息与动作 ID，可附预期主题。全部标为已读不能和单封参数混用。 |
+| `manage_save_game` | 列表实时读取。加载和另存须提供名称，参数错误会在登记请求前拒绝。 |
+| `get_game_flow_state` | 状态版本覆盖活动弹窗正文和按钮变化。核对 `stateRev` 与 `stateEpoch`。 |
+| `wait_for_state_change` | `after_rev` 与 `state_epoch` 成对传入。可指定 `expected_save_branch`，区分等待结束与切档。 |
+
+## 策略、提案与编辑器
+
+| 工具 | 使用与核对 |
+| --- | --- |
+| `set_autonomy_policy` | 按当前 MCP 会话设置权限和赛前备份偏好。 |
+| `get_status` | 快速核对存档、权限、策略版本以及繁忙工具。 |
+| `check_proposal` | 用提案编号或请求号二选一。0 秒不等后台执行，仍可能进行游戏回读。1–40 秒可等待进度和复查。 |
+| `confirm_proposal` | 使用原提案编号与预览版本。复核预览和存档。有序排队时，前一项未成功会停止后续执行。 |
+| `cancel_proposal` | 只能取消未提交的操作。带请求号的取消回执可在重启后查询。 |
+| `propose_batch` | 最多 30 项，拒绝批次嵌套及混合赛内外修改。核对 `firstFailedStep` 和逐项回读，已经执行的步骤不会自动回滚。 |
+| `get_ige` | 默认可能打开编辑器。检查当前页面可传 `open_panel=false` 和 `allow_navigation=false`。 |
+| `propose_ige` | 精确匹配字段并检查实际结果。无法核实的修改保留未验证状态。无法确认目标俱乐部的直接转会交由原生编辑器处理。 |
+
+## 名单、战术与训练
+
+| 工具 | 使用与核对 |
+| --- | --- |
+| `get_squad` | 按球员 ID 去重，分页核对 `rosterKey`。检查 `squadSourceCount` 和 `squadTruncated`。 |
+| `get_player_detail` | 查 `source`、`profileOpened` 和返回的 ID。优先使用编号区分同名球员。支持被动读取。 |
+| `get_tactics` | 查询概览或指令。球队及个人指令均按 `phase` 筛选。 |
+| `propose_tactic_change` | 单席选人支持 0–25，以本场席位为准。职责和个人指令限 0–10。批量修改逐项校验。 |
+| `propose_setup_wizard` | 有球与无球阵型分别传入，选择以各自向导可用选项为准。定位球预览可能进入设置页面，查看 `previewNavigation` 或拒绝原因。 |
+| `get_set_pieces_and_roles` | 分项读取定位球、主罚、点球和队长。按 `pageReady` 和下一步提示处理。 |
+| `propose_set_pieces_and_roles` | 类型和操作需匹配。排序提供目标顺序，移除前核对原人选。 |
+| `get_training` | 个人计划保留原有字段并附两阶段职责、人数和截断提示。读取习惯时支持禁止开菜单。 |
+| `propose_training_change` | 校验日期、周风格和个人目标。单人编号与多人列表二选一。 |
+
+## 人事、合同与俱乐部
+
+| 工具 | 使用与核对 |
+| --- | --- |
+| `move_player_squad` | 核对目标梯队或可参赛标记。结果无法从游戏确认时先复查。 |
+| `get_registration_and_numbers` | 后台查询禁止切页和自动滚动，缺少可见名单时检查页面状态。 |
+| `propose_registration_and_numbers` | 报名可带 `expected_competition`，用逗号分隔不同的正整数 ID。区分草稿、确认动作与最终名单。 |
+| `search_database` | 职员查询使用姓名、岗位和数量，拒绝误传的球员筛选项。支持被动查询。 |
+| `manage_shortlist_and_scouting` | 名单读回可见球员身份。区分请求球探、已知评分和实际收到的报告。 |
+| `get_transfers_and_contracts` | 后台读取报价时传 `allow_navigation=false`。页面未就绪时避免用空结果覆盖记录。 |
+| `propose_transfer_action` | 预览前拒绝未支持的工资分摊和附加条款。解约核对原对象。 |
+| `propose_contract_offer` | 区分接洽与正式报价。按阶段验证姓名、ID、薪资与年限。 |
+| `get_club_management` | 允许被动读取董事会、职责和求职信息。资料缺失时稍后复查。 |
+| `propose_club_management` | 处理董事会请求前匹配目标弹窗。职员尽量传 `staff_id`，进入谈判后仍要核对聘用结果。 |
+
+## 界面和记录
+
+| 工具 | 使用与核对 |
+| --- | --- |
+| `navigate_to_screen` | 保留显式导航。分别检查 `navigated` 和 `pageReady`。 |
+| `get_screen_snapshot` | 文字和控件读取。整行模式默认 25 行，其他模式默认 100 项。核对 `tableKey` 和 `viewportKey`。 |
+| `scroll_screen_table` | 先读对应表格，传表号与表键。页面或表头变化时重新读取。 |
+| `story_moment` | 记录与查询文字故事。导出分镜会写入文件。 |
+| `report_issue` | 独立记录问题。额外的故事操作参数会被拒绝。 |
+| `get_diagnostics_bundle` | 按分支筛选最近审计，只读有限长度的日志尾部。需要时另开界面探针。 |

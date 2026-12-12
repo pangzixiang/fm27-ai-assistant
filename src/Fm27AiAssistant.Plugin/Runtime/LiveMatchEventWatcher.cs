@@ -97,7 +97,7 @@ internal static class LiveMatchEventWatcher
 
     public static async Task<WaitForMatchEventResult> WaitForEventAsync(WaitForMatchEventRequest request, CancellationToken ct)
     {
-        var timeoutSeconds = Math.Clamp(request.TimeoutSeconds, 5, 45);
+        var timeoutSeconds = Math.Clamp(request.TimeoutSeconds, 1, 45);
         var fatigueThreshold = Math.Clamp(request.FatigueThreshold, 40, 85);
         var fatigueMinMinute = Math.Clamp(request.FatigueMinMinute, 1, 120);
         var watchSet = MatchEventWatchKinds.ResolveWatchSet(request.WatchEvents);
@@ -132,11 +132,15 @@ internal static class LiveMatchEventWatcher
         }
 
         var resumedBeforeWait = false;
+        var expectedMatch = string.IsNullOrWhiteSpace(initialHeader.Match.MatchId)
+            ? $"{initialHeader.Match.HomeTeam}_vs_{initialHeader.Match.AwayTeam}" : initialHeader.Match.MatchId;
         if (request.ResumeFirst && initialHeader.Match.IsPaused && (initialReadiness is "ActionRequired" or "ReadyPaused"))
         {
             var openDialog = await MainThreadDispatcher.RunAsync(NativeGameFlow.ReadActiveDialogOnMainThread, ct);
             if (openDialog is not { IsOpen: true })
             {
+                if (!await SameMatchAsync(expectedMatch, ct))
+                    return new WaitForMatchEventResult { Ok = false, Reason = "match_changed" };
                 var resumeStep = new ActionStep
                 {
                     Kind = AssistantActionKind.ControlMatchFlow,
@@ -268,7 +272,7 @@ internal static class LiveMatchEventWatcher
 
             lock (Gate)
             {
-                matched = Journal.Where(e => e.Seq > cursor && watchSet.Contains(e.Kind)).ToList();
+                matched = Journal.Where(e => e.Seq > cursor && e.MatchId == expectedMatch && watchSet.Contains(e.Kind)).ToList();
                 stillDuringMatch = _wasDuringMatch;
                 currentMinute = _lastMinute;
                 currentPeriod = _lastPeriod;
@@ -276,6 +280,8 @@ internal static class LiveMatchEventWatcher
                 latestSeq = _nextSeq;
             }
 
+            if (stillDuringMatch && currentMatchId != expectedMatch)
+                return new WaitForMatchEventResult { Ok = false, Reason = "match_changed", MatchId = currentMatchId, CursorSeq = latestSeq };
             if (matched.Count > 0)
             {
                 return await BuildTriggeredResultAsync(
@@ -339,7 +345,7 @@ internal static class LiveMatchEventWatcher
                     ct);
             }
 
-            var signal = RegisterWaiter();
+            var signal = RegisterWaiter(latestSeq);
             var waitSlice = remaining < TimeSpan.FromSeconds(1) ? remaining : TimeSpan.FromSeconds(1);
             try
             {
@@ -349,6 +355,7 @@ internal static class LiveMatchEventWatcher
             {
                 // Loop to re-check deadline / minute checkpoint.
             }
+            finally { lock (Gate) Waiters.Remove(signal); }
         }
     }
 
@@ -369,7 +376,7 @@ internal static class LiveMatchEventWatcher
 
         if (request.AutoPauseOnEvent && !shouldSkipAutoPause)
         {
-            pausedByTrigger = await TryAutoPauseNowAsync(ct);
+            pausedByTrigger = await TryAutoPauseNowAsync(events[^1].MatchId, ct);
         }
 
         return await BuildFinalResultAsync(
@@ -384,12 +391,23 @@ internal static class LiveMatchEventWatcher
             ct);
     }
 
-    private static async Task<bool> TryAutoPauseNowAsync(CancellationToken ct)
+    private static bool SameMatch(string id)
+    {
+        var match = GameStateReader.CaptureLightHeaderOnMainThread().Match;
+        return match.IsDuringMatch && id == (string.IsNullOrWhiteSpace(match.MatchId)
+            ? $"{match.HomeTeam}_vs_{match.AwayTeam}" : match.MatchId);
+    }
+
+    private static Task<bool> SameMatchAsync(string id, CancellationToken ct) =>
+        MainThreadDispatcher.RunAsync(() => SameMatch(id), ct);
+
+    private static async Task<bool> TryAutoPauseNowAsync(string expectedMatch, CancellationToken ct)
     {
         try
         {
             var toggled = await MainThreadDispatcher.RunAsync(() =>
             {
+                if (!SameMatch(expectedMatch)) return false;
                 var ui = GameMatchPlayback.GetActiveUi();
                 if (ui is null) return false;
                 var playing = GameMatchPlayback.TryReadIsPlaying(ui);
@@ -413,6 +431,7 @@ internal static class LiveMatchEventWatcher
 
             if (paused) return true;
 
+            if (!await SameMatchAsync(expectedMatch, ct)) return false;
             // Fallback via NativeMatchDayFlow if direct toggle didn't stick.
             var step = new ActionStep
             {
@@ -452,7 +471,7 @@ internal static class LiveMatchEventWatcher
             MatchSnapshot? m = null;
             if (includeLiveState && h.Match.IsDuringMatch)
             {
-                m = GameStateReader.CaptureOnMainThread(out _).Match;
+                m = GameStateReader.CaptureViewOnMainThread(SnapshotView.Match, out _).Match;
             }
             return (h, d, m);
         }, ct);
@@ -930,12 +949,13 @@ internal static class LiveMatchEventWatcher
         return record;
     }
 
-    private static TaskCompletionSource<bool> RegisterWaiter()
+    private static TaskCompletionSource<bool> RegisterWaiter(long observedSeq)
     {
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (Gate)
         {
-            Waiters.Add(tcs);
+            if (_nextSeq == observedSeq) Waiters.Add(tcs);
+            else tcs.TrySetResult(true);
         }
         return tcs;
     }
