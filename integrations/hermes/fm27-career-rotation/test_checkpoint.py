@@ -1,7 +1,7 @@
 import json
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
 from handler import INBOX, read_checkpoint
 
@@ -20,9 +20,14 @@ class CheckpointPathTests(unittest.TestCase):
             directory.mkdir(parents=True)
         self.token = "a18ace7f-7d23-42a0-826a-044cd413f239"
         self.filename = self.token + ".json"
-        self.record = dict(project=str(self.project), save_branch_key="lyon",
-                           game_date="2030-08-03", boundary="week:2030-08-03", objective="继续")
-        self.previous = dict(project=str(self.project), save_branch_key="lyon")
+        self.record = {
+            "project": str(self.project),
+            "save_branch_key": "lyon",
+            "game_date": "2030-08-03",
+            "boundary": "week:2030-08-03",
+            "objective": "继续",
+        }
+        self.previous = {"project": str(self.project), "save_branch_key": "lyon"}
         self.write(self.project / "STATE.json", self.record)
         self.write(self.other / "STATE.json", self.record)
 
@@ -49,7 +54,7 @@ class CheckpointPathTests(unittest.TestCase):
             self.read()
 
     def test_fallback_matches_preceding_project_and_branch(self):
-        for change in (dict(project=str(self.other)), dict(save_branch_key="other")):
+        for change in ({"project": str(self.other)}, {"save_branch_key": "other"}):
             with self.subTest(change=change):
                 self.write(self.project_dir / self.filename, dict(self.record, **change))
                 with self.assertRaisesRegex(ValueError, "does not match"):
@@ -57,7 +62,7 @@ class CheckpointPathTests(unittest.TestCase):
 
     def test_fallback_rejects_blocked_or_stale_state(self):
         self.write(self.project_dir / self.filename, self.record)
-        for change in (dict(blocker="pending"), dict(game_date="2030-08-04")):
+        for change in ({"blocker": "pending"}, {"game_date": "2030-08-04"}):
             with self.subTest(change=change):
                 self.write(self.project / "STATE.json", dict(self.record, **change))
                 with self.assertRaises(ValueError):

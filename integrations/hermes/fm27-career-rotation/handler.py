@@ -1,15 +1,17 @@
 """Continue the FM27 career at a checkpoint and rotate the transcript when needed."""
 
 import asyncio
-from datetime import date
 import json
 import logging
-from pathlib import Path
 import re
+from datetime import date
+from pathlib import Path
+from uuid import uuid4
 
-LOG = logging.getLogger(__name__)
+LOG = logging.getLogger("gateway.fm27_career_rotation")
 HOOK = "fm27-career-rotation"
-MARKER = re.compile(r"FM27-HANDOFF ([0-9a-f-]{36})")
+TOKEN = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
+READY = "ready"
 CONTINUATION = "【FM27 自动续接】"
 INBOX = "fm27-rotation"
 MAX_CHECKPOINT_SIZE = 64 * 1024
@@ -27,6 +29,39 @@ HYGIENE_LIMITS = {
 PLAY_NOTES_LIMIT = 12 * 1024
 
 
+def _styled(pattern, name):
+    """Accept balanced Markdown around a whole field, never inside the ID."""
+    return rf"(?P<{name}>\*\*|__|`|\*|_|){pattern}(?P={name})"
+
+
+MARKER = re.compile(
+    r"(?:#{1,6}\s+|[-+*]\s+)?"
+    + _styled(
+        _styled("FM27-HANDOFF", "label")
+        + r"(?:\s*[:：]\s*|\s+)"
+        + _styled(rf"(?P<token>{TOKEN.pattern}|{READY})", "value"),
+        "line",
+    ),
+    re.IGNORECASE,
+)
+
+
+def handoff_marker(response):
+    """Only the first nonblank line is a command. Never search prose for a UUID."""
+    lines = re.sub(r"\A[\s\ufeff]+", "", response).splitlines()
+    if not lines:
+        return None
+    first = MARKER.fullmatch(lines[0].strip())
+    if not first:
+        if "fm27-handoff" in response.lower():
+            LOG.warning("FM27 rotation skipped: malformed or misplaced handoff marker")
+        return None
+    if any(MARKER.fullmatch(line.strip()) for line in lines[1:]):
+        LOG.warning("FM27 rotation skipped: multiple handoff markers")
+        return None
+    return first["token"].lower()
+
+
 def read_json(path, max_size):
     with path.open("rb") as stream:
         data = stream.read(max_size + 1)
@@ -34,7 +69,7 @@ def read_json(path, max_size):
         raise ValueError(f"{path.name} exceeds the {max_size:,}-byte limit")
     value = json.loads(data)
     if not isinstance(value, dict):
-        raise ValueError("expected a JSON object")
+        raise TypeError("expected a JSON object")
     return value
 
 
@@ -47,6 +82,8 @@ def checked_project(home, value):
 
 
 def read_checkpoint(home, token, previous=None):
+    if not isinstance(token, str) or not TOKEN.fullmatch(token):
+        raise ValueError("invalid checkpoint UUID")
     path = home / INBOX / f"{token}.json"
     expected_project = None
     # Older agents sometimes resolve the inbox relative to their career project.
@@ -73,12 +110,12 @@ def read_checkpoint(home, token, previous=None):
         raise ValueError("invalid game date")
     if state.get("save_branch_key") != branch or state.get("game_date") != game_date:
         raise ValueError("project state changed")
-    if state.get("blocker") or state.get("blockers"):
+    if state.get("blocker") or state.get("blockers") or state.get("blocking_issue"):
         raise ValueError("checkpoint has unresolved blockers")
 
     boundary = data["boundary"]
     if not isinstance(boundary, str):
-        raise ValueError("invalid checkpoint boundary")
+        raise TypeError("invalid checkpoint boundary")
     kind, _, identifier = boundary.partition(":")
     if kind == "match":
         valid = (
@@ -161,9 +198,13 @@ def maintain_workspace_hygiene(project, active_branch, home=None):
 
 
 def continuation(project, branch, game_date, boundary, objective, *, checkpoint_dir, transcript_id=None, matches=0, hygiene_warnings=None):
+    # The admission stores the exact outgoing text. Bind READY to that turn's
+    # file instead of requiring the model to generate and repeat a long UUID.
+    checkpoint_id = str(uuid4())
     payload = json.dumps(
         {"project": str(project), "save_branch_key": branch, "game_date": game_date,
          "boundary": boundary, "objective": objective,
+         "next_checkpoint_id": checkpoint_id,
          "transcript_id": transcript_id, "matches_in_transcript": matches},
         ensure_ascii=False,
     )
@@ -177,17 +218,55 @@ def continuation(project, branch, game_date, boundary, objective, *, checkpoint_
         "按原玩家授权恢复该生涯。先加载 fm27-career-project，回读 get_status 和 "
         "get_game_flow_state，核对项目、分支、日期和阶段，再读 GOALS.md、STATE.json 和 BRAIN.md。"
         "有分支或日期冲突、未知写入结果、待确认或已达到目标时停下。"
+        "在本次 MCP 连接上按原授权核对自治策略和赛前备份设置，重连后须重新核实。"
         "目标仍未达到时最多完成下一场比赛或无比赛时推进七个游戏日，先到目标则立即停止。"
         "下一次交接必须有新比赛或游戏日期进展，遵守本 profile 的会话轮换规则。"
-        f"交接文件写入绝对路径 {checkpoint_dir}/<uuid>.json，回读成功后再报告交接标记。"
+        f"本轮交接文件的绝对路径为 `{checkpoint_dir}/{checkpoint_id}.json`。"
+        "在可交接的安全停点，用 write_file 原子写入该文件，read_file 回读核对后，"
+        "最终回复首行只写 FM27-HANDOFF READY，下一行起汇报。无需自行生成或复述 UUID。"
+        "遇阻、审批未通过或玩家要求暂停时，不发交接标记，直接说明原因并停下。"
         f"{hygiene_note}"
     )
 
 
 def previous_checkpoint(request):
     if request.startswith(CONTINUATION + "\n"):
-        return json.loads(request.splitlines()[1])
+        previous = json.loads(request.split("\n", 2)[1])
+        if not isinstance(previous, dict):
+            raise ValueError("invalid preceding continuation")
+        return previous
     return {}
+
+
+def resolve_handoff(home, marker, admission, key):
+    previous = previous_checkpoint(admission.payload.get("text") or "")
+    token = marker
+    if marker == READY:
+        # Ordinary user turns can contain quoted continuation text. Require
+        # Hermes's plugin admission identity as well as the issued UUID.
+        request = json.loads(admission.request_id)
+        if (
+            not isinstance(request, list)
+            or len(request) != 4
+            or request[:3] != ["plugin", HOOK, key]
+            or admission.principal_id != "automation:" + key
+        ):
+            raise ValueError("READY requires a rotation admission for this route")
+        token = previous.get("next_checkpoint_id")
+    elif "next_checkpoint_id" in previous and marker != previous["next_checkpoint_id"]:
+        raise ValueError("marker does not match the assigned checkpoint")
+    checkpoint = read_checkpoint(home, token, previous)
+    _, project, branch, game_date, boundary, objective = checkpoint
+    if "next_checkpoint_id" in previous and (
+        project != checked_project(home, previous["project"]) or branch != previous["save_branch_key"]
+    ):
+        raise ValueError("checkpoint does not match the assigned project and branch")
+    if objective is not None and previous and (
+        game_date < previous["game_date"] or boundary == previous["boundary"]
+        or (boundary.startswith("week:") and game_date == previous["game_date"])
+    ):
+        raise ValueError("career did not progress")
+    return previous, checkpoint
 
 
 def matches_at_checkpoint(previous, transcript_id, boundary):
@@ -205,7 +284,7 @@ def keep_match_transcript(boundary, matches, prompt_tokens):
     )
 
 
-async def settle_checkpoint(authority, ref, key, entry, admission_id, run_generation, epoch, token, home):
+async def settle_checkpoint(authority, ref, key, entry, admission_id, run_generation, epoch, marker, home):
     from gateway.config import Platform
     from gateway.session_persistence import authority_persistence
 
@@ -228,21 +307,21 @@ async def settle_checkpoint(authority, ref, key, entry, admission_id, run_genera
         return any(row.status in {"queued", "started", "unknown"} for row in rows)
 
     if not current(entry.session_id):
+        LOG.info("FM27 rotation skipped: session changed before settlement")
         return
     admission = await asyncio.to_thread(store.admissions.get, admission_id=admission_id)
-    if admission.outcome != "completed" or await has_pending(ref.session_id):
+    if admission is None or admission.outcome != "completed":
+        LOG.info("FM27 rotation skipped: admission missing or incomplete")
+        return
+    if await has_pending(ref.session_id):
+        LOG.info("FM27 rotation skipped: pending input")
         return
 
     try:
-        previous = previous_checkpoint(admission.payload.get("text") or "")
-        path, project, branch, game_date, boundary, objective = await asyncio.to_thread(
-            read_checkpoint, home, token, previous
+        previous, checkpoint = await asyncio.to_thread(
+            resolve_handoff, home, marker, admission, key
         )
-        if objective is not None and previous and (
-            game_date < previous["game_date"] or boundary == previous["boundary"]
-            or (boundary.startswith("week:") and game_date == previous["game_date"])
-        ):
-            raise ValueError("career did not progress")
+        path, project, branch, game_date, boundary, objective = checkpoint
     except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
         LOG.warning("FM27 rotation skipped: %s", exc)
         return
@@ -253,7 +332,8 @@ async def settle_checkpoint(authority, ref, key, entry, admission_id, run_genera
             source, plugin_id=HOOK, target=key
         ):
             return
-        if not current(entry.session_id):
+        if await has_pending(ref.session_id) or not current(entry.session_id):
+            LOG.info("FM27 rotation skipped: session changed or pending input during validation")
             return
 
         active = runner.session_store.lookup_by_session_key(key)
@@ -264,13 +344,27 @@ async def settle_checkpoint(authority, ref, key, entry, admission_id, run_genera
         reuse = objective is not None and keep_match_transcript(boundary, matches, prompt_tokens)
 
         # Consume before the next admission so an unknown outcome cannot replay the segment.
-        path.unlink()
-        hygiene_warnings = await asyncio.to_thread(maintain_workspace_hygiene, project, branch, home)
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            LOG.warning("FM27 rotation skipped: checkpoint already consumed")
+            return
+        LOG.info(
+            "FM27 checkpoint consumed (file=%s, marker=%s)", path.name, "READY" if marker == READY else "UUID"
+        )
+        try:
+            hygiene_warnings = await asyncio.to_thread(maintain_workspace_hygiene, project, branch, home)
+        except OSError as exc:
+            LOG.warning("FM27 optional workspace cleanup failed: %s", exc)
+            hygiene_warnings = []
         if objective is None:
             LOG.info(
                 "FM27 checkpoint stopped without rotation (%s, session=%s)",
                 boundary, active.session_id,
             )
+            return
+        if await has_pending(ref.session_id) or not current(entry.session_id):
+            LOG.info("FM27 continuation skipped: session changed or pending input before rotation")
             return
         if reuse:
             target = active
@@ -286,6 +380,7 @@ async def settle_checkpoint(authority, ref, key, entry, admission_id, run_genera
 
         owner = ref.session_id if source.platform == Platform.LOCAL else authority.logical_owner(target.session_id)
         if await has_pending(owner) or not current(target.session_id):
+            LOG.info("FM27 continuation skipped: session changed or pending input after rotation")
             return
         admitted = await runner._admit_plugin_injection(
             runner._adapter_for_source(source), source, session_key=key,
@@ -303,16 +398,21 @@ async def handle(event_type, context):
     from gateway.session_contract import SessionRef
     from gateway.session_display import _submission_turn
     from gateway.session_ingress import executing_admission
-    from hermes_cli.config import get_hermes_home
     from hermes_cli import plugins
+    from hermes_cli.config import get_hermes_home
 
     response = str(context.get("response") or "")
-    marker = MARKER.fullmatch(response.partition("\n")[0].strip())
     bound = _submission_turn.get()
     host = plugins._published_gateway_message_injector
     home = get_hermes_home().resolve()
-    if (event_type != "agent:end" or not marker or not executing_admission.get()
+    if (event_type != "agent:end" or not executing_admission.get()
             or not bound or host is None or home.name != "fm27"):
+        return
+    marker = handoff_marker(response)
+    if not marker:
+        if str(context.get("message") or "").startswith(CONTINUATION + "\n"):
+            LOG.info("FM27 automatic turn ended without a usable handoff (session=%s)",
+                     context.get("session_id"))
         return
 
     from gateway.session_authorities import authority_for_home
@@ -349,5 +449,5 @@ async def handle(event_type, context):
     epoch = authority.route_epoch(key)
     authority.deferred_resets.setdefault(
         key, lambda: settle_checkpoint(authority, ref, key, entry, bound[0], generation, epoch,
-                            marker[1], home)
+                            marker, home)
     )
