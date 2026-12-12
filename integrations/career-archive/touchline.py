@@ -172,7 +172,7 @@ def lineup_time(series, game, usage):
                 "attempt": game["attempt"],
                 "position": p[2],
                 "start": bool(starts),
-                "sub": bool(sub),
+                "sub": bool(sub and not starts),
                 "minutes": minutes,
                 "rating": round(rating, 2) if rating else None,
             }
@@ -265,11 +265,29 @@ def analyse(games, readings, club):
     spells = []
     for game in games:
         series = []
-        for body in readings.get(game["attempt"], []):
+        packets = readings.get(game["attempt"], [])
+        for index, body in enumerate(packets):
             r = reading(body, game, club)
             if not r:
                 continue
             if series and r["minute"] < series[-1]["minute"]:
+                # A substitution screen can emit a lone zero clock. Require the
+                # same on-field state on entry and a prompt return to that clock.
+                prev = series[-1]
+                if r["minute"] == 0 and index + 1 < len(packets):
+                    nxt = reading(packets[index + 1], game, club)
+                    if (
+                        nxt
+                        and prev["minute"] >= 5
+                        and prev["minute"] <= nxt["minute"] <= prev["minute"] + 5
+                        and r["shots"] is not None
+                        and r["xg"] is not None
+                        and r["players"].keys() == prev["players"].keys()
+                        and all(
+                            r[k] == prev[k] for k in ("score", "shots", "xg", "red")
+                        )
+                    ):
+                        continue
                 if r["minute"] >= 90:
                     continue
                 if r["minute"] == 45 and series[-1]["minute"] <= 58:

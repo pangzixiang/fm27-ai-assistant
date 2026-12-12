@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   House,
+  Sprout,
   ChartNoAxesCombined,
   Trophy,
   Users,
@@ -26,10 +27,13 @@ import { Coach } from "./coach.jsx";
 import "./main.css";
 import "./coach.css";
 import "./review.css";
+import { Academy } from "./academy";
+import "./academy.css";
 
 const nav = {
   home: ["生涯", House, Home],
   coach: ["助教分析", ChartNoAxesCombined, Coach],
+  academy: ["青训中心", Sprout, Academy],
   standings: ["积分榜", Trophy, Standings],
   squad: ["球员", Users, Squad],
   tactics: ["战术", PanelTop, Tactics],
@@ -83,7 +87,9 @@ function Nav({ view, open, toggle }) {
         <nav aria-label="主导航">{links}</nav>
       </aside>
       <nav className="bottom" aria-label="快捷导航">
-        {links.filter((link) => link.key !== "coach").slice(0, 4)}
+        {links
+          .filter((link) => !["coach", "academy"].includes(link.key))
+          .slice(0, 4)}
         <button onClick={() => toggle(!open)} aria-expanded={open}>
           <Menu size={19} />
           更多

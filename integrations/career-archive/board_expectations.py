@@ -73,3 +73,108 @@ def record_receipt(db, name, data, flow, ctx, branch, day, at, accepted_club, re
             identity = key("board-expectations", branch, day, evidence)
             if not db.execute("SELECT 1 FROM packets WHERE id=?", (identity,)).fetchone():
                 record(db, branch, accepted_club, day, at, evidence)
+
+
+# Only club-specific FM text belongs here. Keep issued objectives distinct from
+# job assessments and never infer a mandatory transfer count from sentiment.
+ASSESSMENTS = (
+    (
+        "文化",
+        "BoardCultureProgressString",
+        "核引援与青训要求，用签约回执和后续评价复核",
+    ),
+    ("愿景", "BoardVisionString", "复查当前赛季各项目标与截止期"),
+    ("比赛", "BoardMatchString", "核积分、剩余赛程、杯赛轮次，调整轮换风险"),
+    ("战术", "BoardTacticsString", "在玩家允许的阵型和打法内核对比赛表现"),
+    ("阵容", "BoardSquadConfidenceString", "核队内支持、承诺和球员不满"),
+    ("转会", "BoardTransferConfidenceOverallSummaryText", "核引援效果、工资与预算"),
+    ("总体", "BoardConfidenceOverallString", "核各分项及工作稳定性"),
+)
+
+
+def priorities(db, snapshot):
+    branch, club, day = (snapshot[k] for k in ("branch", "club", "day"))
+    last = (
+        db.execute(
+            "SELECT MAX(at) FROM packets WHERE branch=? AND club=? AND kind='rewind'",
+            (branch, club),
+        ).fetchone()[0]
+        or ""
+    )
+    sources, assessments, observations = {}, [], {}
+    rows = db.execute(
+        """SELECT day,kind,body FROM packets WHERE branch=? AND club=? AND at>? AND day<=?
+        AND (kind IN ('expectations','confidence','standing') OR
+             (kind='academy' AND body LIKE ?)) ORDER BY day DESC,at DESC,id DESC""",
+        (branch, club, last, day, "%visionObjectives%"),
+    )
+    for d, kind, raw in rows:
+        if kind in ("confidence", "standing"):
+            if kind not in observations:
+                observations[kind] = (d, json.loads(raw))
+            continue
+        item = json.loads(raw)
+        source = "聘任函" if item.get("messageId") else "愿景"
+        if source in sources:
+            continue
+        if kind == "academy":
+            sections = [
+                ["俱乐部愿景", s]
+                for s in item.get("visionObjectives") or []
+                if isinstance(s, str) and s.strip()
+            ]
+        else:
+            sections = item.get("sections") or []
+        if sections:
+            sources[source] = {"day": d, "source": source, "sections": sections}
+    observed, confidence = observations.get("confidence", (None, {}))
+    for label, key_name, tip in ASSESSMENTS:
+        text = confidence.get(key_name)
+        if not isinstance(text, str) or not text.strip():
+            continue
+        concern = bool(
+            re.search(
+                r"不满|不太满意|不够满意|失望|担忧|担心|太少|太多|糟糕|遗憾|未能|未达|落后|忧虑|不安|愤怒",
+                text,
+            )
+        )
+        if concern and re.search(
+            r"签下.{0,10}年轻|签下.{0,8}青年|引进.{0,8}年轻", text
+        ):
+            tip = "筛选有一队机会的年轻引援，核预算、报名和出场路径。提拔、试训和报价不能抵签约"
+        assessments.append(
+            {"area": label, "text": text, "concern": concern, "check": tip}
+        )
+    table_day, table = observations.get("standing", (None, {}))
+    checks = [r["check"] for r in assessments if r["concern"]]
+    if "愿景" not in sources or sources["愿景"]["day"] != day:
+        checks.append("实时核董事会愿景和最新邮件，核实聘任时的要求是否仍适用")
+    if observed != day:
+        checks.append("补读董事会信心，未采到的反馈保留未知")
+    return {
+        "objectives": list(sources.values()),
+        "feedback": assessments,
+        "day": observed,
+        "standing": table.get("standing"),
+        "standingDay": table_day,
+        "checks": checks,
+    }
+
+
+def briefing(plan):
+    lines = [
+        "## 董事会与玩家目标共同检查",
+        "先核 GOALS 与最新游戏要求。预算、合同、联赛和杯赛逐项核对。每轮交接留下一项差距和复查点。",
+    ]
+    for item in plan["objectives"]:
+        for title, text in item["sections"]:
+            lines.append(f"{item['day']} {item['source']} · {title} · {text[:260]}")
+    if plan["standing"]:
+        lines.append(f"{plan['standingDay']} 排名 · {plan['standing']}")
+    lines.extend(
+        f"{plan['day']} {r['area']} · {r['text'][:200]}"
+        for r in plan["feedback"]
+        if r["concern"]
+    )
+    lines.extend(plan["checks"])
+    return "\n" + "\n".join(lines) + "\n"

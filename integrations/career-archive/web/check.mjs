@@ -54,7 +54,7 @@ try {
       const info = await page.evaluate(() => {
         const problems = [];
         for (const node of document.querySelectorAll(
-          "main, section, .grid, .title, .tools, .teams, .fixture, .panel, .hero, .score, header, .results, .tenure, .receipt summary,nav,.coachTop,.coachBrief,.coachBrief a,.coachSwitch,.goalRow,.periodGames a,.coachMetrics > div,.coachOption,.coachWeek > div,.mailEntry,.coachTable .scroll,.reviewNav,.reviewPage,.reviewPage .scroll,.reviewSelect,.reviewEvent,.reviewLine,.reviewAdvice,.planResult summary",
+          "main, section, .grid, .title, .tools, .teams, .fixture, .panel, .hero, .score, header, .results, .tenure, .receipt summary,nav,.coachTop,.coachBrief,.coachBrief a,.coachSwitch,.goalRow,.periodGames a,.coachMetrics > div,.coachOption,.coachWeek > div,.mailEntry,.coachTable .scroll,.reviewNav,.reviewPage,.reviewPage .scroll,.reviewSelect,.reviewEvent,.reviewLine,.reviewAdvice,.planResult summary,.yheader,.ystamp,.yfacts,.ynotes,.ycall",
         )) {
           if (
             !node.clientWidth ||
@@ -298,6 +298,7 @@ try {
     await check("season");
     for (const view of [
       "coach",
+      "academy",
       "squad",
       "tactics",
       "standings",
@@ -311,6 +312,59 @@ try {
       if (width <= 980) await page.locator(".bottom button").click();
       await page.locator('.side [href="?view=' + view + '"]').click();
       await check(view);
+      if (view === "academy" && pages.academy.academy) {
+        const x = pages.academy.academy;
+        const nav = page.getByRole("navigation", { name: "青训栏目" });
+        assert.equal(await nav.locator("a").count(), 12);
+        for (const tab of [
+          "prospects",
+          "plans",
+          "growth",
+          "loans",
+          "mentors",
+          "intake",
+          "succession",
+          "contracts",
+          "resources",
+          "board",
+          "results",
+          "overview",
+        ]) {
+          await nav.locator('[href$="tab=' + tab + '"]').click();
+          await check("academy-" + tab);
+          if (tab === "board" && x.mandate?.objectives?.length) {
+            assert.ok(
+              (await page.locator(".academy").innerText()).includes(
+                x.mandate.objectives[0].sections[0][1],
+              ),
+            );
+          }
+          if (tab === "prospects" && x.players.length) {
+            await page
+              .getByLabel("队籍", { exact: true })
+              .selectOption("youth");
+            const people = x.players.filter((p) => p.group === "youth");
+            assert.equal(
+              await page.locator(".academy tbody tr").count(),
+              Math.min(people.length, 12),
+            );
+            if (people.length > 12)
+              await page.getByRole("button", { name: "下一页" }).click();
+            if (people.length) {
+              await page
+                .locator('.academy tbody a[href*="tab=growth"]')
+                .first()
+                .click();
+              await check("academy-detail");
+              assert.ok(
+                page
+                  .url()
+                  .includes("id=" + people[people.length > 12 ? 12 : 0].id),
+              );
+            }
+          }
+        }
+      }
       if (view === "squad") {
         const filter = page.locator("input[type=search]");
         // The separate depth review has its own player links outside roster search.
@@ -352,7 +406,7 @@ try {
     console.log(
       "verified",
       width,
-      "11 navigation destinations + season, player and match, filters and pagination",
+      "12 navigation destinations + season, player and match, filters and pagination",
     );
   }
   console.log("issues", JSON.stringify(failures.slice(0, 10)));

@@ -8,6 +8,18 @@
 
 每次成功采样将新记录和续读游标一起提交到 PostgreSQL。游戏退出、网络中断或 MCP 忙时会重试。比赛日志只包含实际读到的信息，停机时间超过游戏事件缓存时可能缺少过程数据。运行 `docker compose logs collector` 查看连接状态，`docker compose run --rm --no-deps collector python collector.py --probe` 验证游戏状态回读。单独停止或恢复采集用 `docker compose stop collector` 和 `docker compose start collector`。
 
+## 青训中心与董事会
+
+登录后进入 `?view=academy`。总览、未来之星、培养计划、成长曲线、外租中心、导师小组、青训新生、接班计划、合同保护、教练与设施、董事会要求及培养成效共用 `academy_analysis`。分支、球队和游戏日必须与当前项目匹配。网页、项目的 `ACADEMY.json`、简报 `ACADEMY.md` 和生涯技能 `scripts/academy.py` 共用同一份分析。明细显示采样日，不能把上一轮数据当作现场。未经授权的请求不返回数据。
+
+配套插件自 2.2.29 提供 `offset`、`nextOffset`、`hasMore` 和 `rosterKey`。一队、青年队和预备队分别读到末页，拒绝换页时名单变动、编号重复或总数不符。安全的日常阶段分次采青年、预备队、外租提醒、董事会愿景，按月查导师和职员，穿插球员详情。详情按编号核对，重试仍失败保留缺项。场上阵容出现短暂的零时钟时，仅在前后时间连贯，且零时钟与前一帧球员编号、比分、射门、xG 和红牌记录一致时跳过异常点。
+
+跟踪范围包括梯队、外租和一队 21 岁及以下球员。年龄与青训身份分开，名单新增需核实是否新生。观察等级按游戏潜力评价，加年龄、首发、位置需要、意志力和成长信号各 3 分，最多加 9 分。170、150、130 是观察线，缺少评价待核。联赛分钟是本季一队可确认的采样下限，不能推断梯队出场。合同余 180 天内优先核实。设施申请不表示等级，报价不计收入。
+
+用生涯技能的 [董事会与青训执教](../../skills/fm27-career-project/references/academy.md) 查证。采用选择后按编号登记，30 个游戏日复查同一指标，属性、位置、外租允许额外 14 日补测。同队外租计数回退、缺少本人反馈或观测不足不计为有效改善。聚合同路径同指标，按不同球员数提示样本不足。每项结果提供证据给 Hermes 决定下一步。登记不改变游戏。只读同分支、球队、截止日期及最近回档后的记录，保留已完成比较，原始记录在项目 `state/academy-*.json`。
+
+`board_expectations.py` 从聘任函、愿景、最新董事会分项和积分榜形成两份简报与页面共用的检查项。保留来源和原文，区分文化目标、当前进度、历史条款和总体满意度。空愿景需核实，不推断完成。玩家目标及授权仍由 GOALS 和玩家指令管理。切换正式版时先同步导入服务模块，更新两个容器及生涯技能，检查导入服务和网页、项目两份快照一致。
+
 ## 执教简报
 
 导入完成后 `coaching.py` 为已绑定的生涯工作区生成 `COACHING.md`。只在项目状态没变时原子更新带生成标记的文件。保留同名手写文件。简报按 STATE 的分支、球队与日期选择正式联赛赛果，沿用档案 7 月换季的口径。用原生比赛名与比分核对主客方向，展示本季、主客场与最近五场。统计包括不同强度对手、不同阵容和可能的少打多场次。分段数据只取同次比赛实际采样点，舍去未满观察区间的尾段。归因仍需复核事件和人员。
@@ -74,7 +86,7 @@ python3 -m unittest discover -s .
 python3 -m pip download --only-binary=:all: --platform manylinux2014_aarch64 --python-version 3.12 --require-hashes -r requirements-collector.txt -d wheels
 ```
 
-在 Orange Pi 保留目录结构传入 Dockerfile、Dockerfile.collector、compose.yaml、两个 systemd 单元、采集与导入模块（含 `coaching.py`、`insights.py`、`evidence.py` 和 `touchline.py`）、迁移与验证脚本、schema.sql、requirements-collector.txt、wheels、target/aarch64-unknown-linux-gnu/release/fm-career、web/index.html 和 web/build。运行 `docker compose build`。导入单元使用主机上的 Python，不需要在主机安装 Node.js 或 Rust。
+在 Orange Pi 保留目录结构传入 Dockerfile、Dockerfile.collector、compose.yaml、两个 systemd 单元、采集与导入模块（含 `coaching.py`、`insights.py`、`evidence.py`、`touchline.py`、`board_expectations.py` 和 `academy.py`）、迁移与验证脚本、schema.sql、requirements-collector.txt、wheels、target/aarch64-unknown-linux-gnu/release/fm-career、web/index.html 和 web/build。运行 `docker compose build`。导入单元使用主机上的 Python，不需要在主机安装 Node.js 或 Rust。
 
 ### 首次迁移和验收
 

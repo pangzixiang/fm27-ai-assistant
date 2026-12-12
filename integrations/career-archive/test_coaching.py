@@ -53,6 +53,7 @@ PREP = {
         "starters": [[6, "DM", 77, "球员甲", "后腰", "后腰"]],
     },
     "get_squad": {
+        "total": 1,
         "fields": "id,name,age,position,condition,sharpness,fatigue,injuryRisk,personality,bestIP,bestOOP,perceivedPotential,contract,wage,status,slot",
         "players": [
             [

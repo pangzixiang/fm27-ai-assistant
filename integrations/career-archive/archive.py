@@ -60,6 +60,7 @@ def initialize(path):
 
 
 KINDS = {
+    "academy",
     "expectations",
     "confidence",
     "preparation",

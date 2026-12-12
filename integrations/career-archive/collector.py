@@ -140,7 +140,7 @@ PREPARATION = {
         {"section": "overview", "include_individual": True},
         ("weeklySchedule", "individualFields", "individualPlans", "isDelegatedToStaff"),
     ),
-    "get_squad": ({"limit": 28}, ("players", "fields", "total")),
+    "get_squad": ({"limit": 28}, ("players", "fields", "total", "development")),
     "get_tactics": (
         {"section": "overview"},
         ("starters", "starterFields", "ip", "oop", "effectiveness"),
@@ -172,6 +172,121 @@ PREPARATION = {
 }
 
 
+def roster(read, group):
+    """Read an atomic membership list. Discard partial or mixed pages."""
+    rows, extra, seen = [], [], set()
+    first = None
+    while True:
+        args = {
+            "filter": group,
+            "limit": 128,
+            "offset": len(rows),
+            "include_development": True,
+        }
+        data = read("get_squad", args)["data"]
+        batch = data["players"]
+        signature = (data["total"], data.get("rosterKey"), data["fields"])
+        if first is None:
+            first = signature
+        if first != signature or data.get("offset", 0) != len(rows):
+            raise ValueError("Squad changed during scan")
+        for r in batch:
+            if len(r) != 16 or type(r[0]) is not int or r[0] <= 0 or r[0] in seen:
+                raise ValueError("Incomplete or duplicated player")
+            seen.add(r[0])
+        rows.extend(batch)
+        extra.extend(data.get("development") or [])
+        if len(rows) == first[0] and not data.get("hasMore"):
+            return dict(data, players=rows, development=extra, offset=0)
+        if (
+            not batch
+            or len(rows) >= first[0]
+            or not first[1]
+            or not data.get("hasMore")
+            or data.get("nextOffset") != len(rows)
+        ):
+            raise ValueError("No verified continuation for squad")
+
+
+ACADEMY = {
+    "youth": None,
+    "reserves": None,
+    "loans": (
+        "get_inbox",
+        {"mode": "alerts"},
+        ("playersOutOnLoan", "daysUntilYouthIntake", "developmentOnesToWatch"),
+    ),
+    "mentors": ("get_training", {"section": "mentoring"}, ("groups",)),
+    "staff": (
+        "get_club_management",
+        {"section": "finances_and_staff"},
+        (
+            "staff",
+            "categoryCoverage",
+            "staffBudgetSummary",
+            "departments",
+            "transferBudgetText",
+            "wageBudgetRemainingText",
+        ),
+    ),
+    "board": (
+        "get_club_management",
+        {"section": "board_and_vision"},
+        ("visionObjectives", "availableRequestCategories"),
+    ),
+}
+
+
+def academy(read, state, flow, record, now):
+    if (
+        flow.get("stage") != "Daily"
+        or flow.get("activeDialog")
+        or flow.get("activeConversationType")
+    ):
+        return False
+    day = flow["currentDate"]
+    month = key(flow["clubName"], day[:7], state.get("epoch"))
+    if state.get("academyMonth") != month:
+        state.update(
+            academyMonth=month,
+            academyDone={},
+            academyRetry={},
+            academyQueue=[],
+            academyRead=[],
+            academyFailures={},
+        )
+    done, retry = state["academyDone"], state["academyRetry"]
+    for name, spec in ACADEMY.items():
+        if (
+            now < retry.get(name, 0)
+            or done.get(name) == day
+            or (name in done and name in ("staff", "mentors"))
+        ):
+            continue
+        try:
+            if spec is None:
+                data = roster(read, name)
+                for r in data["players"]:
+                    if (
+                        r[0] not in state["academyQueue"]
+                        and r[0] not in state["academyRead"]
+                    ):
+                        state["academyQueue"].append(r[0])
+            else:
+                tool, args, fields = spec
+                data = read(tool, args)["data"]
+                data = {k: data[k] for k in fields if k in data}
+                if not data:
+                    raise ValueError("No academy fields")
+            record("academy", dict(section=name, **data))
+            done[name] = day
+        except (KeyError, TypeError, OSError, ValueError, RuntimeError) as exc:
+            retry[name] = now + 180
+            logger.warning("Academy %s unavailable (%s)", name, type(exc).__name__)
+        return True
+    return False
+
+
 def prepare(read, state, flow, record, now):
     if (
         flow.get("stage") != "Daily"
@@ -192,8 +307,12 @@ def prepare(read, state, flow, record, now):
         if tool in state["prepDone"] or now < retries.get(tool, 0):
             continue
         try:
-            data = read(tool, args).get("data") or {}
-        except (OSError, ValueError, RuntimeError):
+            data = (
+                roster(read, "all")
+                if tool == "get_squad"
+                else read(tool, args).get("data") or {}
+            )
+        except (OSError, KeyError, TypeError, ValueError, RuntimeError):
             data = {}
         if isinstance(data, dict) and data.get(fields[0]):
             record(
@@ -324,6 +443,7 @@ def sample(read, old, prefix, now, observation=None):
                 {"previous": s.get("day"), "lastMatch": match, "lastDate": match_day},
             )
             s.update(
+                academyMonth="",
                 month="",
                 windowPeriod="",
                 confidenceDay="",
@@ -413,10 +533,10 @@ def sample(read, old, prefix, now, observation=None):
                 )
             else:
                 s["confidenceRetry"] = now + 60
-        elif prepare(read, s, flow, record, now):
+        elif prepare(read, s, flow, record, now) or academy(read, s, flow, record, now):
             pass
         elif s.get("month") != period:
-            squad = read("get_squad", {"limit": 28})["data"]
+            squad = roster(read, "all")
             if squad.get("players"):
                 record("squad", squad)
                 s.update(month=period, players=[row[0] for row in squad["players"]])
@@ -427,23 +547,53 @@ def sample(read, old, prefix, now, observation=None):
             if offers is not None:
                 record("window", offers)
                 s["windowPeriod"] = period
-        elif s.get("players"):
-            player = s["players"].pop(0)
+        elif s.get("players") or (
+            s.get("academyQueue")
+            and flow.get("stage") == "Daily"
+            and not flow.get("activeConversationType")
+            and not flow.get("activeDialog")
+        ):
+            is_academy = bool(
+                s.get("academyQueue")
+                and (not s.get("players") or not s.get("lastAcademy"))
+                and flow.get("stage") == "Daily"
+                and not flow.get("activeDialog")
+                and not flow.get("activeConversationType")
+            )
+            s["lastAcademy"] = is_academy
+            player = s["academyQueue" if is_academy else "players"].pop(0)
             try:
                 detail = read("get_player_detail", {"query": str(player)})["data"]
             except (OSError, ValueError, KeyError, RuntimeError):
+                detail = {}
+            if str((detail or {}).get("id")) == str(player):
+                if is_academy:
+                    s["academyRead"].append(player)
+                    record("academy", dict(detail, section="profile"))
+                else:
+                    record("player", detail)
+            elif is_academy:
+                failures = s.setdefault("academyFailures", {})
+                count = failures[str(player)] = failures.get(str(player), 0) + 1
+                if count < 3:
+                    s["academyQueue"].append(player)
+                else:
+                    s["academyRead"].append(player)
+                logger.warning("Skipping unverified academy detail (attempt %d)", count)
+            elif not detail:
                 s["players"].append(player)
                 logger.warning(
                     "Player read pending; retrying after other squad members"
                 )
-            else:
-                if str(detail.get("id")) == str(player):
-                    record("player", detail)
         else:
             return old, []
     check = read("get_game_flow_state")
     if (
-        (packets and packets[0]["kind"] == "preparation" and check["data"].get("stage") != "Daily")
+        (
+            packets
+            and packets[0]["kind"] in ("preparation", "academy")
+            and check["data"].get("stage") != "Daily"
+        )
         or not ready(check["data"])
         or scope(check["data"]) != scope(flow)
         or check.get("stateEpoch") != epoch
@@ -455,7 +605,10 @@ def sample(read, old, prefix, now, observation=None):
 def save(db, state, packets):
     for packet in packets:
         ingest(db, packet)
-    db.execute("INSERT INTO meta VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value", (CURSOR, encode(state)))
+    db.execute(
+        "INSERT INTO meta VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+        (CURSOR, encode(state)),
+    )
 
 
 def main():

@@ -20,11 +20,20 @@ function Get-FM27ProjectFiles {
     $playerSkills = @(
         'skills\fm27-mcp-use\SKILL.md'
         'skills\fm27-career-project\SKILL.md'
+        'skills\fm27-career-project\references\academy.md'
+        'skills\fm27-career-project\references\evidence-review.md'
+        'skills\fm27-career-project\references\management.md'
         'skills\fm27-career-project\references\project-layout.md'
+        'skills\fm27-career-project\scripts\academy.py'
         'skills\fm27-career-project\scripts\init_project.py'
+        'skills\fm27-career-project\scripts\review.py'
+        'skills\fm27-squad-planning\SKILL.md'
+        'skills\fm27-squad-planning\references\report.md'
+        'skills\fm27-squad-planning\scripts\assess.py'
         'skills\fm27-tactical-coaching\SKILL.md'
         'skills\fm27-tactical-coaching\references\play-notes-rules.md'
         'skills\fm27-tactical-coaching\references\post-match-review.md'
+        'skills\fm27-tactical-coaching\references\training.md'
     )
     foreach ($relative in $playerSkills) {
         $files[(Join-Path 'BepInEx\fm27-mcp' $relative)] = $relative

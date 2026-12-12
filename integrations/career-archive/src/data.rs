@@ -190,6 +190,10 @@ async fn page(tx: &Transaction<'_>, p: &Params) -> Result<Value, Error> {
     match view {
         "home" | "coach" | "season" | "squad" | "confidence" | "standings" | "decisions"
         | "quality" => {}
+        "academy" => {
+            let youth = meta(tx, "academy_analysis").await?;
+            data["academy"] = coach_snapshot(&board, club, youth, false);
+        }
         "transfers" => data["windows"] = Value::Array(records(tx, &["window"], "").await?),
         "stories" => data["stories"] = Value::Array(records(tx, &["story"], "").await?),
         "match" => data["match"] = match_page(tx, &p.id).await?,

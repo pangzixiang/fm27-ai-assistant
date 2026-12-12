@@ -23,7 +23,7 @@ const versus = (g) => (
   </MatchLink>
 );
 const gameMap = (a) => new Map(a.games.map((g) => [g.attempt, g]));
-function Select({ name, options, value, set }) {
+export function Select({ name, options, value, set }) {
   return (
     <label className="reviewSelect">
       {name}
@@ -373,7 +373,7 @@ function Changes({ a, r }) {
   );
 }
 
-function LineChart({ points, label, digits = 2 }) {
+export function LineChart({ points, label, digits = 2 }) {
   const nums = points.filter((p) => p[1] != null).map((p) => p[1]);
   if (!nums.length) return <Empty>没有可比的{label}记录。</Empty>;
   const min = Math.min(...nums),
@@ -576,7 +576,7 @@ function Minutes({ a, r }) {
   );
 }
 
-const attrNames = {
+export const attrNames = {
   Acceleration: "爆发力",
   Agility: "灵活",
   Balance: "平衡",

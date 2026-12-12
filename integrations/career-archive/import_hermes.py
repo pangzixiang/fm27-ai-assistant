@@ -9,6 +9,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+import academy
 import board_expectations
 import coaching
 import evidence
@@ -558,6 +559,11 @@ def sync(database, workspace, source):
             brief = coaching.build(db, state, snapshot)
             if snapshot:
                 try:
+                    snapshot["mandate"] = board_expectations.priorities(db, snapshot)
+                    brief += board_expectations.briefing(snapshot["mandate"])
+                except Exception:
+                    logging.getLogger(__name__).exception("FM27 board brief skipped")
+                try:
                     advanced = insights.review(db, snapshot, state, workspace)
                     brief += insights.brief(advanced)
                     snapshot["review"] = advanced
@@ -568,6 +574,15 @@ def sync(database, workspace, source):
             if value(db, "coaching_analysis") != snapshot:
                 save(db, "coaching_analysis", snapshot)
         coaching.publish(workspace, state, brief, snapshot=snapshot)
+        if snapshot.get("review"):
+            try:
+                with connect(database) as db:
+                    youth = academy.build(db, snapshot, workspace)
+                    if value(db, "academy_analysis") != youth:
+                        save(db, "academy_analysis", youth)
+                academy.publish(workspace, state, youth)
+            except Exception:
+                logging.getLogger(__name__).exception("FM27 academy skipped")
     except Exception:
         logging.getLogger(__name__).exception("FM27 coaching brief skipped")
 

@@ -51,6 +51,10 @@ export function CoachBrief({ d }) {
         <ChartNoAxesCombined size={20} />
         助教分析{stale(d) && <small>{a.day}</small>}
       </Link>
+      <Link to="academy">
+        青训中心
+        <ChevronRight size={15} />
+      </Link>
       {Object.entries(hints).map(([tab, [title, value]]) => (
         <Link
           key={tab}
@@ -100,6 +104,15 @@ export function Coach({ d, p }) {
         <p className="coachNote" role="status">
           采集器游戏日为 {d.connection.day}，与档案日期不同。以下内容仅代表{" "}
           {a.day} 的记录。
+        </p>
+      )}
+      {!!a.mandate?.checks.length && (
+        <p className="coachNote">
+          <Link to="academy" params={{ tab: "board" }}>
+            董事会要求
+          </Link>
+          {" · "}
+          {a.mandate.checks[0]}　<Link to="goals">核对玩家目标</Link>
         </p>
       )}
       {a.truncated && tab !== "games" && (
