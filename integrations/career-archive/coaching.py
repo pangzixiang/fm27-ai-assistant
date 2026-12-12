@@ -82,6 +82,48 @@ def fixture(match, club):
             }
 
 
+def goal_times(matches, club):
+    """Use game event minutes only when team labels reconcile with the final score."""
+    goals = [[0, 0] for _ in range(6)]
+    covered = 0
+    for game, match in matches:
+        events = []
+        for event in match.get("timeline") or []:
+            if event.get("eventType") != "Goal":
+                continue
+            minute = event.get("minute")
+            text = str(event.get("summary"))
+            if not isinstance(minute, int) or not 1 <= minute <= 90:
+                break
+            if text.startswith(f"[{club}]"):
+                side = 0
+            elif text.startswith(f"[{match['opponentName']}]"):
+                side = 1
+            else:
+                break
+            events.append((minute, side))
+        else:
+            ours = sum(side == 0 for _, side in events)
+            if (ours, len(events) - ours) != (game["gf"], game["ga"]):
+                continue
+            covered += 1
+            for minute, side in events:
+                index = (minute - 1) // 15
+                goals[index][side] += 1
+    if not covered:
+        return ""
+    totals = [
+        f"{label}′ {a}∶{b}"
+        for label, (a, b) in zip(
+            ("1–15", "16–30", "31–45", "46–60", "61–75", "76–90"), goals
+        )
+    ]
+    return (
+        f"按游戏分钟记进失球（与赛果相符 {covered}/{len(matches)} 场，按回读分钟分组）"
+        + "，".join(totals)
+    )
+
+
 def summary(label, games):
     n = len(games)
     if not n:
@@ -436,7 +478,7 @@ def build(db, state):
         if close:
             lines.append("相邻 " + "、".join(close) + "。升降级与同分规则另核。")
     games = []
-    last = None
+    timelines = []
     start = season(day)[:4] + "-07-01"
     for attempt, raw in db.execute(
         """SELECT attempt,body FROM matches WHERE club=? AND branch=?
@@ -449,6 +491,7 @@ def build(db, state):
         g = fixture(m, club)
         if g:
             games.append(g)
+            timelines.append((g, m))
             last = attempt, m
     if games:
         lines.append(f"## {season(day)} 同分支已保存联赛，含不同对手、人员及打法")
@@ -461,6 +504,9 @@ def build(db, state):
             ("最近", games[-5:]),
         ):
             lines.append(summary(label, subset))
+        timing = goal_times(timelines, club)
+        if timing:
+            lines.append(timing)
         attempt, m = last
         recent = games[-1]
         live = (

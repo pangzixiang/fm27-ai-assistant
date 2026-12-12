@@ -99,6 +99,34 @@ class CoachingTest(unittest.TestCase):
         self.assertIn("1.02∶1.93，场均净值 -0.91（1场）", mixed)
         self.assertIn("每射 0.146∶0.097（1场）", mixed)
 
+    def test_goal_timing_reconciles_away_scores_and_skips_bad_timelines(self):
+        game = c.fixture(MATCH, "测试队")
+        timeline = [
+            {"minute": minute, "summary": f"[{club}] 进球", "eventType": "Goal"}
+            for minute, club in (
+                (15, "对手"),
+                (30, "对手"),
+                (75, "测试队"),
+                (76, "对手"),
+            )
+        ]
+        samples = [
+            (game, dict(MATCH, timeline=events))
+            for events in (
+                timeline,
+                timeline[:-1],
+                timeline * 2,
+                [*timeline[:-1], dict(timeline[-1], summary="未标队伍")],
+            )
+        ]
+        line = c.goal_times(samples, "测试队")
+        self.assertIn("1/4", line)
+        self.assertIn(
+            "1–15′ 0∶1，16–30′ 0∶1，31–45′ 0∶0，46–60′ 0∶0，61–75′ 1∶0，76–90′ 0∶1",
+            line,
+        )
+        self.assertFalse(c.goal_times(samples[1:], "测试队"))
+
     def test_only_matched_monotonic_snapshots(self):
         def live(minute, s, x, match="m"):
             return {
