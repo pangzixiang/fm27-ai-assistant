@@ -16,6 +16,7 @@ GUIDE = """# FM27 生涯项目
 
 - `GOALS.md` 记录玩家确认的目标、约束与授权范围。
 - `STATE.json` 保存当前阶段、待办、下一场和实际存档结果。
+- 如有 `COACHING.md`，每轮先核对其分支、日期、位置差异和训练反馈。由档案自动写入，勿手改。
 - `BRAIN.md` 保存当前判断、证据和验证条件。
 - `PROGRESS.md` 记录已发生的阶段事件与分支变化。
 - `reports/matches/<分支>/` 保存逐场复盘。按需维护 `BUGS.md`、`IGE_LEDGER.md`、`STORY.md`。

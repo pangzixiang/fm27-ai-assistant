@@ -134,6 +134,56 @@ def scope(f):
     )
 
 
+# One extra read per idle poll. Do not open pages, read mail or delay live events.
+PREPARATION = {
+    "get_training": (
+        {"section": "overview", "include_individual": True},
+        ("weeklySchedule", "individualFields", "individualPlans", "isDelegatedToStaff"),
+    ),
+    "get_squad": ({"limit": 28}, ("players", "fields", "total")),
+    "get_tactics": (
+        {"section": "overview"},
+        ("starters", "starterFields", "ip", "oop", "effectiveness"),
+    ),
+}
+
+
+def prepare(read, state, flow, record, now):
+    if (
+        flow.get("stage") != "Daily"
+        or flow.get("activeDialog")
+        or flow.get("activeConversationType")
+    ):
+        return False
+    token = key(
+        flow["currentDate"],
+        flow["clubName"],
+        state.get("epoch"),
+        state.get("lastReport"),
+    )
+    if state.get("prepToken") != token:
+        state.update(prepToken=token, prepDone=[], prepRetry={})
+    retries = state.setdefault("prepRetry", {})
+    for tool, (args, fields) in PREPARATION.items():
+        if tool in state["prepDone"] or now < retries.get(tool, 0):
+            continue
+        try:
+            data = read(tool, args).get("data") or {}
+        except (OSError, ValueError, RuntimeError):
+            data = {}
+        if isinstance(data, dict) and data.get(fields[0]):
+            record(
+                "preparation",
+                {"tool": tool, "token": token, **{k: data.get(k) for k in fields}},
+            )
+        elif tool not in retries:
+            retries[tool] = now + 60
+            return True
+        state["prepDone"].append(tool)
+        return True
+    return False
+
+
 def sample(read, old, prefix, now, observation=None):
     if observation is None:
         observation = read("get_game_flow_state")
@@ -247,6 +297,7 @@ def sample(read, old, prefix, now, observation=None):
                 confidenceKey="",
                 confidenceRetry=0,
                 lastReport="",
+                prepToken="",
                 attempt="",
                 players=[],
                 live=False,
@@ -329,6 +380,8 @@ def sample(read, old, prefix, now, observation=None):
                 )
             else:
                 s["confidenceRetry"] = now + 60
+        elif prepare(read, s, flow, record, now):
+            pass
         elif s.get("month") != period:
             squad = read("get_squad", {"limit": 28})["data"]
             if squad.get("players"):
@@ -357,7 +410,8 @@ def sample(read, old, prefix, now, observation=None):
             return old, []
     check = read("get_game_flow_state")
     if (
-        not ready(check["data"])
+        (packets and packets[0]["kind"] == "preparation" and check["data"].get("stage") != "Daily")
+        or not ready(check["data"])
         or scope(check["data"]) != scope(flow)
         or check.get("stateEpoch") != epoch
     ):

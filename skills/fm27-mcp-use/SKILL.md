@@ -75,7 +75,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
   - 改：`propose_training_change(operation=...)`：
     - `week_style`（整周风格，返回 `Processing`，用 `check_proposal(timeout_seconds=25)` 取最终结果）
     - `team_session`（`date`, `slot_index`, `session_name`）、`team_intensity`（`condition_band`, `level`）
-    - `individual_set` / `individual_clear`（支持 `target_player_id` 或 `target_player_ids` 1–30 人快捷批量）
+    - `individual_set` / `individual_clear`（支持 `target_player_id` 或 `target_player_ids` 1–30 人快捷批量）。先按 `get_training(section="overview",include_individual=true)` 逐人核实。清除时 `part="oop"` 仅无球、`"role"` 有球、`"focus"` 额外专项、`"intensity"` 恢复自动强度。设置角色用 `phase="ip"|"oop"` 配 `position_role_focus`。个人强度 -1/0/1/2 对应自动/一半/普通/双倍，团队 0/1/2/3 对应不安排/一半/普通/双倍。回读同人四项。
     - `coach` / `mentoring` / `trait`（配合 `sub_operation`：`assign|unassign|auto_assign|clear_all`、`auto_assign|create|disband`、`learn|unlearn|cancel`）。
 - **引援、转会与合同续约**：
   - 检索与球探：`search_database(entity="players"|"staff", ...)`（自由身看 `isFreeAgent=true` & `canBeOfferedContract=true`）、`manage_shortlist_and_scouting`。

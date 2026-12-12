@@ -3,11 +3,13 @@
 import argparse
 import datetime as dt
 import json
+import logging
 import sqlite3
 import time
 from pathlib import Path
 
 import board_expectations
+import coaching
 import goals
 import recruitment
 from archive import connect, encode, ingest, initialize, key, read_history
@@ -288,6 +290,76 @@ def recover_enrollment(db, src, since, cursor):
         save(db, marker, True)
 
 
+def training_receipts(db, src, since, cursor):
+    # An independent cursor allows a bounded first pass on previously enrolled careers.
+    start = value(db, "training_cursor", max(0, cursor - 15000))
+    if start >= cursor:
+        return
+    scopes = value(db, "training_scopes", {})
+    rows = src.execute(
+        """SELECT id, session_id, tool_name, timestamp, content FROM messages
+        WHERE id>? AND id<=? AND timestamp>=? AND role='tool' AND tool_name IN (
+        'mcp__fm27__get_status','mcp__fm27__get_game_flow_state','mcp__fm27__advance_game',
+        'mcp__fm27__manage_save_game','mcp__fm27__get_inbox') ORDER BY id""",
+        (start, cursor, since),
+    )
+    for row in rows:
+        session = row["session_id"]
+        name = row["tool_name"].removeprefix("mcp__fm27__")
+        out = unwrap(row["content"] or "")
+        if not isinstance(out, dict):
+            scopes.pop(session, None)
+            continue
+        data = out.get("data") or {}
+        if name != "get_inbox":
+            flow = (
+                out
+                if name == "get_status"
+                else data
+                if name == "get_game_flow_state"
+                else out.get("flowState")
+            )
+            scopes.pop(session, None)
+            if isinstance(flow, dict) and flow.get("isLoaded") is True:
+                scopes[session] = [
+                    flow.get(k) for k in ("saveBranchKey", "clubName", "currentDate")
+                ]
+            continue
+        if (
+            session not in scopes
+            or not isinstance(data, dict)
+            or out.get("ok") is False
+        ):
+            continue
+        body = coaching.feedback(data)
+        if not body:
+            continue
+        branch, club, day = scopes[session]
+        if not all(isinstance(s, str) and s for s in (branch, club, day)):
+            continue
+        if len(day) != 10 or accepted(db, branch) != club:
+            continue
+        try:
+            dt.date.fromisoformat(day)
+        except (ValueError, TypeError):
+            continue
+        ingest(
+            db,
+            {
+                "id": key("training", session, row["id"]),
+                "at": stamp(row["timestamp"]),
+                "branch": branch,
+                "club": club,
+                "day": day,
+                "kind": "training_feedback",
+                "attempt": "",
+                "body": body,
+            },
+        )
+    save(db, "training_cursor", cursor)
+    save(db, "training_scopes", dict(list(scopes.items())[-32:]))
+
+
 def tool_rows(db, source, since):
     src = sqlite3.connect(f"file:{source}?mode=ro", uri=True, timeout=3)
     src.row_factory = sqlite3.Row
@@ -318,6 +390,7 @@ def tool_rows(db, source, since):
                 save(db, "context:" + session, ctx)
                 db.execute("DELETE FROM meta WHERE name=?", (argname,))
             cursor = row["id"]
+        training_receipts(db, src, since, cursor)
         save(db, "hermes_cursor", cursor)
     finally:
         src.close()
@@ -390,6 +463,13 @@ def sync(database, workspace, source):
         goals.sync(db, workspace)
         documents(db, workspace, state, since)
         tool_rows(db, source, since)
+    # The brief must never block archival, save receipts or owner goal changes.
+    try:
+        with connect(database) as db:
+            brief = coaching.build(db, state)
+        coaching.publish(workspace, state, brief)
+    except Exception:
+        logging.getLogger(__name__).exception("FM27 coaching brief skipped")
 
 
 if __name__ == "__main__":

@@ -62,6 +62,8 @@ def initialize(path):
 KINDS = {
     "expectations",
     "confidence",
+    "preparation",
+    "training_feedback",
     "baseline",
     "kickoff",
     "live",

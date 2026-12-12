@@ -6,7 +6,15 @@
 
 在 Orange Pi 建立权限 0600 的 `/etc/fm27-career-pull.env`，设置 `FM27_MCP_URL=http://shawn:5728/mcp` 和正式生涯的 `FM27_BRANCH_PREFIX`。采集容器使用与 Hermes 相同的局域网 DNS 解析游戏机主机名。游戏机只需运行原有 FM27 助手。
 
-每次成功采样将新记录和续读游标一起提交到 SQLite。游戏退出、网络中断或 MCP 忙时会重试。比赛日志只包含实际读到的信息，停机时间超过游戏事件缓存时可能缺少过程数据。运行 `docker compose logs collector` 查看连接状态，`docker compose run --rm --no-deps collector python collector.py --probe` 验证游戏状态回读。单独停止或恢复采集用 `docker compose stop collector` 和 `docker compose start collector`。
+每次成功采样将新记录和续读游标一起提交到 PostgreSQL。游戏退出、网络中断或 MCP 忙时会重试。比赛日志只包含实际读到的信息，停机时间超过游戏事件缓存时可能缺少过程数据。运行 `docker compose logs collector` 查看连接状态，`docker compose run --rm --no-deps collector python collector.py --probe` 验证游戏状态回读。单独停止或恢复采集用 `docker compose stop collector` 和 `docker compose start collector`。
+
+## 执教简报
+
+导入完成后 `coaching.py` 为已绑定的生涯工作区生成 `COACHING.md`。只在项目状态没变时原子更新带生成标记的文件。保留同名手写文件。简报按 STATE 的分支、球队与日期选择正式联赛赛果，沿用档案 7 月换季的口径。用原生比赛名与比分核对主客方向，展示本季、主客场与最近五场。统计包括不同强度对手、不同阵容和可能的少打多场次。分段数据只取同次比赛实际采样点，舍去未满观察区间的尾段。归因仍需复核事件和人员。
+
+日常空闲时按游戏日分三轮只读采集训练、名单和当前战术，每轮只加一次读取，遇日期、阶段或分支变化舍弃。比赛结果变化后重新采样。与同分支近八周球员档案及阵容审阅中的位置熟练度交叉比较。位置低于 15/20 只作复查提示，列出未选入十一人与需要调位的候选。档案可能早于当天，选人和任何改动前须用 MCP 重查。
+
+导入器只解析 Hermes 已读的特定中文训练反馈模板。首次最多回看当前游标前 15000 条消息编号，之后增量处理。使用同会话已核实的球队、日期和分支，保存邮件编号、原因分类和姓名，不存投诉正文。近八周按邮件编号去重并区分不同训练项。混合正文、同名和当前计划缺失时标记待查。无记录不能推断满意。简报不控制游戏，也不发送聊天消息。停用时恢复之前的采集及导入代码，在工作区保留旧简报供查证并标记停用。
 
 ## Orange Pi 部署
 
@@ -34,7 +42,7 @@ python3 -m unittest discover -s .
 python3 -m pip download --only-binary=:all: --platform manylinux2014_aarch64 --python-version 3.12 --require-hashes -r requirements-collector.txt -d wheels
 ```
 
-在 Orange Pi 保留目录结构传入 Dockerfile、Dockerfile.collector、compose.yaml、两个 systemd 单元、采集与导入模块、迁移与验证脚本、schema.sql、requirements-collector.txt、wheels、target/aarch64-unknown-linux-gnu/release/fm-career、web/index.html 和 web/build。运行 `docker compose build`。导入单元使用主机上的 Python，不需要在主机安装 Node.js 或 Rust。
+在 Orange Pi 保留目录结构传入 Dockerfile、Dockerfile.collector、compose.yaml、两个 systemd 单元、采集与导入模块（含 `coaching.py`）、迁移与验证脚本、schema.sql、requirements-collector.txt、wheels、target/aarch64-unknown-linux-gnu/release/fm-career、web/index.html 和 web/build。运行 `docker compose build`。导入单元使用主机上的 Python，不需要在主机安装 Node.js 或 Rust。
 
 ### 首次迁移和验收
 

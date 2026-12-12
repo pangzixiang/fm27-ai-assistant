@@ -55,7 +55,7 @@ integration = Path("integrations/hermes/fm27-career-rotation")
 with ZipFile(hermes_archive, "w", ZIP_DEFLATED, compresslevel=6) as bundle:
     for name in ("HOOK.yaml", "handler.py", "SOUL-addendum.md", "README.md"):
         bundle.write(integration / name, f"fm27-career-rotation/{name}")
-    for skill in ("fm27-mcp-use", "fm27-career-project", "fm27-tactical-coaching"):
+    for skill in ("fm27-mcp-use", "fm27-career-project", "fm27-tactical-coaching", "fm27-squad-planning"):
         for item in sorted((Path("skills") / skill).rglob("*")):
             if item.is_file() and "__pycache__" not in item.parts and item.suffix != ".pyc":
                 bundle.write(item, item.as_posix())

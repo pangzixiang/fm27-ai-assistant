@@ -7,7 +7,7 @@
 1. 用发行页同批 `SHA256SUMS.txt` 核对 Hermes ZIP 并解压。
 2. 确认已有名为 `fm27` 的 Hermes profile，并且该 profile 能通过 FM27 MCP 回读已载入存档。以下目录均相对于该 profile 的 Hermes home。
 3. 把 `fm27-career-rotation/HOOK.yaml` 和 `handler.py` 放入 `hooks/fm27-career-rotation/`。创建 `fm27-rotation/`，让运行 Hermes 的账户能写入，权限设为 `0700`。
-4. 将包内 `skills/` 中的三个技能安装到 profile 的 `skills/`。保留已有的生涯记录和实战笔记。
+4. 将包内 `skills/` 中的四个技能安装到 profile 的 `skills/`。保留已有的生涯记录和实战笔记。
 5. 备份 `SOUL.md`，追加 `fm27-career-rotation/SOUL-addendum.md`。如果已有同名章节，按包内内容更新一次。
 6. 在 fm27 profile 的 config.yaml 设定 `compression.threshold: 0.80`，在网关空闲时重启以加载钩子。共享网关将已加载的 Python 钩子缓存在进程中，需平滑重启宿主网关，随后核实 `fm27` 已重新提供服务。运行 `hermes -p fm27 sessions refresh-prompts`，使已有会话在下一回合加载新规则。
 
