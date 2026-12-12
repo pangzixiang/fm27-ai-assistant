@@ -38,7 +38,34 @@ def read(root, branch, club, day):
     return a
 
 
-def select(a, topic, player):
+def segments(rows):
+    groups = {}
+    for span in rows:
+        label = (span["shape"], span["defence"], span["mentality"], span["state"])
+        games, minutes, net = groups.get(label, (set(), 0, 0))
+        games.add(span["attempt"])
+        groups[label] = (
+            games,
+            minutes + span["end"] - span["start"],
+            net + span["xg"][0] - span["xg"][1],
+        )
+    return [
+        {
+            "ip": k[0],
+            "oop": k[1],
+            "mentality": k[2],
+            "scoreState": k[3],
+            "games": len(games),
+            "minutes": minutes,
+            "netXgPer90": round(net * 90 / minutes, 2),
+            "small": len(games) < 3 or minutes < 90,
+        }
+        for k, (games, minutes, net) in sorted(groups.items(), key=lambda x: -x[1][1])
+        if minutes > 0
+    ]
+
+
+def select(a, topic, player, venue=None, band=None, score=None):
     r = a["review"]
     if not topic:
         return {"checks": r["guidance"], "review": r.get("trials", [])[:3]}
@@ -59,11 +86,30 @@ def select(a, topic, player):
             else ("id", "name", "changes", "notes")
         )
         return [{k: p[k] for k in keys} for p in rows]
-    if topic == "changes":
-        return r[topic][:10]
-    if topic == "plans":
+    if topic in ("plans", "changes"):
+        games = {
+            g["attempt"]: g
+            for g in a["games"]
+            if (not venue or g["home"] == (venue == "home"))
+            and (not band or g.get("band") == band)
+        }
+        if topic == "changes":
+            return [
+                {
+                    **e,
+                    "date": games[e["attempt"]]["date"],
+                    "opponent": games[e["attempt"]]["opponent"],
+                }
+                for e in r[topic]
+                if e["attempt"] in games
+            ][:10]
         return {
-            "groups": r[topic],
+            "allOpeningGroups": r[topic],
+            "filteredSpells": segments(
+                s
+                for s in r["spells"]
+                if s["attempt"] in games and (not score or s["state"] == score)
+            ),
             "recent": [
                 {
                     k: g.get(k)
@@ -78,16 +124,21 @@ def select(a, topic, player):
                         "red",
                     )
                 }
-                for g in a["games"][-8:]
+                for g in list(games.values())[-8:]
             ],
         }
     if topic == "trend":
         return {
-            "months": r["timeline"]["months"][-6:],
+            "months": r["timeline"]["months"][-12:],
+            "seasons": r["timeline"]["seasons"][:12],
             "trials": r.get("trials", [])[:5],
         }
     if topic == "room":
-        return {"reports": r["room"]["notes"][:5], "board": r["room"]["board"][:2]}
+        return {
+            "reports": r["room"]["notes"][:5],
+            "board": r["room"]["board"][:2],
+            "groups": r["room"].get("groups", [])[:3],
+        }
     return r[topic]
 
 
@@ -136,6 +187,9 @@ def main():
         p.add_argument("--" + k, required=True)
     p.add_argument("--topic", choices=TOPICS)
     p.add_argument("--player", type=int)
+    p.add_argument("--venue", choices=["home", "away"])
+    p.add_argument("--band", choices=["上游", "中游", "下游"])
+    p.add_argument("--score", choices=["领先", "平局", "落后"])
     p.add_argument("--watch", choices=METRICS)
     p.add_argument("--action")
     args = p.parse_args()
@@ -150,7 +204,9 @@ def main():
         else:
             print(
                 json.dumps(
-                    select(a, args.topic, args.player),
+                    select(
+                        a, args.topic, args.player, args.venue, args.band, args.score
+                    ),
                     ensure_ascii=False,
                     separators=(",", ":"),
                 )

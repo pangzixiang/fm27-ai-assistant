@@ -216,6 +216,32 @@ class ReviewTest(unittest.TestCase):
         self.assertFalse(read.call_args.args[1]["include_inbox_reports"])
         self.assertNotIn("inboxReports", record.call_args.args[1])
 
+    def test_agent_plan_filters_use_duration_and_keep_overall_reference(self):
+        span = {
+            "attempt": "x",
+            "shape": "4-4-2",
+            "defence": "4-4-2",
+            "mentality": "均衡",
+            "state": "落后",
+            "start": 0,
+            "end": 10,
+            "xg": [0.3, 0.1],
+        }
+        data = dict(
+            self.data,
+            review={
+                "plans": [{"n": 3}],
+                "spells": [span, dict(span, start=10, end=30, xg=[0.2, 0.4])],
+            },
+        )
+        data["games"][0]["band"] = "中游"
+        select = script["select"]
+        self.assertFalse(select(data, "plans", None, venue="home")["filteredSpells"])
+        result = select(data, "plans", None, venue="away", band="中游", score="落后")
+        self.assertEqual(result["filteredSpells"][0]["minutes"], 30)
+        self.assertEqual(result["filteredSpells"][0]["netXgPer90"], 0)
+        self.assertEqual(result["allOpeningGroups"], [{"n": 3}])
+
     def test_history_and_profile_scope(self):
         for n, (tool, body) in enumerate(PREP.items()):
             ingest(
