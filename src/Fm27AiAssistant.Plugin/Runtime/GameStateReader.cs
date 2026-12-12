@@ -307,7 +307,7 @@ internal static class GameStateReader
         newlyBound = false;
         var header = CaptureLightHeaderOnMainThread();
         if (!header.Save.IsLoaded || header.Match.IsDuringMatch) return header;
-        if (slotIndex is < 0 or >= 20) return CaptureOnMainThread(out newlyBound);
+        if (slotIndex is < 0 or >= PreMatchSelection.SlotCount) return CaptureOnMainThread(out newlyBound);
 
         var player = ReadBoundLineupPlayer(playerId, ref newlyBound);
         if (player is null)
@@ -2830,7 +2830,7 @@ internal static class GameStateReader
         var starters = new List<TacticSlotSnapshot>();
         var bench = new List<TacticSlotSnapshot>();
 
-        for (var i = 0; i < 20; i++)
+        for (var i = 0; i < PreMatchSelection.SlotCount; i++)
         {
             var st = BindLineupSlot(i, ref newlyBound);
             var playerName = BindingAccess.TryReadOrBindString($"{st}.PlayerFromTeamSelectionIndex.Name", ref newlyBound);
@@ -2885,6 +2885,20 @@ internal static class GameStateReader
             InPossessionRoleOptions = ReadRoleOptions(withoutBall: false),
             OutOfPossessionRoleOptions = ReadRoleOptions(withoutBall: true)
         };
+    }
+
+    internal static PreMatchSelection ReadPreMatchSelection(out bool newlyBound)
+    {
+        newlyBound = false;
+        var (players, _) = ReadSquadAndIndividualTraining(ref newlyBound, allowScreenFallback: false, lineupOnly: true);
+        var slots = new Dictionary<int, int>();
+        for (var i = 0; i < PreMatchSelection.SlotCount; i++)
+        {
+            var path = BindLineupSlot(i, ref newlyBound) + ".PlayerFromTeamSelectionIndex.UniqueId";
+            if (TryParseInt(BindingAccess.TryReadOrBindString(path, ref newlyBound)) is int id && id > 0)
+                slots[i] = id;
+        }
+        return new PreMatchSelection(slots, players);
     }
 
     internal static string BindLineupSlot(int slot, ref bool newlyBound)

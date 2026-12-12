@@ -194,6 +194,8 @@ public static class MatchKickoffRules
     {
         if (after.ActiveDialog is { IsOpen: true } dialog)
         {
+            if (PreMatchSelection.IsSelectionError(dialog))
+                return (VerificationStatus.Rejected, $"阵容未提交。{dialog.Body} respond_dialog 仅关闭提示。{PreMatchSelection.Repair}");
             var buttons = dialog.Buttons is { Count: > 0 }
                 ? $" (buttons: {string.Join(", ", dialog.Buttons)})"
                 : string.Empty;

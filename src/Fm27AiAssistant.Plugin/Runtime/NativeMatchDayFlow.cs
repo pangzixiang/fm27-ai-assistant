@@ -50,7 +50,16 @@ internal static class NativeMatchDayFlow
             : "KickOffReady";
 
         var lineupIssues = new List<string>();
-        if (dialog is { IsOpen: true } && dialog.Body.Contains("TeamSelection", StringComparison.OrdinalIgnoreCase))
+        var selection = !isDuringMatch && continueState is "Tactics" or "SubmitTeam"
+            ? GameStateReader.ReadPreMatchSelection(out _) : null;
+        if (selection is not null)
+        {
+            foreach (var (slot, player) in selection.Blockers())
+                lineupIssues.Add(PreMatchSelection.Describe(slot, player) + PreMatchSelection.Repair);
+        }
+        if (PreMatchSelection.IsSelectionError(dialog))
+            lineupIssues.Add($"{dialog!.Body} respond_dialog 仅关闭提示。{PreMatchSelection.Repair}");
+        else if (dialog is { IsOpen: true } && dialog.Body.Contains("TeamSelection", StringComparison.OrdinalIgnoreCase))
             lineupIssues.Add(dialog.Title);
 
         var available = new List<string>();
@@ -146,6 +155,7 @@ internal static class NativeMatchDayFlow
             if (isPanelOpen) AddUnique(available, "close_panel");
         }
 
+        if (selection?.UnsafeQuickPick == true) available.Remove("quick_pick_lineup");
         var readiness = ReadReadinessOnMainThread(header, isMatchDay, dialog, continueState, continueButtonIsTransition, hasActionableContinueButton, hasPlayPauseButton);
         // Game processing must not hide the dialog/panel actions of a running match.
         if (readiness == "Loading" && !(isDuringMatch && dialog is { IsOpen: true }))
@@ -266,6 +276,14 @@ internal static class NativeMatchDayFlow
                 ReadbackBefore = $"{before.Phase} (dialog={openDialog.Title})",
                 ReadbackAfter = $"{before.Phase} (dialog={openDialog.Title})"
             };
+        }
+
+        // Tactics -> SubmitTeam opens the selection screen. Only SubmitTeam commits the lineup.
+        if (!before.IsDuringMatch && (action == "quick_pick_lineup" ||
+            continueStateBefore == "SubmitTeam" && action is "submit_team" or "kick_off" or "proceed_stage"))
+        {
+            var blocked = await CheckSelectionAsync(action, continueStateBefore, ct);
+            if (blocked is not null) return blocked;
         }
 
         var closedInMatchTactics = false;
@@ -486,7 +504,8 @@ internal static class NativeMatchDayFlow
             };
         }
 
-        if (action == "submit_team")
+        if (action == "submit_team" || before.Phase == "PreMatchLineup" &&
+            action is "kick_off" or "proceed_stage" && PreMatchSelection.IsSelectionError(after.ActiveDialog))
         {
             var (submitStatus, submitMessage) = MatchKickoffRules.FormatSubmitTeamOutcome(
                 before, after, continueStateBefore, continueStateAfter);
@@ -678,6 +697,71 @@ internal static class NativeMatchDayFlow
             return NativeGameFlow.TryTriggerContinueOnMainThread();
 
         return false;
+    }
+
+    private static async Task<GameActionApplyResult?> CheckSelectionAsync(string action, string state, CancellationToken ct)
+    {
+        static GameActionApplyResult Reject(string message) =>
+            new() { ObservedStatus = VerificationStatus.Rejected, Message = message };
+
+        // The pre-match flow read already warmed the selection bindings on these two screens.
+        if (state is not ("Tactics" or "SubmitTeam"))
+        {
+            await MainThreadDispatcher.RunAsync(() => GameStateReader.ReadPreMatchSelection(out _), ct);
+            await Task.Delay(300, ct);
+        }
+
+        PreMatchSelection? original = null;
+        int removed = -1;
+        string? description = null;
+        var result = await MainThreadDispatcher.RunAsync<GameActionApplyResult?>(() =>
+        {
+            var header = GameStateReader.CaptureLightHeaderOnMainThread();
+            if (!header.CanApplyWrites || header.Match.IsDuringMatch || BindingAccess.TryReadString("continue.State") != state ||
+                NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true })
+                return Reject("比赛状态已变化，请回读 get_match_day_flow。");
+
+            var lineup = GameStateReader.ReadPreMatchSelection(out _);
+            if (lineup.Squad.Count == 0 || action != "quick_pick_lineup" && lineup.Slots.Count == 0)
+                return Reject("尚未读到球队名单，请回读 get_squad 和 get_tactics。");
+            var blocked = lineup.Blockers().ToList();
+            if (action == "quick_pick_lineup" && lineup.UnsafeQuickPick)
+                return Reject("队内有伤停或无资格球员，快速挑选可能将其选入并重写全队。已保留原阵容。" +
+                    string.Join(" ", blocked.Select(x => PreMatchSelection.Describe(x.Slot, x.Player))) + PreMatchSelection.Repair);
+            if (blocked.Count == 0) return null;
+
+            var (slot, player) = blocked[0];
+            description = PreMatchSelection.Describe(slot, player);
+            if (!lineup.CanRemoveInjuredSub(action, slot, player))
+                return Reject("未提交。" + description + PreMatchSelection.Repair);
+
+            var bound = false;
+            var path = GameStateReader.BindLineupSlot(slot, ref bound);
+            if (BindingAccess.Interop is not { } interop ||
+                BindingAccess.TryGetValue(path)?.Get()?.TryCast<SI.Interop.InteropReference>() is not { } tactic ||
+                !int.TryParse(BindingAccess.TryReadOrBindString(path + ".PlayerFromTeamSelectionIndex.UniqueId", ref bound), out var currentId) ||
+                currentId != player.PlayerId)
+                return Reject("未能核对原生替补席位，未提交。" + description + PreMatchSelection.Repair);
+            original = lineup;
+            removed = slot;
+            interop.SendEvent((uint)FM.GamePlugin.InteropEventIDs.EventFmxTeamSelectionClearPlayer, tactic, SI.Core.TypedValue.Create(slot));
+            return null;
+        }, ct);
+        if (original is null) return result;
+
+        // Never chain a lineup change and a submission. Verify the entire XI and remaining bench first.
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            await Task.Delay(250, ct);
+            var after = await MainThreadDispatcher.RunAsync(() => GameStateReader.ReadPreMatchSelection(out _), ct);
+            if (original.OnlyRemoved(removed, after.Slots))
+                return Reject("未提交阵容。" + description + "已单独移出并核对其余球员。回读 get_tactics 后可重新提交。如需补选，" + PreMatchSelection.Repair);
+        }
+        return new GameActionApplyResult
+        {
+            Submitted = true, ObservedStatus = VerificationStatus.Unverified,
+            Message = "未提交阵容，无法核实移出结果。" + description + "先回读 get_tactics 和 get_match_day_flow，勿重复操作。"
+        };
     }
 
     private static bool TryPressMatchButton(SIButton btn)

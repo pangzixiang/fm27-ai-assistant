@@ -891,7 +891,7 @@ internal sealed partial class AgentToolExecutor
             switch (step.Kind)
             {
                 case AssistantActionKind.ApplyPreMatchLineupSlot:
-                    if (!int.TryParse(parameters.GetValueOrDefault("slotIndex"), out var slot) || slot is < 0 or > 29)
+                    if (!int.TryParse(parameters.GetValueOrDefault("slotIndex"), out var slot) || slot is < 0 or >= PreMatchSelection.SlotCount)
                         throw new ArgumentException("A valid lineup slotIndex is required.");
                     break;
                 case AssistantActionKind.ApplyPreMatchRole:

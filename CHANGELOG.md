@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.31] - 2026-12-12
+
+- 赛前按球员 ID 核对首发、替补和伤停名单。阵容选择页提交时，若能核对受伤替补的槽号和球员 ID，只移出该人，核对其他人并停下供复查。无法确认时提示原槽号及单席替换方法。单按钮的无法出场提示不再报告提交成功。
+- 选人操作 `set_starter` 可指定替补槽 11–25，以本场可用席位为准。队内有伤停或无资格球员时阻止 `quick_pick_lineup` 重排整队。
+
 ## [2.2.30] - 2026-12-12
 
 - 比赛日切换战术时核对原生选中槽。赛中优先读取本场战术，区分待生效与已生效，避免赛前战术覆盖比赛读数。

@@ -842,7 +842,7 @@ internal static partial class GameActionExecutor
         GameSnapshot expected,
         CancellationToken cancellationToken)
     {
-        if (!int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var slotIndex) || slotIndex is < 0 or >= 20)
+        if (!int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var slotIndex) || slotIndex is < 0 or >= PreMatchSelection.SlotCount)
         {
             return new GameActionApplyResult
             {
@@ -1004,7 +1004,7 @@ internal static partial class GameActionExecutor
     private static async Task<GameActionApplyResult> VerifyLineupSlotAsync(
         GameSnapshot expected, int slot, int player, bool submitted, CancellationToken ct)
     {
-        if (slot is < 0 or >= 20 || player <= 0)
+        if (slot is < 0 or >= PreMatchSelection.SlotCount || player <= 0)
             return new() { Submitted = submitted, ObservedStatus = VerificationStatus.Unverified, Message = "无法核对目标槽位或球员。" };
 
         string? actual = null;

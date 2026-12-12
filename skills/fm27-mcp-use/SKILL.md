@@ -42,6 +42,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 - **读战术**：`get_tactics(section="overview"|"instructions"|"opposition")`（默认 `overview`；`instructions` 查球队与单槽位指令 ID；`opposition` 查对手针对指令）。
 - **改战术/首发/角色/对手指令**：统一用 `propose_tactic_change`：
   - 原生操作：`set_style`、`set_mentality`、`set_team_instruction`、`set_player_instruction`、`switch_slot`、`copy_slot`、`clear_slot`（需 `expected_current`，最后一个战术不可删）、`delete_file`、`batch`。
+  - 赛前先读 `get_match_day_flow.lineupIssues`。首发 0–10，替补 11–25 以实际席位为准。用 `get_tactics`、`get_squad` 选未入选且健康合规的人，`propose_tactic_change(operation="set_starter", slot_index=原槽号, player_id=新球员ID, title=..., rationale=...)` 可单换该席。提交时如已单独移出受伤替补，先核对阵容并决定是否补选，再提交。因伤无法出场的确定键只关闭提示。勿反复确认或用快速挑选重排全队。
   - 首发与角色：`operation="set_starter"`（`slot_index`, `player_id`）、`operation="set_role"`（`slot_index`, `role`, `phase="ip"|"oop"`）。
   - 对手针对指令：`operation="set_opposition"`（`op_action="apply_advice"|"clear"|"set_player"`, `player`, `field`, `value`, `expected_current`）。
 - **新建战术到空槽（含三中卫等不同阵型）**：`propose_setup_wizard(target="tactics", style=..., ip_formation=..., oop_formation=..., quick_pick=true|false)` 同时支持**新档初始化**与**已有战术时向空槽位（槽 2/3）新建不同阵型战术**（3 槽全满时先 `clear_slot`）。有球和无球阵型使用不同的原生列表。遇到不支持的阵型时，根据回执标明的阶段更换对应参数，完成后用 `get_tactics` 核对两个阵型。
