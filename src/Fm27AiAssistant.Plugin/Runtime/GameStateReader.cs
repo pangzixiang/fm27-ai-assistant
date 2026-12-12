@@ -79,20 +79,39 @@ internal static class GameStateReader
             if (BindingAccess.TryGetValue(listPath) is null && BindingAccess.TryBindPath(listPath))
                 newlyBound = true;
             var rows = BindingAccess.TryPullList(listPath, $"fm27ai.g{_pullGen}.development.{team}",
-                ["Name", "UniqueId", "Age", "PositionCombinedString", "IsInjured", "FullContract.EndDate"],
-                ref newlyBound, maxItems: 80);
+                ["Name", "UniqueId", "Age", "PositionCombinedString", "IsInjured", "FullContract.EndDate",
+                 "LoanClub.Name", "PerceivedPotentialAbility", "Personality", "BestRole", "BestOOPRole",
+                 "Condition", "Sharpness", "Fatigue", "OverallInjuryRisk", "AverageRating",
+                 "FullContract.Wage.DisplayValue", "FullContract.AgreedPlayingTime.DisplayValue"],
+                ref newlyBound, contextFromPaths: new Dictionary<string, string>
+                {
+                    ["team"] = teamPath, ["human"] = "Human", ["Judge"] = "Human"
+                }, maxItems: int.MaxValue);
             foreach (var row in rows)
             {
                 var id = ParseInt(row.GetValueOrDefault("UniqueId"));
                 var name = row.GetValueOrDefault("Name");
                 if (id <= 0 || string.IsNullOrWhiteSpace(name) || !ids.Add(id)) continue;
                 SquadRowPaths[id] = row["_row"];
+                var loan = row.GetValueOrDefault("LoanClub.Name");
+                if (string.IsNullOrWhiteSpace(loan) || loan == "-" || loan.Equals("None", StringComparison.OrdinalIgnoreCase)) loan = null;
+                var potential = TryParseInt(row.GetValueOrDefault("PerceivedPotentialAbility"));
+                int? ReadMetric(string field) => TryParseInt(row.GetValueOrDefault(field)) is int n && n >= 0 ? n : null;
                 var expiry = ReadPackedIsoDate(row.GetValueOrDefault("FullContract.EndDate"));
                 players.Add(new PlayerSnapshot
                 {
                     PlayerId = id, Name = name, Age = ParseInt(row.GetValueOrDefault("Age")),
                     Position = row.GetValueOrDefault("PositionCombinedString") ?? string.Empty,
                     SquadMembership = squad, IsYouthProspect = squad == "youth",
+                    Condition = ReadMetric("Condition"), Sharpness = ReadMetric("Sharpness"),
+                    Fatigue = ReadMetric("Fatigue"), OverallInjuryRisk = ReadMetric("OverallInjuryRisk"),
+                    IsOnLoan = loan is not null, LoanClub = loan,
+                    BestRole = row.GetValueOrDefault("BestRole"), BestOopRole = row.GetValueOrDefault("BestOOPRole"),
+                    PerceivedPotential = potential is > 0 and <= 200 ? potential : null,
+                    Personality = row.GetValueOrDefault("Personality"),
+                    WageText = row.GetValueOrDefault("FullContract.Wage.DisplayValue"),
+                    AgreedPlayingTime = row.GetValueOrDefault("FullContract.AgreedPlayingTime.DisplayValue"),
+                    AverageRating = TryParseDouble(row.GetValueOrDefault("AverageRating")),
                     IsInjured = string.Equals(row.GetValueOrDefault("IsInjured"), "True", StringComparison.OrdinalIgnoreCase),
                     ContractExpiry = expiry is not null && expiry.StartsWith("1900-", StringComparison.Ordinal) ? null : expiry
                 });
@@ -348,6 +367,19 @@ internal static class GameStateReader
         {
             if (card is not null && Matches(card))
                 return EnrichWithOmniscientProfile(card, ref newlyBound);
+            if (numeric && id > 0 && SquadRowPaths.TryGetValue(id, out var youthPath)
+                && youthPath.StartsWith($"fm27ai.g{_pullGen}.development.", StringComparison.Ordinal)
+                && ParseInt(BindingAccess.TryReadOrBindString($"{youthPath}.UniqueId", ref newlyBound)) == id
+                && BindingAccess.TryReadOrBindString($"{youthPath}.Name", ref newlyBound) is { Length: > 0 } youthName)
+            {
+                return EnrichWithOmniscientProfile(new PlayerSnapshot
+                {
+                    PlayerId = id, Name = youthName, Source = "development", ProfileOpened = false,
+                    Position = BindingAccess.TryReadOrBindString($"{youthPath}.PositionCombinedString", ref newlyBound) ?? "",
+                    Age = ParseInt(BindingAccess.TryReadOrBindString($"{youthPath}.Age", ref newlyBound)),
+                    ContractExpiry = ReadPackedIsoDate(BindingAccess.TryReadOrBindString($"{youthPath}.FullContract.EndDate", ref newlyBound))
+                }, ref newlyBound);
+            }
             var candidateId = numeric ? id : RecruitmentNames
                 .Where(pair => SamePlayerName(pair.Value, query)).Select(pair => pair.Key).Take(2).ToArray() switch
                 {

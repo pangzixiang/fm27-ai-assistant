@@ -68,7 +68,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 
 ## 5. 阵容、训练、转会续约、俱乐部与 IGE
 
-- **阵容与球员**：`get_squad`（含 `reserves`/`youth`/`loan`/`injured`/`expiring`）、`get_player_detail`（支持 `player_id`）、`get_schedule_and_standings`、`move_player_squad`。名单中 `first_team`、`reserves` 和 `youth` 表示队籍。提拔返回 `Applied` 且 `submitted=false` 时，核对 `readbackAfter` 即可。
+- **阵容与球员**：`get_squad`（含 `reserves`/`youth`/`loan`/`injured`/`expiring`）、`get_player_detail`（支持 `player_id`）、`get_schedule_and_standings`、`move_player_squad`。青年队、预备队默认首批 128 人。一队默认 28。以 hasMore 和 nextOffset 翻页传 offset，逐页核对 rosterKey、总数和不同编号数，变动重读。include_development=true 附租借球队等，数字编号查详情。名单中 `first_team`、`reserves` 和 `youth` 表示队籍。提拔返回 `Applied` 且 `submitted=false` 时，核对 `readbackAfter` 即可。
 - **报名与球衣号码**：`get_registration_and_numbers(section="registration"|"shirt_numbers")` 与 `propose_registration_and_numbers(section=..., operation="register"|"unregister"|"auto_select"|"confirm"|"assign"|"auto_assign")`。
 - **训练**：
   - 查：`get_training(section="overview"|"week_styles"|"coaches"|"mentoring"|"traits", player=...)`。

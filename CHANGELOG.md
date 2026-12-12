@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.29] - 2026-12-12
+
+- 青年队和预备队名单按编号去重，支持分页与名单版本核对。增加潜力评价、性格、合同、租借、体况和球员详情读取。可用技能查看个人培养计划并复查成效。
+
 ## [2.2.28] - 2026-12-11
 
 - 原生界面表格支持按整行读取、跨列筛选和滚动。游戏截图已停用，高光和报障使用文字记录。

@@ -788,17 +788,29 @@ internal sealed partial class AgentToolExecutor
             "loan" => p.IsOnLoan,
             _ => throw new ArgumentException("Invalid squad filter.")
         }).Where(p => string.IsNullOrEmpty(position) || p.Position.Contains(position, StringComparison.OrdinalIgnoreCase)).ToList();
+        var offset = args.TryGetProperty("offset", out var o) ? o.GetInt32() : 0;
+        if (offset < 0) throw new ArgumentException("Invalid squad offset.");
+        var limit = Number(args, "limit", filter is "youth" or "reserves" ? 128 : 28, 128);
+        var page = squad.Skip(offset).Take(limit).ToList();
+        var next = offset + page.Count;
+        var identity = string.Join(",", squad.Select(p => p.PlayerId));
+        var rosterKey = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes($"{s.Save.SaveBranchKey}|{s.CurrentDate}|{filter}|{identity}")));
         return Data(new
             {
-                total = squad.Count,
+                total = squad.Count, offset, rosterKey, hasMore = next < squad.Count,
+                nextOffset = next < squad.Count ? (int?)next : null,
+                development = Flag(args, "include_development", false) ? page.Select(p => new {
+                    id = p.PlayerId, p.LoanClub, p.AgreedPlayingTime, p.AverageRating
+                }).ToList() : null,
                 fields = "id,name,age,position,condition,sharpness,fatigue,injuryRisk,personality,bestIP,bestOOP,perceivedPotential,contract,wage,status,slot",
-                players = squad.Take(Number(args, "limit", 28, 28)).Select(p => new object?[] { p.PlayerId, p.Name, p.Age, p.Position,
+                players = page.Select(p => new object?[] { p.PlayerId, p.Name, p.Age, p.Position,
                     p.Condition, p.Sharpness, p.Fatigue, p.OverallInjuryRisk, p.Personality, p.BestRole, p.BestOopRole,
                     p.PerceivedPotential, p.ContractExpiry, p.WageText,
                     string.Join(",", new[] { p.IsInjured ? "injured" : null, p.IsSuspended ? "suspended" : null,
                         p.IsIneligible ? "ineligible" : null, p.IsOnLoan ? "loan" : null,
                         p.SquadMembership }.OfType<string>()), p.SelectionSlotIndex }).ToList(),
-                riskNotes = squad.Where(p => p.RiskNotes.Count > 0).Take(12)
+                riskNotes = page.Where(p => p.RiskNotes.Count > 0).Take(12)
                     .Select(p => new { id = p.PlayerId, name = p.Name, risks = p.RiskNotes }).ToList(),
                 navigationHint = squad.Count == 0 ? ToolNavigationHints.Recruitment(_english) : null
             }, $"{squad.Count} players");
@@ -850,6 +862,22 @@ internal sealed partial class AgentToolExecutor
     {
         var result = payload.ToJsonString(Json);
         if (result.Length <= ResultLimit) return result;
+        // The compact chat path may trim a page. Never advertise a cursor past rows it actually delivered.
+        if (payload["data"] is JsonObject data && data["rosterKey"] is not null && data["players"] is JsonArray rows)
+        {
+            var offset = data["offset"]!.GetValue<int>();
+            data.Remove("riskNotes");
+            while (rows.Count > 0 && payload.ToJsonString(Json).Length > ResultLimit)
+            {
+                rows.RemoveAt(rows.Count - 1);
+                if (data["development"] is JsonArray extras) extras.RemoveAt(extras.Count - 1);
+                data["nextOffset"] = offset + rows.Count;
+                data["hasMore"] = true;
+            }
+            if (rows.Count == 0 && data["hasMore"]!.GetValue<bool>())
+                return """{"ok":false,"error":"Squad row exceeds compact result limit."}""";
+            return payload.ToJsonString(Json);
+        }
         payload["truncated"] = true;
         while ((result = payload.ToJsonString(Json)).Length > ResultLimit)
         {

@@ -418,6 +418,39 @@ public sealed class V040AcceptanceTests : IDisposable
         Assert.Equal(membership, json.RootElement.GetProperty("data").GetProperty("players")[0][14].GetString());
     }
 
+    [Theory]
+    [InlineData(56, 28)]
+    [InlineData(157, 128)]
+    public async Task DevelopmentRosterCanBeReadWithoutLosingRows(int count, int limit)
+    {
+        var snapshot = SquadSnapshot(Enumerable.Range(1, count).Select(i => new PlayerSnapshot
+            { PlayerId = i, Name = $"青训{i}", SquadMembership = "youth", PerceivedPotential = 147 }).ToList());
+        var executor = Executor(new TestGateway { Snapshot = snapshot }, snapshot);
+        foreach (bool compact in new[] { false, true })
+        {
+            var ids = new List<int>();
+            string? key = null;
+            do
+            {
+                var args = JsonSerializer.SerializeToElement(new { filter = "youth", limit, offset = ids.Count, include_development = true });
+                var payload = compact ? JsonDocument.Parse((await executor.ExecuteAsync(
+                    new LlmToolCall("page", "get_squad", args.ToString()), CancellationToken.None)).Json).RootElement
+                    : (await executor.ExecuteGameToolAsync("get_squad", args, CancellationToken.None)).Data!.Value;
+                var data = payload.GetProperty("data");
+                key ??= data.GetProperty("rosterKey").GetString();
+                Assert.Equal(key, data.GetProperty("rosterKey").GetString());
+                Assert.Equal(count, data.GetProperty("total").GetInt32());
+                var rows = data.GetProperty("players");
+                Assert.InRange(rows.GetArrayLength(), 1, limit);
+                Assert.Equal(rows.GetArrayLength(), data.GetProperty("development").GetArrayLength());
+                ids.AddRange(rows.EnumerateArray().Select(p => p[0].GetInt32()));
+                if (!data.GetProperty("hasMore").GetBoolean()) break;
+                Assert.Equal(ids.Count, data.GetProperty("nextOffset").GetInt32());
+            } while (ids.Count < count);
+            Assert.Equal(Enumerable.Range(1, count), ids);
+        }
+    }
+
     [Fact]
     public async Task OmniscientSquadSummary_ExposesFatigueInjuryRiskAndRolesWithoutFullAttributeExplosion()
     {
@@ -707,6 +740,8 @@ public sealed class V040AcceptanceTests : IDisposable
     {
         public GameSnapshot Snapshot { get; set; } = new();
         public PlayerSnapshot? Player { get; set; }
+        public Task<List<PlayerSnapshot>> QueryDevelopmentSquadAsync(string squad, CancellationToken cancellationToken = default)
+            => Task.FromResult(Snapshot.Squad.ToList());
 
         public Task<GameSnapshot> CaptureSnapshotAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(Snapshot);
