@@ -65,6 +65,22 @@ public sealed class V137TacticBatchAndStatusTests
     // ---------- RecheckUnverifiedAsync ----------
 
     [Fact]
+    public async Task Editor_poll_retains_native_rounding_when_no_new_evidence_is_available()
+    {
+        var gateway = new CountingGateway { ReadbackStatus = VerificationStatus.Unverified };
+        var proposal = TacticBatch(1);
+        proposal.Steps[0] = proposal.Steps[0] with { Kind = AssistantActionKind.ApplyIgeQuickAction };
+        var previous = new StepExecutionOutcome
+        {
+            StepId = proposal.Steps[0].StepId, Status = VerificationStatus.Unverified,
+            SubmittedToGame = true, ReadbackAfter = "工资预算: 900000 -> 925000 (requested=920000, verified=False)"
+        };
+        var result = await new ActionExecutionEngine(gateway).RecheckUnverifiedAsync(proposal, default, [previous]);
+        Assert.Equal(VerificationStatus.Unverified, result.OverallStatus);
+        Assert.Equal(previous, Assert.Single(result.StepOutcomes));
+    }
+
+    [Fact]
     public async Task RecheckOnlyReadsBackTheSubmittedStepOfAStoppedTacticBatch()
     {
         var gateway = new CountingGateway();
@@ -172,6 +188,7 @@ public sealed class V137TacticBatchAndStatusTests
 
     private sealed class CountingGateway : IGameGateway
     {
+        public VerificationStatus ReadbackStatus { get; init; } = VerificationStatus.Applied;
         public GameSnapshot Snapshot { get; } = new()
         {
             Save = new SaveIdentity { ClubId = "1", ClubName = "Fixture FC", SaveFileName = "fixture.fm" },
@@ -205,7 +222,7 @@ public sealed class V137TacticBatchAndStatusTests
             ReadbackSteps.Add(step);
             return Task.FromResult(new GameActionApplyResult
             {
-                ObservedStatus = VerificationStatus.Applied,
+                ObservedStatus = ReadbackStatus,
                 Message = "Readback confirmed."
             });
         }

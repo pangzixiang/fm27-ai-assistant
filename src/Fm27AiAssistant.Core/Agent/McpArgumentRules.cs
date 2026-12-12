@@ -163,7 +163,8 @@ internal static class McpArgumentRules
                 switch (Text("action"))
                 {
                     case "move_player_to_club":
-                        throw new ArgumentException("FM27 cannot verify the destination club in this picker. Use the native editor.");
+                        Need("player_id", "club_name");
+                        break;
                     case "set_ca_pa":
                         Need("player_id");
                         if (!Has("ca")) Need("pa");
@@ -172,6 +173,7 @@ internal static class McpArgumentRules
                     case "set_facilities" when !Has("youth_facilities") && !Has("youth_recruitment"): Need("training_facilities"); break;
                     case "toggle_unsackable": Need("enabled"); break;
                     case "remove_ban": Need("player_id"); break;
+                    case "heal_player" when !Has("player_name"): Need("player_id"); break;
                 }
                 break;
             case "propose_batch":

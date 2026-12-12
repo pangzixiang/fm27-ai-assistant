@@ -93,6 +93,8 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
   - 职位中心主动读取会翻页，先核对 `rowsComplete`、`advertisedVacancies` 和 `isVacant`。被动读取只看已加载的行，未读全就不能断定没有合适空缺。搜索保留原表 index，申请前按完整俱乐部名称和原行复核。
   - 查：`get_club_management(section="finances_and_staff"|"responsibilities"|"board_and_vision"|"job_centre", view="vacancies"|"security")`（失业寻职若 `isPageOpen=false` 先 `navigate_to_screen(screen="portal")`）。
   - 改：`propose_club_management(section="responsibility"|"staff"|"board"|"interaction"|"career", ...)`。
+- **职员隐藏属性**可用 `get_ige(mode="hidden_profile",target_type="staff",target_name=完整姓名)`。先核对 `targetTitle`、`activeTabs` 和 `fields`。如需调整声望，按授权范围对「当前声望」「国内声望」「国际声望」分别使用 `set_field` 和 `tab="隐藏属性"`，不要写组名「声望」。重开后逐项复核。球员隐藏档案仍用球员 ID 并核对姓名。
+- 编辑器使用精确字段名和对应控件类型。被动读取和 `open_panel=false` 不切页。读取 `note`，未核实目标不要提交。转会先核对球员 ID 和俱乐部全名，再逐项核对费用、日期、分成和勾选项。两步各取最新 `dialogKey`，只用对应 `respond_dialog(expected_dialog_key=...)`。条款未授权就取消。遇到 PendingInGame 或 Unverified 先回读游戏，禁止直接重发。
 - **官方核武（IGE）**：`get_ige(mode="panel"|"hidden_profile")` 与 `propose_ige(mode="edit"|"quick_action")`，仅在开启 IGE 的存档生效。
 
 ## 6. 素材与排障

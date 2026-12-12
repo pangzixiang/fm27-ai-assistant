@@ -361,6 +361,15 @@ public sealed class ActionExecutionEngine
             }
 
             var rb = await _gateway.ReadbackStepAsync(step, current, cancellationToken);
+            // Editor controls can normalize a value (e.g. a wage budget). A later poll
+            // with no new evidence must not erase the native before/after values.
+            if (step.Kind is AssistantActionKind.ApplyIgeEdit or AssistantActionKind.ApplyIgeQuickAction &&
+                prior is { Status: VerificationStatus.Unverified, ReadbackAfter.Length: > 0 } &&
+                rb.ObservedStatus == VerificationStatus.Unverified && string.IsNullOrEmpty(rb.ReadbackAfter))
+            {
+                outcomes.Add(prior);
+                continue;
+            }
             var stepKey = $"{proposal.ProposalId}:{step.StepId}";
             if (rb.ObservedStatus is VerificationStatus.Applied or VerificationStatus.PendingInGame)
             {

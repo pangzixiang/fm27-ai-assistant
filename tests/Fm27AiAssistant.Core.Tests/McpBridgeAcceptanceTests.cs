@@ -230,6 +230,21 @@ public sealed class McpBridgeAcceptanceTests
     }
 
     [Fact]
+    public void BootstrapRetriesASharingViolationWithoutIgnoringOtherFailures()
+    {
+        var reads = 0;
+        Assert.Equal("released", SteamBuildGate.ReadManifest("manifest", _ =>
+            ++reads == 1 ? throw new IOException("Steam writing", unchecked((int)0x80070020)) : "released"));
+        Assert.Equal(2, reads);
+        Assert.Throws<FileNotFoundException>(() => SteamBuildGate.ReadManifest("manifest", _ =>
+        {
+            reads++;
+            throw new FileNotFoundException();
+        }));
+        Assert.Equal(3, reads);
+    }
+
+    [Fact]
     public void BootstrapStopsUnknownBuildsAndChangedFilesBeforeLoadingTheBridge()
     {
         var temporary = Directory.CreateTempSubdirectory("fm27-bootstrap-");

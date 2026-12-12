@@ -567,6 +567,8 @@ public sealed record IgeFieldEntry
     public string Label { get; init; } = string.Empty;
     public string Kind { get; init; } = string.Empty; // number, text, checkbox, dropdown
     public string CurrentValue { get; init; } = string.Empty;
+    public int? Minimum { get; init; }
+    public int? Maximum { get; init; }
     public string? ControlName { get; init; }
     public List<string>? Choices { get; init; }
 }
@@ -577,6 +579,7 @@ public sealed record IgePanelStateSnapshot
     public bool IsIgePanelOpen { get; init; }
     public string TargetType { get; init; } = "current";
     public string TargetTitle { get; init; } = string.Empty;
+    public List<string> ActiveTabs { get; init; } = new();
     public List<string> Tabs { get; init; } = new();
     public List<string> Actions { get; init; } = new();
     public List<IgeFieldEntry> Fields { get; init; } = new();

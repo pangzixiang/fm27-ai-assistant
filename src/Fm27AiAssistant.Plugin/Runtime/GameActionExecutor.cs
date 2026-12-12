@@ -146,6 +146,12 @@ internal static partial class GameActionExecutor
         GameSnapshot currentSnapshot,
         CancellationToken cancellationToken)
     {
+        if (step.Kind == AssistantActionKind.ApplyIgeQuickAction &&
+            step.Parameters.GetValueOrDefault("action") == "move_player_to_club" &&
+            int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var playerId) &&
+            step.Parameters.GetValueOrDefault("clubName") is { Length: > 0 } club)
+            return await MainThreadDispatcher.RunAsync(() => NativeIgeController.ReadMoveOnMainThread(playerId, club.Trim()), cancellationToken);
+
         if (step.Kind == AssistantActionKind.ManagePlayerTransferStatus &&
             step.Parameters.GetValueOrDefault("operation") is "release_free" or "mutual_termination" &&
             step.TargetPlayerId is { } releaseId && step.Parameters.GetValueOrDefault("expectedCurrent") is { } expectedName)

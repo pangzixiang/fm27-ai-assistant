@@ -1,5 +1,6 @@
 using System.Text.Json;
 using FM.UI;
+using Fm27AiAssistant.Core.Domain;
 using FM.UI.Widgets;
 using Fm27AiAssistant.Core.Actions;
 using Fm27AiAssistant.Core.Models;
@@ -15,7 +16,7 @@ namespace Fm27AiAssistant.Plugin.Runtime;
 /// Strictly respects FM27's native IGE entitlement & save toggle: never unlocks or bypasses IGE.
 /// Players who do not own or enable Official IGE are 100% unaffected.
 /// </summary>
-internal static class NativeIgeController
+internal static partial class NativeIgeController
 {
     public static bool IsOfficialIgeAvailableOnMainThread()
     {
@@ -80,19 +81,24 @@ internal static class NativeIgeController
         if (openPanel)
         {
             await EnsureIgePanelOpenAsync(ct, targetType == "player" ? targetId : null);
-            if (!string.IsNullOrWhiteSpace(tab))
-            {
-                await MainThreadDispatcher.RunAsync(() => TryClickIgeTabOrButtonOnMainThread(tab), ct);
-                await Task.Delay(400, ct);
-            }
+            if (!string.IsNullOrWhiteSpace(tab) && !await SelectTabAsync(tab, ct))
+                return new IgePanelStateSnapshot { IsIgeAvailable = true, IsIgePanelOpen = true,
+                    TargetType = targetType, Note = $"Requested IGE tab '{tab}' is unavailable. No fields returned." };
         }
 
-        return await MainThreadDispatcher.RunAsync(() =>
+        var page = await MainThreadDispatcher.RunAsync(() =>
         {
             if (targetType == "player" && targetId.HasValue && ReadIgePlayerIdOnMainThread() != targetId)
                 return new IgePanelStateSnapshot { IsIgeAvailable = true, TargetType = targetType, Note = "Requested player was not verified in the IGE panel." };
-            return ReadCurrentIgePanelOnMainThread(targetType);
+            if (FindIgePanelRootOnMainThread() is not null && !MatchesPanel(targetType, targetName, targetId))
+                return new IgePanelStateSnapshot { IsIgeAvailable = true, IsIgePanelOpen = true, TargetType = targetType,
+                    Note = "IGE target did not match. No fields returned." };
+            var result = ReadCurrentIgePanelOnMainThread(targetType);
+            if (!openPanel && !string.IsNullOrWhiteSpace(tab) && !result.ActiveTabs.Contains(tab, StringComparer.OrdinalIgnoreCase))
+                return result with { Fields = new(), Actions = new(), Note = "Requested tab is not active. Open it before reading." };
+            return result;
         }, ct);
+        return openPanel && page.IsIgePanelOpen && page.Note is null ? await ReadPagesAsync(page, ct) : page;
     }
 
     public static async Task<GameActionApplyResult> ExecuteIgeEditAsync(ActionStep step, CancellationToken ct)
@@ -134,41 +140,61 @@ internal static class NativeIgeController
         var verifiedPlayer = await MainThreadDispatcher.RunAsync(ReadIgePlayerIdOnMainThread, ct);
         if (targetType == "player" && targetId.HasValue && verifiedPlayer != targetId)
             return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected, Message = "FM27 did not verify the requested player in the IGE panel." };
+        if (!await MainThreadDispatcher.RunAsync(() => MatchesPanel(targetType, targetName, targetId), ct))
+            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected, Message = "IGE target did not match." };
         if (op == "click_action" && IsRemoveInjuriesAction(fieldName) && verifiedPlayer is { } playerId)
             return await HealPlayerAsync(playerId, ct);
 
         if (!string.IsNullOrWhiteSpace(tab))
         {
-            if (!await MainThreadDispatcher.RunAsync(() => TryClickIgeTabOrButtonOnMainThread(tab), ct))
+            if (!await SelectTabAsync(tab, ct))
                 return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected, Message = $"IGE tab '{tab}' was not found." };
-            await Task.Delay(450, ct);
         }
 
-        return await EditFieldsAsync(targetType, verifiedPlayer, [(op, fieldName, fieldName, value)], ct);
+        return await EditFieldsAsync(targetType, verifiedPlayer, [(op, fieldName, fieldName, value)], ct, targetName, targetId);
     }
 
     // The requested value is never evidence. Read the actual control after Unity has processed the edit.
     private static async Task<GameActionApplyResult> EditFieldsAsync(string target, int? player,
-        List<(string Op, string Label, string Alias, string Value)> requests, CancellationToken ct)
+        List<(string Op, string Label, string Alias, string Value)> requests, CancellationToken ct,
+        string? expectedName = null, int? expectedId = null)
     {
+        var initial = await MainThreadDispatcher.RunAsync(() => ReadCurrentIgePanelOnMainThread(target), ct);
+        if (requests.Count > 1)
+        {
+            var available = await ReadPagesAsync(initial, ct);
+            foreach (var (operation, requested, alias, desired) in requests)
+            {
+                var items = available.Fields.Where(f => IgeFieldRules.Matches(operation, f.Kind) &&
+                    (f.Label.Equals(requested, StringComparison.OrdinalIgnoreCase) || f.Label.Equals(alias, StringComparison.OrdinalIgnoreCase))).ToList();
+                if (items.Count != 1 || !IgeFieldRules.Accepts(items[0], operation, desired))
+                    return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected,
+                        Message = $"Could not verify the exact field and value for {requested}. No changes submitted." };
+            }
+        }
         var rows = new List<string>();
         var sent = false;
         var verified = 0;
         foreach (var (op, label, alias, value) in requests)
         {
+            if (op != "click_action") await LocateFieldAsync(target, op, label, alias, ct);
             var outcome = await MainThreadDispatcher.RunAsync(() =>
             {
                 if (NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true } ||
-                    player.HasValue && ReadIgePlayerIdOnMainThread() != player)
+                    !MatchesPanel(target, expectedName, expectedId ?? player))
                     return (Ok: false, Name: label, Before: "blocked or target changed");
                 var panel = ReadCurrentIgePanelOnMainThread(target);
+                if (panel.TargetTitle != initial.TargetTitle || !panel.ActiveTabs.SequenceEqual(initial.ActiveTabs))
+                    return (Ok: false, Name: label, Before: "editor target or tab changed");
                 bool Match(string s) => label.Equals(s, StringComparison.OrdinalIgnoreCase) || alias.Equals(s, StringComparison.OrdinalIgnoreCase);
-                var controls = panel.Fields.Where(f => Match(f.Label)).ToArray();
+                var controls = panel.Fields.Where(f => Match(f.Label) && IgeFieldRules.Matches(op, f.Kind)).ToArray();
                 if (op != "click_action" && controls.Length != 1 || op == "click_action" && panel.Actions.Count(Match) != 1)
                     return (Ok: false, Name: label, Before: "missing or ambiguous");
+                if (op != "click_action" && !IgeFieldRules.Accepts(controls[0], op, value))
+                    return (Ok: false, Name: label, Before: "invalid value or outside the displayed range");
                 var name = op == "click_action" ? panel.Actions.Single(Match) : controls[0].Label;
                 var edited = ApplyIgeControlEditOnMainThread(op, name, value);
-                return (Ok: edited.Ok, Name: name, Before: controls.FirstOrDefault()?.CurrentValue ?? "action");
+                return (Ok: edited.Ok, Name: name, Before: edited.Ok ? controls.FirstOrDefault()?.CurrentValue ?? "action" : edited.Message);
             }, ct);
             if (!outcome.Ok)
             {
@@ -180,22 +206,28 @@ internal static class NativeIgeController
             var after = await MainThreadDispatcher.RunAsync(() =>
             {
                 if (NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true } ||
-                    player.HasValue && ReadIgePlayerIdOnMainThread() != player) return null;
-                var field = ReadCurrentIgePanelOnMainThread(target).Fields.SingleOrDefault(f => f.Label == outcome.Name);
+                    !MatchesPanel(target, null, expectedId ?? player)) return null;
+                var panel = ReadCurrentIgePanelOnMainThread(target);
+                if (!panel.ActiveTabs.SequenceEqual(initial.ActiveTabs) ||
+                    panel.TargetTitle != initial.TargetTitle && !(op == "set_field" && panel.TargetTitle == value)) return null;
+                var matches = panel.Fields.Where(f => f.Label == outcome.Name && IgeFieldRules.Matches(op, f.Kind)).ToArray();
+                var field = matches.Length == 1 ? matches[0] : null;
                 if (field?.Kind == "dropdown" && int.TryParse(field.CurrentValue, out var index))
                     return field.Choices?.ElementAtOrDefault(index);
                 return field?.CurrentValue;
             }, ct);
             var matches = op != "click_action" && after != null && string.Equals(after, value, StringComparison.OrdinalIgnoreCase);
             if (matches) verified++;
-            rows.Add($"{outcome.Name}: {outcome.Before} -> {after ?? "unavailable"} (verified={matches})");
+            rows.Add($"{outcome.Name}: {outcome.Before} -> {after ?? "unavailable"} (requested={value}, verified={matches})");
+            if (!matches) break;
         }
         return new GameActionApplyResult
         {
             Submitted = sent, ReadbackAfter = string.Join(" | ", rows),
             ObservedStatus = verified > 0 && verified == requests.Count ? VerificationStatus.Applied :
                 sent ? VerificationStatus.Unverified : VerificationStatus.Rejected,
-            Message = $"IGE verified {verified}/{requests.Count} controls. Review unmatched fields and any dialog before retrying."
+            Message = verified == requests.Count && sent ? $"IGE verified {verified}/{requests.Count} controls." :
+                $"IGE verified {verified}/{requests.Count} controls. {string.Join(" | ", rows)}"
         };
     }
 
@@ -215,16 +247,21 @@ internal static class NativeIgeController
         int? playerId = int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var pid) ? pid : null;
         var playerName = step.Parameters.GetValueOrDefault("playerName");
 
-        if (action == "move_player_to_club")
-            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected,
-                Message = "Cannot verify the destination club. No move was sent." };
-        var isPlayerAction = action is "heal_player" or "remove_ban" or "set_ca_pa";
-        var navTarget = action == "toggle_unsackable" ? "current" : (isPlayerAction ? "player" : "club");
-        if (!await NavigateToTargetAsync(navTarget, playerId, playerName, ct))
+        var isPlayerAction = action is "heal_player" or "remove_ban" or "set_ca_pa" or "move_player_to_club";
+        var navTarget = action == "toggle_unsackable" ? "staff" : (isPlayerAction ? "player" : "club");
+        var header = await MainThreadDispatcher.RunAsync(GameStateReader.CaptureLightHeaderOnMainThread, ct);
+        var expected = navTarget == "staff" ? header.Save.ManagerName : navTarget == "club" ? header.Save.ClubName : playerName;
+        if (navTarget == "club" && NativeJobCentreController.IsUnemployed(header))
+            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected, Message = "There is no current club to edit." };
+        if (!await NavigateToTargetAsync(navTarget, playerId, expected, ct))
             return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected, Message = "FM27 did not open the requested IGE target." };
         await EnsureIgePanelOpenAsync(ct, isPlayerAction ? playerId : null);
+        if (!await MainThreadDispatcher.RunAsync(() => MatchesPanel(navTarget, expected), ct))
+            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected, Message = "IGE target did not match." };
         if (isPlayerAction && playerId.HasValue && await MainThreadDispatcher.RunAsync(ReadIgePlayerIdOnMainThread, ct) != playerId)
             return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected, Message = "The IGE player ID changed." };
+        if (action == "move_player_to_club" && playerId.HasValue)
+            return await StageMoveAsync(playerId.Value, step.Parameters.GetValueOrDefault("clubName", "").Trim(), ct);
         if (action == "heal_player")
         {
             var id = playerId ?? await MainThreadDispatcher.RunAsync(ReadIgePlayerIdOnMainThread, ct);
@@ -236,12 +273,25 @@ internal static class NativeIgeController
         switch (action)
         {
             case "heal_all_squad":
+                var injured = await MainThreadDispatcher.RunAsync(() => GameStateReader.ReadSquadListOnMainThread()
+                    .Where(p => p.IsInjured).Select(p => p.PlayerId).Distinct().ToList(), ct);
                 if (await ClickAnyMatchingIgeActionAsync(new[] { "移除所有伤病", "治愈全队", "解除伤病", "Heal Team", "Heal All", "Remove All Injuries" }, ct))
+                {
                     applied.Add("healed_squad");
+                    if (injured.Count > 0 && await VerifySquadFlagAsync(injured, "IsInjured", ct))
+                        return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied,
+                            ReadbackAfter = $"IsInjured=false for {injured.Count}/{injured.Count} previously injured first-team players",
+                            Message = "FM27 confirmed recovery for all injured players identified in the first team." };
+                }
                 break;
             case "remove_ban":
                 if (await ClickAnyMatchingIgeActionAsync(new[] { "移除所有禁赛", "解除停赛", "取消停赛", "Remove Ban", "Remove All Bans" }, ct))
+                {
                     applied.Add("ban_removed");
+                    if (playerId.HasValue && await VerifySquadFlagAsync([playerId.Value], "IsSuspended", ct))
+                        return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied,
+                            ReadbackAfter = "IsSuspended=false", Message = "FM27 reports that this player is not suspended." };
+                }
                 break;
             case "max_morale_and_familiarity":
                 if (await ClickAnyMatchingIgeActionAsync(new[] { "最大化战术理解力", "战术熟练度", "Tactical Familiarity" }, ct))
@@ -251,12 +301,29 @@ internal static class NativeIgeController
                 if (await ClickAnyMatchingIgeActionAsync(new[] { "移除所有不满", "Remove All Unhappiness" }, ct))
                     applied.Add("unhappiness_removed");
                 var (moraleOk, _) = await MainThreadDispatcher.RunAsync(
-                    () => ApplyIgeControlEditOnMainThread("select_option", "修改所有士气", "完美"), ct);
-                if (moraleOk) applied.Add("morale_perfect");
+                    () => GameStateReader.IsEnglishGame
+                        ? ApplyIgeControlEditOnMainThread("select_option", "Change All Morale", "Superb")
+                        : ApplyIgeControlEditOnMainThread("select_option", "修改所有士气", "完美"), ct);
+                if (moraleOk)
+                {
+                    applied.Add("morale_perfect");
+                    await Task.Delay(650, ct);
+                    var ready = await MainThreadDispatcher.RunAsync(() =>
+                    {
+                        var squad = GameStateReader.ReadSquadListOnMainThread();
+                        var panel = ReadCurrentIgePanelOnMainThread("club");
+                        return squad.Count > 0 && squad.All(p => p.Morale is "完美" or "Superb") &&
+                            panel.TargetTitle == expected && !panel.Actions.Any(a => a is "最大化战术理解力" or "Maximise Tactical Familiarity");
+                    }, ct);
+                    if (ready && applied.Contains("familiarity_maxed"))
+                        return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied,
+                            ReadbackAfter = "First-team morale at maximum and tactical action no longer enabled.",
+                            Message = "Confirmed first-team morale and tactical control state." };
+                }
                 break;
             case "toggle_unsackable":
                 return await EditFieldsAsync(navTarget, null,
-                    [("toggle", "不可解雇", "Unsackable", step.Parameters.GetValueOrDefault("enabled", "true"))], ct);
+                    [("toggle", "不可解雇", "Unsackable", step.Parameters.GetValueOrDefault("enabled", "true"))], ct, expected);
             case "set_ca_pa":
             case "set_finances":
             case "set_facilities":
@@ -266,30 +333,46 @@ internal static class NativeIgeController
                     "set_finances" => ("财政", "Finances"),
                     _ => ("设施", "Facilities")
                 };
-                await MainThreadDispatcher.RunAsync(() => TryClickIgeTabOrButtonOnMainThread(zh) || TryClickIgeTabOrButtonOnMainThread(en), ct);
-                await Task.Delay(400, ct);
+                if (!await SelectTabAsync(zh, ct) && !await SelectTabAsync(en, ct) &&
+                    !(action == "set_ca_pa" && await SelectTabAsync("Player Attributes", ct)))
+                    return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected, Message = "Required IGE tab not available." };
                 var fields = new[]
                 {
-                    ("set_ca_pa", "ca", "当前能力", "Current Ability"), ("set_ca_pa", "pa", "潜力", "Potential Ability"),
-                    ("set_finances", "bank_balance", "银行余额", "Balance"), ("set_finances", "transfer_budget", "转会预算", "Transfer Budget"),
+                    ("set_ca_pa", "ca", "当前能力", "Current Ability"), ("set_ca_pa", "pa", "潜在能力", "Potential Ability"),
+                    ("set_finances", "bank_balance", "结余", "Balance"), ("set_finances", "transfer_budget", "转会预算", "Transfer Budget"),
                     ("set_finances", "wage_budget", "工资预算", "Wage Budget"),
-                    ("set_facilities", "training_facilities", "训练设施", "Training Facilities"),
+                    ("set_facilities", "training_facilities", "训练", "Training Facilities"),
                     ("set_facilities", "youth_facilities", "青训设施", "Youth Facilities"),
-                    ("set_facilities", "youth_recruitment", "青年招募", "Youth Recruitment")
+                    ("set_facilities", "youth_recruitment", "青年球员招募", "Youth Recruitment")
                 };
                 return await EditFieldsAsync(navTarget, isPlayerAction ? playerId : null, fields
                     .Where(f => f.Item1 == action && step.Parameters.ContainsKey(f.Item2))
-                    .Select(f => ("set_field", f.Item3, f.Item4, step.Parameters[f.Item2])).ToList(), ct);
+                    .Select(f => ("set_field", f.Item3, f.Item4, step.Parameters[f.Item2])).ToList(), ct, expected);
         }
 
         return new GameActionApplyResult
         {
             Submitted = applied.Count > 0,
-            ObservedStatus = applied.Count > 0 ? VerificationStatus.Unverified : VerificationStatus.Failed,
+            ObservedStatus = applied.Count > 0 ? VerificationStatus.Unverified : VerificationStatus.Rejected,
             Message = applied.Count > 0
                 ? $"IGE invoked {string.Join(", ", applied)}. Inspect get_ige and any pending dialog. The final result is unverified."
                 : $"No matching controls for {action}. Read get_ige."
         };
+    }
+
+    private static async Task<bool> VerifySquadFlagAsync(List<int> ids, string flag, CancellationToken ct)
+    {
+        for (var i = 0; i < 8; i++)
+        {
+            await Task.Delay(250, ct);
+            if (await MainThreadDispatcher.RunAsync(() => ids.All(id =>
+            {
+                var bound = false;
+                var path = GameStateReader.VerifiedSquadPersonPath(id, ref bound);
+                return path is not null && bool.TryParse(BindingAccess.TryReadOrBindString($"{path}.{flag}", ref bound), out var value) && !value;
+            }), ct)) return true;
+        }
+        return false;
     }
 
     private static bool IsRemoveInjuriesAction(string action) =>
@@ -372,6 +455,8 @@ internal static class NativeIgeController
     private static async Task<bool> NavigateToTargetAsync(string targetType, int? targetId, string? targetName, CancellationToken ct)
     {
         if (targetType == "current") return true;
+        if (targetType == "staff" && !string.IsNullOrWhiteSpace(targetName) &&
+            await MainThreadDispatcher.RunAsync(() => MatchesPanel("staff", targetName), ct)) return true;
         if (targetType == "player" && targetId.HasValue &&
             await MainThreadDispatcher.RunAsync(ReadIgePlayerIdOnMainThread, ct) == targetId)
             return true;
@@ -401,6 +486,7 @@ internal static class NativeIgeController
 
         if (targetType == "club")
         {
+            await NativeScreenNavigation.NavigateAsync("portal", null, ct);
             return await MainThreadDispatcher.RunAsync(() =>
             {
                 foreach (var element in NativeUiTableHelper.AllElements())
@@ -419,7 +505,8 @@ internal static class NativeIgeController
     {
         bool IsReady() => expectedPlayerId is { } id
             ? ReadIgePlayerIdOnMainThread() == id
-            : FindIgePanelRootOnMainThread() is not null;
+            : FindIgePanelRootOnMainThread() is { } panel && EditingName(panel, out _).Length > 0 &&
+              SelectedTabs(panel).Count > 0;
         if (await MainThreadDispatcher.RunAsync(IsReady, ct))
             return;
 
@@ -458,16 +545,20 @@ internal static class NativeIgeController
 
         if (root is not null)
         {
-            title = NativeUiTableHelper.ReadPlainText(NativeUiTableHelper.FindDescendantNamed(root, "EditingPlayerName", 35)?.TryCast<TextElement>());
+            title = EditingName(root, out _);
             var seenActions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var seenFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             WalkSubtree(root, el =>
             {
                 if (!NativeUiTableHelper.IsShown(el)) return;
-                if (string.IsNullOrEmpty(title) && (el.name?.Contains("title", StringComparison.OrdinalIgnoreCase) ?? false) &&
-                    el.TryCast<TextElement>() is { } te && !string.IsNullOrWhiteSpace(te.text))
+                if (ActionCheckbox(el) is { } check && check.Label.Length > 0)
+                    fields.Add(new IgeFieldEntry { Label = check.Label, Kind = "checkbox", CurrentValue = check.Checked.ToString(), ControlName = el.name });
+                else if (el.TryCast<BindableIntEditBox>() is { m_textField: not null } integer && el.enabledInHierarchy)
                 {
-                    title = BindingAccess.CleanRichText(te.text);
+                    var label = FieldLabel(el);
+                    var limits = Bounds(el);
+                    if (label.Length > 0)
+                        fields.Add(new IgeFieldEntry { Label = label, Kind = "number", CurrentValue = integer.m_textField.value.ToString(),
+                            ControlName = "BindableIntEditBox", Minimum = limits.Min, Maximum = limits.Max });
                 }
                 else if (el.name == "RemoveAllInjuriesButton" && FindEnabledIgeActionButton(el) is not null)
                 {
@@ -482,39 +573,39 @@ internal static class NativeIgeController
                     {
                         if (!tabs.Contains(text, StringComparer.OrdinalIgnoreCase)) tabs.Add(text);
                     }
-                    else if (seenActions.Add(text))
+                    else if (NativeUiTableHelper.HasAncestorNamed(el, "QuickActionsFrame") && seenActions.Add(text))
                     {
                         actions.Add(text);
                     }
                 }
                 else if (el.enabledInHierarchy && el.TryCast<SICheckBox>() is { } cb)
                 {
-                    var label = GuessFieldLabel(el);
-                    if (!string.IsNullOrWhiteSpace(label) && seenFields.Add("cb:" + label))
+                    var label = FieldLabel(el);
+                    if (!string.IsNullOrWhiteSpace(label))
                         fields.Add(new IgeFieldEntry { Label = label, Kind = "checkbox", CurrentValue = cb.value.ToString(), ControlName = el.name });
                 }
                 else if (el.enabledInHierarchy && el.TryCast<FMCombobox>() is { m_numericInput: not null } box)
                 {
-                    var label = GuessFieldLabel(el);
-                    if (!string.IsNullOrWhiteSpace(label) && seenFields.Add("num:" + label))
+                    var label = FieldLabel(el);
+                    if (!string.IsNullOrWhiteSpace(label))
                         fields.Add(new IgeFieldEntry { Label = label, Kind = "number", CurrentValue = box.m_numericInput.value.ToString(), ControlName = el.name });
                 }
                 else if (el.enabledInHierarchy && el.TryCast<BindableTextEditBox>() is { m_textField: not null } tb)
                 {
-                    var label = GuessFieldLabel(el);
-                    if (!string.IsNullOrWhiteSpace(label) && seenFields.Add("txt:" + label))
+                    var label = FieldLabel(el);
+                    if (!string.IsNullOrWhiteSpace(label))
                         fields.Add(new IgeFieldEntry { Label = label, Kind = "text", CurrentValue = tb.m_textField.value ?? string.Empty, ControlName = el.name });
                 }
-                else if (el.enabledInHierarchy && el.TryCast<SIDropdown>() is { m_choices: { Count: > 0 } } dd)
+                else if (el.enabledInHierarchy && !NativeUiTableHelper.HasAncestorNamed(el, "IntervalsDropdown") && el.TryCast<SIDropdown>() is { m_choices: { Count: > 0 } } dd)
                 {
-                    var label = GuessFieldLabel(el);
-                    if (!string.IsNullOrWhiteSpace(label) && seenFields.Add("dd:" + label))
+                    var label = FieldLabel(el);
+                    if (!string.IsNullOrWhiteSpace(label))
                     {
                         var choices = new List<string>();
-                        for (var i = 0; i < Math.Min(dd.m_choices.Count, 20); i++)
+                        for (var i = 0; i < Math.Min(dd.m_choices.Count, 80); i++)
                         {
                             var c = BindingAccess.CleanRichText(GameActionExecutor.ExtractChoiceText(dd.m_choices[i]));
-                            if (!string.IsNullOrWhiteSpace(c)) choices.Add(c);
+                            choices.Add(c);
                         }
                         fields.Add(new IgeFieldEntry { Label = label, Kind = "dropdown", CurrentValue = dd.SelectedIndex.ToString(), ControlName = el.name, Choices = choices });
                     }
@@ -529,8 +620,9 @@ internal static class NativeIgeController
             TargetType = targetType,
             TargetTitle = title,
             Tabs = tabs,
+            ActiveTabs = root is null ? new() : SelectedTabs(root),
             Actions = actions.Take(40).ToList(),
-            Fields = fields.Take(60).ToList(),
+            Fields = fields,
             Note = isOpen ? null : "Official IGE is enabled; open panel or switch to a Club/Player/Staff screen to inspect editable fields."
         };
     }
@@ -550,7 +642,7 @@ internal static class NativeIgeController
         {
             if (matched || !NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) return;
 
-            if (op == "click_action" && el.TryCast<SIButton>() is { } btn)
+            if (op == "click_action" && NativeUiTableHelper.HasAncestorNamed(el, "QuickActionsFrame") && el.TryCast<SIButton>() is { } btn)
             {
                 var text = NativeGameFlow.ReadButtonText(btn);
                 var ev = NativeGameFlow.DescribeButtonEvents(btn);
@@ -561,9 +653,15 @@ internal static class NativeIgeController
                     if (matched) message = $"Clicked Official IGE action '{text}'.";
                 }
             }
+            else if (op == "toggle" && ActionCheckbox(el) is { } check &&
+                     check.Label.Equals(fieldName, StringComparison.OrdinalIgnoreCase) && bool.TryParse(value, out var desired))
+            {
+                matched = check.Checked == desired || NativeUiTableHelper.ClickButton(check.Button);
+                message = $"Official IGE switch '{fieldName}' requested={desired}";
+            }
             else if (op == "toggle" && el.TryCast<SICheckBox>() is { } cb)
             {
-                var label = GuessFieldLabel(el);
+                var label = FieldLabel(el);
                 if (label.Equals(fieldName, StringComparison.OrdinalIgnoreCase))
                 {
                     if (!bool.TryParse(value, out var want)) return;
@@ -572,10 +670,18 @@ internal static class NativeIgeController
                     message = $"Toggled Official IGE '{label}' -> {want}.";
                 }
             }
+            else if (op == "set_field" && el.TryCast<BindableIntEditBox>() is { m_textField: not null } number &&
+                FieldLabel(el).Equals(fieldName, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!int.TryParse(value, out var amount) || !number.m_range.InRangeInclusive(amount) ||
+                    NativeUiTableHelper.HasAncestorNamed(el, "ReputationElement") && amount is < 1 or > 10000) return;
+                number.m_textField.value = amount;
+                matched = true;
+            }
             else if (op == "set_field" && el.TryCast<FMCombobox>() is { m_numericInput: not null } box &&
                      long.TryParse(value, out var longVal))
             {
-                var label = GuessFieldLabel(el);
+                var label = FieldLabel(el);
                 if (label.Equals(fieldName, StringComparison.OrdinalIgnoreCase))
                 {
                     if (NativeFormAndPersonHelper.SetComboboxLongOnMainThread(box, longVal))
@@ -587,7 +693,7 @@ internal static class NativeIgeController
             }
             else if (op == "set_field" && el.TryCast<BindableTextEditBox>() is { m_textField: not null } tb)
             {
-                var label = GuessFieldLabel(el);
+                var label = FieldLabel(el);
                 if (label.Equals(fieldName, StringComparison.OrdinalIgnoreCase))
                 {
                     tb.m_textField.value = value;
@@ -599,7 +705,7 @@ internal static class NativeIgeController
             }
             else if (op == "select_option" && el.TryCast<SIDropdown>() is { m_choices: { Count: > 0 } } dd)
             {
-                var label = GuessFieldLabel(el);
+                var label = FieldLabel(el);
                 if (label.Equals(fieldName, StringComparison.OrdinalIgnoreCase))
                 {
                     for (var i = 0; i < dd.m_choices.Count; i++)
@@ -619,6 +725,7 @@ internal static class NativeIgeController
             }
         });
 
+        if (matched) GameStateReader.ClearOmniscientCache();
         return (matched, message);
     }
 
@@ -682,19 +789,6 @@ internal static class NativeIgeController
             closed = true;
         }
         return closed;
-    }
-
-    private static string GuessFieldLabel(VisualElement el)
-    {
-        var row = el.parent;
-        for (var depth = 0; depth < 3 && row is not null; depth++)
-        {
-            var text = NativeGameFlow.ReadButtonText(row);
-            if (!string.IsNullOrWhiteSpace(text) && text.Length <= 80)
-                return text;
-            row = row.parent;
-        }
-        return el.name ?? string.Empty;
     }
 
     private static void WalkSubtree(VisualElement root, Action<VisualElement> visit)

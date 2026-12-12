@@ -4,6 +4,10 @@
 
 An MCP server for Football Manager 27 on Windows. Open the game from Steam and use your own agent session for game data and previews. After you confirm a change, the MCP submits it and reads back the result from FM27.
 
+## v2.3.2
+
+The official editor checks the selected person or club, active tabs and control types. Staff reputation has separate current, home and world values under Hidden Attributes. Each verified career task starts with a fresh context in the same chat.
+
 ## v2.3.1
 
 Job Centre checks vacancies across pages. Date-limited advancement requests a stop during processing and reports the observed date. The [private career site](integrations/career-archive/README.md#自动续接) can queue, pause, and resume career turns.

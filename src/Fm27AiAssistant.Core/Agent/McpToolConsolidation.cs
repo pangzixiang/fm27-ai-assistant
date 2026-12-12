@@ -46,8 +46,8 @@ public static class McpToolConsolidation
         Tool("propose_contract_offer", "Stage negotiation. start_free_agent needs player_id and player_name.", """{"operation":{"type":"string","enum":["start_renewal","start_free_agent","ask_agent","set_promises","submit_offer","finalize","walk_away"]},"title":{"type":"string"},"rationale":{"type":"string"},"player_id":{"type":"integer"},"player_name":{"type":"string"},"wage":{"type":"integer","minimum":0},"length_years":{"type":"integer","minimum":1,"maximum":8},"playing_time":{"type":"string"}}""", "operation", "title", "rationale"),
         Tool("get_club_management", "Club, jobs and board. May navigate. Job Centre reads native job indices. Check rowsComplete before ruling out vacancies.", """{"allow_navigation":{"type":"boolean"},"section":{"type":"string","enum":["finances_and_staff","responsibilities","board_and_vision","confidence","job_centre"]},"view":{"type":"string","enum":["vacancies","security"],"default":"vacancies"},"search":{"type":"string"}}""", "section"),
         Tool("propose_club_management", "Stage staff, board, player or career action.", """{"staff_id":{"type":"integer"},"section":{"type":"string","enum":["responsibility","staff","board","interaction","career"]},"title":{"type":"string"},"rationale":{"type":"string"},"duty":{"type":"string"},"assignee":{"type":"string"},"operation":{"type":"string","enum":["hire","renew","terminate","place_advert","praise_training","criticise_training","praise_form","criticise_form","praise_conduct","warn_player","discipline_player","hold_team_meeting","apply_job","apply_all_jobs","declare_interest","withdraw_application","resign_club","resign_nation"]},"staff_name":{"type":"string"},"role":{"type":"string"},"expected_current":{"type":"string"},"category":{"type":"string"},"request":{"type":"string"},"player_id":{"type":"integer"},"player_name":{"type":"string"},"club_name":{"type":"string"},"job_index":{"type":"integer","minimum":0}}""", "section", "title", "rationale"),
-        Tool("get_ige", "Editor panel or hidden profile. open_panel defaults true.", """{"allow_navigation":{"type":"boolean"},"mode":{"type":"string","enum":["panel","hidden_profile"]},"target_type":{"type":"string","enum":["current","club","player","staff"],"default":"current"},"target_id":{"type":"integer"},"target_name":{"type":"string"},"tab":{"type":"string"},"open_panel":{"type":"boolean","default":true},"query":{"type":"string"},"player_name":{"type":"string"}}""", "mode"),
-        Tool("propose_ige", "Stage an official editor change.", """{"mode":{"type":"string","enum":["edit","quick_action"]},"title":{"type":"string"},"rationale":{"type":"string"},"target_type":{"type":"string","enum":["current","club","player","staff"],"default":"current"},"target_id":{"type":"integer"},"target_name":{"type":"string"},"tab":{"type":"string"},"operation":{"type":"string","enum":["set_field","toggle","select_option","click_action","close_panel"]},"field_name":{"type":"string"},"value":{"type":"string"},"action":{"type":"string","enum":["heal_player","heal_all_squad","remove_ban","set_ca_pa","set_finances","set_facilities","toggle_unsackable","move_player_to_club","max_morale_and_familiarity"]},"player_id":{"type":"integer"},"player_name":{"type":"string"},"ca":{"type":"integer","minimum":1,"maximum":200},"pa":{"type":"integer","minimum":1,"maximum":200},"bank_balance":{"type":"integer"},"transfer_budget":{"type":"integer"},"wage_budget":{"type":"integer"},"training_facilities":{"type":"integer","minimum":1,"maximum":20},"youth_facilities":{"type":"integer","minimum":1,"maximum":20},"youth_recruitment":{"type":"integer","minimum":1,"maximum":20},"club_name":{"type":"string"},"enabled":{"type":"boolean"}}""", "mode", "title", "rationale"),
+        Tool("get_ige", "Official editor. Check targetTitle and activeTabs. Staff hidden_profile opens the staff attributes panel, player hidden_profile needs query. Use exact field labels.", """{"allow_navigation":{"type":"boolean"},"mode":{"type":"string","enum":["panel","hidden_profile"]},"target_type":{"type":"string","enum":["current","club","player","staff"],"default":"current"},"target_id":{"type":"integer"},"target_name":{"type":"string"},"tab":{"type":"string"},"open_panel":{"type":"boolean","default":true},"query":{"type":"string"},"player_name":{"type":"string"}}""", "mode"),
+        Tool("propose_ige", "Stage an official editor change on one verified target. Use exact tab and field_name from get_ige, including separate reputation values.", """{"mode":{"type":"string","enum":["edit","quick_action"]},"title":{"type":"string"},"rationale":{"type":"string"},"target_type":{"type":"string","enum":["current","club","player","staff"],"default":"current"},"target_id":{"type":"integer"},"target_name":{"type":"string"},"tab":{"type":"string"},"operation":{"type":"string","enum":["set_field","toggle","select_option","click_action","close_panel"]},"field_name":{"type":"string"},"value":{"type":"string"},"action":{"type":"string","enum":["heal_player","heal_all_squad","remove_ban","set_ca_pa","set_finances","set_facilities","toggle_unsackable","move_player_to_club","max_morale_and_familiarity"]},"player_id":{"type":"integer"},"player_name":{"type":"string"},"ca":{"type":"integer","minimum":1,"maximum":200},"pa":{"type":"integer","minimum":1,"maximum":200},"bank_balance":{"type":"integer"},"transfer_budget":{"type":"integer"},"wage_budget":{"type":"integer"},"training_facilities":{"type":"integer","minimum":1,"maximum":20},"youth_facilities":{"type":"integer","minimum":1,"maximum":20},"youth_recruitment":{"type":"integer","minimum":1,"maximum":20},"club_name":{"type":"string"},"enabled":{"type":"boolean"}}""", "mode", "title", "rationale"),
         Tool("propose_batch", "Up to 30 ordered proposals, no nesting. Stops on failure.", """{"title":{"type":"string"},"rationale":{"type":"string"},"items":{"type":"array","minItems":1,"maxItems":30,"items":{"type":"object","required":["tool","arguments"],"additionalProperties":false,"properties":{"tool":{"type":"string"},"arguments":{"type":"object"}}}}}""", "title", "rationale", "items")
     });
 
@@ -109,6 +109,8 @@ public static class McpToolConsolidation
             "propose_transfer_action" => ResolveTransferAction(arguments),
             "get_club_management" => ResolveClubRead(arguments),
             "propose_club_management" => ResolveClubWrite(arguments),
+            "get_ige" when Text(arguments, "mode") == "hidden_profile" && Text(arguments, "target_type") == "staff"
+                => ResolveStaffHidden(arguments),
             "get_ige" => Text(arguments, "mode") == "hidden_profile"
                 ? ("get_ige_player_hidden_profile", Project("get_ige_player_hidden_profile", arguments))
                 : ("get_ige_panel_state", Project("get_ige_panel_state", arguments)),
@@ -317,6 +319,18 @@ public static class McpToolConsolidation
             CopyInto(arguments, bag, "player_id", "target_player_id");
         }
         return Done(bag);
+    }
+
+    private static (string, JsonElement) ResolveStaffHidden(JsonElement args)
+    {
+        var fields = ProjectBag("get_ige_panel_state", args);
+        if (!fields.ContainsKey("target_name") && Text(args, "query") is { Length: > 0 } query)
+        {
+            if (int.TryParse(query, out var id)) fields["target_id"] = JsonSerializer.SerializeToElement(id);
+            else fields["target_name"] = Str(query);
+        }
+        fields["tab"] = Str("隐藏属性");
+        return ("get_ige_panel_state", Done(fields));
     }
 
     private static Dictionary<string, JsonElement> ProposalBase(JsonElement arguments) => new()

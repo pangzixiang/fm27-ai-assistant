@@ -35,7 +35,7 @@ internal static class SteamBuildGate
 
         var manifest = Path.Combine(steamApps.FullName, "appmanifest_4530370.acf");
         if (!File.Exists(manifest)) return new(false, "FM27 Steam manifest was not found.");
-        var contents = File.ReadAllText(manifest);
+        var contents = ReadManifest(manifest, File.ReadAllText);
         var build = ReadField(contents, "buildid");
         if (ReadField(contents, "appid") != "4530370" ||
             !ReadField(contents, "installdir").Equals(game.Name, StringComparison.OrdinalIgnoreCase))
@@ -55,6 +55,20 @@ internal static class SteamBuildGate
         }
 
         return new(true, $"FM27 Steam build {build} matched the supported fingerprints.", build);
+    }
+
+    // Steam can hold its manifest for a brief write during -applaunch.
+    // Retry only sharing/lock violations and still verify the complete file.
+    internal static string ReadManifest(string path, Func<string, string> read)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try { return read(path); }
+            catch (IOException ex) when (attempt < 7 && (ex.HResult & 0xffff) is 32 or 33)
+            {
+                Thread.Sleep(Math.Min(400, 50 << attempt));
+            }
+        }
     }
 
     private static string ReadField(string contents, string key) => Regex.Match(contents,

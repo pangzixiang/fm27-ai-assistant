@@ -310,7 +310,7 @@ internal static class NativeGameFlow
 
                 var uiTitle = !string.IsNullOrWhiteSpace(titleText) ? BindingAccess.CleanRichText(titleText) : (managerDialog?.Title ?? string.Empty);
                 var uiBodyText = !string.IsNullOrWhiteSpace(descText) ? BindingAccess.CleanRichText(descText) : (managerDialog?.Body ?? string.Empty);
-                return new ActiveDialogSnapshot
+                return NativeIgeController.DescribePicker(new ActiveDialogSnapshot
                 {
                     IsOpen = true,
                     Title = uiTitle,
@@ -320,12 +320,12 @@ internal static class NativeGameFlow
                     CancelLabel = secondary ?? (buttons.Count > 1 ? buttons[^1] : null),
                     ActionGuidance = MatchDialogRules.BuildActionGuidance(uiTitle, uiBodyText),
                     Buttons = buttons
-                };
+                });
             }
         }
         catch { }
 
-        return managerDialog;
+        return managerDialog ?? NativeIgeController.ReadMoveTerms(out _, out _);
     }
 
     internal static VisualElement? FindActiveUiDialogRootOnMainThread()
@@ -990,7 +990,8 @@ internal static class NativeGameFlow
                 FlowState = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct) };
         var beforeIdentity = DialogIdentity.From(before);
         var submitted = await MainThreadDispatcher.RunAsync(() =>
-            ReadActiveDialogOnMainThread()?.DialogKey == before.DialogKey && TryAnswerDialogOnMainThread(action, buttonLabel), ct);
+            ReadActiveDialogOnMainThread()?.DialogKey == before.DialogKey &&
+            (NativeIgeController.AnswerMove(before, action, buttonLabel, key) ?? TryAnswerDialogOnMainThread(action, buttonLabel)), ct);
         if (!submitted)
             return Fail($"Could not invoke dialog action '{action}' on '{before.Title}'.");
 

@@ -3,6 +3,13 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.2] - 2026-12-12
+
+- 编辑器识别整数输入框、原生标签、勾选按钮及嵌套页签。增加编辑对象、当前页、数值范围与滚动读取。职员隐藏档案使用官方职员面板。
+- 修正财政、设施、球员能力、不可解雇等操作的字段匹配。多字段请求先核对输入。回执保留游戏实际金额，修改后清理隐藏档案缓存。球员转队先选俱乐部，再核对条款，两次确认使用各自的弹窗标识。
+- 助教站每轮按原聊天的版本与执行代数申请空白上下文。保留已验证存档、队列编号、历史和玩家指令。普通聊天不会停止续接。
+- 启动时遇到 Steam 清单临时共享锁会短暂重试，仍需通过构建号和文件指纹检查。
+
 ## [2.3.1] - 2026-12-12
 
 - 职位中心按列读取工作状态与财政，跨页合并空缺并保留原表索引。区分空缺、已申请和现任主帅。未读全时返回提示。
