@@ -121,6 +121,7 @@ public sealed class MainThreadDispatcher : MonoBehaviour
             if (Stopwatch.GetTimestamp() - started >= Stopwatch.Frequency / 500) break;
         }
 
+        NativeAdvanceLimit.TickOnMainThread();
         LiveMatchEventWatcher.TickOnMainThread();
     }
 }

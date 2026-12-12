@@ -1,3 +1,5 @@
+using Fm27AiAssistant.Core.Models;
+
 namespace Fm27AiAssistant.Core.Domain;
 
 /// <summary>
@@ -24,6 +26,7 @@ public sealed record ParsedJobCentreRow(
     public bool IsVacant =>
         !IsApplicationPending &&
         (string.Equals(Manager, "-", StringComparison.Ordinal) ||
+         Status == "空缺" ||
          Status.Contains("可用", StringComparison.OrdinalIgnoreCase) ||
          Status.Contains("Available", StringComparison.OrdinalIgnoreCase) ||
          Status.Contains("Vacant", StringComparison.OrdinalIgnoreCase));
@@ -55,7 +58,7 @@ public static class JobCentreRowRules
 
     private static readonly string[] ExactJobStatuses =
     [
-        "可用的", "可用", "工作申请中", "申请中", "已申请",
+        "空缺", "可用的", "可用", "工作申请中", "申请中", "已申请",
         "极不稳", "非常不稳", "很不稳", "岌岌可危", "不稳", "不稳定", "略微不稳", "不稳妥", "非常不稳妥", "极其不稳妥",
         "稳定", "稳固", "很稳定", "非常稳定", "非常稳固", "安全", "很安全", "非常安全", "不可动摇",
         "Available", "Vacant", "Applied", "Pending", "Under Review", "Application Submitted",
@@ -72,7 +75,32 @@ public static class JobCentreRowRules
     {
         if (string.IsNullOrWhiteSpace(detailHeaderText) || string.IsNullOrWhiteSpace(targetClub))
             return false;
-        return detailHeaderText.Contains(targetClub.Trim(), StringComparison.OrdinalIgnoreCase);
+        var text = detailHeaderText.Trim();
+        return new[] { "经理职位", "主教练职位", "Manager Job", "Head Coach Job" }
+            .Any(suffix => text.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(text[..^suffix.Length].Trim(), targetClub.Trim(), StringComparison.OrdinalIgnoreCase));
+    }
+
+    // FM27 puts club + competition in the same column. National teams may repeat their
+    // name in the nation column, and use "-" for both manager and finances.
+    public static bool TryReadColumns(IReadOnlyList<ScreenCell> cells, out ParsedJobCentreRow parsed)
+    {
+        parsed = null!;
+        string Value(string key, int index = 0) => cells.FirstOrDefault(c => c.ColumnId == key)
+            ?.Values.ElementAtOrDefault(index)?.Trim() ?? "";
+        var team = Value("team");
+        var manager = Value("manager");
+        var status = Value("jobsecurity");
+        if (team.Length == 0 || team == "-" || IsReputationCell(team) || manager.Length == 0 ||
+            status.Length == 0 || team is "经理职位" or "主教练职位" or "Manager Job") return false;
+        var league = Value("team", 1);
+        var reputation = Value("rating");
+        var nation = Value("nation");
+        var rank = Value("position");
+        var finances = Value("finances");
+        var raw = string.Join(" | ", new[] { manager, team, league, reputation, nation, rank, status, finances });
+        parsed = new(manager, team, league, reputation, nation, rank, status, finances, raw);
+        return true;
     }
 
     public static bool IsJobStatusCell(string? cell)
@@ -119,7 +147,7 @@ public static class JobCentreRowRules
         if (cells.Count < 5 || IsHeaderRow(cells)) return false;
 
         var statusIndex = -1;
-        for (var i = 3; i < cells.Count; i++)
+        for (var i = 3; i < Math.Min(7, cells.Count); i++)
         {
             if (IsJobStatusCell(cells[i]))
             {
@@ -132,7 +160,8 @@ public static class JobCentreRowRules
         var manager = cells[0].Trim();
         var club = cells[1].Trim();
         // When StreamedListView is mid-bind, Club/League text elements are still blank so Reputation shifts into index 1.
-        if (string.IsNullOrWhiteSpace(club) || IsReputationCell(club)) return false;
+        if (string.IsNullOrWhiteSpace(club) || IsReputationCell(club) ||
+            club is "经理职位" or "主教练职位" or "Manager Job") return false;
 
         var status = cells[statusIndex].Trim();
         var finances = statusIndex + 1 < cells.Count ? cells[statusIndex + 1].Trim() : string.Empty;

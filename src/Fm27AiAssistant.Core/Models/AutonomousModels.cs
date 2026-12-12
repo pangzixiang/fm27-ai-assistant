@@ -74,6 +74,16 @@ public sealed record GameFlowStateSnapshot
 
 public static class GameFlowRules
 {
+    public static DateOnly AdvanceDeadline(DateOnly start, int maxDays, DateOnly? target)
+    {
+        var last = DateOnly.FromDayNumber(Math.Min(DateOnly.MaxValue.DayNumber,
+            start.DayNumber + Math.Clamp(maxDays, 1, 60)));
+        return target is { } goal && goal < last ? goal : last;
+    }
+
+    public static bool ReachedExactDate(DateOnly current, DateOnly target, bool processing) =>
+        !processing && current == target;
+
     public static bool IsNeedActionState(string? continueState) =>
         string.Equals(continueState, "NeedAction", StringComparison.OrdinalIgnoreCase);
 
@@ -577,6 +587,8 @@ public sealed record IgePanelStateSnapshot
 
 public sealed record JobVacancyEntry
 {
+    public bool IsVacant { get; init; }
+    public bool IsApplicationPending { get; init; }
     public int Index { get; init; }
     public string ClubOrNation { get; init; } = string.Empty;
     public string Role { get; init; } = string.Empty;
@@ -592,6 +604,10 @@ public sealed record JobCentreSnapshot
     public bool IsPageOpen { get; init; }
     public string View { get; init; } = "vacancies"; // vacancies | security
     public List<JobVacancyEntry> Vacancies { get; init; } = new();
+    public int? AdvertisedVacancies { get; init; }
+    public int? TableRowCount { get; init; }
+    public bool RowsComplete { get; init; }
+    public int RowsRead { get; init; }
     public List<string> AvailableActions { get; init; } = new();
     public string? Note { get; init; }
 }

@@ -4,6 +4,10 @@
 
 An MCP server for Football Manager 27 on Windows. Open the game from Steam and use your own agent session for game data and previews. After you confirm a change, the MCP submits it and reads back the result from FM27.
 
+## v2.3.1
+
+Job Centre checks vacancies across pages. Date-limited advancement requests a stop during processing and reports the observed date. The [private career site](integrations/career-archive/README.md#自动续接) can queue, pause, and resume career turns.
+
 ## Connecting to v2.3.0
 
 All 50 tool names remain available. Each new MCP session starts in `assisted` mode. Check the active save after reconnecting and use `set_autonomy_policy` in the same session with the player's consent. Direct actions such as advancing, loading and saving require `supervised` or `full_auto`. The latter also confirms proposals automatically. Background clients should pass `allow_navigation=false` where supported. After a disconnect, check the original request with `check_proposal` and verify the game state before retrying.

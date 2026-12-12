@@ -40,6 +40,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 - **收件箱与全局提醒**：`get_inbox(mode="list", filter="all"|"unread"|"must_respond"|"tasks")` 列表；`get_inbox(mode="message", message_id=...)` 读正文与动作；`get_inbox(mode="alerts")` 查伤病、停赛、外租、财政债务与全局提醒。下拉型邮件的 `actions` 展开为 `"<菜单>: <选项>"`；遇到 `NativeResponseRequired` 或必答信无动作且 `grouping=0` 时调一次 `advance_game(mode="step")`。
 - **弹窗**：`respond_dialog` 若同一弹窗重弹返回 `Rejected`（`reopened=true`），需游戏内处理勿死循环；若弹出下一个不同弹窗则按 `flowState.activeDialog` 继续应答。
 - **发布会与下拉题**：`PressConferencePending` 时调 `advance_game(mode="step")` 进入；`respond_conversation` 同时支持按钮与 `SpeakToAction` 下拉选择型问题（如「选择一支球队 >」），按 `option_index` 作答；`end_talk` 若弹出确认框再调 `respond_dialog`。
+- **按日期推进**用 `advance_game(mode="until_date",target_date="YYYY-MM-DD",max_days=剩余天数)`。v2.3.1 在游戏结算中请求停在日期与日数预算较早者。只有实际结算在指定日才算 `targetReached=true`。日期已过时先核对现场，禁止重发。
 - **长推进回执**：`advance_game` 返回 `PendingInGame` 或 `flowStateNeedsRefresh=true` 时，用 `wait_for_state_change(until="settled", expected_save_branch=原分支)` 等结算后重读。
 
 ## 3. 战术、新建空槽、首发与定位球
@@ -89,6 +90,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
   - 转会操作：`propose_transfer_action(section="bid"|"respond_offer"|"player_status", ...)`（若报价带 `inboxMessageId` 用 `respond_inbox_message`，带 `ta:p*:r*` 用 `section="respond_offer"` 传 `offer_id` + `expected_player`）。
   - 合同续约/自由身签约：`propose_contract_offer(operation="start_renewal"|"start_free_agent"|"ask_agent"|"set_promises"|"submit_offer"|"finalize"|"walk_away")`；`start_renewal`/`start_free_agent` 自动确认「开始合同协商？」原生弹窗并轮询最长 10s 确认面板打开后才返回 `Applied`。若经纪人当场拒绝仅剩 `退出会谈`，用 `respond_conversation(action="reply", option_index=0)` 退出。
 - **俱乐部管理与主帅生涯**：
+  - 职位中心主动读取会翻页，先核对 `rowsComplete`、`advertisedVacancies` 和 `isVacant`。被动读取只看已加载的行，未读全就不能断定没有合适空缺。搜索保留原表 index，申请前按完整俱乐部名称和原行复核。
   - 查：`get_club_management(section="finances_and_staff"|"responsibilities"|"board_and_vision"|"job_centre", view="vacancies"|"security")`（失业寻职若 `isPageOpen=false` 先 `navigate_to_screen(screen="portal")`）。
   - 改：`propose_club_management(section="responsibility"|"staff"|"board"|"interaction"|"career", ...)`。
 - **官方核武（IGE）**：`get_ige(mode="panel"|"hidden_profile")` 与 `propose_ige(mode="edit"|"quick_action")`，仅在开启 IGE 的存档生效。

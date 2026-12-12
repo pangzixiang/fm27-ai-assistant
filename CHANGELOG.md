@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.1] - 2026-12-12
+
+- 职位中心按列读取工作状态与财政，跨页合并空缺并保留原表索引。区分空缺、已申请和现任主帅。未读全时返回提示。
+- 按日期推进时在游戏结算过程中请求停下，目标日与最大天数取先到者。以实际回读判断是否到达，错过目标时报告实际日期。
+- 私人助教站新增 PostgreSQL 续接队列和网页控制，安装说明见 [生涯档案](integrations/career-archive/README.md#自动续接)。
+
 ## [2.3.0] - 2026-12-12
 
 - 保留 [50 个 MCP 入口](docs/MCP-2.3.0.md)。按连接隔离自治策略，默认辅助模式禁止直接写入。重连后核对分支并按授权重新设置策略。明确设置过的赛前备份开关在同一连接内保留。

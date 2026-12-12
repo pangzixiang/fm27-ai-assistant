@@ -15,7 +15,7 @@ namespace Fm27AiAssistant.Plugin.Runtime;
 /// (unemployed job hunting, applying for vacancies, declaring interest, withdrawing applications, and resigning).
 /// Works both while employed and after being sacked / unemployed.
 /// </summary>
-internal static class NativeJobCentreController
+internal static partial class NativeJobCentreController
 {
     private static readonly string[] CareerTabLabels = { "生涯", "Career", "我的个人资料", "My Profile" };
     private static readonly string[] JobCentreLabels = { "经理岗位空缺", "岗位空缺", "工作中心", "职缺", "职位空缺", "求职", "Job Centre", "Job Center", "Job Vacancies", "Manager Jobs", "Available Jobs" };
@@ -51,42 +51,13 @@ internal static class NativeJobCentreController
         return await WaitForJobCentreRowsAsync(view, search, ct);
     }
 
-    private static async Task<JobCentreSnapshot> WaitForJobCentreRowsAsync(string view, string? search, CancellationToken ct)
-    {
-        var snapshot = await MainThreadDispatcher.RunAsync(() => ReadJobCentreOnMainThread(view, search), ct);
-        if (!snapshot.IsPageOpen)
-            return snapshot;
-
-        // FM27 mounts Job Centre buttons ("申请所有职位") before its StreamedListView finishes binding
-        // all club/league/nation text elements (~500-1500ms). Poll briefly until rows settle completely.
-        var lastCount = snapshot.Vacancies.Count;
-        var stableTicks = 0;
-        for (var attempt = 0; attempt < 10; attempt++)
-        {
-            var fullyPopulated = snapshot.Vacancies.Count > 0 &&
-                                 snapshot.Vacancies.All(v => !string.IsNullOrWhiteSpace(v.ClubOrNation) &&
-                                                             !JobCentreRowRules.IsReputationCell(v.ClubOrNation) &&
-                                                             v.RawRow.Split('|').Length >= 5);
-            if (fullyPopulated && snapshot.Vacancies.Count == lastCount && ++stableTicks >= 2)
-                return snapshot;
-            if (!fullyPopulated) stableTicks = 0;
-            lastCount = snapshot.Vacancies.Count;
-
-            await Task.Delay(250, ct);
-            snapshot = await MainThreadDispatcher.RunAsync(() => ReadJobCentreOnMainThread(view, search), ct);
-            if (!snapshot.IsPageOpen)
-                return snapshot;
-        }
-        return snapshot;
-    }
-
     public static async Task<bool> NavigateToJobCentreAsync(string view, CancellationToken ct)
     {
         var header = await MainThreadDispatcher.RunAsync(GameStateReader.CaptureLightHeaderOnMainThread, ct);
         if (!header.Save.IsLoaded || header.Match.IsDuringMatch)
             return false;
 
-        if (view == "vacancies" && await MainThreadDispatcher.RunAsync(() => ReadJobCentreOnMainThread(view, null).IsPageOpen, ct))
+        if (await MainThreadDispatcher.RunAsync(() => JobTable() is not null, ct))
             return true;
 
         var labels = view == "security" ? JobSecurityLabels : JobCentreLabels;
@@ -100,7 +71,7 @@ internal static class NativeJobCentreController
         if (portal.Navigated)
         {
             var career = await NativeScreenNavigation.OpenSecondaryPageAsync(view, NativeScreenNavigation.PortalGuid,
-                "生涯", "Career", null, () => ReadJobCentreOnMainThread(view, null).IsPageOpen, ct, labels);
+                "生涯", "Career", null, () => JobTable() is not null, ct, labels);
             if (career.Navigated) return true;
         }
 
@@ -122,7 +93,7 @@ internal static class NativeJobCentreController
         for (var attempt = 0; attempt < 5; attempt++)
         {
             await Task.Delay(250, ct);
-            if (await MainThreadDispatcher.RunAsync(() => ReadJobCentreOnMainThread(view, null).IsPageOpen, ct))
+            if (await MainThreadDispatcher.RunAsync(() => JobTable() is not null, ct))
                 return true;
         }
         return false;
@@ -162,89 +133,10 @@ internal static class NativeJobCentreController
         }
     }
 
-    public static JobCentreSnapshot ReadJobCentreOnMainThread(string view, string? search)
+    private static JobCentreSnapshot ReadJobCentreOnMainThread(string view, string? search)
     {
-        var header = GameStateReader.CaptureLightHeaderOnMainThread();
-        var unemployed = IsUnemployed(header);
-        var vacancies = new List<JobVacancyEntry>();
-        var actions = new List<string>();
-        var isPageOpen = false;
-
-        try
-        {
-            // Inspect visible buttons for job actions
-            var seenActions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var el in NativeUiTableHelper.AllElements())
-            {
-                if (!NativeUiTableHelper.IsShown(el)) continue;
-                if (el.TryCast<SIButton>() is not { } btn) continue;
-                var text = NativeGameFlow.ReadButtonText(btn);
-                var ev = NativeGameFlow.DescribeButtonEvents(btn);
-                var isJobControl = ev.Contains("ApplyForJob", StringComparison.OrdinalIgnoreCase) ||
-                    ev.Contains("ApplyForAllJobs", StringComparison.OrdinalIgnoreCase) ||
-                    ev.Contains("DeclareInterestInJob", StringComparison.OrdinalIgnoreCase) ||
-                    text.Contains("申请职位", StringComparison.OrdinalIgnoreCase) ||
-                    text.Contains("申请执教", StringComparison.OrdinalIgnoreCase) ||
-                    text.Contains("申请所有职位", StringComparison.OrdinalIgnoreCase) ||
-                    text.Contains("公开表示对这个职位感兴趣", StringComparison.OrdinalIgnoreCase) ||
-                    text.Contains("Apply for Job", StringComparison.OrdinalIgnoreCase);
-                isPageOpen |= isJobControl;
-                if (!el.enabledInHierarchy) continue;
-
-                if (isJobControl ||
-                    ev.Contains("Resign", StringComparison.OrdinalIgnoreCase) ||
-                    text.Contains("申请", StringComparison.OrdinalIgnoreCase) ||
-                    text.Contains("表达兴趣", StringComparison.OrdinalIgnoreCase) ||
-                    text.Contains("撤回", StringComparison.OrdinalIgnoreCase) ||
-                    text.Contains("辞职", StringComparison.OrdinalIgnoreCase) ||
-                    text.Contains("Apply", StringComparison.OrdinalIgnoreCase) ||
-                    text.Contains("Declare Interest", StringComparison.OrdinalIgnoreCase) ||
-                    text.Contains("Resign", StringComparison.OrdinalIgnoreCase))
-                {
-                    var label = string.IsNullOrWhiteSpace(text) ? ev : text;
-                    if (seenActions.Add(label)) actions.Add(label);
-                }
-            }
-
-            // Read visible StreamedListView / StreamedTable rows on Job Centre (supports both compact 5-col and widescreen 7/8-col layouts)
-            var laidRows = NativeUiTableHelper.LaidRows();
-            for (var i = 0; i < laidRows.Count; i++)
-            {
-                var cells = ReadRowCells(laidRows[i].Row);
-                if (!JobCentreRowRules.TryParseRow(cells, out var parsed)) continue;
-
-                isPageOpen = true;
-                if (!string.IsNullOrWhiteSpace(search) &&
-                    !parsed.RawRow.Contains(search, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                vacancies.Add(new JobVacancyEntry
-                {
-                    Index = vacancies.Count,
-                    ClubOrNation = parsed.Club,
-                    Role = parsed.FormatRole(),
-                    LeagueOrStatus = parsed.FormatLeagueOrStatus(),
-                    RawRow = parsed.RawRow
-                });
-            }
-        }
-        catch { }
-
-        return new JobCentreSnapshot
-        {
-            IsUnemployed = unemployed,
-            ManagerName = header.Save.ManagerName,
-            CurrentClub = unemployed ? "Unemployed" : header.Save.ClubName,
-            IsPageOpen = isPageOpen,
-            View = view,
-            Vacancies = isPageOpen ? vacancies.Take(80).ToList() : new List<JobVacancyEntry>(),
-            AvailableActions = actions.Take(20).ToList(),
-            Note = !isPageOpen
-                ? DescribeJobCentreNavigationFailureOnMainThread()
-                : (vacancies.Count == 0 ? "No matching job vacancies currently listed." : null)
-        };
+        var page = ReadPage(view);
+        return Result(page.Snapshot, page.Snapshot.Vacancies, search);
     }
 
     internal static string DescribeJobCentreNavigationFailureOnMainThread()
@@ -359,7 +251,10 @@ internal static class NativeJobCentreController
             case "apply_all_jobs":
             {
                 await NavigateToJobCentreAsync("vacancies", ct);
-                await WaitForJobCentreRowsAsync("vacancies", null, ct);
+                var all = await WaitForJobCentreRowsAsync("vacancies", null, ct);
+                if (!all.IsPageOpen || !all.RowsComplete || !all.Vacancies.Any(r => r.IsVacant))
+                    return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected,
+                        Message = "The complete list of vacant jobs could not be confirmed." };
                 var (clickState, btnLabel) = await MainThreadDispatcher.RunAsync(() =>
                     TryClickActionButtonStateOnMainThread(new[] { "EventFmxApplyForAllJobs", "PersonApplyForAllJobs", "申请全部职位", "申请所有职位", "Apply for All Jobs" }), ct);
                 if (clickState == ButtonClickState.Disabled)
@@ -405,10 +300,17 @@ internal static class NativeJobCentreController
             {
                 var targetView = op == "declare_interest" ? "security" : "vacancies";
                 await NavigateToJobCentreAsync(targetView, ct);
-                await WaitForJobCentreRowsAsync(targetView, null, ct);
-
-                var (rowSelected, matchedClub, selectError) = await MainThreadDispatcher.RunAsync(
-                    () => SelectJobRowOnMainThread(clubName, jobIndex), ct);
+                var list = await WaitForJobCentreRowsAsync(targetView, clubName, ct);
+                var matches = list.Vacancies.Where(r =>
+                    (!jobIndex.HasValue || r.Index == jobIndex.Value) &&
+                    (string.IsNullOrWhiteSpace(clubName) || string.Equals(r.ClubOrNation, clubName.Trim(), StringComparison.OrdinalIgnoreCase))).ToList();
+                if (matches.Count != 1 || (string.IsNullOrWhiteSpace(clubName) && !jobIndex.HasValue) ||
+                    op == "apply_job" && !matches[0].IsVacant ||
+                    op == "withdraw_application" && !matches[0].IsApplicationPending)
+                    return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected,
+                        Message = "Job no longer matches its exact club, row or application status. Refresh Job Centre." };
+                var candidate = matches[0];
+                var (rowSelected, matchedClub, selectError) = await SelectVerifiedJobAsync(candidate, ct);
                 if (!rowSelected)
                 {
                     return new GameActionApplyResult
@@ -584,69 +486,35 @@ internal static class NativeJobCentreController
         return false;
     }
 
-    private static List<string> ReadRowCells(VisualElement row)
-    {
-        var cells = new List<string>();
-        WalkSubtree(row, child =>
-        {
-            if (!NativeUiTableHelper.IsShown(child)) return;
-            if (child.TryCast<TextElement>() is { } te && !string.IsNullOrWhiteSpace(te.text))
-            {
-                var clean = BindingAccess.CleanRichText(te.text);
-                if (!string.IsNullOrWhiteSpace(clean) && !cells.Contains(clean))
-                    cells.Add(clean);
-            }
-        });
-        return cells;
-    }
-
     private enum ButtonClickState { NotFound, Disabled, Clicked }
 
-    private static (bool Selected, string? MatchedClub, string? Error) SelectJobRowOnMainThread(string? clubName, int? jobIndex)
+    private static async Task<(bool Selected, string? MatchedClub, string? Error)> SelectVerifiedJobAsync(
+        JobVacancyEntry job, CancellationToken ct)
+    {
+        var first = await MainThreadDispatcher.RunAsync(() => ReadPage("security"), ct);
+        var page = first;
+        for (var attempt = 0; attempt < 28 && page.Id != IntPtr.Zero && page.Id == first.Id; attempt++)
+        {
+            if (page.Snapshot.Vacancies.Any(r => r.Index == job.Index && r.ClubOrNation == job.ClubOrNation))
+                return await MainThreadDispatcher.RunAsync(() => SelectJobRowOnMainThread(job, first.Id), ct);
+            var offset = page.Snapshot.Vacancies.FirstOrDefault()?.Index > job.Index ? 0 : page.Offset + page.Step;
+            if (!await MainThreadDispatcher.RunAsync(() => ScrollJobs(page.Id, offset), ct)) break;
+            await Task.Delay(220, ct);
+            page = await MainThreadDispatcher.RunAsync(() => ReadPage("security"), ct);
+        }
+        return (false, null, "The verified job row could not be brought into view.");
+    }
+
+    private static (bool Selected, string? MatchedClub, string? Error) SelectJobRowOnMainThread(JobVacancyEntry job, IntPtr tableId)
     {
         try
         {
-            var rows = NativeUiTableHelper.LaidRows();
-            var parsedRows = new List<(VisualElement Row, StreamedListView Table, int RowIndex, ParsedJobCentreRow Parsed, int FilteredIndex)>();
-            for (var i = 0; i < rows.Count; i++)
-            {
-                var cells = ReadRowCells(rows[i].Row);
-                if (!JobCentreRowRules.TryParseRow(cells, out var parsed))
-                    continue;
-                parsedRows.Add((rows[i].Row, rows[i].Table, rows[i].Index, parsed, parsedRows.Count));
-            }
-
-            if (parsedRows.Count == 0)
-                return (false, null, "No job rows are currently rendered on Job Centre.");
-
-            (VisualElement Row, StreamedListView Table, int RowIndex, ParsedJobCentreRow Parsed, int FilteredIndex)? chosen = null;
-            if (!string.IsNullOrWhiteSpace(clubName))
-            {
-                // Exact club match first, then substring match. Never silently apply to row 0 if club_name doesn't match!
-                chosen = parsedRows.FirstOrDefault(r => r.Parsed.Club.Equals(clubName.Trim(), StringComparison.OrdinalIgnoreCase));
-                if (chosen.Value.Row is null)
-                    chosen = parsedRows.FirstOrDefault(r =>
-                        r.Parsed.Club.Contains(clubName.Trim(), StringComparison.OrdinalIgnoreCase) ||
-                        r.Parsed.RawRow.Contains(clubName.Trim(), StringComparison.OrdinalIgnoreCase));
-                if (chosen.Value.Row is null)
-                {
-                    var sample = string.Join(", ", parsedRows.Take(12).Select(r => $"[{r.FilteredIndex}]{r.Parsed.Club}({r.Parsed.Status})"));
-                    return (false, null, $"Club '{clubName}' did not match any visible Job Centre row (use the exact localized club name from get_club_management(section=\"job_centre\") or omit club_name and pass job_index only). Visible: {sample}");
-                }
-            }
-            else if (jobIndex.HasValue)
-            {
-                var hit = parsedRows.FirstOrDefault(r => r.FilteredIndex == jobIndex.Value);
-                if (hit.Row is null)
-                    return (false, null, $"job_index={jobIndex.Value} is out of range (visible rows: 0..{parsedRows.Count - 1}).");
-                chosen = hit;
-            }
-            else
-            {
-                return (false, null, "Provide club_name (exact name from job_centre) or job_index.");
-            }
-
-            var target = chosen.Value;
+            var table = JobTable();
+            if (table is null || table.Pointer != tableId) return (false, null, "The Job Centre list changed.");
+            var candidates = BoundJobs(table).Where(r => r.Index == job.Index && r.Job.Club == job.ClubOrNation &&
+                r.Job.IsVacant == job.IsVacant && r.Job.IsApplicationPending == job.IsApplicationPending).ToList();
+            if (candidates.Count != 1) return (false, null, "Job changed before selection.");
+            var target = candidates[0];
             var rowEl = target.Row;
             var selected = false;
 
@@ -671,16 +539,16 @@ internal static class NativeJobCentreController
             // 2. Also update StreamedListView selection if available so row highlight & right-hand detail panel sync cleanly
             try
             {
-                var sel = target.Table.ListElement?.SelectionInternal;
+                var sel = table.ListElement?.SelectionInternal;
                 if (sel is not null)
                 {
-                    for (var sIdx = 0; sIdx < target.Table.ItemCount; sIdx++)
+                    for (var sIdx = 0; sIdx < table.ItemCount; sIdx++)
                     {
-                        if (sIdx == target.RowIndex) continue;
+                        if (sIdx == target.Index) continue;
                         try { if (sel.Contains(sIdx)) sel.SetSelected(sIdx, false); } catch { }
                     }
-                    if (!sel.Contains(target.RowIndex)) sel.SetSelected(target.RowIndex, true);
-                    if (sel.Contains(target.RowIndex)) selected = true;
+                    if (!sel.Contains(target.Index)) sel.SetSelected(target.Index, true);
+                    if (sel.Contains(target.Index)) selected = true;
                 }
             }
             catch { }
@@ -691,8 +559,8 @@ internal static class NativeJobCentreController
             }
 
             return selected
-                ? (true, target.Parsed.Club, null)
-                : (false, target.Parsed.Club, $"Found row for '{target.Parsed.Club}' but could not activate its selection control.");
+                ? (true, target.Job.Club, null)
+                : (false, target.Job.Club, $"Found row for '{target.Job.Club}' but could not activate its selection control.");
         }
         catch (Exception ex)
         {

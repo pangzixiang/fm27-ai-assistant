@@ -6,6 +6,10 @@
 
 个人生涯网页可以在关闭游戏后查看赛季战绩、逐场复盘和 AI 决策。[生涯档案与部署说明](integrations/career-archive/README.md)
 
+## v2.3.1
+
+职位中心会翻页核对经理空缺。按日期推进会在结算中请求停下，请核对实际游戏日。私人网站可使用[自动续接](integrations/career-archive/README.md#自动续接)暂停、恢复和查看原因。
+
 ## v2.3.0 接入变化
 
 50 个工具名称保持不变。每条新 MCP 会话默认使用 `assisted`。重连后先核对存档，再按玩家授权在同一会话调用 `set_autonomy_policy`。直接推进、加载和保存需要 `supervised` 或 `full_auto`。后者还会自动确认提案。后台读取在支持时传 `allow_navigation=false`。写入失联先查原请求的 `check_proposal`，确认游戏状态后再决定是否继续。详见[使用说明](skills/fm27-mcp-use/SKILL.md)。

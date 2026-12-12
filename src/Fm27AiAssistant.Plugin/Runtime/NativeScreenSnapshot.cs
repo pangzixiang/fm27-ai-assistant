@@ -36,6 +36,9 @@ internal sealed class NativeScreenSnapshot(ScreenSnapshotRequest request)
                     capture.Walk(root.panel.visualTree, default);
         }
 
+        if (dialog is null && capture.columnRoots.Values.Any(c => c.Id == "jobsecurity") &&
+            NativeJobCentreController.IsJobCentreVisible()) screen = "JobCentre";
+
         bool? nextPage = null, previousPage = null, boundary = null;
         var scope = dialog is null ? "screen" : "dialog";
         if (request.ExpectedTableKey is { } expected && expected != ScreenRowReader.TableIdentity(screen, scope, request.TableId,
@@ -191,6 +194,9 @@ internal sealed class NativeScreenSnapshot(ScreenSnapshotRequest request)
             string.IsNullOrEmpty(name) ? null : name, bounds, enabled, selected,
             context.TableId, context.Row, column?.Id, column?.Label));
     }
+
+    internal static bool IsForeground(VisualElement element) =>
+        NativeUiTableHelper.IsShown(element) && VisibleRect(element) is { } bounds && InFront(element, bounds);
 
     private static bool InFront(VisualElement element, PanelBounds bounds)
     {

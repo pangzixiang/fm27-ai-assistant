@@ -488,6 +488,8 @@ internal static class NativeGameFlow
         var goal = default(DateOnly);
         if (!ParseDay(startDate, out var firstDay) || mode == "until_date" && !ParseDay(targetDate, out goal))
             return Fail("Cannot advance without a valid current date and (for until_date) target_date in yyyy-MM-dd format.");
+        var deadline = GameFlowRules.AdvanceDeadline(firstDay, maxDays, mode == "until_date" ? goal : null);
+        using var limit = mode == "step" ? null : new NativeAdvanceLimit(deadline);
         var didAnyProcess = false;
         var targetReached = false;
         var maxPresses = mode == "step" ? 1 : 180; // Separate guard against looping on one day.
@@ -509,10 +511,9 @@ internal static class NativeGameFlow
                 stopReason = "Cannot verify the current career date.";
                 break;
             }
-            if (mode == "until_date" && today >= goal || today.DayNumber - firstDay.DayNumber >= maxDays)
+            if (today >= deadline)
             {
-                targetReached = mode == "until_date" && today >= goal;
-                stopReason = targetReached ? "Reached target date." : "Reached max_days.";
+                stopReason = mode == "until_date" && today == goal ? "Reached target date." : "Reached max_days.";
                 break;
             }
             if (current.IsProcessing || current.IsSaving)
@@ -594,16 +595,21 @@ internal static class NativeGameFlow
 
             var sent = await MainThreadDispatcher.RunAsync(() =>
             {
-                if (markRead && current.UnreadInboxCount > 0)
+                if (limit != null || markRead && current.UnreadInboxCount > 0)
                 {
                     var ready = progress.Latest = ReadGameFlowStateOnMainThread();
-                    if (!ready.IsLoaded || ready.Stage != "Daily" || ready.SaveBranchKey != current.SaveBranchKey ||
+                    if (!ready.IsLoaded || ready.IsSaving || ready.IsProcessing || ready.IsDuringMatch ||
+                        ready.ActiveDialog is { IsOpen: true } || !string.IsNullOrWhiteSpace(ready.ActiveConversationType) ||
+                        (markRead && current.UnreadInboxCount > 0 && ready.Stage != "Daily") ||
+                        ready.SaveBranchKey != current.SaveBranchKey ||
                         ready.ClubName != current.ClubName || ready.CurrentDate != current.CurrentDate ||
-                        ready.Blockers.Any(b => b.Kind != "InjuryDecision"))
+                        ready.Blockers.Any(b => b.Kind != "InjuryDecision" &&
+                            (markRead && current.UnreadInboxCount > 0 || !current.Blockers.Any(old => old.Kind == b.Kind))))
                         return false;
                 }
                 if (ct.IsCancellationRequested || IsProcessingOnMainThread() || !TryTriggerContinueOnMainThread())
                     return false;
+                limit?.Arm();
                 progress.Presses++;
                 return true;
             }, ct);
@@ -692,11 +698,19 @@ internal static class NativeGameFlow
 
         var endState = progress.Latest!;
         int? daysElapsed = null;
+        var exceeded = false;
         if (endState.SaveBranchKey == startState.SaveBranchKey && ParseDay(endState.CurrentDate, out var lastDay))
         {
             daysElapsed = lastDay.DayNumber - firstDay.DayNumber;
-            targetReached = mode == "until_date" && lastDay >= goal ||
-                mode == "until_match" && (endState.IsDuringMatch || MatchDayContinueStates.Contains(endState.ContinueState));
+            exceeded = mode != "step" && lastDay > deadline;
+            targetReached = !exceeded && (mode switch
+            {
+                "until_date" => GameFlowRules.ReachedExactDate(lastDay, goal, endState.IsProcessing || endState.IsSaving),
+                "until_match" => endState.IsDuringMatch || MatchDayContinueStates.Contains(endState.ContinueState),
+                _ => false
+            });
+            if (exceeded)
+                stopReason = $"Past date limit {deadline:yyyy-MM-dd}. FM27 reports {lastDay:yyyy-MM-dd}. No further Continue sent. Check the game before proceeding.";
         }
         var presses = progress.Presses;
         var noProgress = presses > 0 && !didAnyProcess && !endState.IsProcessing &&
@@ -715,7 +729,8 @@ internal static class NativeGameFlow
             TargetReached = mode == "step" ? null : targetReached,
             NextAction = endState.ActiveDialog is { IsOpen: true } ? "respond_dialog" :
                 endState.UnreadInboxCount > 0 ? "get_inbox" : "get_game_flow_state",
-            ObservedStatus = endState.IsProcessing && presses > 0 ? VerificationStatus.PendingInGame
+            ObservedStatus = exceeded ? (presses > 0 ? VerificationStatus.PartialStopped : VerificationStatus.Rejected)
+                : endState.IsProcessing && presses > 0 ? VerificationStatus.PendingInGame
                 : pendingMessagesHold ? VerificationStatus.Rejected
                 : noProgress ? VerificationStatus.Unverified
                 : presses > 0 || targetReached ? VerificationStatus.Applied : VerificationStatus.Rejected,
