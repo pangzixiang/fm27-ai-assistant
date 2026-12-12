@@ -54,7 +54,7 @@ try {
       const info = await page.evaluate(() => {
         const problems = [];
         for (const node of document.querySelectorAll(
-          "main, section, .grid, .title, .tools, .teams, .fixture, .panel, .hero, .score, header, .results, .tenure, .receipt summary,nav,.coachTop,.coachBrief,.coachBrief a,.coachSwitch,.goalRow,.periodGames a,.coachMetrics > div,.coachOption,.coachWeek > div,.mailEntry,.coachTable .scroll",
+          "main, section, .grid, .title, .tools, .teams, .fixture, .panel, .hero, .score, header, .results, .tenure, .receipt summary,nav,.coachTop,.coachBrief,.coachBrief a,.coachSwitch,.goalRow,.periodGames a,.coachMetrics > div,.coachOption,.coachWeek > div,.mailEntry,.coachTable .scroll,.reviewNav,.reviewPage,.reviewPage .scroll,.reviewSelect,.reviewEvent,.reviewLine,.reviewAdvice,.planResult summary",
         )) {
           if (
             !node.clientWidth ||
@@ -133,6 +133,72 @@ try {
       await search.fill("no-such-player");
       assert.equal(await page.locator("tbody tr").count(), 0);
       await search.clear();
+      if (coach.review) {
+        await tab("review").click();
+        await check("deep");
+        assert.equal(await page.locator(".reviewNav a").count(), 9);
+        for (const topic of [
+          "opponent",
+          "plans",
+          "changes",
+          "training",
+          "minutes",
+          "growth",
+          "market",
+          "room",
+          "trend",
+        ]) {
+          await page
+            .locator('.reviewNav [href$="topic=' + topic + '"]')
+            .click();
+          await check(topic);
+          assert.equal(
+            await page.locator(".reviewNav [aria-current]").count(),
+            1,
+          );
+          if (topic === "plans") {
+            const details = page.locator(".planResult summary");
+            if (await details.count()) await details.first().click();
+            await page.getByLabel("比赛状态").selectOption({ label: "落后" });
+            await page
+              .getByLabel("场地", { exact: true })
+              .selectOption({ label: "客场" });
+            await page.getByLabel("对手档次").selectOption({ label: "上游" });
+            await check("plan-slice");
+          }
+          if (topic === "changes") {
+            await page.getByLabel("证据").selectOption({ label: "无干扰标记" });
+            assert.equal(
+              await page.locator(".reviewEvent").count(),
+              Math.min(
+                6,
+                coach.review.changes.filter((x) => !x.flags.length).length,
+              ),
+            );
+          }
+          if (topic === "growth" && coach.review.people.length > 1) {
+            await page
+              .locator(".reviewSelect select")
+              .first()
+              .selectOption({ index: 1 });
+            await check("growth-player");
+          }
+          if (topic === "minutes") {
+            await page.getByRole("button", { name: "仅看首发偏少" }).click();
+            assert.equal(
+              await page.locator("tbody tr").count(),
+              coach.review.people.filter((p) => p.review).length,
+            );
+          }
+          if (topic === "market") {
+            await page.getByRole("button", { name: "仅看当前名单" }).click();
+            assert.equal(
+              await page.locator("tbody tr").count(),
+              coach.review.market.filter((p) => p.current).length,
+            );
+          }
+        }
+      }
       await tab("lineup").click();
       await check("lineup");
       assert.equal(

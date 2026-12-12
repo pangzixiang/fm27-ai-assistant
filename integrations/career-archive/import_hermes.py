@@ -6,11 +6,14 @@ import json
 import logging
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 
 import board_expectations
 import coaching
+import evidence
 import goals
+import insights
 import recruitment
 from archive import connect, encode, ingest, initialize, key, read_history
 
@@ -290,12 +293,13 @@ def recover_enrollment(db, src, since, cursor):
         save(db, marker, True)
 
 
-def training_receipts(db, src, since, cursor):
+def training_receipts(db, src, since, cursor, reports=False):
     # An independent cursor allows a bounded first pass on previously enrolled careers.
-    start = value(db, "training_cursor", max(0, cursor - 15000))
+    prefix = "reports_v2_" if reports else "training_"
+    start = value(db, prefix + "cursor", max(0, cursor - (60000 if reports else 15000)))
     if start >= cursor:
         return
-    scopes = value(db, "training_scopes", {})
+    scopes = value(db, prefix + "scopes", {})
     rows = src.execute(
         """SELECT id, session_id, tool_name, timestamp, content FROM messages
         WHERE id>? AND id<=? AND timestamp>=? AND role='tool' AND tool_name IN (
@@ -331,9 +335,6 @@ def training_receipts(db, src, since, cursor):
             or out.get("ok") is False
         ):
             continue
-        body = coaching.feedback(data)
-        if not body:
-            continue
         branch, club, day = scopes[session]
         if not all(isinstance(s, str) and s for s in (branch, club, day)):
             continue
@@ -343,21 +344,96 @@ def training_receipts(db, src, since, cursor):
             dt.date.fromisoformat(day)
         except (ValueError, TypeError):
             continue
-        ingest(
-            db,
-            {
-                "id": key("training", session, row["id"]),
-                "at": stamp(row["timestamp"]),
-                "branch": branch,
-                "club": club,
-                "day": day,
-                "kind": "training_feedback",
-                "attempt": "",
-                "body": body,
-            },
-        )
-    save(db, "training_cursor", cursor)
-    save(db, "training_scopes", dict(list(scopes.items())[-32:]))
+        body = evidence.report(data, club) if reports else coaching.feedback(data)
+        if not body:
+            continue
+        packet = {
+            "id": key("report_mail" if reports else "training", session, row["id"]),
+            "at": stamp(row["timestamp"]),
+            "branch": branch,
+            "club": club,
+            "day": day,
+            "kind": "coach_report" if reports else "training_feedback",
+            "attempt": "",
+            "body": body,
+        }
+        ingest(db, packet)
+        if reports and (relations := evidence.groups(data, body)):
+            ingest(
+                db, dict(packet, id=key("groups", session, row["id"]), body=relations)
+            )
+    save(db, prefix + "cursor", cursor)
+    save(db, prefix + "scopes", dict(list(scopes.items())[-32:]))
+
+
+def training_edits(db, src, since, cursor):
+    start = value(db, "edit_cursor", max(0, cursor - 60000))
+    if start >= cursor:
+        return
+    for row in src.execute(
+        """SELECT id,session_id,tool_call_id FROM messages
+        WHERE id>? AND id<=? AND timestamp>=? AND role='tool'
+        AND tool_name='mcp__fm27__propose_training_change' ORDER BY id""",
+        (start, cursor, since),
+    ):
+        sid = row["session_id"]
+        ref = key("hermes", sid, row["id"])
+        found = db.execute(
+            "SELECT at,branch,club,day,body FROM packets WHERE id=? AND kind='operation'",
+            (ref,),
+        ).fetchone()
+        if not found:
+            continue
+        at, branch, club, day, raw = found
+        receipt = json.loads(raw)
+        if receipt.get("tool") != "propose_training_change":
+            continue
+        for (calls,) in src.execute(
+            """SELECT tool_calls FROM messages WHERE session_id=? AND id<? AND id>=?
+                AND role='assistant' AND tool_calls LIKE '%propose_training_change%' ORDER BY id DESC LIMIT 5""",
+            (sid, row["id"], row["id"] - 40),
+        ):
+            try:
+                entries = json.loads(calls)
+            except (TypeError, ValueError):
+                continue
+            fn = next(
+                (
+                    e.get("function")
+                    for e in entries or []
+                    if isinstance(e, dict)
+                    and (e.get("id") or e.get("call_id")) == row["tool_call_id"]
+                ),
+                None,
+            )
+            if not fn or fn.get("name") != "mcp__fm27__propose_training_change":
+                continue
+            args = fn.get("arguments")
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    continue
+            if isinstance(args, dict) and (edit := evidence.edit_args(args)):
+                ingest(
+                    db,
+                    {
+                        "id": key("edit", ref),
+                        "branch": branch,
+                        "club": club,
+                        "day": day,
+                        "at": at,
+                        "kind": "training_edit",
+                        "attempt": "",
+                        "body": dict(
+                            edit,
+                            receipt=receipt["operationId"],
+                            status=receipt["status"],
+                        ),
+                    },
+                )
+            break
+    save(db,"edit_cursor",cursor)
 
 
 def tool_rows(db, source, since):
@@ -467,11 +543,31 @@ def sync(database, workspace, source):
     # The brief must never block archival, save receipts or owner goal changes.
     try:
         with connect(database) as db:
+            cursor = value(db, "hermes_cursor", 0)
+            with closing(
+                sqlite3.connect(f"file:{source}?mode=ro", uri=True, timeout=3)
+            ) as src:
+                src.row_factory = sqlite3.Row
+                training_receipts(db, src, since, cursor, reports=True)
+                training_edits(db, src, since, cursor)
+    except Exception:
+        logging.getLogger(__name__).exception("FM27 extra evidence skipped")
+    try:
+        with connect(database) as db:
             snapshot = {}
             brief = coaching.build(db, state, snapshot)
+            if snapshot:
+                try:
+                    advanced = insights.review(db, snapshot, state, workspace)
+                    brief += insights.brief(advanced)
+                    snapshot["review"] = advanced
+                except Exception:
+                    logging.getLogger(__name__).exception(
+                        "FM27 advanced review skipped"
+                    )
             if value(db, "coaching_analysis") != snapshot:
                 save(db, "coaching_analysis", snapshot)
-        coaching.publish(workspace, state, brief)
+        coaching.publish(workspace, state, brief, snapshot=snapshot)
     except Exception:
         logging.getLogger(__name__).exception("FM27 coaching brief skipped")
 

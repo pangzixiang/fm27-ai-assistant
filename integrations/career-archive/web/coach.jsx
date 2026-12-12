@@ -12,9 +12,15 @@ import {
   Filter,
   Table,
 } from "./common";
+import { Review, ReviewLink } from "./review.jsx";
 import { periods, sample, summarize, matchesInPeriod } from "./coach.js";
 
-const tabs = { games: "比赛表现", lineup: "选人与轮换", training: "训练反馈" };
+const tabs = {
+  games: "比赛表现",
+  lineup: "选人与轮换",
+  training: "训练反馈",
+  review: "深度分析",
+};
 const scopes = { all: "本赛季", recent: "近五场", home: "主场", away: "客场" };
 const signed = (v) => (v == null ? "—" : (v > 0 ? "+" : "") + v.toFixed(2));
 const fmt = (v, digits = 2) => (v == null ? "—" : v.toFixed(digits));
@@ -99,7 +105,20 @@ export function Coach({ d, p }) {
       {a.truncated && tab !== "games" && (
         <p className="coachNote">名单不完整，仅展示已核对的球员。</p>
       )}
-      {tab === "games" ? (
+      {tab !== "review" && a.review && (
+        <div className="reviewShortcuts">
+          {{
+            games: ["opponent", "changes", "plans", "trend"],
+            lineup: ["minutes", "growth", "market", "room"],
+            training: ["training", "growth", "room"],
+          }[tab].map((topic) => (
+            <ReviewLink key={topic} topic={topic} />
+          ))}
+        </div>
+      )}
+      {tab === "review" ? (
+        <Review a={a} p={p} />
+      ) : tab === "games" ? (
         <Results a={a} p={p} />
       ) : tab === "lineup" ? (
         <Lineup a={a} />

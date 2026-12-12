@@ -145,6 +145,30 @@ PREPARATION = {
         {"section": "overview"},
         ("starters", "starterFields", "ip", "oop", "effectiveness"),
     ),
+    "get_opponent_intel": (
+        {
+            "include_squad": False,
+            "include_recent_matches": True,
+            "include_report_page": False,
+            "include_inbox_reports": False,
+            "include_opposition_instructions": False,
+        },
+        (
+            "opponentName",
+            "matchDate",
+            "competition",
+            "isHomeMatch",
+            "leaguePosition",
+            "inPossessionFormation",
+            "outOfPossessionFormation",
+            "tacticalStyle",
+            "pressingTendency",
+            "recentForm",
+            "topScorer",
+            "topAssists",
+            "recentMatches",
+        ),
+    ),
 }
 
 
@@ -259,6 +283,15 @@ def sample(read, old, prefix, now, observation=None):
                     "subsUsed",
                 )
             )
+            if live.get("mentality") or live.get("lineup"):
+                marker += "|" + key(
+                    live.get("mentality"),
+                    [
+                        row[:3]
+                        for row in live.get("lineup") or []
+                        if isinstance(row, list)
+                    ],
+                )
             if marker != s["lastLive"]:
                 record("live", {k: live.get(k) for k in LIVE_FIELDS})
                 s["lastLive"] = marker

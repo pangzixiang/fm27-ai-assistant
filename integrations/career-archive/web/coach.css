@@ -450,36 +450,36 @@
   }
 }
 @container (max-width: 790px) {
-  .coachTable table,
-  .coachTable tbody {
+  :is(.coachTable, .reviewPage) table,
+  :is(.coachTable, .reviewPage) tbody {
     display: block;
   }
-  .coachTable thead {
+  :is(.coachTable, .reviewPage) thead {
     position: absolute;
     width: 1px;
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
   }
-  .coachTable tbody tr {
+  :is(.coachTable, .reviewPage) tbody tr {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px 16px;
     border-top: 1px solid var(--line);
     padding: 14px 0;
   }
-  .coachTable td {
+  :is(.coachTable, .reviewPage) td {
     display: block;
     padding: 0;
     border: 0;
     min-width: 0;
     overflow-wrap: anywhere;
   }
-  .coachTable td:first-child {
+  :is(.coachTable, .reviewPage) td:first-child {
     grid-column: 1/-1;
     font-size: 16px;
   }
-  .coachTable td:not(:first-child)::before {
+  :is(.coachTable, .reviewPage) td:not(:first-child)::before {
     content: attr(data-label);
     display: block;
     color: var(--muted);

@@ -64,6 +64,8 @@ KINDS = {
     "confidence",
     "preparation",
     "training_feedback",
+    "coach_report",
+    "training_edit",
     "baseline",
     "kickoff",
     "live",

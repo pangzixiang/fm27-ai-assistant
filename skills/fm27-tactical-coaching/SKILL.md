@@ -7,6 +7,10 @@ description: 基于当前 FM27 存档比较阵型、安排训练、诊断球员�
 
 操作流程和确认以 `fm27-mcp-use` 为准，存档经验参考 `fm27-play-notes`。分析请求默认只读取数。沿用玩家已经授权的自治模式，战术分析本身不授予操作权限。
 
+## 证据与复查
+
+带队先看项目 COACHING.md 的下一轮建议。按 fm27-career-project 的 references/evidence-review.md，用 scripts/review.py 核上次复查和对应主题。赛前对照 opponent、plans、minutes 选一项要验证的假设。临场以实时比分和场上读回为准，待生效不能当已生效。赛后比较 changes 的同一时段前后与 trend，标注同时换人、比分和红牌等影响。训练看 training、growth、room，补强看 market。保留、撤回或待观察要说明证据。只在实际采纳决策时登记 --watch，比赛运行中不为翻档案中断事件监控。
+
 ## 训练和备战
 
 每周首轮、赛后、伤愈或出现训练邮件时用[训练和球员反馈](references/training.md)。先核原因与原计划。无球不满查 `oop`，有球查 `role`，附加专项查 `focus`，负荷查 `intensity`。不要重复清空、为清邮件重设周表或给整批投诉球员改同一个参数。核对下次新反馈。

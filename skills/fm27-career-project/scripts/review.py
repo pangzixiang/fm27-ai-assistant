@@ -1,0 +1,163 @@
+"""Read a scoped analysis, optionally log one decision hypothesis. No game calls."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+
+TOPICS = (
+    "opponent",
+    "plans",
+    "changes",
+    "minutes",
+    "growth",
+    "training",
+    "room",
+    "market",
+    "trend",
+)
+METRICS = ("net", "shots", "late", "feedback", "starts")
+
+
+def read(root, branch, club, day):
+    state = json.loads((root / "STATE.json").read_text())
+    path = root / "COACHING.json"
+    if path.is_symlink() or path.stat().st_size > 8_000_000:
+        raise ValueError("分析文件异常")
+    obj = json.loads(path.read_text())
+    a = obj["snapshot"]
+    if (
+        obj.get("generatedBy") != "fm27-career-archive"
+        or not a.get("review")
+        or (a["branch"], a["club"], a["day"]) != (branch, club, day)
+        or (state["save_branch_key"], state["club"], state["game_date"])
+        != (branch, club, day)
+    ):
+        raise ValueError("分析未与项目和现场同步")
+    return a
+
+
+def select(a, topic, player):
+    r = a["review"]
+    if not topic:
+        return {"checks": r["guidance"], "review": r.get("trials", [])[:3]}
+    if topic in ("minutes", "growth"):
+        rows = [p for p in r["people"] if player is None or p["id"] == player]
+        if player is not None:
+            if not rows:
+                raise ValueError("名单未核到该球员")
+            p = rows[0]
+            return {
+                **p,
+                "samples": p["samples"][-2:],
+                "appearances": p["appearances"][-6:],
+            }
+        keys = (
+            ("id", "name", "role", "asOf", "review", "recent", "promise")
+            if topic == "minutes"
+            else ("id", "name", "changes", "notes")
+        )
+        return [{k: p[k] for k in keys} for p in rows]
+    if topic == "changes":
+        return r[topic][:10]
+    if topic == "plans":
+        return {
+            "groups": r[topic],
+            "recent": [
+                {
+                    k: g.get(k)
+                    for k in (
+                        "date",
+                        "opponent",
+                        "band",
+                        "home",
+                        "shape",
+                        "mentality",
+                        "xg",
+                        "red",
+                    )
+                }
+                for g in a["games"][-8:]
+            ],
+        }
+    if topic == "trend":
+        return {
+            "months": r["timeline"]["months"][-6:],
+            "trials": r.get("trials", [])[:5],
+        }
+    if topic == "room":
+        return {"reports": r["room"]["notes"][:5], "board": r["room"]["board"][:2]}
+    return r[topic]
+
+
+def record(root, a, topic, metric, player, action):
+    if (
+        topic not in TOPICS
+        or metric not in METRICS
+        or not action
+        or not 2 <= len(action) <= 100
+        or not action.isprintable()
+    ):
+        raise ValueError("需填写主题、复核指标和简短的执教选择")
+    if metric == "starts" and not any(x["id"] == player for x in a["roster"]):
+        raise ValueError("复核首发需要当日球员编号")
+    if metric != "feedback" and not a["games"]:
+        raise ValueError("缺少联赛基线")
+    item = {k: a[k] for k in ("branch", "club", "day", "season")}
+    item.update(
+        topic=topic,
+        metric=metric,
+        player=player,
+        action=action,
+        anchor=a["games"][-1]["attempt"] if a["games"] else None,
+    )
+    path = root / "state"
+    if path.is_symlink():
+        raise ValueError("拒绝链接目录")
+    path.mkdir(mode=0o700, exist_ok=True)
+    key = hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()[:32]
+    file = path / ("coach-" + key + ".json")
+    try:
+        fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        if not file.is_symlink() and json.loads(file.read_text()) == item:
+            return "已记录相同选择"
+        raise ValueError("已有文件不匹配")
+    with os.fdopen(fd, "w") as f:
+        json.dump(item, f, ensure_ascii=False)
+    return "已登记复查，不代表游戏已执行"
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--project", type=Path, required=True)
+    for k in ("branch", "club", "day"):
+        p.add_argument("--" + k, required=True)
+    p.add_argument("--topic", choices=TOPICS)
+    p.add_argument("--player", type=int)
+    p.add_argument("--watch", choices=METRICS)
+    p.add_argument("--action")
+    args = p.parse_args()
+    try:
+        a = read(args.project, args.branch, args.club, args.day)
+        if args.watch or args.action:
+            print(
+                record(
+                    args.project, a, args.topic, args.watch, args.player, args.action
+                )
+            )
+        else:
+            print(
+                json.dumps(
+                    select(a, args.topic, args.player),
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+            )
+    except (KeyError, ValueError, TypeError, OSError) as exc:
+        p.exit(2, f"需复核分析或重新读取现场。{exc}\n")
+
+
+if __name__ == "__main__":
+    main()

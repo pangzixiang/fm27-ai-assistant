@@ -513,7 +513,7 @@ def build(db, state, snapshot=None):
     if not branch or not club or not day:
         return ""
     today = dt.date.fromisoformat(day)
-    cutoff = (today - dt.timedelta(weeks=8)).isoformat()
+    cutoff = (today - dt.timedelta(days=55)).isoformat()
     lines = [
         HEADER,
         f"# {club} · {day} · {branch}",
@@ -664,15 +664,33 @@ def build(db, state, snapshot=None):
     return "\n\n".join(lines) + "\n"
 
 
-def publish(workspace, state, text):
+def publish(workspace, state, text, *, snapshot=None):
     """Replace only the generated file and only if STATE has not changed."""
-    path = workspace / "COACHING.md"
-    text = text or HEADER + "\n当前无有效生涯快照。\n"
+    if snapshot is not None:
+        marker = '{"generatedBy":"fm27-career-archive",'
+        payload = json.dumps(
+            {"generatedBy": "fm27-career-archive", "snapshot": snapshot},
+            ensure_ascii=False,
+            allow_nan=False,
+            separators=(",", ":"),
+        )
+        publish_file(workspace, state, "COACHING.json", marker, payload)
+    publish_file(
+        workspace,
+        state,
+        "COACHING.md",
+        HEADER,
+        text or HEADER + "\n当前无有效生涯快照。\n",
+    )
+
+
+def publish_file(workspace, state, name, marker, text):
+    path = workspace / name
     if path.is_symlink():
         return
     if path.exists():
         old = path.read_text()
-        if old == text or not old.startswith(HEADER):
+        if old == text or not old.startswith(marker):
             return
     with tempfile.NamedTemporaryFile(
         dir=workspace, prefix=".brief-", delete=False

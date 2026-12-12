@@ -25,6 +25,7 @@ import { Player, Squad, Tactics, Transfers } from "./team";
 import { Coach } from "./coach.jsx";
 import "./main.css";
 import "./coach.css";
+import "./review.css";
 
 const nav = {
   home: ["生涯", House, Home],
