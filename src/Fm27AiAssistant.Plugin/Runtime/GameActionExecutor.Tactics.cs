@@ -289,6 +289,21 @@ internal static partial class GameActionExecutor
                 "比赛战术绑定的心态下拉不可写；请在比赛内战术面板中手动调整。");
     }
 
+    internal static (int Slot, string Name)? ReadSelectedTactic()
+    {
+        // Only the selected slot has a ModifyTactic dropdown. Other slots are buttons.
+        foreach (var element in NativeUiTableHelper.AllElements())
+        {
+            if (element.TryCast<SIDropdown>() is not { } menu ||
+                !BindingPathOf(menu).EndsWith("modify-data", StringComparison.OrdinalIgnoreCase) ||
+                !NativeUiTableHelper.IsShown(menu)) continue;
+            var label = NativeGameFlow.ReadButtonText(menu).Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+            if (label.Length == 2 && int.TryParse(label[0], out var slot) && slot is >= 1 and <= 3)
+                return (slot, label[1]);
+        }
+        return null;
+    }
+
     internal static int[] ReadSwitchableTacticSlots() =>
         VisibleElements<SIButton>().Where(button => button.enabledInHierarchy)
             .Select(ReadTacticSlotIndex).Where(index => index is >= 0 and <= 2)
@@ -346,15 +361,12 @@ internal static partial class GameActionExecutor
         await Task.Delay(SettleDelayMs, ct);
         var readback = await MainThreadDispatcher.RunAsync(() =>
         {
-            var bound = false;
             var snapshot = GameStateReader.CaptureOnMainThread();
-            var active = NativeLiveMatchStatsReader.ReadActiveTacticSlot(snapshot.Tactic,
-                GameStateReader.FindHumanMatchTacticPath(), ref bound);
-            return (Active: active, Pending: NativeLiveMatchStatsReader.HasPendingTacticChanges(), Name: snapshot.Tactic.TacticName);
+            return (Active: snapshot.Match.ActiveTacticSlot, Pending: NativeLiveMatchStatsReader.HasPendingTacticChanges(), Name: snapshot.Tactic.TacticName);
         }, ct);
 
         var before = step.Parameters.GetValueOrDefault("before");
-        if (readback.Active == slot)
+        if (!readback.Pending && readback.Active == slot)
             return new GameActionApplyResult
             {
                 Submitted = true,
@@ -745,7 +757,7 @@ internal static partial class GameActionExecutor
             var path = GameStateReader.FindHumanMatchTacticPath();
             var snapshot = GameStateReader.CaptureOnMainThread();
             return (Mentality: NativeLiveMatchStatsReader.ReadCurrentMentality(path, ref bound) ?? snapshot.Tactic.Mentality,
-                Active: NativeLiveMatchStatsReader.ReadActiveTacticSlot(snapshot.Tactic, path, ref bound),
+                Active: snapshot.Match.ActiveTacticSlot,
                 Pending: NativeLiveMatchStatsReader.HasPendingTacticChanges(),
                 Name: snapshot.Tactic.TacticName);
         }, ct);
@@ -765,13 +777,12 @@ internal static partial class GameActionExecutor
         if (step.Kind == AssistantActionKind.SwitchTacticSlot)
         {
             var slot = int.TryParse(step.Parameters.GetValueOrDefault("slot"), out var parsed) ? parsed : -1;
-            var status = read.Active == slot
-                ? VerificationStatus.Applied
-                : read.Pending ? VerificationStatus.PendingInGame : VerificationStatus.Unverified;
+            var status = read.Pending ? VerificationStatus.PendingInGame
+                : read.Active == slot ? VerificationStatus.Applied : VerificationStatus.Unverified;
             return new GameActionApplyResult
             {
                 ObservedStatus = status,
-                Message = read.Active == slot
+                Message = status == VerificationStatus.Applied
                     ? $"当前比赛战术槽：{slot}（{read.Name}）。"
                     : $"比赛战术槽回读为 {read.Active?.ToString() ?? "未知"}，待生效：{read.Pending}。",
                 ReadbackAfter = read.Name
@@ -819,6 +830,9 @@ internal static partial class GameActionExecutor
         var raw = BindingAccess.TryReadOrBindString($"{path}.CurrentTacticSlot", ref bound);
         var name = BindingAccess.TryReadOrBindString($"{path}.CurrentTacticSlotName", ref bound);
         int? active = int.TryParse(raw, out var index) && index is >= 0 and <= 2 ? index + 1 : null;
+        if (MatchKickoffRules.IsPreMatchLineupContinueState(BindingAccess.TryReadString("continue.State")) &&
+            ReadSelectedTactic() is { } selected)
+            (active, name) = selected;
         var matched = int.TryParse(step.Parameters.GetValueOrDefault("slot"), out var slot) && slot == active;
         return new GameActionApplyResult
         {

@@ -9,6 +9,19 @@ public sealed class TacticSlotRulesTests
     private static readonly TacticSnapshot Bremen = new() { ActiveSlot = 1, TacticName = "4-3-3" };
 
     [Fact]
+    public void MatchSlotOverridesKickoffSelectionWithoutChangingThePreparedList()
+    {
+        var kickoff = TacticSlotRules.Resolve(Bremen, 2, [(null, false), ("4-3-3", true), ("5-2-2-1", true)], []);
+        var match = TacticSlotRules.WithActiveSlot(kickoff, 3);
+        Assert.Equal(2, match.ActiveSlot);
+        Assert.Equal("5-2-2-1", match.TacticName);
+        Assert.Equal(3, Assert.Single(match.TacticSlots, s => s.Active).Slot);
+        Assert.True(kickoff.TacticSlots[1].Active);
+        Assert.Same(kickoff, TacticSlotRules.WithActiveSlot(kickoff, 1));
+        Assert.Same(kickoff, TacticSlotRules.WithActiveSlot(kickoff, null));
+    }
+
+    [Fact]
     public void IncompleteBindingsDoNotProveThatAnInactiveSlotIsEmpty()
     {
         var result = TacticSlotRules.Resolve(Bremen, 2, [(null, false), (null, true), (null, false)], []);

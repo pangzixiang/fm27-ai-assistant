@@ -199,6 +199,40 @@ public sealed class V040AcceptanceTests : IDisposable
     }
 
     [Fact]
+    public async Task BadgedLiveRowsKeepTheInjuredPlayerEligibleForSubstitutionAndTweaks()
+    {
+        var rows = VisibleLineupParser.ParseAll(new[]
+        {
+            "门将 1 弗洛雷斯 6.5 正常", "后卫中 2 图雷 6.5 正常", "后卫中 3 科瓦切维奇 6.5 正常",
+            "后卫中 4 拉马 6.5 正常", "翼卫右 5 泰兰 6.5 正常", "后腰 6 塞内 6.5 正常",
+            "后腰 7 卡里姆 6.5 正常", "翼卫左 22 1 迪亚洛 6.8 正常", "前腰中 8 罗德里格斯 6.5 正常",
+            "前腰中 1 20 安布罗瑟 7.1 垂头丧气", "前锋中 11 罗德里格兹 7.0 正常"
+        });
+        Assert.Empty(rows.Unparsed);
+        var leaving = OmniscientPlayer("拜拉·迪亚洛", 49054312);
+        var live = LiveSnapshotWithPlayerTweaks(leaving);
+        var starters = rows.Starters.Select(row => new PlayerSnapshot
+        {
+            SelectionSlotIndex = row.StarterIndex, Position = row.SlotLabel, Name = row.Name,
+            IsInjured = row.Name == "迪亚洛", PlayerId = row.Name == "迪亚洛" ? leaving.PlayerId : 1000 + row.StarterIndex!.Value
+        }).ToList();
+        live = live with { Match = live.Match with
+        {
+            LineupSource = "visible-bar", KickoffLineup = starters, SubsRemaining = 3,
+            Bench = new() { OmniscientPlayer("替补后卫", 23221070) }
+        } };
+        var gateway = new TestGateway { Snapshot = live };
+        var executor = Executor(gateway, live);
+        var sub = await executor.ExecuteAsync(new LlmToolCall("sub", "propose_match_substitution",
+            """{"slot_index":7,"off_player_id":49054312,"on_player_id":23221070,"rationale":"保护伤员"}"""), CancellationToken.None);
+        Assert.Equal("49054312", Assert.Single(Assert.IsType<ActionProposal>(sub.Proposal).Steps).Parameters["offPlayerId"]);
+        var tweak = await executor.ExecuteAsync(new LlmToolCall("tweak", "propose_player_tweak",
+            """{"tweak_id":"KeepItSimple","slot_index":7,"player_id":49054312,"rationale":"简化处理"}"""), CancellationToken.None);
+        Assert.Equal(49054312, Assert.Single(Assert.IsType<ActionProposal>(tweak.Proposal).Steps).TargetPlayerId);
+        Assert.Null(MatchInjuryRules.SubstitutionTargetName(live.Match, 8, leaving.PlayerId));
+    }
+
+    [Fact]
     public async Task Agent_MatchSubstitutionUsesLiveSlotAndRejectsChangedLineupOrIneligibleBench()
     {
         var leaving = OmniscientPlayer("法比奥·阿布雷乌", 90022932);

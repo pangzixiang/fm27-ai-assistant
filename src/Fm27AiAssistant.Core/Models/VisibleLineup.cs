@@ -8,6 +8,8 @@ namespace Fm27AiAssistant.Core.Models;
 /// </summary>
 public sealed record VisibleLineupRow
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int? StarterIndex { get; init; }
     public string Raw { get; init; } = string.Empty;
     public string SlotLabel { get; init; } = string.Empty;
     public int? ShirtNumber { get; init; }
@@ -67,8 +69,19 @@ public static class VisibleLineupParser
         if (slot.Length == 0) return null;
         var number = int.Parse(tokens[numberIndex], CultureInfo.InvariantCulture);
 
+        // FM can render a numeric badge on either side of the shirt number.
+        // Only consume the observed "1" badge, never a decimal rating or a nameless row.
+        var nameStart = numberIndex + 1;
+        if (nameStart + 1 < tokens.Length &&
+            int.TryParse(tokens[nameStart], NumberStyles.None, CultureInfo.InvariantCulture, out var second) &&
+            (number == 1 || second == 1) && number is >= 1 and <= 99 && second is >= 1 and <= 99)
+        {
+            if (number == 1) number = second;
+            nameStart++;
+        }
+
         var ratingIndex = -1;
-        for (var i = numberIndex + 1; i < tokens.Length; i++)
+        for (var i = nameStart; i < tokens.Length; i++)
         {
             if (RatingPattern.IsMatch(tokens[i]) || tokens[i] == "-")
             {
@@ -80,15 +93,15 @@ public static class VisibleLineupParser
         string name;
         double? rating = null;
         string? condition = null;
-        if (ratingIndex == numberIndex + 1)
+        if (ratingIndex == nameStart)
         {
             // No name between the shirt number and the rating: not a player row.
             return null;
         }
 
-        if (ratingIndex > numberIndex + 1)
+        if (ratingIndex > nameStart)
         {
-            name = string.Join(" ", tokens[(numberIndex + 1)..ratingIndex]).Trim();
+            name = string.Join(" ", tokens[nameStart..ratingIndex]).Trim();
             if (RatingPattern.IsMatch(tokens[ratingIndex]) &&
                 double.TryParse(tokens[ratingIndex].Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
             {
@@ -100,7 +113,7 @@ public static class VisibleLineupParser
         }
         else
         {
-            name = string.Join(" ", tokens[(numberIndex + 1)..]).Trim();
+            name = string.Join(" ", tokens[nameStart..]).Trim();
         }
 
         if (name.Length == 0) return null;
@@ -120,17 +133,22 @@ public static class VisibleLineupParser
     public static VisibleLineupParseResult ParseAll(IEnumerable<string?>? rows)
     {
         var result = new VisibleLineupParseResult();
+        var starterIndex = 0;
         foreach (var raw in rows ?? Array.Empty<string?>())
         {
             var parsed = Parse(raw);
             if (parsed is null)
             {
-                if (!string.IsNullOrWhiteSpace(raw)) result.Unparsed.Add(raw!);
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                result.Unparsed.Add(raw);
+                // Preserve a damaged starter row's position instead of renumbering its neighbours.
+                if (!SubstituteMarkers.Any(marker => raw.TrimStart().StartsWith(marker, StringComparison.OrdinalIgnoreCase)))
+                    starterIndex++;
                 continue;
             }
 
             if (parsed.IsSubstitute) result.Substitutes.Add(parsed);
-            else result.Starters.Add(parsed);
+            else result.Starters.Add(parsed with { StarterIndex = starterIndex++ });
         }
 
         return result;

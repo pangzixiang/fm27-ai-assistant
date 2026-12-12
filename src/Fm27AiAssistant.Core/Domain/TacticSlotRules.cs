@@ -4,6 +4,19 @@ namespace Fm27AiAssistant.Core.Domain;
 
 public static class TacticSlotRules
 {
+    public static TacticSnapshot WithActiveSlot(TacticSnapshot tactic, int? slot)
+    {
+        if (slot is not (>= 1 and <= 3) || tactic.ActiveSlot == slot - 1) return tactic;
+        var selected = tactic.TacticSlots.FirstOrDefault(s => s.Slot == slot && s.Valid);
+        if (selected is null) return tactic;
+        return tactic with
+        {
+            ActiveSlot = selected.Slot - 1,
+            TacticName = selected.Name,
+            TacticSlots = tactic.TacticSlots.Select(s => s with { Active = s.Slot == slot }).ToList()
+        };
+    }
+
     public static TacticSnapshot Resolve(TacticSnapshot tactic, int? nativeCount,
         IReadOnlyList<(string? Name, bool? Valid)> rows, IReadOnlyCollection<int> switchableSlots)
     {

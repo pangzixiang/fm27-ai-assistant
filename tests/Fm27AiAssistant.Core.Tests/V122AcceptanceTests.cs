@@ -93,6 +93,10 @@ public sealed class V122AcceptanceTests
     [InlineData("后卫中 31 达尔道伊 6.6 热情高涨", "后卫中", 31, "达尔道伊", 6.6, "热情高涨", false)]
     [InlineData("替补2 42 泽夫克 - 正常", "替补2", 42, "泽夫克", null, "正常", true)]
     [InlineData("GK 43 John Smith 6.7 Fit", "GK", 43, "John Smith", 6.7, "Fit", false)]
+    [InlineData("翼卫左 22 1 迪亚洛 6.8 正常", "翼卫左", 22, "迪亚洛", 6.8, "正常", false)]
+    [InlineData("前腰中 1 20 安布罗瑟 7.1 垂头丧气", "前腰中", 20, "安布罗瑟", 7.1, "垂头丧气", false)]
+    [InlineData("前锋中 1 11 罗德里格兹 7.0 正常", "前锋中", 11, "罗德里格兹", 7.0, "正常", false)]
+    [InlineData("GK 1 1 John Smith 6,7 Fit", "GK", 1, "John Smith", 6.7, "Fit", false)]
     [InlineData("Sub1 12 Peter Pan", "Sub1", 12, "Peter Pan", null, null, true)]
     public void VisibleLineupParserReadsSlotNumberNameRatingAndCondition(
         string raw, string slot, int number, string name, double? rating, string? condition, bool substitute)
@@ -113,9 +117,23 @@ public sealed class V122AcceptanceTests
     [InlineData("阵容")]
     [InlineData("43 戈勒尔 6.7 正常")]
     [InlineData("门将 43")]
+    [InlineData("门将 1 6.7 正常")]
+    [InlineData("门将 1 22 6.7 正常")]
     [InlineData("门将 43 6.7 正常")]
     public void VisibleLineupParserRejectsRowsWithoutASlotAndName(string raw) =>
         Assert.Null(VisibleLineupParser.Parse(raw));
+
+    [Fact]
+    public void BadgedAndUnreadableStartersKeepFollowingSlotsStable()
+    {
+        var rows = VisibleLineupParser.ParseAll(new[]
+        {
+            "门将 1 弗洛雷斯 6.5 正常", "后卫中 8 6.7 正常", "翼卫左 22 1 迪亚洛 6.8 正常",
+            "前腰中 20 1 安布罗瑟 7.4 焦躁", "前锋中 11 罗德里格兹 7.0 正常"
+        });
+        Assert.Equal(new int?[] { 0, 2, 3, 4 }, rows.Starters.Select(row => row.StarterIndex));
+        Assert.Equal("后卫中 8 6.7 正常", Assert.Single(rows.Unparsed));
+    }
 
     [Fact]
     public void ParseAllSplitsStartersSubstitutesAndUnparsedRows()

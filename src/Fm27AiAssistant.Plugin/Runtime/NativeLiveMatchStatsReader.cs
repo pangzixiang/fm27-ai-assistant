@@ -281,14 +281,21 @@ internal static class NativeLiveMatchStatsReader
         return string.IsNullOrWhiteSpace(text) ? null : text.Trim();
     }
 
-    /// <summary>1-based active tactic slot: the team tactic first, then the match tactic reference.</summary>
-    internal static int? ReadActiveTacticSlot(TacticSnapshot tactic, string? humanMatchTacticPath, ref bool newlyBound)
+    // Human.Team.Tactic can retain the kickoff slot even after a dead ball.
+    // Prefer the human match reference. A panel with unconfirmed edits is a draft.
+    private static int? ReadActiveTacticSlot(TacticSnapshot tactic, string? humanMatchTacticPath, ref bool newlyBound)
     {
-        if (tactic is not null && tactic.ActiveSlot is >= 0 and <= 2) return tactic.ActiveSlot + 1;
+        if (GameMatchPlayback.IsInMatchTacticsOverlayOpen() &&
+            !GameMatchPlayback.HasEnabledConfirmOverlayButton() && !HasPendingTacticChanges() &&
+            GameActionExecutor.ReadSelectedTactic() is { } selected)
+            return selected.Slot;
 
-        if (string.IsNullOrWhiteSpace(humanMatchTacticPath)) return null;
-        var text = BindingAccess.TryReadOrBindString($"{humanMatchTacticPath}.CurrentTacticSlot", ref newlyBound);
-        return int.TryParse(text, out var slot) && slot is >= 0 and <= 2 ? slot + 1 : null;
+        if (!string.IsNullOrWhiteSpace(humanMatchTacticPath))
+        {
+            var text = BindingAccess.TryReadOrBindString($"{humanMatchTacticPath}.CurrentTacticSlot", ref newlyBound);
+            if (int.TryParse(text, out var slot) && slot is >= 0 and <= 2) return slot + 1;
+        }
+        return tactic.ActiveSlot is >= 0 and <= 2 ? tactic.ActiveSlot + 1 : null;
     }
 
     /// <summary>True while FM27 holds the tactic change until the next dead ball.</summary>

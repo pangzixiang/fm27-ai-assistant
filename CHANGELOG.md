@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.2.30] - 2026-12-12
+
+- 比赛日切换战术时核对原生选中槽。赛中优先读取本场战术，区分待生效与已生效，避免赛前战术覆盖比赛读数。
+- 赛中阵容条可识别球衣号码前后的数字标记。遇到无法解析的首发行时，保留后续球员的槽位。底栏缺少换人菜单时，尝试在比赛战术表核对双方姓名并暂存换人，仍需确认战术改变。
+- 对手指令的「清除」等下拉操作不再作为球员对话选项阻塞推进。
+
 ## [2.2.29] - 2026-12-12
 
 - 青年队和预备队名单按编号去重，支持分页与名单版本核对。增加潜力评价、性格、合同、租借、体况和球员详情读取。可用技能查看个人培养计划并复查成效。

@@ -123,6 +123,9 @@ public sealed class V224MatchFlowAndCircuitBreakerTests
         Assert.False(MatchKickoffRules.IsMatchPrepNonConversationState("Messages"));
 
         // Quick Pick dropdown options must never synthesize a ghost PlayerChat conversation.
+        Assert.True(MatchKickoffRules.IsNonConversationDropdownOption(" 清除 "));
+        Assert.True(MatchKickoffRules.IsNonConversationDropdownOption("Clear"));
+        Assert.False(MatchKickoffRules.IsNonConversationDropdownOption("我会清除误会"));
         Assert.True(MatchKickoffRules.IsNonConversationDropdownOption("快速挑选"));
         Assert.True(MatchKickoffRules.IsNonConversationDropdownOption("挑选轮换阵容"));
         Assert.True(MatchKickoffRules.IsNonConversationDropdownOption("管理球队阵容"));

@@ -268,10 +268,11 @@ internal static class GameStateReader
         {
             var tactic = ReadGlobalTeamTactic(ref newlyBound, readScreenRoleHints: false);
             var (players, _) = ReadSquadAndIndividualTraining(ref newlyBound, allowScreenFallback: false);
+            var match = ReadMatch(players, tactic, ref newlyBound);
             return header with
             {
-                Match = ReadMatch(players, tactic, ref newlyBound),
-                Tactic = tactic,
+                Match = match,
+                Tactic = TacticSlotRules.WithActiveSlot(tactic, match.ActiveTacticSlot),
                 Alerts = alerts,
                 ScreenContext = screenContext
             };
@@ -1130,6 +1131,10 @@ internal static class GameStateReader
             ? ReadLastMatchReport(saveIdentity, ref newlyBound)
             : null;
         var match = duringMatch ? ReadMatch(squad, tactic, ref newlyBound) : new MatchSnapshot { IsDuringMatch = false };
+        if (duringMatch)
+            tactic = TacticSlotRules.WithActiveSlot(tactic, match.ActiveTacticSlot);
+        else if (activeScreen == "Tactics" && MatchKickoffRules.IsPreMatchLineupContinueState(flowState))
+            tactic = TacticSlotRules.WithActiveSlot(tactic, GameActionExecutor.ReadSelectedTactic()?.Slot);
         var alerts = saveIdentity.IsLoaded ? ReadGlobalAlerts(ref newlyBound) : new GlobalAlertsSnapshot();
         var training = ReadTraining(individualTraining, matchesThisWeek, upcomingMatchSlots, alerts.CalendarSessions, ref newlyBound);
         var scouting = saveIdentity.IsLoaded ? ReadScouting(squad, ref newlyBound) : new ScoutingOverviewSnapshot();
@@ -2026,9 +2031,9 @@ internal static class GameStateReader
             {
                 lineupSource = "visible-bar";
                 var fallbackStarters = new List<PlayerSnapshot>();
-                for (var index = 0; index < visibleStarters.Count; index++)
+                foreach (var row in visibleStarters)
                 {
-                    var row = visibleStarters[index];
+                    if (row.StarterIndex is not { } index || index >= LineupReadbackRules.MaxStarters) continue;
                     if (VisibleMatchReadback.FindSquadPlayer(row, squad) is not { } known) continue;
                     fallbackStarters.Add(known with
                     {

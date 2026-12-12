@@ -27,7 +27,21 @@ internal static class NativeMatchSubstitution
         if (missing) return Failure("请在场内战术表的伤员行选择游戏提供的可用替补。");
 
         var bound = await MainThreadDispatcher.RunAsync(() => PrepareOptions(slot, leaving, snapshot), token);
-        if (!bound) return Failure("当前比赛画面未找到目标球员的原生换人数据。");
+        if (!bound)
+        {
+            // The collapsed match bar may expose no player menu. Use the native tactics
+            // table only before submission and leave any staged change for confirmation.
+            var canOpen = await MainThreadDispatcher.RunAsync(() =>
+                SameMatch(GameStateReader.CaptureLightHeaderOnMainThread(), snapshot) &&
+                NativeGameFlow.FindActiveUiDialogRootOnMainThread() is null &&
+                !GameMatchPlayback.IsInMatchTacticsOverlayOpen(), token);
+            if (canOpen && await NativeScreenNavigation.OpenMatchTacticsAsync(token))
+            {
+                tableResult = await TryTacticsTableAsync(snapshot, leavingName, enteringName, null, token);
+                if (tableResult is not null) return tableResult;
+            }
+            return Failure($"未能在场内战术表或比赛底栏确认 {leavingName} 换为 {enteringName} 的可用选项，未提交。");
+        }
 
         await Task.Delay(300, token);
         await MainThreadDispatcher.RunAsync(() =>

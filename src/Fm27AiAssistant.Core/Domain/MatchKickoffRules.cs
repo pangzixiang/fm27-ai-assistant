@@ -104,6 +104,8 @@ public static class MatchKickoffRules
     {
         if (string.IsNullOrWhiteSpace(text)) return false;
         var trimmed = text.Trim();
+        // Opposition instructions also expose utility actions as SpeakToAction dropdown choices.
+        if (IsNonConversationActionLabel(trimmed)) return true;
         foreach (var marker in NonConversationDropdownMarkers)
             if (trimmed.Contains(marker, StringComparison.OrdinalIgnoreCase))
                 return true;
