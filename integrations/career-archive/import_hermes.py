@@ -25,7 +25,7 @@ def value(db, name, default=None):
 
 
 def save(db, name, v):
-    db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (name, encode(v)))
+    db.execute("INSERT INTO meta VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value", (name, encode(v)))
 
 
 def unwrap(text):
@@ -365,7 +365,8 @@ def sync(database, workspace, source):
             since = time.time()
             save(db, "collection_since", since)
         state = read_history(db, workspace)
-        verified = Path(database).with_name("season-summaries.json")
+        verified = (Path("/var/lib/fm27-career-archive/season-summaries.json")
+                    if database == "postgres" else Path(database).with_name("season-summaries.json"))
         if verified.exists():
             for item in json.loads(verified.read_text()):
                 db.execute(

@@ -1,0 +1,19 @@
+{
+  "name": "fm-career",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild web/main.jsx --bundle --minify --target=es2021 --charset=utf8 --outdir=web/build",
+    "test": "node --test web/*.test.js"
+  },
+  "dependencies": {
+    "esbuild": "^0.28.2",
+    "lucide-react": "^1.90.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.65.2",
+    "prettier": "^3.10.2"
+  }
+}

@@ -6,7 +6,7 @@ from urllib.parse import urlencode
 
 import goals
 import recruitment
-from tactics_board import board_html
+from reference.tactics_board import board_html
 from archive import score, season
 
 

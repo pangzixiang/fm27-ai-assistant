@@ -71,6 +71,6 @@ def sync(db, workspace):
                     stage.unlink(missing_ok=True)
         db.execute("UPDATE goal_edits SET status=? WHERE id=?", (status, edit["id"]))
     db.execute(
-        "INSERT INTO meta VALUES('career_goals',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",
+        "INSERT INTO meta VALUES('career_goals',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value WHERE meta.value<>excluded.value",
         (text,),
     )

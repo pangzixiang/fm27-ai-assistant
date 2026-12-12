@@ -8,14 +8,41 @@
 
 每次成功采样将新记录和续读游标一起提交到 SQLite。游戏退出、网络中断或 MCP 忙时会重试。比赛日志只包含实际读到的信息，停机时间超过游戏事件缓存时可能缺少过程数据。运行 `docker compose logs collector` 查看连接状态，`docker compose run --rm --no-deps collector python collector.py --probe` 验证游戏状态回读。单独停止或恢复采集用 `docker compose stop collector` 和 `docker compose start collector`。
 
-## Orange Pi
+## Orange Pi 部署
 
-- 服务文件放在 `/opt/fm27-career-archive`，数据库位于 `/var/lib/fm27-career-archive/career.sqlite`，目录归 UID/GID 10000 所有，权限 0700。备份运行中的库请用 SQLite backup API。
-- 容器根文件系统只读。镜像设置 `SQLITE_TMPDIR=/data`，大批记录排序时 SQLite 可在已有的私有挂载内创建临时文件。更换挂载点时同步更新该变量。若小页面可用、大页面返回 502 并报 `SQLITE_IOERR_GETTEMPPATH`，检查该目录的写权限和可用空间。
-- `/etc/fm27-career-archive.env` 权限为 0600，含 `ARCHIVE_OWNER`（本人通行密钥账户的电子邮箱）、`ARCHIVE_GATEWAY_TOKEN`（独立的可信反向代理凭据）。代理凭据至少 32 个随机字符。
-- 在服务文件目录执行 `docker compose up --build -d`。端口映射为 `127.0.0.1:9157`。已有 HTTPS 虚拟主机引入 `nginx.conf`，沿用 Pocket ID 登录。由 root 创建 0600 的 `/etc/nginx/snippets/fm27-career-gateway.conf`，用 `proxy_set_header X-Archive-Gateway` 设置可信代理凭据。网页同时核对代理凭据及登录邮箱。旧上传地址返回 410。更新配置后通过 `nginx -t` 再 reload。
-- 将本目录的 service/timer 安装到 `/etc/systemd/system`，执行 `systemctl daemon-reload` 和 `systemctl enable --now fm27-career-import.timer`。任务在私有挂载命名空间读取 Hermes 生涯工作区与 FM27 profile，导入明确的游戏工具参数、回执、故事和新赛报。用 `systemctl show fm27-career-import.service -p Result` 查最近一次状态。
-- 旧赛季摘要来自工作区履历，可在数据库目录添加只含核实摘要的 `season-summaries.json`。它是对象数组，每项含 `season`、`club`、`order`、`summary` 和 `source`。个人历史、访问凭据、存档和数据库均放在仓库外。
+网页使用 Rust、Axum 和 PostgreSQL，React 通过同源的 `./api?view=…` 取数。入口保留 `/fm-career/` 与原查询参数。应用在 `127.0.0.1:9157` 提供服务。Nginx 继续使用 `nginx.conf` 中的 Pocket ID 认证和专用目标提交路径。仅受信网关和本人邮箱同时匹配时才返回网页、静态文件或档案。部署目录为 `/opt/fm27-career-archive`。
+
+- Rust 在同一个只读事务内拼装单页数据，按分支和操作编号合并回执，每页 32 组。使用 POST `./goals` 保存目标，核对内容版本和 CSRF 令牌。
+- 采集容器与 systemd 定时导入器仍使用 Python。两者通过 psycopg 直接写入 PostgreSQL。采集游标和对应记录在同一事务内写入。导入器对 Hermes 自有的 `state.db` 只读，目标文件继续通过工作区同步。旧 SQLite 归档只用于迁移或离线测试。`reference/` 是旧版渲染回归的基准，不打入镜像。
+- 在 server-config 的 `roles/postgresql/defaults/main.yml` 声明 `fm27_career` 专用库和登录。使用本机 `/run/server-maintain-postgresql` 套接字，无需发布数据库端口。应用目录 `/etc/server-maintain/fm27-career` 权限 0700。以 root 从该目录的 `database-password` 生成同目录 `database.env`，设置 PGHOST 为上述路径，PGUSER、PGDATABASE 均为 fm27_career，PGPASSWORD 使用对应密码。两文件均为 root 0600。
+- 保留原有的 `/etc/fm27-career-archive.env`，内容为 ARCHIVE_OWNER 和 ARCHIVE_GATEWAY_TOKEN。网关凭据至少 32 个随机字符，Nginx 在专用受保护的 snippet 中使用相同值。不得将密码、用户邮箱、令牌、会话或真实生涯数据放入仓库。
+- 旧赛季摘要可放在 `/var/lib/fm27-career-archive/season-summaries.json`，每项含 season、club、order、summary 和 source。保留数据目录归 UID/GID 10000 所有，权限 0700。
+
+### 构建和验证
+
+在本目录为 Orange Pi ARM64 构建，需 Node.js、Rust、ARM64 GNU 交叉工具链与 Python。主机导入工作使用系统的 python3-psycopg。容器的 Python 依赖使用锁定散列的离线包。
+
+```bash
+npm ci
+npm test
+npm run build
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+rustup target add aarch64-unknown-linux-gnu
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc cargo build --locked --release --target aarch64-unknown-linux-gnu
+python3 -m unittest discover -s .
+python3 -m pip download --only-binary=:all: --platform manylinux2014_aarch64 --python-version 3.12 --require-hashes -r requirements-collector.txt -d wheels
+```
+
+在 Orange Pi 保留目录结构传入 Dockerfile、Dockerfile.collector、compose.yaml、两个 systemd 单元、采集与导入模块、迁移与验证脚本、schema.sql、requirements-collector.txt、wheels、target/aarch64-unknown-linux-gnu/release/fm-career、web/index.html 和 web/build。运行 `docker compose build`。导入单元使用主机上的 Python，不需要在主机安装 Node.js 或 Rust。
+
+### 首次迁移和验收
+
+1. 在受保护的 root shell 导出 database.env。运行 `python3 migrate.py /var/lib/fm27-career-archive/career.sqlite --preview`，脚本备份 SQLite 快照，在独立的 rehearsal 模式中导入，重新计算正式赛果并逐行核对六张表。在隔离端口用 `ARCHIVE_SCHEMA=rehearsal` 验证网页。采集器和导入器演练使用 `PGOPTIONS='-c search_path=rehearsal'` 并隔离工作区写入。
+2. 正式切换前停止旧版采集、网页和导入定时器并等当前导入完成。去掉 --preview 再运行一次迁移，保留 0600 快照。目标表必须尚不存在，脚本不覆盖旧表。空白新部署可在专用库执行一次 schema.sql。
+3. 更新服务目录和 systemd 单元，执行 `systemctl daemon-reload`、`docker compose up -d`、`systemctl enable --now fm27-career-import.timer`。确认采集连接时间、Hermes 游标、最近正式赛果及导入单元状态。之后按 PostgreSQL 的方式备份 fm27_career 库。
+4. 验证阶段仅在主机的受保护 shell 导出网页环境，执行 `python3 verify.py`。可加 `--port` 指定演练端口。`--fixtures` 的标准输出含私人数据，直接通过 SSH 管道送入已构建项目中的 `node web/check.mjs`，不要存入日志。浏览器检查针对已有生涯使用六种视口，可通过 CHROME_BIN 指定 Chromium。
+5. 未接受新写入时可恢复迁移前部署目录、镜像、systemd 单元和 SQLite 原库。接收新数据后先备份 PostgreSQL，核对新增记录、游标和目标编辑，避免直接回切丢失切换后的写入。
 
 ## 董事会与帅位
 
@@ -39,7 +66,7 @@ Hermes 在重要且明确决定不行动时，用现有 `story_moment` 的 `care
 
 ## 战术板
 
-「战术」从当前 Hermes 生涯快照显示已记录的战术槽、两阶段阵型和下场计划。球场圆点表示阵型各线人数；双前锋试阵是独立标注的示例。最近五场正式比赛按同一次比赛采样比较有效槽号，显示首次读到新槽的分钟，并可进入比赛详情查看战术与心态时间线。
+「战术」从当前 Hermes 生涯快照显示已记录的战术槽、两阶段阵型和下场计划。球场圆点表示阵型各线人数。仅有基础阵型时明确标注，双前锋试阵是独立示例。最近五场正式比赛按同一次比赛采样比较有效槽号，显示首次读到新槽的分钟，并可进入比赛详情查看战术与心态时间线。
 
 「球员」按阵型展示十一席的两阶段职责、可行人选、共用替补及单人缺阵模拟；「转会」按同一缺口对照队内方案和外部目标。两页读取当前生涯的 `reports/recruitment/<分支>/<游戏日期>.json`。由 `fm27-squad-planning` 生成，导入服务选取本分支不晚于当前日期的有效报告；已结档且有上一任期身份时展示明确标注的历史评估。
 

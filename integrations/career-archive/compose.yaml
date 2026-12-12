@@ -1,27 +1,28 @@
+x-runtime: &runtime
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  volumes:
+    - /run/server-maintain-postgresql:/run/server-maintain-postgresql:ro
+  logging:
+    options: {max-size: "5m", max-file: "2"}
+
 services:
   archive:
+    <<: *runtime
     build: .
-    restart: unless-stopped
-    env_file: /etc/fm27-career-archive.env
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    volumes:
-      - /var/lib/fm27-career-archive:/data
+    env_file:
+      - /etc/fm27-career-archive.env
+      - /etc/server-maintain/fm27-career/database.env
     ports:
       - "127.0.0.1:9157:8080"
-    logging:
-      options: {max-size: "5m", max-file: "2"}
   collector:
-    build: .
-    command: ["python", "collector.py"]
-    restart: unless-stopped
-    env_file: /etc/fm27-career-pull.env
+    <<: *runtime
+    build:
+      context: .
+      dockerfile: Dockerfile.collector
+    env_file:
+      - /etc/fm27-career-pull.env
+      - /etc/server-maintain/fm27-career/database.env
     dns: [192.168.1.1]
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    volumes:
-      - /var/lib/fm27-career-archive:/data
-    logging:
-      options: {max-size: "5m", max-file: "2"}

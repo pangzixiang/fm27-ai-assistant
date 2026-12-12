@@ -2,8 +2,8 @@ import json
 import unittest
 from sqlite3 import connect
 
-from tactics_board import board_html, phases, pitch
-from views import observed_switches
+from reference.tactics_board import board_html, phases, pitch
+from reference.views import observed_switches
 
 
 class TacticsBoardTests(unittest.TestCase):

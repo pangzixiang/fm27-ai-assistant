@@ -1,8 +1,7 @@
-FROM python:3.12-slim-bookworm
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
-# SQLite spills large sorts to disk. Only the private data mount is writable.
-ENV SQLITE_TMPDIR=/data
+FROM debian:bookworm-slim
 WORKDIR /app
-COPY goals.py collector.py archive.py views.py recruitment.py tactics_board.py server.py archive.css archive.js ./
+COPY target/aarch64-unknown-linux-gnu/release/fm-career ./
+COPY web/index.html ./web/
+COPY web/build/main.js web/build/main.css ./web/build/
 USER 10000:10000
-CMD ["python","server.py"]
+CMD ["./fm-career"]

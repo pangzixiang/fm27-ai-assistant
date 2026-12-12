@@ -1,0 +1,82 @@
+"""Owner-only acceptance against the loopback port. Pipe --fixtures directly into check.mjs."""
+
+import argparse
+import json
+import os
+import sys
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--port", type=int, default=9157)
+parser.add_argument(
+    "--fixtures",
+    action="store_true",
+    help="Private JSON for the browser check, never log it",
+)
+options = parser.parse_args()
+origin = f"http://127.0.0.1:{options.port}/"
+owner = {
+    "X-Archive-Gateway": os.environ["ARCHIVE_GATEWAY_TOKEN"],
+    "X-Authenticated-Email": os.environ["ARCHIVE_OWNER"],
+}
+
+
+def get(path, headers=owner, expected=200):
+    try:
+        response = urlopen(Request(origin + path, headers=headers), timeout=15)
+    except HTTPError as exc:
+        response = exc
+    with response:
+        body = response.read()
+        name = path.split("&")[0]
+        if response.status != expected or "no-store" not in response.headers.get(
+            "Cache-Control", ""
+        ):
+            raise RuntimeError(f"Unexpected response for {name} ({response.status})")
+        if not options.fixtures:
+            print(name or "/", response.status, len(body), file=sys.stderr)
+        if expected == 200 and path.startswith("api?"):
+            return json.loads(body)
+        return body
+
+
+def api(view, **params):
+    return get("api?" + urlencode(dict(view=view, **params)))
+
+
+for path in ("", "main.js", "main.css"):
+    get(path)
+get("api?view=home", {}, 403)
+get("api?view=goals", {**owner, "X-Authenticated-Email": "unrelated.invalid"}, 403)
+pages = {
+    v: api(v)
+    for v in [
+        "home",
+        "standings",
+        "confidence",
+        "goals",
+        "squad",
+        "tactics",
+        "transfers",
+        "decisions",
+        "quality",
+        "stories",
+    ]
+}
+home = pages["home"]
+if home["history"]:
+    first = home["history"][0]
+    pages["season"] = api("season", club=first["club"], season=first["season"])
+if pages["squad"]["squads"]:
+    pages["player"] = api(
+        "player", id=pages["squad"]["squads"][-1]["body"]["players"][0][0]
+    )
+match = next((m for m in home["matches"] if m["official"]), None)
+if match:
+    pages["match"] = api("match", id=match["attempt"])
+pages["quality2"] = api("quality", page=2)
+if options.fixtures:
+    pages["goals"]["csrf"] = ""
+    json.dump(pages, sys.stdout, ensure_ascii=False)

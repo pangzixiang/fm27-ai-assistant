@@ -4,7 +4,7 @@ from pathlib import Path
 
 from archive import connect, enroll, ingest, initialize
 from import_hermes import record
-from views import render
+from reference.views import render
 
 
 class ArchiveTest(unittest.TestCase):

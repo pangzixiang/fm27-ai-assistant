@@ -3,11 +3,12 @@ Description=Import FM27 career evidence from Hermes
 [Service]
 Type=oneshot
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/usr/bin/setpriv --reuid=10000 --regid=10000 --clear-groups /usr/bin/python3 /opt/fm27-career-archive/import_hermes.py /var/lib/fm27-career-archive/career.sqlite /run/fm27-career-workspace /run/fm27-career-profile/state.db
+EnvironmentFile=/etc/server-maintain/fm27-career/database.env
+ExecStart=/usr/bin/setpriv --reuid=10000 --regid=10000 --clear-groups /usr/bin/python3 /opt/fm27-career-archive/import_hermes.py postgres /run/fm27-career-workspace /run/fm27-career-profile/state.db
 BindPaths=/var/lib/server-maintain/hermes/workspace/fm:/run/fm27-career-workspace
 BindReadOnlyPaths=/var/lib/server-maintain/hermes/profiles/fm27:/run/fm27-career-profile
 ProtectSystem=strict
-ReadWritePaths=/var/lib/fm27-career-archive /var/lib/server-maintain/hermes/workspace/fm
+ReadWritePaths=/var/lib/server-maintain/hermes/workspace/fm
 PrivateNetwork=yes
 PrivateTmp=yes
 NoNewPrivileges=yes

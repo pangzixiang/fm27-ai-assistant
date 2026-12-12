@@ -46,7 +46,7 @@ def record_receipt(db, name, data, flow, ctx, branch, day, at, accepted_club, re
             candidate = dict(item, day=day, branch=branch, at=at)
             ctx.setdefault("boardOffers", {})[item["club"]] = candidate
             if accepted_club and (not replay_branch or replay_branch == branch):
-                db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (pending_key(item["club"]), encode(candidate)))
+                db.execute("INSERT INTO meta VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value", (pending_key(item["club"]), encode(candidate)))
     if not accepted_club or (replay_branch and replay_branch != branch):
         return
     offers = ctx.get("boardOffers") or {}

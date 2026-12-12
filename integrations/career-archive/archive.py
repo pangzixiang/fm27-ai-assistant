@@ -23,6 +23,12 @@ def season(day):
 
 @contextmanager
 def connect(path):
+    if path == "postgres":
+        from pgstore import writer
+
+        with writer() as db:
+            yield db
+        return
     db = sqlite3.connect(path, timeout=15)
     db.row_factory = sqlite3.Row
     try:
@@ -33,6 +39,8 @@ def connect(path):
 
 
 def initialize(path):
+    if path == "postgres":
+        return  # Schema provisioned by migrate.py before cutover.
     with connect(path) as db:
         db.execute("PRAGMA journal_mode=WAL")
         db.executescript("""
@@ -133,7 +141,7 @@ def ingest(db, p):
         encode(p["body"]),
     )
     added = db.execute(
-        "INSERT OR IGNORE INTO packets VALUES(?,?,?,?,?,?,?,?)", values
+        "INSERT INTO packets VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING", values
     ).rowcount
     if not added:
         old = db.execute("SELECT * FROM packets WHERE id=?", (p["id"],)).fetchone()
@@ -280,7 +288,7 @@ def enroll(db, branch, club):
     if not branch or not club:
         return
     if db.execute(
-        "INSERT OR IGNORE INTO branches VALUES(?,?)", (branch, club)
+        "INSERT INTO branches VALUES(?,?) ON CONFLICT DO NOTHING", (branch, club)
     ).rowcount:
         project(db, {"kind": "checkpoint"}, "")
 
@@ -319,7 +327,7 @@ def read_history(db, workspace):
                         summary,
                     )
                 db.execute(
-                    "INSERT OR REPLACE INTO history VALUES(?,?,?)",
+                    "INSERT INTO history VALUES(?,?,?) ON CONFLICT(season,club) DO UPDATE SET summary=excluded.summary",
                     (s, club.strip(), summary.replace("**", "")),
                 )
     day = state.get("game_date", "")
@@ -327,5 +335,5 @@ def read_history(db, workspace):
     if club and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day or ""):
         declared = str(state.get("season", "")).split()
         current_season = declared[0] if declared and re.fullmatch(r"\d{4}/\d{2}", declared[0]) else season(day)
-        db.execute("INSERT OR IGNORE INTO history VALUES(?,?,?)", (current_season, club, ""))
+        db.execute("INSERT INTO history VALUES(?,?,?) ON CONFLICT DO NOTHING", (current_season, club, ""))
     return state

@@ -1,0 +1,201 @@
+use crate::{Error, Shared, goals, operations};
+use axum::{
+    Json,
+    extract::{Query, State},
+    http::StatusCode,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio_postgres::{IsolationLevel, Transaction, types::ToSql};
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Params {
+    pub view: String,
+    pub id: String,
+    pub club: String,
+    pub season: String,
+    pub q: String,
+    pub status: String,
+    pub page: usize,
+}
+
+type Args<'a> = &'a [&'a (dyn ToSql + Sync)];
+async fn rows(tx: &Transaction<'_>, sql: &str, args: Args<'_>) -> Result<Vec<Value>, Error> {
+    Ok(tx
+        .query(sql, args)
+        .await?
+        .into_iter()
+        .map(|r| r.get(0))
+        .collect())
+}
+
+async fn meta(tx: &Transaction<'_>, key: &str) -> Result<Value, Error> {
+    Ok(tx
+        .query_opt("SELECT value::json FROM meta WHERE name=$1", &[&key])
+        .await?
+        .map(|r| r.get(0))
+        .unwrap_or_default())
+}
+
+async fn records(tx: &Transaction<'_>, kinds: &[&str], club: &str) -> Result<Vec<Value>, Error> {
+    rows(tx,"SELECT row_to_json(r) FROM records r WHERE kind=ANY($1) AND ($2='' OR club=$2) ORDER BY at,id",&[&kinds,&club]).await
+}
+
+async fn match_page(tx: &Transaction<'_>, id: &str) -> Result<Value, Error> {
+    let mut attempts=rows(tx,"SELECT row_to_json(r) FROM results r WHERE fixture=(SELECT fixture FROM matches WHERE attempt=$1)
+                  ORDER BY (attempt=$1) DESC, at DESC",&[&id]).await?;
+    let Some(first) = attempts.first() else {
+        return Err(Error(StatusCode::NOT_FOUND, "没有找到这场比赛。"));
+    };
+    let club = first["club"].as_str().unwrap_or("").to_owned();
+    let day = first["day"].as_str().unwrap_or("").to_owned();
+    let fixture = first["body"]["match"]["matchId"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
+    for r in &mut attempts {
+        let attempt = r["attempt"].as_str().unwrap_or("");
+        let branch = r["branch"].as_str().unwrap_or("");
+        let packets = rows(
+            tx,
+            "SELECT row_to_json(r) FROM records r WHERE attempt=$1 AND branch=$2 AND club=$3
+                 AND kind IN ('kickoff','live','events') ORDER BY at,id",
+            &[&attempt, &branch, &club],
+        )
+        .await?;
+        if let Some(kick) = packets.iter().find(|p| p["kind"] == "kickoff") {
+            let start = kick["at"].as_str().unwrap_or("");
+            let end = r["at"].as_str().unwrap_or("");
+            let ops=rows(tx,"SELECT row_to_json(r) FROM records r WHERE club=$1 AND branch=$2 AND day=$3 AND at BETWEEN $4 AND $5
+                AND kind IN ('operation','decision') ORDER BY at,id",&[&club,&branch,&day,&start,&end]).await?;
+            r["operations"] = json!(operations::groups(ops));
+        }
+        r["packets"] = Value::Array(packets);
+    }
+    let interrupted=rows(tx,"SELECT row_to_json(r) FROM records r WHERE r.club=$1 AND r.kind='live' AND EXISTS
+        (SELECT FROM records k WHERE k.club=$1 AND k.day=$2 AND k.kind='kickoff' AND k.body->>'fixture'=$3
+          AND k.attempt=r.attempt AND k.branch=r.branch AND NOT EXISTS(SELECT FROM matches WHERE attempt=k.attempt))
+        ORDER BY r.at,r.id",&[&club,&day,&fixture]).await?;
+    let report=tx.query_opt("SELECT body->>'text' FROM records WHERE kind='report' AND club=$1 AND day=$2 ORDER BY at DESC,id DESC LIMIT 1",&[&club,&day]).await?.and_then(|r|r.get::<_,Option<String>>(0));
+    Ok(json!({"attempts":attempts,"interrupted":interrupted,"report":report}))
+}
+
+async fn page(tx: &Transaction<'_>, p: &Params) -> Result<Value, Error> {
+    let board = meta(tx, "coaching_board").await?;
+    let club = if p.club.is_empty() {
+        board["club"].as_str().unwrap_or("")
+    } else {
+        &p.club
+    };
+    let mut data = json!({"board":board,"connection":meta(tx,"collector:connection").await?});
+    let view = p.view.as_str();
+    if matches!(
+        view,
+        "home" | "season" | "stories" | "tactics" | "standings" | "player"
+    ) {
+        data["matches"]=Value::Array(rows(tx,"SELECT json_build_object('day',day,'club',club,'branch',branch,
+            'attempt',attempt,'official',official,'score',body#>>'{match,finalScore}','opponent',body#>>'{match,opponentName}',
+            'competition',body#>>'{match,dataHubSummary,Competition}','standing',body->>'standing')
+            FROM results m WHERE official=1 OR ($1 AND NOT EXISTS
+                (SELECT FROM matches f WHERE f.fixture=m.fixture AND f.official=1))
+            ORDER BY day DESC,at DESC",&[&(view=="home")]).await?);
+    }
+    if matches!(view, "home" | "season") {
+        data["history"]=Value::Array(rows(tx,"SELECT json_build_object('club',club,'season',season,'summary',summary,'source',s.value::json)
+           FROM history h LEFT JOIN meta s ON s.name='source:'||season||':'||club
+           LEFT JOIN meta o ON o.name='order:'||season||':'||club
+           ORDER BY season DESC,(club=$1) DESC,coalesce(o.value::int,0) DESC,club",&[&club]).await?);
+    }
+    if matches!(view, "home" | "standings" | "confidence" | "season") {
+        // A rewind invalidates only later observations in its own save branch.
+        let timeline=rows(tx,"WITH valid AS (
+            SELECT r.* FROM records r WHERE r.club=$1 AND r.kind IN ('standing','confidence','expectations')
+              AND NOT EXISTS (SELECT FROM records w WHERE w.kind='rewind' AND w.branch=r.branch AND w.club=r.club
+                 AND (w.at,w.id)>(r.at,r.id) AND w.day<=r.day)
+              AND ($2='' OR (left(r.day,4)::int - (substring(r.day,6,2)<'07')::int)::text=left($2,4))
+            ), ranked AS (
+              SELECT *,row_number() OVER (PARTITION BY kind,branch,coalesce(nullif(body->'leagueTable','null'::jsonb),'[]'::jsonb)<>'[]'::jsonb ORDER BY at DESC,id DESC) AS n
+              FROM valid)
+            SELECT json_build_object('day',day,'club',club,'branch',branch,'kind',kind,'body',
+              CASE WHEN kind='standing' AND (n>1 OR $3<>'standings') THEN jsonb_build_object('standing',body->'standing')
+              ELSE body END)
+            FROM ranked WHERE (kind='standing' AND ($3='season' OR n=1))
+                OR (kind='confidence' AND ($3='confidence' OR n=1)) OR (kind='expectations' AND $3='confidence')
+            ORDER BY at,id",&[&club,&p.season,&view]).await?;
+        data["timeline"] = Value::Array(timeline);
+    }
+    if matches!(view, "transfers" | "quality" | "decisions" | "tactics") {
+        let ops = records(tx, &["operation", "decision"], "").await?;
+        data["operations"] = operations::page(ops, p);
+    }
+    if matches!(view, "squad" | "transfers" | "player") {
+        data["squads"] = Value::Array(records(tx, &["squad"], "").await?);
+        if view != "player" {
+            data["review"] = meta(tx, "squad_review").await?;
+        }
+    }
+    match view {
+        "home" | "season" | "squad" | "confidence" | "standings" | "decisions" | "quality" => {}
+        "transfers" => data["windows"] = Value::Array(records(tx, &["window"], "").await?),
+        "stories" => data["stories"] = Value::Array(records(tx, &["story"], "").await?),
+        "match" => data["match"] = match_page(tx, &p.id).await?,
+        "tactics" => {
+            data["samples"] = Value::Array(
+                rows(
+                    tx,
+                    "WITH samples AS MATERIALIZED (
+                         SELECT r.attempt,r.at,r.id,r.body,
+                             row_number() OVER (PARTITION BY r.attempt ORDER BY r.at,r.id) AS n
+                         FROM records r JOIN matches m USING(attempt,branch,club)
+                         WHERE r.kind='live' AND m.official=1)
+                     SELECT json_build_object('attempt',attempt,'minute',body->'minute',
+                         'slot',body->'activeTacticSlot',
+                         'slots',CASE WHEN n=1 THEN body->'tacticSlots' END)
+                     FROM samples ORDER BY at,id",
+                    &[],
+                )
+                .await?,
+            )
+        }
+        "player" => {
+            data["profiles"]=Value::Array(rows(tx,"SELECT row_to_json(r) FROM records r WHERE kind='player' AND body->>'id'=$1 ORDER BY at,id",&[&p.id]).await?);
+            data["appearances"]=Value::Array(rows(tx,"SELECT DISTINCT ON (m.attempt) json_build_object('attempt',m.attempt,'minute',r.body->'minute')
+                FROM records r JOIN matches m USING(attempt,branch,club) WHERE m.official=1 AND r.kind='live' AND EXISTS
+                (SELECT FROM jsonb_array_elements(nullif(r.body->'lineup','null'::jsonb)) x WHERE x->>0=$1)
+                ORDER BY m.attempt,r.at,r.id",&[&p.id]).await?);
+            let related=rows(tx,"SELECT row_to_json(r) FROM records r WHERE kind='operation' AND $1 IN
+                (body#>>'{arguments,player_id}',body#>>'{arguments,on_player_id}',body#>>'{arguments,off_player_id}')
+                ORDER BY at,id",&[&p.id]).await?;
+            data["related"] = json!(operations::groups(related));
+        }
+        _ => return Err(Error(StatusCode::NOT_FOUND, "页面不存在。")),
+    }
+    Ok(data)
+}
+
+pub async fn read(
+    State(app): State<Shared>,
+    Query(mut p): Query<Params>,
+) -> Result<Json<Value>, Error> {
+    if p.view.is_empty() {
+        p.view = "home".into()
+    }
+    if p.q.len() > 512 || p.id.len() > 512 || p.club.len() > 800 || p.season.len() > 12 {
+        return Err(Error(StatusCode::BAD_REQUEST, "查询内容过长。"));
+    }
+    let mut conn = app.pool.get().await?;
+    let tx = conn
+        .build_transaction()
+        .isolation_level(IsolationLevel::RepeatableRead)
+        .read_only(true)
+        .start()
+        .await?;
+    let value = if p.view == "goals" {
+        goals(&tx, &app.gateway).await?
+    } else {
+        page(&tx, &p).await?
+    };
+    tx.commit().await?;
+    Ok(Json(value))
+}

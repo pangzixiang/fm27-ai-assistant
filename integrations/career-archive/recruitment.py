@@ -70,7 +70,7 @@ def sync(db, workspace, state):
             break
         except (ValueError, OSError, RecursionError):
             continue
-    db.execute("INSERT OR REPLACE INTO meta(name,value) VALUES('squad_review',?)",
+    db.execute("INSERT INTO meta(name,value) VALUES('squad_review',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value",
                (json.dumps(report, ensure_ascii=False),))
 
 

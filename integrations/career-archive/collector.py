@@ -368,7 +368,7 @@ def sample(read, old, prefix, now, observation=None):
 def save(db, state, packets):
     for packet in packets:
         ingest(db, packet)
-    db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (CURSOR, encode(state)))
+    db.execute("INSERT INTO meta VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value", (CURSOR, encode(state)))
 
 
 def main():
@@ -405,7 +405,7 @@ def main():
                     status.update(day=flow.get("currentDate"), stage=flow.get("stage"))
                 with connect(path) as db:
                     db.execute(
-                        "INSERT OR REPLACE INTO meta VALUES(?,?)",
+                        "INSERT INTO meta VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value",
                         ("collector:connection", encode(status)),
                     )
                 next_health = now + 60

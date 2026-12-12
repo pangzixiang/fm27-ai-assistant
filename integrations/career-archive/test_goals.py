@@ -4,7 +4,7 @@ from pathlib import Path
 
 import goals
 from archive import connect, initialize
-from views import render
+from reference.views import render
 
 
 class GoalsTest(unittest.TestCase):

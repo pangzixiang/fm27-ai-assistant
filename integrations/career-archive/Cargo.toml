@@ -1,0 +1,21 @@
+[package]
+name = "fm-career"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["macros","rt-multi-thread","net","signal"] }
+deadpool-postgres = "0.14"
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
+serde = {version="1",features=["derive"]}
+serde_json = "1"
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+subtle = "2"
+tower-http = { version = "0.6", features = ["compression-gzip"] }
+
+[profile.release]
+strip = true

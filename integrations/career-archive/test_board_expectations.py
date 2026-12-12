@@ -6,7 +6,7 @@ from pathlib import Path
 
 from archive import connect, enroll, initialize
 from import_hermes import tool_rows
-from views import render
+from reference.views import render
 
 
 class BoardEnrollmentTest(unittest.TestCase):

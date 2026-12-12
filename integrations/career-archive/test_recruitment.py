@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 import recruitment
-from views import depth_page, targets_page
+from reference.views import depth_page, targets_page
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/fm27-squad-planning/scripts"))
 from assess import assess, assign
