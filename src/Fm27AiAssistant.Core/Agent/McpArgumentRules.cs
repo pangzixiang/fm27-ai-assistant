@@ -130,7 +130,13 @@ internal static class McpArgumentRules
                 if (op == "assign") Need("player_id", "number");
                 break;
             case "search_database" when Text("entity") == "staff":
-                Reject("position", "min_age", "max_age", "max_value", "transfer_listed", "loan_listed", "expiring_contract", "free_agent");
+                Reject("offset", "position", "min_age", "max_age", "max_value", "transfer_listed", "loan_listed", "expiring_contract", "free_agent");
+                break;
+            case "search_database":
+                if (Has("query") && Has("offset") && args.GetProperty("offset").GetInt32() != 0)
+                    throw new ArgumentException("Name searches do not support paging. Omit offset.");
+                if (Has("min_age") && Has("max_age") && args.GetProperty("min_age").GetInt32() > args.GetProperty("max_age").GetInt32())
+                    throw new ArgumentException("min_age cannot exceed max_age.");
                 break;
             case "propose_transfer_action":
             case "propose_transfer_or_loan_bid":

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using FM.GamePlugin;
 using FM.UI;
+using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 using SI.Core;
 
@@ -18,7 +19,7 @@ internal static partial class NativeClubAndTransfers
     ];
 
     private sealed record SearchCriteria(string? Query, string? Position, int? MinAge, int? MaxAge, int? MaxValue,
-        Dictionary<string, bool> Statuses)
+        Dictionary<string, bool> Statuses, int Offset)
     {
         public static SearchCriteria Read(string? json)
         {
@@ -32,7 +33,7 @@ internal static partial class NativeClubAndTransfers
             foreach (var (filter, _) in MarketFilters)
                 if (root.TryGetProperty(filter, out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False)
                     statuses[filter] = value.GetBoolean();
-            return new(String("query"), String("position"), Number("min_age"), Number("max_age"), Number("max_value"), statuses);
+            return new(String("query"), String("position"), Number("min_age"), Number("max_age"), Number("max_value"), statuses, Math.Max(0, Number("offset") ?? 0));
         }
     }
 
@@ -100,6 +101,7 @@ internal static partial class NativeClubAndTransfers
                 if (attempt > 0) await Task.Delay(240, ct);
                 var current = await MainThreadDispatcher.RunAsync(() => ReadMarketOnMainThread(criteria, limit, applied), ct);
                 if (last is not null && last.NativeMatches == current.NativeMatches &&
+                    last.NextOffset == current.NextOffset && last.ScannedRows == current.ScannedRows &&
                     last.Results.Select(row => row.PlayerId).SequenceEqual(current.Results.Select(row => row.PlayerId)) &&
                     (current.Results.Count > 0 || current.NativeMatches == 0 || attempt >= 3))
                     return current;
@@ -170,48 +172,49 @@ internal static partial class NativeClubAndTransfers
         var listValue = BindingAccess.TryGetOrBindValue(MarketSearch + ".PersonList", ref bound);
         var list = BindingAccess.TryGetValueList(listValue);
         var rows = new List<PlayerSearchResultEntry>();
-        if (list is not null)
+        var scanned = 0;
+        int? nextOffset = null;
+        var available = list?.Count ?? 0;
+        if (list is not null && available > 0 && count != 0)
         {
-            var needsRowFiltering = criteria.MaxValue.HasValue ||
-                (criteria.MinAge.HasValue && !applied.Contains("min_age")) ||
-                (criteria.MaxAge.HasValue && !applied.Contains("max_age")) ||
-                (!string.IsNullOrWhiteSpace(criteria.Position) && !applied.Contains("position")) ||
-                criteria.Statuses.GetValueOrDefault("free_agent") || criteria.Statuses.Keys.Any(key => !applied.Contains(key));
-            var max = Math.Min(list.Count, needsRowFiltering ? 180 : limit);
-            for (var i = 0; i < max; i++)
+            PlayerSearchResultEntry? ReadRow(int i)
             {
-                var path = $"{Market}.row{i}";
+                var path = $"{Market}.row{i - criteria.Offset}";
                 if (list[i] is not { IsNull: false } player || !PlaceRecruitmentRow(path, player))
                 {
                     unreadable.Add($"{path}: the row could not be placed in the binding tree");
-                    continue;
+                    return null;
                 }
                 var id = BindingAccess.TryReadOrBindString($"{path}.UniqueId", ref bound);
                 if (!int.TryParse(id, out var playerId) || playerId <= 0)
                 {
                     unreadable.Add($"{path}: UniqueId '{id ?? "unreadable"}' is not a positive player id");
-                    continue;
+                    return null;
                 }
                 if ((criteria.MinAge.HasValue || criteria.MaxAge.HasValue) &&
                     !MatchesMarketAge(BindingAccess.TryReadOrBindString($"{path}.Age", ref bound), criteria))
-                    continue;
+                    return null;
                 if (criteria.Position is not null && !applied.Contains("position") &&
-                    !MatchesMarketPosition(BindingAccess.TryReadOrBindString($"{path}.PositionCombinedString", ref bound) ?? "", criteria.Position))
-                    continue;
+                    !RecruitmentSearchRules.MatchesPosition(BindingAccess.TryReadOrBindString($"{path}.PositionCombinedString", ref bound) ?? "", criteria.Position))
+                    return null;
                 if (ReadMarketPlayer(path, ref bound) is not { } row)
                 {
                     unreadable.Add($"{path}: player {playerId} has no readable row fields");
-                    continue;
+                    return null;
                 }
-                if (criteria.Statuses.GetValueOrDefault("free_agent") && row.IsRetired == true) continue;
+                if (criteria.Statuses.GetValueOrDefault("free_agent") && row.IsRetired == true) return null;
                 GameStateReader.PinRecruitmentPerson(path, row);
-                rows.Add(row);
-                if (rows.Count >= limit && !criteria.MaxValue.HasValue &&
-                    criteria.Statuses.Keys.All(key => applied.Contains(key))) break;
+                return row;
             }
+
+            (scanned, nextOffset) = RecruitmentSearchRules.Scan(available, criteria.Offset, limit, ReadRow,
+                row => MeetsMarketCriteria(row, criteria, applied), rows);
         }
-        if (rows.Count == 0 && count != 0)
+        else if (criteria.Offset == 0 && count != 0)
         {
+            // Visible rows have no reliable offset or proof that quick filters refreshed.
+            // Never label these fallback rows as listed or free without their own evidence.
+            applied = [];
             foreach (var (path, node) in BindingAccess.WalkTree(50000))
             {
                 if (!path.EndsWith(".binding", StringComparison.OrdinalIgnoreCase) ||
@@ -225,7 +228,8 @@ internal static partial class NativeClubAndTransfers
                 if (rows.Count >= limit) break;
             }
         }
-        return FinishSearch(criteria, limit, rows, count, applied, nameSearch: false, unreadable);
+        return FinishSearch(criteria, limit, rows, count, applied, nameSearch: false, unreadable,
+            scanned, nextOffset, available);
     }
 
     private static readonly string[] ReadRowFields =
@@ -305,40 +309,9 @@ internal static partial class NativeClubAndTransfers
         }
     }
 
-    private static bool MatchesMarketPosition(string display, string? requested)
-    {
-        if (MarketPositionMask(requested) == 8192 && requested?.Equals("前腰", StringComparison.Ordinal) == true)
-            return display.Contains("前腰", StringComparison.Ordinal) && display.Contains('中');
-        if (requested?.Trim().ToUpperInvariant() is "边锋" or "WINGER")
-            return display.Contains("wing", StringComparison.OrdinalIgnoreCase) ||
-                display.Split(',').Any(part => part.Contains("前腰", StringComparison.Ordinal) &&
-                    (part.Contains('左') || part.Contains('右')));
-        return MatchesPlayerSearchPosition(display, requested);
-    }
-
-    private static ulong MarketPositionMask(string? position) => position?.Trim().ToUpperInvariant() switch
-    {
-        "GK" or "GOALKEEPER" or "门将" => 1,
-        "DR" or "右后卫" => 4,
-        "DL" or "左后卫" => 8,
-        "DC" or "中卫" or "中后卫" => 16,
-        "WBR" => 32,
-        "WBL" => 64,
-        "DM" or "后腰" => 128,
-        "MR" => 256,
-        "ML" => 512,
-        "MC" or "CM" or "中前卫" => 1024,
-        "AMR" or "右边锋" => 2048,
-        "AML" or "左边锋" => 4096,
-        "AMC" or "前腰" => 8192,
-        "边锋" or "WINGER" => 2048 | 4096,
-        "ST" or "STRIKER" or "前锋" => 16384,
-        _ => 0
-    };
-
     private static async Task<List<string>> ApplyMarketRulesAsync(SearchCriteria criteria, CancellationToken ct)
     {
-        var position = MarketPositionMask(criteria.Position);
+        var position = RecruitmentSearchRules.PositionMask(criteria.Position);
         if (position == 0 && criteria.MinAge is null && criteria.MaxAge is null) return [];
         var opened = await MainThreadDispatcher.RunAsync(() =>
             SendMarketEvent(MarketSearch, InteropEventIDs.EventFmxFilterStoreFilter), ct);
@@ -487,15 +460,8 @@ internal static partial class NativeClubAndTransfers
         return false;
     }
 
-    private static PlayerSearchSnapshot FinishSearch(SearchCriteria criteria, int limit, List<PlayerSearchResultEntry> rows,
-        int? nativeCount, List<string> applied, bool nameSearch, List<string>? unreadableRows = null)
+    private static bool MeetsMarketCriteria(PlayerSearchResultEntry row, SearchCriteria criteria, List<string> applied)
     {
-        var unverified = criteria.Statuses.Keys.Where(key => !applied.Contains(key)).ToList();
-        if (criteria.MinAge.HasValue && !applied.Contains("min_age")) unverified.Add("min_age");
-        if (criteria.MaxAge.HasValue && !applied.Contains("max_age")) unverified.Add("max_age");
-        if (criteria.MaxValue.HasValue) unverified.Add("max_value");
-        if (!string.IsNullOrWhiteSpace(criteria.Position) && !applied.Contains("position")) unverified.Add("position");
-
         bool MatchesStatus(PlayerSearchResultEntry row, KeyValuePair<string, bool> filter) =>
             applied.Contains(filter.Key) || (filter.Key switch
             {
@@ -506,14 +472,27 @@ internal static partial class NativeClubAndTransfers
                 _ => null
             }) == filter.Value;
 
-        var matches = rows.DistinctBy(row => row.PlayerId)
-            .Where(row => (!criteria.Statuses.GetValueOrDefault("free_agent") || row.IsRetired != true) &&
-                (applied.Contains("position") || MatchesMarketPosition(row.Position, criteria.Position)) &&
-                (!criteria.MinAge.HasValue || row.Age >= criteria.MinAge.Value) &&
-                (!criteria.MaxAge.HasValue || row.Age > 0 && row.Age <= criteria.MaxAge.Value) &&
-                (!criteria.MaxValue.HasValue || (row.IsFreeAgent == true ? 0m : ReadSearchUpperValue(row.ValueText)) is { } upper
-                    && upper <= criteria.MaxValue.Value) &&
-                criteria.Statuses.All(filter => MatchesStatus(row, filter)))
+        return (!criteria.Statuses.GetValueOrDefault("free_agent") || row.IsRetired != true) &&
+            (applied.Contains("position") || RecruitmentSearchRules.MatchesPosition(row.Position, criteria.Position)) &&
+            (!criteria.MinAge.HasValue || row.Age >= criteria.MinAge.Value) &&
+            (!criteria.MaxAge.HasValue || row.Age > 0 && row.Age <= criteria.MaxAge.Value) &&
+            (!criteria.MaxValue.HasValue || (row.IsFreeAgent == true ? 0m : ReadSearchUpperValue(row.ValueText)) is { } upper
+                && upper <= criteria.MaxValue.Value) &&
+            criteria.Statuses.All(filter => MatchesStatus(row, filter));
+    }
+
+    private static PlayerSearchSnapshot FinishSearch(SearchCriteria criteria, int limit, List<PlayerSearchResultEntry> rows,
+        int? nativeCount, List<string> applied, bool nameSearch, List<string>? unreadableRows = null,
+        int scanned = 0, int? nextOffset = null, int available = 0)
+    {
+        var unverified = criteria.Statuses.Keys.Where(key => !applied.Contains(key)).ToList();
+        if (criteria.MinAge.HasValue && !applied.Contains("min_age")) unverified.Add("min_age");
+        if (criteria.MaxAge.HasValue && !applied.Contains("max_age")) unverified.Add("max_age");
+        if (criteria.MaxValue.HasValue) unverified.Add("max_value");
+        if (!string.IsNullOrWhiteSpace(criteria.Position) && !applied.Contains("position")) unverified.Add("position");
+
+        var matches = rows.Where(row => MeetsMarketCriteria(row, criteria, applied))
+            .DistinctBy(row => row.PlayerId)
             .Take(limit)
             .Select(row => row with
             {
@@ -531,6 +510,10 @@ internal static partial class NativeClubAndTransfers
                     ? "The native count includes all out-of-contract records. Readable results exclude known retired players."
                     : "FM27 recruitment count and the readable result rows."
                 : "Some criteria were checked on a bounded sample of game results. The native count is before those criteria.";
+        if (nextOffset is not null)
+            note += $" More native rows available. Repeat the same filters with offset={nextOffset}, even after an empty page.";
+        else if (!nameSearch && (nativeCount is null || nativeCount > available || criteria.Offset > available))
+            note += " The bound list does not cover the requested market. Do not infer no candidates. Check recruitment rows or search named recommendations.";
         if (unreadable.Count > 0)
             note += $" unreadableRows={unreadable.Count}: {string.Join("; ", unreadable.Take(6))}" +
                 (unreadable.Count > 6 ? "; ..." : string.Empty);
@@ -539,6 +522,7 @@ internal static partial class NativeClubAndTransfers
         {
             IsPageOpen = !nameSearch,
             TotalMatches = unverified.Count == 0 && !criteria.Statuses.GetValueOrDefault("free_agent") ? nativeCount : null,
+            Offset = criteria.Offset, ScannedRows = nameSearch ? rows.Count : scanned, NextOffset = nextOffset,
             NativeMatches = nativeCount, ReadableRows = rows.Count, Results = matches,
             NativeFilters = nameSearch ? ["query"] : [..applied], UnverifiedFilters = unverified,
             Note = note,

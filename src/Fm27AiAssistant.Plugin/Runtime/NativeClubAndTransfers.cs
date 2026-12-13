@@ -1730,14 +1730,6 @@ internal static partial class NativeClubAndTransfers
             !NativeUiTableHelper.HasAncestorNamed(element, "SquadScreen") &&
             element.TryCast<StreamedListView>() is not null);
 
-    private static bool MatchesPlayerSearchPosition(string position, string? requested)
-    {
-        if (string.IsNullOrWhiteSpace(requested)) return true;
-        static bool IsGoalkeeper(string text) => text.Trim().Equals("GK", StringComparison.OrdinalIgnoreCase) ||
-            text.Contains("门将", StringComparison.Ordinal) || text.Contains("Goalkeeper", StringComparison.OrdinalIgnoreCase);
-        return IsGoalkeeper(requested) ? IsGoalkeeper(position) : position.Contains(requested, StringComparison.OrdinalIgnoreCase);
-    }
-
     private static decimal? ReadSearchUpperValue(string? display)
     {
         if (string.IsNullOrWhiteSpace(display)) return null;

@@ -358,6 +358,9 @@ public sealed record PlayerSearchSnapshot
 {
     public bool IsPageOpen { get; init; }
     public int? TotalMatches { get; init; }
+    public int Offset { get; init; }
+    public int ScannedRows { get; init; }
+    public int? NextOffset { get; init; }
     public int ReadableRows { get; init; }
     public int? NativeMatches { get; init; }
     public List<string> NativeFilters { get; init; } = new();
