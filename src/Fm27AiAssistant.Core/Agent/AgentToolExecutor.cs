@@ -678,6 +678,7 @@ internal sealed partial class AgentToolExecutor
             "get_staff_and_finances" => Data(new { s.Scouting.TransferBudgetText, s.Scouting.WageBudgetRemainingText, s.Scouting.ScoutingBudgetText,
                 s.Staff.StaffBudgetSummary, s.Staff.CategoryCoverage, departments = s.Staff.CurrentStaff.GroupBy(p => p.Department)
                     .ToDictionary(g => g.Key, g => g.Count()), staff = s.Staff.CurrentStaff.Select(p => new[] { p.Name, p.Role, p.Department }).ToList(),
+                s.Staff.StaffSourceCount, s.Staff.StaffComplete,
                 staffIds = s.Staff.CurrentStaff.Select(p => p.StaffId).ToList(),
                 candidateStaff = s.Staff.CandidateStaff.Select(c => new { c.StaffId, c.Name, c.Role, c.Department, c.WageText,
                     attributes = c.Attributes.ToDictionary(a => a.Key, a => a.Value.FormatDisplay()) }).ToList(),

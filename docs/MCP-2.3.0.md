@@ -75,9 +75,9 @@
 | `manage_shortlist_and_scouting` | 名单读回可见球员身份。区分请求球探、已知评分和实际收到的报告。 |
 | `get_transfers_and_contracts` | 后台读取报价时传 `allow_navigation=false`。页面未就绪时避免用空结果覆盖记录。 |
 | `propose_transfer_action` | 预览前拒绝未支持的工资分摊和附加条款。解约核对原对象。 |
-| `propose_contract_offer` | 区分接洽与正式报价。按阶段验证姓名、ID、薪资与年限。 |
+| `propose_contract_offer` | 区分接洽与正式报价。按阶段验证姓名、ID、薪资与年限。2.3.4 起，职员的 `submit_offer`、`finalize` 和 `walk_away` 使用 `staff_id` 与 `staff_name`，前两项另传 `role`。先读 `contract_negotiation`，签约确认先查必须回复的邮件。入职后查 `finances_and_staff`，按 `staffIds` 同下标核对岗位。2.3.4 取消前 40 人限制，`staffSourceCount` 为来源行数，`staffComplete=false` 时不能依据缺行判定未签约。 |
 | `get_club_management` | 允许被动读取董事会、职责和求职信息。资料缺失时稍后复查。 |
-| `propose_club_management` | 处理董事会请求前匹配目标弹窗。职员尽量传 `staff_id`，进入谈判后仍要核对聘用结果。 |
+| `propose_club_management` | 处理董事会请求前匹配目标弹窗。职员 `hire` 和 `renew` 尽量传 `staff_id`，`Applied` 只确认进入本人会谈。`check_proposal` 复查原提案，不会重新接洽。 |
 
 ## 界面和记录
 

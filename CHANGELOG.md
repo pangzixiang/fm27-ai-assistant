@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.4] - 2026-12-13
+
+- 修复职员接洽固定返回 `Unverified` 的问题。首次操作与 `check_proposal` 都核对目标会谈，遇到弹窗返回待处理状态，保留拒绝原因。
+- `get_transfers_and_contracts` 返回职员身份、岗位和议价阶段。`propose_contract_offer` 支持按职员身份分步议价、确认报价和退出。提交报价后仍需核实最终任职。
+- 修复职员表只返回前 40 人导致漏报新职员的问题。新增名单来源行数和完整性标记，提示从收件箱核对职员签约。
+
 ## [2.3.3] - 2026-12-13
 
 - 赛程工具新增可选参数 `include_competition_tables`，从本队赛程读取欧冠等赛事当前阶段的原生全榜。默认关闭，保持 50 个工具入口。

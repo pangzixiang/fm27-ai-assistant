@@ -274,7 +274,8 @@ public sealed class ActionExecutionEngine
                 ? VerificationStatus.PendingInGame
                 : VerificationStatus.Unverified;
 
-        var finalSummary = finalStatus switch
+        var staffTalk = outcomes.Count == 1 && StaffNegotiationRules.IsStaffContract(proposal.Steps[0]);
+        var finalSummary = staffTalk ? outcomes[0].Message : finalStatus switch
         {
             VerificationStatus.Applied => $"已全部应用并回读确认（共 {outcomes.Count} 项）。",
             VerificationStatus.PendingInGame => $"已提交并回读为游戏内「待生效」（共 {outcomes.Count} 项，将在下一次比赛中断或确认后生效）。",
@@ -399,7 +400,11 @@ public sealed class ActionExecutionEngine
                     ? VerificationStatus.PendingInGame
                     : VerificationStatus.Unverified;
 
-        var summary = status switch
+        // Staff actions confirm a specific stage, not employment. A refusal may appear only on recheck.
+        var staffTalk = proposal.Steps.Count == 1 && outcomes.Count == 1 &&
+                        StaffNegotiationRules.IsStaffContract(proposal.Steps[0]);
+        if (staffTalk && outcomes[0].Status == VerificationStatus.Rejected) status = VerificationStatus.Rejected;
+        var summary = staffTalk ? outcomes[0].Message : status switch
         {
             VerificationStatus.Applied => $"回读完成，当前状态：Applied（已确认 {confirmed}/{proposal.Steps.Count} 项）。",
             VerificationStatus.PartialStopped =>

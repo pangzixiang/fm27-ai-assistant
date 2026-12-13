@@ -144,6 +144,14 @@ internal static class McpArgumentRules
                 break;
             case "propose_contract_offer":
                 if (op != "submit_offer") Reject("wage", "length_years");
+                if (Has("staff_id") || Has("staff_name") || Has("role"))
+                {
+                    if (op is not ("submit_offer" or "finalize" or "walk_away"))
+                        throw new ArgumentException("Start staff talks with propose_club_management(section=staff, operation=hire or renew).");
+                    Reject("player_id", "player_name", "playing_time");
+                    Need("staff_id", "staff_name");
+                    if (op != "walk_away") Need("role");
+                }
                 if (op == "start_free_agent") Need("player_id", "player_name");
                 if (op is "start_renewal" or "ask_agent" && !Has("player_name")) Need("player_id");
                 break;

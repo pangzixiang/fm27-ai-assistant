@@ -4103,6 +4103,8 @@ internal static class GameStateReader
             ["human"] = "Human"
         };
 
+        // Recruitment staff can appear after the first 40 rows, including newly hired analysts.
+        int? staffSourceCount = null;
         var staffRows = BindingAccess.TryPullList(
             "Human.Team.StaffAllList",
             $"fm27ai.g{_pullGen}.staff",
@@ -4110,15 +4112,13 @@ internal static class GameStateReader
             {
                 "UniqueId",
                 "Name",
-                "Age",
                 "JobString",
                 "FullContract.ContractType.DisplayValue",
-                "FullContract.Wage.DisplayValue",
-                "FullContract.EndDateDescription"
+                "FullContract.Wage.DisplayValue"
             },
             ref newlyBound,
             contextFromPaths: staffCtx,
-            maxItems: 40);
+            maxItems: int.MaxValue, reportCount: count => staffSourceCount = count);
 
         foreach (var r in staffRows)
         {
@@ -4208,6 +4208,7 @@ internal static class GameStateReader
 
         return new StaffOverviewSnapshot
         {
+            StaffSourceCount = staffSourceCount,
             CurrentStaff = currentStaff,
             CandidateStaff = candidateStaff,
             CategoryCoverage = coverage,
@@ -4465,7 +4466,7 @@ internal static class GameStateReader
     {
         if (string.IsNullOrWhiteSpace(job)) return "Coaching";
         var lower = job.ToLowerInvariant();
-        if (lower.Contains("scout") || lower.Contains("recruit") || lower.Contains("球探") || lower.Contains("引援") || lower.Contains("总监"))
+        if (lower.Contains("scout") || lower.Contains("recruit") || lower.Contains("球探") || lower.Contains("招募") || lower.Contains("引援") || lower.Contains("总监"))
             return "Scouting";
         if (lower.Contains("physio") || lower.Contains("doctor") || lower.Contains("sport") || lower.Contains("医疗") || lower.Contains("队医") || lower.Contains("理疗"))
             return "Medical";

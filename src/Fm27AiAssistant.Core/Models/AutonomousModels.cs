@@ -413,6 +413,9 @@ public sealed record TransferOffersSnapshot
 
 public sealed record ContractNegotiationSnapshot
 {
+    public int? StaffId { get; init; }
+    public string? StaffName { get; init; }
+    public string? StaffRole { get; init; }
     public bool IsActive { get; init; }
     public string Stage { get; init; } = "None"; // None, Promises, Terms, AgentFeedback, Finalized, BrokenDown
     public int? PlayerId { get; init; }

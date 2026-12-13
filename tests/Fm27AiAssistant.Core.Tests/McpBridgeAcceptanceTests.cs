@@ -17,6 +17,56 @@ namespace Fm27AiAssistant.Core.Tests;
 public sealed class McpBridgeAcceptanceTests
 {
     [Fact]
+    public async Task StaffApproachRecheckReadsPanelOnceAndTermsUseTheStaffIdentity()
+    {
+        using var owner = Process.GetCurrentProcess();
+        var directory = Directory.CreateTempSubdirectory("fm27-mcp-staff-");
+        var port = UnusedPort();
+        var game = new FakeGame();
+        game.LeaveMatch();
+        try
+        {
+            using var fixture = new CompanionFixture(owner, game, directory.FullName, port);
+            await fixture.WaitForStartupAsync();
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
+            var client = new JsonRpcClient(http);
+            await client.InitializeAsync();
+            await client.ToolAsync("set_autonomy_policy", new { policy = "full_auto", auto_checkpoint_before_match = false });
+            var approach = await client.ToolAsync("propose_club_management", new
+            {
+                section = "staff", operation = "hire", staff_name = "Ann", role = "Coach", title = "Open", rationale = "Test"
+            });
+            Assert.Equal("Unverified", approach.GetProperty("status").GetString());
+            var id = approach.GetProperty("proposalId").GetString();
+            var receipt = await client.ToolAsync("check_proposal", new { proposal_id = id });
+            Assert.Equal("Applied", receipt.GetProperty("status").GetString());
+            Assert.Equal("Talks opened only", receipt.GetProperty("summary").GetString());
+            Assert.Equal(1, game.Submissions);
+            var panel = (await client.ToolAsync("get_transfers_and_contracts",
+                new { section = "contract_negotiation", allow_navigation = false })).GetProperty("data");
+            Assert.Equal("Ann", panel.GetProperty("staffName").GetString());
+            Assert.Equal(7, panel.GetProperty("staffId").GetInt32());
+            Assert.Equal("Coach", panel.GetProperty("staffRole").GetString());
+            Assert.False(panel.GetProperty("submittedToGame").GetBoolean());
+            var terms = await client.ToolAsync("propose_contract_offer", new
+            {
+                operation = "submit_offer", staff_name = "Ann", staff_id = 7, role = "Coach",
+                title = "Terms", rationale = "Test", wage = 900, length_years = 2
+            });
+            Assert.Equal("Applied", terms.GetProperty("status").GetString());
+            var step = Assert.IsType<ActionStep>(game.StaffOffer);
+            Assert.Null(step.TargetPlayerId);
+            Assert.Equal("7", step.Parameters["staffId"]);
+            Assert.Equal("Ann", step.Parameters["staffName"]);
+            Assert.Equal("Coach", step.Parameters["role"]);
+            Assert.Equal("900", step.Parameters["wage"]);
+            Assert.Equal("2", step.Parameters["lengthYears"]);
+            Assert.Equal(2, game.Submissions);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task CompetitionTablesAreIndependentOfDomesticTableAndOptInAcrossThePipe()
     {
         using var owner = Process.GetCurrentProcess();
@@ -892,6 +942,11 @@ public sealed class McpBridgeAcceptanceTests
         public bool IncompleteScreenshot { get; set; }
         public string? LastScreenshotPath { get; private set; }
         public int CompetitionTableReads { get; private set; }
+        public IGameGateway ForPassiveReads() => this;
+        public ActionStep? StaffOffer { get; private set; }
+        public Task<ContractNegotiationSnapshot> QueryContractNegotiationAsync(string? query, CancellationToken ct = default) =>
+            Task.FromResult(new ContractNegotiationSnapshot { IsActive = true, Stage = "Terms",
+                StaffName = "Ann", StaffId = 7, StaffRole = "Coach", AvailableActions = ["Suggest Terms"] });
         public Task<List<CompetitionTable>> QueryCompetitionTablesAsync(CancellationToken cancellationToken = default)
         {
             CompetitionTableReads++;
@@ -1174,6 +1229,13 @@ public sealed class McpBridgeAcceptanceTests
             CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref _submissions);
+            if (step.Kind == AssistantActionKind.ManageStaffAction)
+                return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Unverified };
+            if (step.Kind == AssistantActionKind.ManageContractOffer)
+            {
+                StaffOffer = step;
+                return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied, Message = "Terms suggested" };
+            }
             if (step.Kind == AssistantActionKind.ControlMatchFlow)
             {
                 LastKickoffPause = step.Parameters.GetValueOrDefault("pauseOnStart");
@@ -1195,7 +1257,8 @@ public sealed class McpBridgeAcceptanceTests
         public Task<GameActionApplyResult> ReadbackStepAsync(ActionStep step, GameSnapshot currentSnapshot,
             CancellationToken cancellationToken = default) => Task.FromResult(new GameActionApplyResult
         {
-            ObservedStatus = _snapshot.Match.ActiveTeamTweaks.Contains("EaseOffPressing")
+            Message = step.Kind == AssistantActionKind.ManageStaffAction ? "Talks opened only" : "",
+            ObservedStatus = step.Kind == AssistantActionKind.ManageStaffAction || _snapshot.Match.ActiveTeamTweaks.Contains("EaseOffPressing")
                 ? VerificationStatus.Applied : VerificationStatus.PendingInGame
         });
     }

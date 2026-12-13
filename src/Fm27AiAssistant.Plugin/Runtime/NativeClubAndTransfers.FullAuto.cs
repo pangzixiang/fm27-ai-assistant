@@ -975,6 +975,12 @@ internal static partial class NativeClubAndTransfers
         int? lengthYears = int.TryParse(step.Parameters.GetValueOrDefault("lengthYears"), out var ly) ? ly : null;
         var playingTime = step.Parameters.GetValueOrDefault("playingTime");
 
+        if (step.Parameters.ContainsKey("staffId"))
+            return await ExecuteStaffContractAsync(step, ct);
+
+        if (await MainThreadDispatcher.RunAsync(() => ReadStaffPanel(NativeUiTableHelper.AllElements(), null) != null, ct))
+            return RejectRecruitment("A staff negotiation is open. Read contract_negotiation and use the staff identity.");
+
         if (op == "start_free_agent")
         {
             if (await MainThreadDispatcher.RunAsync(() => NativeGameFlow.ReadActiveDialogOnMainThread()?.IsOpen == true ||
@@ -1851,6 +1857,11 @@ internal static partial class NativeClubAndTransfers
         if (op == "place_advert")
             return await PlaceStaffAdvertAsync(step.Parameters.GetValueOrDefault("role"), ct);
 
+        if (await MainThreadDispatcher.RunAsync(() =>
+                NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true } ||
+                IsNegotiationPanelOpen(ReadContractNegotiationOnMainThread(null)), ct))
+            return RejectRecruitment("Resolve the current dialog or read get_transfers_and_contracts(section=contract_negotiation) before another staff action.");
+
         int? staffId = null;
         if (op is "hire" or "renew" or "terminate")
         {
@@ -1888,6 +1899,9 @@ internal static partial class NativeClubAndTransfers
         };
 
         var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(ids, kws, ct, confirmDialogAfter: false, personId: staffId);
+        if (ok && StaffNegotiationRules.IsApproach(step))
+            return await WaitForStaffApproachAsync(step, staffId.Value, ct);
+
         return new GameActionApplyResult
         {
             Submitted = ok,

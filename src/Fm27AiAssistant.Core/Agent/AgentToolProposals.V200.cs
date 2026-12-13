@@ -240,6 +240,16 @@ internal sealed partial class AgentToolExecutor
         if (args.TryGetProperty("length_years", out var len) && len.ValueKind == JsonValueKind.Number)
             parameters["lengthYears"] = len.GetInt32().ToString();
         if (Read(args, "playing_time") is { Length: > 0 } pt) parameters["playingTime"] = pt;
+        if (args.TryGetProperty("staff_id", out var staffId))
+        {
+            parameters["staffId"] = staffId.GetInt32().ToString();
+            parameters["staffName"] = Required(args, "staff_name");
+            if (Read(args, "role") is { Length: > 0 } role) parameters["role"] = role;
+            var terms = new[] { parameters.GetValueOrDefault("role"), parameters.GetValueOrDefault("wage"),
+                parameters.TryGetValue("lengthYears", out var years) ? $"{years}y" : null };
+            return SingleOutsideMatchProposal(live, "Club", title, rationale, AssistantActionKind.ManageContractOffer,
+                $"{parameters["staffName"]} (#{staffId})", op, string.Join(" ", terms.Where(t => t != null)), parameters);
+        }
         return SingleOutsideMatchProposal(live, "Personnel", title, rationale, AssistantActionKind.ManageContractOffer,
             parameters.GetValueOrDefault("playerName", "Contract"), op, parameters.GetValueOrDefault("wage", op), parameters, playerId);
     }

@@ -2121,10 +2121,12 @@ internal static partial class NativeClubAndTransfers
         string? contractLength = null;
         string? playingTime = null;
         var clauses = new List<string>();
+        var elements = NativeUiTableHelper.AllElements();
+        if (ReadStaffPanel(elements, playerQuery) is { } staff) return staff;
 
         try
         {
-            foreach (var el in NativeUiTableHelper.AllElements())
+            foreach (var el in elements)
             {
                 if (!NativeUiTableHelper.IsShown(el)) continue;
 

@@ -6,6 +6,10 @@
 
 个人生涯网页可以在关闭游戏后查看赛季战绩、逐场复盘和 AI 决策。[生涯档案与部署说明](integrations/career-archive/README.md)
 
+## v2.3.4
+
+职员聘用和续约分步核对。`propose_club_management` 的 `hire` 和 `renew` 只发起会谈。用 `get_transfers_and_contracts(section="contract_negotiation")` 查看本人、岗位、待遇、反馈和下一步。确认报价后仍需查收件箱和职员表核实入职。
+
 ## v2.3.3
 
 积分榜可按赛事展开欧冠等联赛阶段的游戏原生排名。使用 `get_schedule_and_standings` 时，`include_competition_tables=true` 查询本队参加的其他赛事积分榜，`include_league_table=true` 查询国内联赛。

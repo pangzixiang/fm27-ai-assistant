@@ -298,6 +298,8 @@ internal static partial class GameActionExecutor
         if (step.Kind == AssistantActionKind.ManageOppositionInstructions)
             return await ReadbackOppositionInstructionsAsync(step, beforeText: null, submitted: false, cancellationToken);
 
+        if (StaffNegotiationRules.IsStaffContract(step))
+            return await MainThreadDispatcher.RunAsync(() => NativeClubAndTransfers.ReadbackStaffContract(step), cancellationToken);
         if (step.Kind == AssistantActionKind.ManageShirtNumbers)
             return await MainThreadDispatcher.RunAsync(() => ReadbackShirtNumbers(step), cancellationToken);
         if (step.Kind == AssistantActionKind.RespondInboxMessage)

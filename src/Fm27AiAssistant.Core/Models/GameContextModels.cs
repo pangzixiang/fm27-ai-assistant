@@ -613,6 +613,10 @@ public sealed record StaffMemberSnapshot
 
 public sealed record StaffOverviewSnapshot
 {
+    public int? StaffSourceCount { get; init; }
+    public bool StaffComplete => StaffSourceCount == CurrentStaff.Count &&
+        CurrentStaff.All(p => p.StaffId > 0 && !string.IsNullOrWhiteSpace(p.Name) && !string.IsNullOrWhiteSpace(p.Role)) &&
+        CurrentStaff.Select(p => p.StaffId).Distinct().Count() == CurrentStaff.Count;
     public List<StaffMemberSnapshot> CurrentStaff { get; init; } = new();
     public List<StaffMemberSnapshot> CandidateStaff { get; init; } = new();
     public Dictionary<string, string> CategoryCoverage { get; init; } = new(StringComparer.OrdinalIgnoreCase);

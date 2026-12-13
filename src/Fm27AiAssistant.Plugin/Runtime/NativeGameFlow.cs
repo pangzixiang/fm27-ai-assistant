@@ -168,12 +168,13 @@ internal static class NativeGameFlow
         else if (GameFlowRules.IsTransferConfirmationBlocker(continueState, mustRespondGroup, mustRespondCount))
         {
             var confirmLabel = BindingAccess.CleanRichText(continueText);
+            var label = string.IsNullOrWhiteSpace(confirmLabel) ? "" : $" ({confirmLabel})";
             blockers.Add(new PendingBlockerSnapshot
             {
                 Kind = "TransferConfirmation",
-                Summary = string.IsNullOrWhiteSpace(confirmLabel)
-                    ? "FM27 requires confirming pending transfers. Call advance_game in step mode to open the native transfer confirmation, then read it with get_transfers_and_contracts(section=\"offers\")."
-                    : $"FM27 requires confirming pending transfers ({confirmLabel}). Call advance_game in step mode to open the native transfer confirmation, then read it with get_transfers_and_contracts(section=\"offers\").",
+                Summary = $"FM27 requires confirmation{label}. Call advance_game in step mode once. " +
+                    "For staff, check get_inbox(mode=\"list\",filter=\"must_respond\") before navigating away. " +
+                    "For player transfers, read get_transfers_and_contracts(section=\"offers\").",
                 GroupingCode = mustRespondGroup,
                 SuggestedTool = "advance_game"
             });

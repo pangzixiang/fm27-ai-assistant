@@ -88,7 +88,7 @@ internal sealed partial class AgentToolExecutor
             {
                 var neg = await _gateway.QueryContractNegotiationAsync(Read(args, "player"), ct);
                 VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
-                return Data(neg, neg.IsActive ? $"{neg.PlayerName} ({neg.Stage})" : "No active negotiation");
+                return Data(neg, neg.IsActive ? $"{neg.StaffName ?? neg.PlayerName} ({neg.Stage})" : "No active negotiation");
             }
             case "get_staff_responsibilities":
             {
