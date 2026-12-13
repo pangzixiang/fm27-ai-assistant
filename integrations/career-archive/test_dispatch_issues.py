@@ -7,6 +7,27 @@ from dispatch_issues import PREFIX, file_missing, missing, round_messages
 
 
 class Reports(unittest.TestCase):
+    def test_receipts_are_filtered_after_maintenance(self):
+        from dispatch_issues import active_notices
+
+        with patch("dispatch_issues.MCP") as mcp:
+            mcp.return_value.read.return_value = {
+                "ok": True,
+                "issueFilter": "active",
+                "recentIssues": [
+                    {"issueId": "1111111111", "saveBranchKey": "main"},
+                    {"issueId": "2222222222", "saveBranchKey": "other"},
+                ],
+            }
+            self.assertEqual(
+                active_notices(
+                    "test",
+                    "main",
+                    ["1111111111", "2222222222", "3333333333", "pending"],
+                ),
+                ["1111111111", "pending"],
+            )
+
     def setUp(self):
         self.messages = []
 

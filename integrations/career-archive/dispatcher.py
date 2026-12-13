@@ -13,7 +13,14 @@ import uuid
 import psycopg
 from psycopg.rows import dict_row
 
-from dispatch_issues import file_missing, missing, previous_notices, round_messages
+from dispatch_issues import (
+    active_notices,
+    file_missing,
+    missing,
+    previous_notices,
+    report_receipts,
+    round_messages,
+)
 from dispatch_proof import (
     Blocked,
     Waiting,
@@ -40,6 +47,10 @@ def send(job, probe=False):
     }
     if job.get("notices"):
         payload["notices"] = job["notices"]
+    return exchange(payload)
+
+
+def exchange(payload):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(43)
         s.connect("/run/fm27-career-relay/submit.sock")
@@ -156,18 +167,58 @@ class Dispatcher:
                 self.conn, source, live, "已核实正式存档和本轮保存回执，等待恢复。"
             )
 
+    def pause_issues(self, job, row, reports):
+        if not reports:
+            return ""
+        reason = "已暂停执教。" + "、".join(dict.fromkeys(r for _, r in reports))
+        with self.conn.transaction():
+            control(self.conn)
+            for kind, detail in reports:
+                if not self.conn.execute(
+                    "SELECT 1 FROM dispatch_events WHERE job=%s AND kind=%s AND reason=%s",
+                    (job["id"], kind, detail),
+                ).fetchone():
+                    event(self.conn, job, kind, detail)
+            self.conn.execute(
+                "UPDATE dispatch_control SET enabled=false WHERE singleton"
+            )
+            update(self.conn, current(self.conn), "running", reason[:480], row)
+        if row["status"] == "terminal":
+            notices = list(
+                dict.fromkeys(
+                    r.split()[-1] if kind == "issue" else "pending"
+                    for kind, r in reports
+                )
+            )
+            try:
+                for i in range(0, len(notices), 20):
+                    result = exchange(
+                        {
+                            "request": job["request_id"],
+                            "branch": job["branch"],
+                            "source": job["source_seq"],
+                            "day": job["day"].isoformat(),
+                            "sync": True,
+                            "probe": True,
+                            "notices": notices[i : i + 20],
+                        }
+                    )
+                    if result != "synced":
+                        raise OSError
+            except OSError:
+                event(
+                    self.conn, job, "issue_pending", "BUGS.md 同步失败，请按工单核对。"
+                )
+        return reason[:480]
+
     def reconcile_issues(self, job, row):
         # Independent of save proof. Only file diagnostics, never infer dispatch from chat.
         try:
             with ledger() as db:
+                reports = report_receipts(db, row)
                 problems = missing(round_messages(db, row))
-            for kind, reason in file_missing(self.url, job, problems):
-                with self.conn.transaction():
-                    if not self.conn.execute(
-                        "SELECT 1 FROM dispatch_events WHERE job=%s AND kind=%s AND reason=%s",
-                        (job["id"], kind, reason),
-                    ).fetchone():
-                        event(self.conn, job, kind, reason)
+            reports.extend(file_missing(self.url, job, problems))
+            return self.pause_issues(job, row, reports)
         except (
             Blocked,
             sqlite3.Error,
@@ -178,14 +229,11 @@ class Dispatcher:
             IndexError,
         ) as exc:
             LOG.warning("Could not verify issue receipts: %s", type(exc).__name__)
-            event(
-                self.conn,
-                job,
-                "issue_pending",
-                "无法核对本轮工单回执，请在原会话复核。",
+            return self.pause_issues(
+                job, row, [("issue_pending", "无法核对本轮工单回执，请在原会话复核。")]
             )
 
-    def finish(self, job, row):
+    def finish(self, job, row, fault=""):
         require(
             row["outcome"] == "completed", "Hermes 回合未正常完成，已停下避免重复操作。"
         )
@@ -194,6 +242,8 @@ class Dispatcher:
         if isinstance(decision, dict):
             decision = decision.get("decision")
         reason = str(snap.get("dispatch_reason") or "")[:240].strip()
+        if fault:
+            decision, reason = "pause", fault
         require(
             decision in ("continue", "pause", "done"),
             "本轮未记录继续或停止决定，请在原会话核实。",
@@ -286,10 +336,20 @@ class Dispatcher:
                     job = current(c)
             require(row["status"] != "unknown", "Hermes 回合结果未知，已停止重发。")
             if row["status"] == "terminal":
-                self.reconcile_issues(job, row)
-                self.finish(job, row)
+                fault = self.reconcile_issues(job, row)
+                try:
+                    self.finish(job, row, fault)
+                except (Blocked, Waiting) as exc:
+                    if fault:
+                        raise Blocked(f"{fault} {exc}") from exc
+                    raise
             else:
                 running = row["status"] == "started"
+                if running:
+                    with ledger() as db:
+                        reports = report_receipts(db, row)
+                    if self.pause_issues(job, row, reports):
+                        return
                 with c.transaction():
                     control(c)
                     update(
@@ -303,6 +363,10 @@ class Dispatcher:
                     )
             return
         live, snap = self.live()
+        require(
+            not live.get("blocking_issue"),
+            f"活跃故障工单 {live.get('blocking_issue')}，暂停执教。",
+        )
         require(
             all(live[k] == job[k] for k in ("branch", "day", "club", "save_stamp")),
             "分发前实机与已核实的存档不一致，未启动游戏操作。",
@@ -344,7 +408,8 @@ class Dispatcher:
             ):
                 update(c, job, "sending", "正在向原会话提交任务。")
         try:
-            result = send(dict(job, notices=previous_notices(c, job)))
+            notices = active_notices(self.url, job["branch"], previous_notices(c, job))
+            result = send(dict(job, notices=notices))
         except (OSError, UnicodeError):
             result = "uncertain"
         if result == "context":

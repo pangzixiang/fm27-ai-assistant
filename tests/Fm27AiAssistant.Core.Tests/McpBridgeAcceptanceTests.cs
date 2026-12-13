@@ -10,6 +10,8 @@ using Fm27AiAssistant.Bootstrap;
 using Fm27AiAssistant.Core.Actions;
 using Fm27AiAssistant.Core.Bridge;
 using Fm27AiAssistant.Core.Models;
+using Fm27AiAssistant.Core.Domain;
+using Fm27AiAssistant.Core.Agent;
 using Xunit;
 
 namespace Fm27AiAssistant.Core.Tests;
@@ -851,6 +853,114 @@ public sealed class McpBridgeAcceptanceTests
         finally { game.ReleaseTacticWrite.TrySetResult(); directory.Delete(recursive: true); }
     }
 
+    [Fact]
+    public async Task KickoffHandoverObservesWithoutWritingWhenSaveBindingIsMissing()
+    {
+        var game = new FakeGame();
+        game.DropSaveBinding();
+        var handover = await GameToolCatalog.ExecuteAsync(game, "control_match_flow",
+            JsonSerializer.SerializeToElement(new { action = "kick_off" }), CancellationToken.None);
+        var data = handover.Data!.Value;
+        Assert.Equal("MatchHandover", data.GetProperty("reason").GetString());
+        Assert.False(data.GetProperty("submitted").GetBoolean());
+        Assert.Null(game.LastKickoffPause);
+        Assert.False(MatchKickoffRules.PlayStarted(new() { IsDuringMatch = true, Phase = "KickOffReady" }));
+        Assert.True(MatchKickoffRules.PlayStarted(new() { IsDuringMatch = true, Phase = "FirstHalf" }));
+        Assert.True(InboxMessageReadRules.ShouldClickInboxRow(false, false, 8, false));
+        Assert.False(InboxMessageReadRules.ShouldClickInboxRow(false, false, 8, true));
+    }
+
+    [Theory]
+    [InlineData("Match", false, "KickoffTransition")]
+    [InlineData("Match", true, "KickoffTransition")]
+    [InlineData("TunnelInterview", true, "TunnelInterview")]
+    [InlineData("TeamTalk", true, "PreMatchTeamTalk")]
+    [InlineData("StepOntoThePitch", true, "StepOntoThePitch")]
+    [InlineData("WarmUp", true, "KickOffReady")]
+    public void OpeningPeriodNeverImpliesFirstHalf(string state, bool kickoff, string expected)
+    {
+        var phase = MatchKickoffRules.OpeningPhase(state, kickoff, true);
+        Assert.Equal(expected, phase);
+        Assert.False(MatchKickoffRules.PlayStarted(new() { IsDuringMatch = true, Phase = phase }));
+    }
+
+    [Fact]
+    public void PlayerChatBindsTheConfirmationToTheAmountAndDoesNotClaimACompletedReply()
+    {
+        var before = new ConversationSnapshot { IsActive = true, Options = [new() { Text = "这是我的提案" }] };
+        var cash = before with { Note = ConversationOptionRules.CashPanelNote,
+            Options = [ConversationOptionRules.CashConfirmation("€6700万", "这是我的提案", true)] };
+        var changed = cash with { Options = [ConversationOptionRules.CashConfirmation("€6800万", "这是我的提案", true)] };
+        Assert.True(cash.Options.Single().IsEnabled);
+        Assert.NotEqual(before.ConversationKey, cash.ConversationKey);
+        Assert.NotEqual(changed.ConversationKey, cash.ConversationKey);
+        Assert.False(ConversationOptionRules.CashConfirmation(null, "未读到金额", true).IsEnabled);
+        Assert.False(ConversationOptionRules.CashConfirmation("工资 €35万/周", "其他面板", true).IsEnabled);
+        Assert.Equal(VerificationStatus.PendingInGame, ConversationOptionRules.EvaluateResponse("reply", before, cash, null).Status);
+        Assert.Equal(VerificationStatus.Applied, ConversationOptionRules.EvaluateResponse("reply", cash, before, null).Status);
+    }
+
+    [Fact]
+    public async Task RequestScopesPreserveRetriesAndFaultStopsNewActionsAcrossConnections()
+    {
+        using var owner = Process.GetCurrentProcess();
+        var directory = Directory.CreateTempSubdirectory("fm27-mcp-scoped-");
+        var port = UnusedPort();
+        var game = new FakeGame();
+        try
+        {
+            using var fixture = new CompanionFixture(owner, game, directory.FullName, port);
+            await fixture.WaitForStartupAsync();
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
+            var client = new JsonRpcClient(http);
+            await client.InitializeAsync();
+            var branch = (await client.ToolAsync("get_status", new { })).GetProperty("saveBranchKey").GetString()!;
+            var issues = Directory.CreateDirectory(Path.Combine(directory.FullName, "issues")).FullName;
+            var path = Path.Combine(issues, "STATUS.json");
+            File.WriteAllText(path, JsonSerializer.Serialize(new { pauseOnFault = new[] { branch } }));
+            var policy = new { policy = "full_auto", auto_checkpoint_before_match = false, request_scope = new string('a', 32) };
+            await client.ToolAsync("set_autonomy_policy", policy);
+            var one = new { action = "kick_off", pause_on_start = true, request_id = "conv-1" };
+            var old = await client.ToolAsync("control_match_flow", one);
+            Assert.Equal(policy.request_scope + ".conv-1", old.GetProperty("requestId").GetString());
+            var two = one with { pause_on_start = false };
+            var conflict = await client.ToolAsync("control_match_flow", two);
+            Assert.Equal("RequestIdConflict", conflict.GetProperty("reason").GetString());
+            Assert.False(conflict.GetProperty("submitted").GetBoolean());
+            await client.ToolAsync("set_autonomy_policy", policy with { request_scope = new string('b', 32) });
+            var next = await client.ToolAsync("control_match_flow", two);
+            Assert.Equal("False", game.LastKickoffPause);
+            var lookup = await client.ToolAsync("check_proposal", new { request_id = "conv-1" });
+            Assert.Equal(next.GetProperty("requestId").GetString(), lookup.GetProperty("requestId").GetString());
+            var replay = await client.ToolAsync("control_match_flow", one with { request_id = policy.request_scope + ".conv-1" });
+            Assert.Equal(old.GetProperty("requestId").GetString(), replay.GetProperty("requestId").GetString());
+            Assert.Equal("False", game.LastKickoffPause);
+            var report = new { category = "bug", title = "Fixture", description = "Stop", issue_key = "fixture" };
+            var feature = await client.ToolAsync("report_issue", report with { category = "feature_request", issue_key = "feature" });
+            Assert.False(feature.GetProperty("gameplayPaused").GetBoolean());
+            var ticket = await client.ToolAsync("report_issue", report);
+            Assert.True(ticket.GetProperty("gameplayPaused").GetBoolean());
+            var id = ticket.GetProperty("issueId").GetString();
+            var writer = new JsonRpcClient(http);
+            await writer.InitializeAsync();
+            await writer.ToolAsync("set_autonomy_policy", policy with { request_scope = new string('c', 32) });
+            var blocked = await writer.ToolAsync("control_match_flow", one);
+            Assert.Equal("IssuePause", blocked.GetProperty("reason").GetString());
+            Assert.Equal(id, blocked.GetProperty("issueId").GetString());
+            Assert.Equal("False", game.LastKickoffPause);
+            Assert.Equal("Applied", Status(await writer.ToolAsync("check_proposal", new { request_id = policy.request_scope + ".conv-1" })));
+            File.WriteAllText(path, JsonSerializer.Serialize(new { pauseOnFault = new[] { branch }, resolved = new[] { id },
+                archived = new[] { feature.GetProperty("issueId").GetString() } }));
+            Assert.False((await client.ToolAsync("report_issue", report)).GetProperty("active").GetBoolean());
+            var active = await writer.ToolAsync("get_diagnostics_bundle", new { include_issues = true });
+            Assert.Empty(active.GetProperty("recentIssues").EnumerateArray());
+            Assert.Equal(2, File.ReadLines(Path.Combine(issues, "INDEX.jsonl")).Count());
+            await writer.ToolAsync("control_match_flow", one);
+            Assert.Equal("True", game.LastKickoffPause);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     private sealed class CompanionFixture : IDisposable
     {
         private readonly GamePipeServer _server;
@@ -999,6 +1109,7 @@ public sealed class McpBridgeAcceptanceTests
         public int ScreenshotCaptures { get; private set; }
         public TaskCompletionSource ReleaseTacticWrite { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        public void DropSaveBinding() => _snapshot = _snapshot with { Save = new() };
         public void LeaveMatch() => _snapshot = _snapshot with { Match = new(), Tactic = new() { InPossessionFormation = "4-3-3" } };
 
         public async Task<ScreenshotResultSnapshot> CaptureScreenshotAsync(string filePath, CancellationToken cancellationToken = default)

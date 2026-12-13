@@ -33,6 +33,26 @@ public static class GameToolCatalog
         var header = await gateway.CaptureLightHeaderAsync(cancellationToken);
         if (!header.Save.IsLoaded && !AgentToolRegistry.AllowsUnloadedSave(targetTool) &&
             !McpToolConsolidation.AllowsUnloadedSave(name))
+        {
+            // During handover the save binding can briefly disappear while match controls are mounting.
+            // Observe only. A KickOff period alone does not mean that play has begun.
+            if (targetTool == "control_match_flow" && targetArguments.GetProperty("action").GetString() == "kick_off")
+            {
+                var flow = await gateway.QueryMatchDayFlowAsync(cancellationToken);
+                if (flow.IsMatchDay || flow.IsDuringMatch || header.Match.IsDuringMatch ||
+                    header.ContinueFlowState is "MatchLoading" or "SettingUpMatch" or "PreparingMatch" or "KickOffTransition" or "StepOntoThePitch")
+                    return new GameToolResult(JsonSerializer.SerializeToElement(new
+                    {
+                        ok = false,
+                        status = "NotReady",
+                        reason = "MatchHandover",
+                        submitted = false,
+                        nextAction = "get_match_day_flow",
+                        phase = flow.Phase,
+                        readiness = flow.Readiness,
+                        message = "Match handover. No kickoff submitted. Check get_match_day_flow. Finish the team talk with proceed_stage when available. Never repeat kickoff once play has started."
+                    }), null, null);
+            }
             return new GameToolResult(JsonSerializer.SerializeToElement(new
             {
                 ok = false,
@@ -40,6 +60,7 @@ public static class GameToolCatalog
                 retryAfterMs = 1000,
                 message = "FM27 has no stable loaded save. Read get_game_flow_state before continuing."
             }), null, null);
+        }
         var english = AssistantLanguage.IsEnglish("auto", header.Save.Language);
         var executor = new AgentToolExecutor(gateway, header, english, cancellationToken);
         return await executor.ExecuteGameToolAsync(targetTool, targetArguments, cancellationToken);

@@ -2389,6 +2389,7 @@ internal static partial class GameActionExecutor
         await MainThreadDispatcher.RunAsync(() => PrepareRoleBinding(slotIndex, withoutBall), cancellationToken);
         await Task.Delay(320, cancellationToken);
 
+        var unavailable = false;
         var submit = await MainThreadDispatcher.RunAsync<(bool Submitted, string? Error, string? Before, string? RoleCode)>(() =>
         {
             var snap = GameStateReader.CaptureOnMainThread();
@@ -2420,6 +2421,7 @@ internal static partial class GameActionExecutor
             if (!GameStateReader.TryResolveRoleMask(wantedRole, withoutBall, out var roleMask) ||
                 (options.Count > 0 && !options.ContainsKey(roleMask)))
             {
+                unavailable = options.Count > 0;
                 var offered = string.Join("、", options.Select(item => $"{item.Value}({item.Key})"));
                 return (false, $"该阶段、位置的原生菜单未提供角色「{wantedRole}」。可用选项：{offered}", currentRole, null);
             }
@@ -2490,7 +2492,8 @@ internal static partial class GameActionExecutor
             return new GameActionApplyResult
             {
                 Submitted = false,
-                ObservedStatus = submit.RoleCode is null ? VerificationStatus.Failed : VerificationStatus.Applied,
+                ObservedStatus = unavailable ? VerificationStatus.Rejected :
+                    submit.RoleCode is null ? VerificationStatus.Failed : VerificationStatus.Applied,
                 Message = submit.Error ?? "赛前角色写入失败。",
                 ReadbackAfter = submit.RoleCode is null ? null : submit.Before,
                 ReadbackBefore = submit.Before

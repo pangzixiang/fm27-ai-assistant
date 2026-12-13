@@ -158,6 +158,22 @@ internal sealed partial class GameToolSession
         catch (OperationCanceledException) when (gameStopping.IsCancellationRequested) { }
     }
 
+    // The dispatcher supplies a durable scope once per turn. A fully qualified receipt
+    // stays literal, including when looked up after the context or connection changes.
+    private JsonElement ScopeRequest(JsonElement arguments)
+    {
+        if (_caller.Value?.RequestScope is not { } scope ||
+            !arguments.TryGetProperty("request_id", out var value) || value.ValueKind != JsonValueKind.String)
+            return arguments;
+        var id = value.GetString()!;
+        ValidateRequestId(id);
+        if (id.Length > 33 && id[32] == '.' && id[..32].All(c => char.IsAsciiDigit(c) || c is >= 'a' and <= 'f'))
+            return arguments;
+        var scoped = JsonNode.Parse(arguments.GetRawText())!.AsObject();
+        scoped["request_id"] = scope + "." + id;
+        return JsonSerializer.SerializeToElement(scoped, Json);
+    }
+
     private sealed record RequestIdentity(string Id, string Fingerprint);
     private sealed record RequestIntent(string Fingerprint, string? ProposalId, string? SaveBranchKey = null);
 
@@ -326,7 +342,8 @@ internal sealed partial class GameToolSession
     {
         if (!TryFindIntent(identity.Id, out var intent)) return null;
         if (intent.Fingerprint != identity.Fingerprint)
-            return Reply(new { ok = false, status = "Rejected", message = "This request_id belongs to different arguments." });
+            return Reply(new { ok = false, status = "Rejected", reason = "RequestIdConflict", submitted = false,
+                requestId = identity.Id, message = "This request_id belongs to different arguments. Check the original receipt and game state. Only a distinct new action may use a new ID." });
         if (intent.ProposalId is { } proposalId && _proposals.TryGetValue(proposalId, out var proposal)) return Show(proposal);
         return ResolveReceipt(identity.Id);
     }

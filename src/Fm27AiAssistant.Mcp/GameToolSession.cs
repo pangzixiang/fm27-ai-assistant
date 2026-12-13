@@ -25,6 +25,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
     {
         public volatile AutonomyPolicyState State = new();
         public bool CheckpointConfigured;
+        public volatile string? RequestScope;
         public long Revision;
         public long LastUse;
         public readonly System.Collections.Concurrent.ConcurrentDictionary<int, string> Tables = new();
@@ -69,6 +70,8 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
                         .ToDictionary(p => p.Name, p => p.Value));
                 GameToolCatalog.ValidateArguments(schema, arguments);
             }
+            if (name is "check_proposal" or "wait_for_proposal" or "get_proposal_status")
+                arguments = ScopeRequest(arguments);
             if (name == "wait_for_match_event" && ReadInt(arguments, "timeout_seconds", 25, 0, 45) == 0)
                 return FinishCall(name, arguments, await GetMatchEventsAsync(arguments, cancellationToken), null, sw.ElapsedMilliseconds, 0);
             if (name == "get_live_match_state")
@@ -90,6 +93,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             var listing = name == "manage_save_game" && ReadString(arguments, "operation") == "list";
             var reading = listing || name == "manage_shortlist_and_scouting" &&
                 ReadString(arguments, "operation") is "list_shortlist" or "get_scout_report";
+            if (!reading && SupportsRequestId(name)) arguments = ScopeRequest(arguments);
             var identity = reading ? null : ReadRequestIdentity(name, arguments);
             if (identity is not null && FindRequest(identity) is { } previous)
                 return FinishCall(name, arguments, previous, null, sw.ElapsedMilliseconds, queueWaitMs);
@@ -100,6 +104,20 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
                 (McpToolConsolidation.IsConsolidatedDirectAction(name) && !reading ||
                  name == "wait_for_match_event" && (ReadBool(arguments, "resume_first", false) || ReadBool(arguments, "auto_pause_on_event", false))))
                 throw new ArgumentException("Assisted mode requires an explicit switch to supervised or full_auto in this MCP session for direct actions.");
+
+            // A fault must outlive reconnections and autonomy policy changes. Leave receipt
+            // checks, observation, reporting, an explicit pause and an ordinary save available.
+            var gameplay = !reading && (SupportsRequestId(name) || name == "confirm_proposal" ||
+                name == "wait_for_match_event" && (ReadBool(arguments, "resume_first", false) ||
+                    ReadBool(arguments, "auto_pause_on_event", _autonomy.Policy != "assisted")));
+            if (gameplay && !(name == "manage_save_game" && ReadString(arguments, "operation") == "save") &&
+                !(name == "control_match_flow" && ReadString(arguments, "action") == "pause") &&
+                _issues.BlockingIssue((await game.CaptureLightHeaderAsync(cancellationToken)).Save.SaveBranchKey) is { } blocking)
+                return FinishCall(name, arguments, Reply(new
+                {
+                    ok = false, status = "Rejected", reason = "IssuePause", issueId = blocking, submitted = false,
+                    message = "Gameplay paused for an open fault. Notify the player, record dispatch=pause and stop. Do not retry."
+                }), null, sw.ElapsedMilliseconds, queueWaitMs);
 
             if (_activeProposal is { } active)
             {
@@ -168,7 +186,9 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         var status = await game.CaptureLightHeaderAsync(cancellationToken);
         _auditBranch = status.Save.SaveBranchKey;
         var client = _caller.Value!;
+        var blocking = _issues.BlockingIssue(status.Save.SaveBranchKey);
         return Reply(new { ok = true, policyScope = "mcp_session", policyRevision = Interlocked.Read(ref client.Revision),
+            requestScope = client.RequestScope, blockingIssueId = blocking, gameplayPaused = blocking is not null,
             busyTool = _activeProposal?.Name ?? _busyTool, activeProposalId = _activeProposal?.Proposal.ProposalId,
             directActionsEnabled = _autonomy.Policy != "assisted", stateEpoch = _stateEpoch, status.Save.IsLoaded, status.Save.GameVersion, status.Save.SaveBranchKey,
             status.Save.ClubName, status.CurrentDate, status.ContinueFlowState, status.ActiveScreen, status.CanApplyWrites,
@@ -187,6 +207,9 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         if (policy is not ("assisted" or "supervised" or "full_auto"))
             throw new ArgumentException("Unsupported policy. Expected assisted, supervised, or full_auto.");
 
+        var scope = ReadString(arguments, "request_scope");
+        if (scope is not null && (scope.Length != 32 || scope.Any(c => !char.IsAsciiDigit(c) && c is not (>= 'a' and <= 'f'))))
+            throw new ArgumentException("request_scope must be 32 lowercase hex characters identifying this dispatch.");
         var autoCheckpoint = _autonomy.AutoCheckpointBeforeMatch;
         if (arguments.TryGetProperty("auto_checkpoint_before_match", out var cpProp) &&
             cpProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
@@ -208,8 +231,9 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             AutoCheckpointBeforeMatch = autoCheckpoint,
             CheckpointPrefix = prefix
         };
+        _caller.Value!.RequestScope = scope;
         var revision = Interlocked.Increment(ref _caller.Value!.Revision);
-        return Reply(new { ok = true, policyScope = "mcp_session", policyRevision = revision, policy = _autonomy.Policy,
+        return Reply(new { ok = true, policyScope = "mcp_session", policyRevision = revision, policy = _autonomy.Policy, requestScope = scope,
             autoCheckpointBeforeMatch = _autonomy.AutoCheckpointBeforeMatch,
             checkpointPrefix = _autonomy.CheckpointPrefix,
             lastCheckpointSave = _autonomy.LastCheckpointSave });
@@ -422,6 +446,8 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
     private async Task ResumeAutoPausedMatchAsync(ProposalRecord entry)
     {
         if (!entry.TakeAutoPauseResumeOwnership()) return;
+        try { if (_issues.BlockingIssue(entry.Proposal.SaveBranchKey) is not null) return; }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or InvalidDataException) { return; }
         await TryAutoResumeLiveMatchAsync();
     }
 
@@ -475,6 +501,8 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             throw new ArgumentException("Use the preview_version displayed with this proposal.");
         if (entry.Result is not null) return Show(entry);
 
+        if (_issues.BlockingIssue(entry.Proposal.SaveBranchKey) is { } ticket)
+            throw new InvalidOperationException($"Gameplay paused for open fault {ticket}.");
         var confirmationStarted = Stopwatch.GetTimestamp();
         var header = await game.CaptureLightHeaderAsync(requestToken);
         if (header.Save.SaveBranchKey != entry.Proposal.SaveBranchKey)
@@ -890,7 +918,8 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         if (issueKey is { Length: 0 or > 128 }) throw new ArgumentException("Invalid issue_key.");
         // The session gate serializes lookup and append. A lost reply must not create a second ticket.
         if (issueKey is not null && _issues.FindIssue(header.Save.SaveBranchKey, issueKey) is { } previous)
-            return (Reply(new { ok = true, issueId = previous, reused = true }), null);
+            return (Reply(new { ok = true, issueId = previous, reused = true, active = _issues.IsActive(previous),
+                gameplayPaused = _issues.BlockingIssue(header.Save.SaveBranchKey) is not null }), null);
         var issueId = Guid.NewGuid().ToString("N")[..10];
         var bundleDir = _issues.PrepareBundleDirectory(header.Save.SaveBranchKey, issueId);
 
@@ -934,6 +963,8 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         {
             ok = true,
             saved.IssueId,
+            active = true,
+            gameplayPaused = _issues.BlockingIssue(saved.SaveBranchKey) is not null,
             saved.Category,
             saved.Severity,
             saved.Title,
@@ -971,6 +1002,8 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
                 .TakeLast(recentCount).Select(ProposalTiming).ToList(),
             uiProbe,
             logTails,
+            issueFilter = "active",
+            blockingIssueId = _issues.BlockingIssue(branch),
             recentIssues = issues
         });
     }

@@ -2,6 +2,13 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.6 的续接与停手
+
+- 自动续接把派发请求末尾的 32 位小写十六进制字符传给 `set_autonomy_policy(request_scope=...)`。回执和 `get_status` 返回 `requestScope`。本轮 `request_id` 用不重复的 1 至 63 位短号。服务端以 `范围.短号` 持久化，`check_proposal` 兼容本轮短号。重连要恢复同一范围，跨轮查回执使用原来的完整 `requestId`。不传范围即恢复全局编号。`RequestIdConflict` 不提交，原回执仍有效。操作结果不明时勿用新编号再试。
+- `kick_off` 只用于 `KickOffReady`。`MatchHandover` 时没有提交，先观察 `get_match_day_flow`。`PendingInGame` 时核对现场。金额确认面板弹出后，`get_active_conversation` 的新键包含确认选项与金额。核对授权后才可用新键回复。金额不明确或控件不唯一不允许确认。
+- 游戏机维护者可在 `%LOCALAPPDATA%\FM27AiAssistant\issues\STATUS.json` 写入 `{"pauseOnFault":["完整的 saveBranchKey"],"resolved":["已复验的工单编号"],"archived":[]}`。先备份，使用临时文件原子替换。未设置时不自动拦截本地写入。启用后，活跃故障阻止新的游戏操作，保留回执查询、继续报送、显式暂停与普通原档保存。已提交的动作不撤销。非故障需求不触发暂停。通过 `get_status.blockingIssueId` 检查。修复并复验后由维护者把对应编号加入 `resolved`，并移除项目活跃清单中的对应条目。原始 `INDEX.jsonl` 及工单文件始终保留。历史重试返回原号和 `active=false`，新复发使用新 `issue_key`。
+- 助教站对照本轮真实调用和工具回执，发现故障后关闭派发并显示编号。收尾核实正式存档后才能留待恢复。缺少存档证据会阻止自动续接。新回合开始前也会检查实机故障。若只有回执待核实，先查原工单或项目再决定是否恢复。
+
 ## 连接与恢复
 
 首次连接和重连后在同一 MCP 会话中依次读取 `get_status` 和 `get_game_flow_state`，核对存档分支、日期和俱乐部，再按玩家授权设置策略并回读。HTTP 客户端需保留初始化返回的会话 ID。每次工具调用都重新初始化的客户端无法沿用上一步的授权。

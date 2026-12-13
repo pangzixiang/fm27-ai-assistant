@@ -3,6 +3,13 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.6] - 2026-12-13
+
+- 开球读取交接阶段。收件箱等待完整邮件面板和按钮，全部已读以未读数归零为准。
+- 球员谈话中的金额确认有独立的选项和回执。原生角色菜单明确不支持时回 `Rejected` 并列出选项。
+- `set_autonomy_policy` 支持 `request_scope`。`report_issue` 区分活跃和历史回执。按分支启用故障停手，助教站核实主动上报和补报后暂停并同步清单。
+- 球员搜索支持中英文分组位置和分页，阵容规划增加引援跟进与复查日期检查。
+
 ## [2.3.5] - 2026-12-13
 
 - Hermes 发现独立故障时立即上报并核对编号。`report_issue` 支持执行中提交、按分支检查和按 `issue_key` 去重。助教站在交班前核对本轮工具回执并补报可识别的遗漏。

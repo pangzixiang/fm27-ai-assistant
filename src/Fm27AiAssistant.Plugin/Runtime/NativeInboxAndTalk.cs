@@ -90,14 +90,21 @@ internal static class NativeInboxAndTalk
     {
         InboxMessageDetailSnapshot? lastFound = null;
         var interacted = false;
+        // Portal news cards have a partial row list. Mount the full messages pane before
+        // selecting a row there. A transfer HUD selection is only an intermediate route.
+        var transferOpened = false;
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            if (attempt == 1)
+            if (attempt == 1 || !await MainThreadDispatcher.RunAsync(NativeScreenNavigation.IsMessagesPanelContentVisibleOnMainThread, ct))
             {
-                if (await MainThreadDispatcher.RunAsync(NativeGameFlow.TryOpenTransferResponseOnMainThread, ct))
+                if (!transferOpened && await MainThreadDispatcher.RunAsync(NativeGameFlow.TryOpenTransferResponseOnMainThread, ct))
+                {
+                    transferOpened = true;
                     await Task.Delay(500, ct);
+                }
                 else
                     await NativeScreenNavigation.NavigateAsync("inbox", null, ct);
+                interacted = true;
             }
 
             var clickedOnAttempt = false;
@@ -118,7 +125,7 @@ internal static class NativeInboxAndTalk
                         return (current, false);
                     }, ct);
                 if (clicked) clickedOnAttempt = true;
-                interacted |= clicked || attempt == 1;
+                interacted |= clicked;
                 detail = detail with { NavigationAttempted = interacted };
 
                 if (detail.Found &&
@@ -178,46 +185,32 @@ internal static class NativeInboxAndTalk
         if (bool.TryParse(step.Parameters.GetValueOrDefault("markAllRead"), out var markAll) && markAll)
         {
             var beforeUnread = await MainThreadDispatcher.RunAsync(ReadHumanPortalUnreadCountOnMainThread, ct);
-            if (beforeUnread == 0)
-                return new GameActionApplyResult
-                {
-                    ObservedStatus = VerificationStatus.Applied,
-                    Message = "FM27 reports zero unread portal messages.",
-                    ReadbackBefore = "portalUnread=0",
-                    ReadbackAfter = "portalUnread=0"
-                };
-            var marked = await MainThreadDispatcher.RunAsync(TryMarkAllMessagesReadOnMainThread, ct);
-            if (!marked)
-            {
-                var inbox = await NativeScreenNavigation.NavigateAsync("inbox", null, ct);
-                if (inbox.Navigated)
-                    marked = await MainThreadDispatcher.RunAsync(TryMarkAllMessagesReadOnMainThread, ct);
-            }
-
+            var marked = false;
             var afterUnread = beforeUnread;
-            if (marked)
+            for (var poll = 0; poll < 16 && afterUnread != 0; poll++)
             {
-                for (var poll = 0; poll < 8; poll++)
+                if (poll == 1 && !marked)
+                    await NativeScreenNavigation.NavigateAsync("inbox", null, ct);
+                if (poll > 0) await Task.Delay(150, ct);
+                // Switching to the inbox can itself clear the last unread item. Wait for binding
+                // and the enabled control together. Once clicked, only observe, never click again.
+                (afterUnread, marked) = await MainThreadDispatcher.RunAsync(() =>
                 {
-                    await Task.Delay(150, ct);
-                    afterUnread = await MainThreadDispatcher.RunAsync(ReadHumanPortalUnreadCountOnMainThread, ct);
-                    if (afterUnread == 0)
-                        break;
-                }
+                    var count = ReadHumanPortalUnreadCountOnMainThread();
+                    return (count, marked || count > 0 && TryMarkAllMessagesReadOnMainThread());
+                }, ct);
             }
-
-            var cleared = marked && afterUnread == 0;
+            var cleared = afterUnread == 0;
             return new GameActionApplyResult
             {
                 Submitted = marked,
                 ObservedStatus = cleared ? VerificationStatus.Applied : marked ? VerificationStatus.Unverified : VerificationStatus.Failed,
                 ReadbackBefore = $"portalUnread={beforeUnread?.ToString() ?? "unknown"}",
                 ReadbackAfter = $"portalUnread={afterUnread?.ToString() ?? "unknown"}",
-                Message = !marked
-                    ? "Mark-all-read button was not available on Inbox."
-                    : cleared
-                        ? "Marked all inbox messages as read."
-                        : "FM27 did not confirm that all portal messages were read."
+                Message = cleared
+                    ? marked ? "Marked all inbox messages as read." : "FM27 reports zero unread portal messages."
+                    : marked ? "FM27 did not confirm that all portal messages were read."
+                    : "Inbox did not expose a verified unread count and enabled mark-all-read control."
             };
         }
 
@@ -485,6 +478,7 @@ internal static class NativeInboxAndTalk
         var transcript = new List<string>();
         var options = new List<ConversationOption>();
         var gestures = new List<string>();
+        CashPanel? cash = null;
         string? mood = null;
         string? title = null;
         var canEnd = false;
@@ -549,6 +543,8 @@ internal static class NativeInboxAndTalk
                     IsEnabled = item.IsEnabled
                 });
             }
+            if (options.Count > 0 && continueState is not ("PressConference" or "TeamTalk" or "TunnelInterview"))
+                cash = ReadCashPanel(elements);
         }
         catch { }
 
@@ -564,8 +560,18 @@ internal static class NativeInboxAndTalk
             : continueState == "TeamTalk" ? "TeamTalk"
             : "PlayerChat";
 
+        // A promise opens a nested amount editor. Its old SpeakToAction buttons are still
+        // mounted behind it. Bind a new conversation key to the actual amount and prompt.
+        if (cash is not null && convType == "PlayerChat")
+        {
+            var prompt = options.FirstOrDefault()?.Text ?? transcript.LastOrDefault() ?? string.Empty;
+            options = new() { ConversationOptionRules.CashConfirmation(cash.Amount, prompt, cash.Button is not null) };
+            canEnd = canDelegate = false;
+            gestures.Clear();
+        }
         return new ConversationSnapshot
         {
+            Note = cash is not null && convType == "PlayerChat" ? ConversationOptionRules.CashPanelNote : null,
             IsActive = isActive,
             ConversationType = convType,
             Title = title ?? convType,
@@ -577,6 +583,38 @@ internal static class NativeInboxAndTalk
             CanDelegateToAssistant = canDelegate,
             CanEndTalk = canEnd
         };
+    }
+
+    private sealed record CashPanel(string? Amount, SIButton? Button);
+
+    private static CashPanel? ReadCashPanel(List<VisualElement> elements)
+    {
+        SIButton? confirm = null;
+        string? amount = null;
+        var up = false;
+        var down = false;
+        var amounts = 0;
+        var confirmations = 0;
+        foreach (var el in elements)
+        {
+            if (el.TryCast<SIButton>() is not { } button || !NativeUiTableHelper.IsShown(el)) continue;
+            var events = NativeGameFlow.DescribeButtonEvents(button);
+            if (events.Contains("EventFmxIncrementCashValue", StringComparison.Ordinal)) up = true;
+            if (events.Contains("EventFmxDecrementCashValue", StringComparison.Ordinal)) down = true;
+            if (events.Contains("EventFmxConfirmChanges", StringComparison.Ordinal) &&
+                events.Contains("ClosePanel", StringComparison.Ordinal) && el.name == "button-primary-label")
+            {
+                confirmations++;
+                if (el.enabledInHierarchy) confirm = button;
+            }
+            // The native value control is unnamed. "SIButton" is the UI probe's display fallback.
+            if (!string.IsNullOrWhiteSpace(el.name) && el.name != "SIButton" || !string.IsNullOrEmpty(events)) continue;
+            var text = NativeGameFlow.ReadButtonText(el).Trim();
+            if (!ConversationOptionRules.IsCashAmount(text)) continue;
+            amount = text;
+            amounts++;
+        }
+        return up && down ? new CashPanel(amounts == 1 ? amount : null, confirmations == 1 ? confirm : null) : null;
     }
 
     private const int ConversationResponsePolls = 8;
@@ -597,6 +635,11 @@ internal static class NativeInboxAndTalk
         if (step.Parameters.TryGetValue("expectedConversationKey", out var key) && key != before.ConversationKey ||
             !string.IsNullOrWhiteSpace(gesture) && before.AvailableGestures.Count(g => string.Equals(g, gesture, StringComparison.OrdinalIgnoreCase)) != 1)
             return new GameActionApplyResult { ObservedStatus = VerificationStatus.Stale, Message = "Question, choices or gesture changed. Read the returned conversation." };
+
+        if (before.Note == ConversationOptionRules.CashPanelNote &&
+            (action != "reply" || optionIndex != 0 || key != before.ConversationKey || gesture is not null))
+            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected,
+                Message = "A cash editor is open. Review the current amount and its conversation key. Do not repeat the original reply." };
 
         if (action == "reply")
         {
@@ -622,7 +665,10 @@ internal static class NativeInboxAndTalk
 
         var ok = await MainThreadDispatcher.RunAsync(() =>
             ReadActiveConversationOnMainThread().ConversationKey == before.ConversationKey &&
-            TryRespondConversationOnMainThread(action, optionIndex, gesture, action == "reply" ? before.Options[optionIndex].Text : null), ct);
+            (before.Note == ConversationOptionRules.CashPanelNote
+                ? ReadCashPanel(NativeUiTableHelper.AllElements()) is { Amount: not null, Button: { } button } &&
+                  NativeUiTableHelper.ClickButton(button)
+                : TryRespondConversationOnMainThread(action, optionIndex, gesture, action == "reply" ? before.Options[optionIndex].Text : null)), ct);
         if (!ok)
             return new GameActionApplyResult { Submitted = false, ObservedStatus = VerificationStatus.Failed, Message = $"Could not execute conversation action '{action}'." };
 
@@ -637,7 +683,9 @@ internal static class NativeInboxAndTalk
             (after, afterDialog) = await MainThreadDispatcher.RunAsync(() =>
                 (ReadActiveConversationOnMainThread(), NativeGameFlow.ReadActiveDialogOnMainThread()), ct);
             (status, message) = ConversationOptionRules.EvaluateResponse(action, before, after, afterDialog);
-            if (status == VerificationStatus.Applied)
+            if (status == VerificationStatus.Applied ||
+                status == VerificationStatus.PendingInGame && before.Note != ConversationOptionRules.CashPanelNote &&
+                after.Options.Any(o => o.IsEnabled))
                 break;
         }
 
@@ -671,7 +719,12 @@ internal static class NativeInboxAndTalk
                 if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
                 if (el.TryCast<SIButton>() is not { } btn) continue;
                 var ev = NativeGameFlow.DescribeButtonEvents(btn);
-                if (ev.Contains("MarkAllHumanMessagesAsRead", StringComparison.OrdinalIgnoreCase))
+                // Some FM27 layouts bind the click through the named portal control and
+                // expose no event name. Never fall back to a dropdown index or a text match.
+                var portalButton = el.name == "MarkAllReadButton" && el.parent?.name == "MarkAllReadEnabled" &&
+                    (NativeUiTableHelper.HasAncestorNamed(el, "PortalScreen") ||
+                     NativeUiTableHelper.HasAncestorNamed(el, "PortalMessagesTool"));
+                if (portalButton || ev.Contains("MarkAllHumanMessagesAsRead", StringComparison.OrdinalIgnoreCase))
                     return NativeUiTableHelper.ClickButton(btn);
             }
         }

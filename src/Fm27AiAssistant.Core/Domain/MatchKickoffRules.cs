@@ -112,6 +112,22 @@ public static class MatchKickoffRules
         return false;
     }
 
+    // The period binding can be empty for a few frames at minute zero. FM also reports
+    // KickOff during media and team talks. None of these prove that play has begun.
+    public static string OpeningPhase(string continueState, bool kickoffPeriod, bool duringMatch) =>
+        continueState switch
+        {
+            "TeamTalk" => "PreMatchTeamTalk",
+            "TunnelInterview" => "TunnelInterview",
+            "StepOntoThePitch" => "StepOntoThePitch",
+            "WarmUp" or "KickOff" or "KickOffReady" => "KickOffReady",
+            _ when kickoffPeriod || duringMatch => "KickoffTransition",
+            _ => "KickOffReady"
+        };
+
+    public static bool PlayStarted(MatchDayFlowSnapshot flow) =>
+        flow.IsDuringMatch && flow.Phase is "FirstHalf" or "HalfTime" or "SecondHalf" or "ExtraTime" or "Penalties" or "FullTime";
+
     public static bool HasMatchFlowProgressed(
         MatchDayFlowSnapshot before,
         MatchDayFlowSnapshot after,
@@ -234,6 +250,6 @@ public static class MatchKickoffRules
         var btnPart = string.IsNullOrWhiteSpace(continueButtonText) ? "continue" : $"'{continueButtonText.Trim()}'";
         var statePart = string.IsNullOrWhiteSpace(continueState) ? "KickOff" : continueState.Trim();
         return $"Pre-match action required: button {btnPart} (continueState={statePart}) is enabled. " +
-               "Call control_match_flow(action=\"proceed_stage\") or control_match_flow(action=\"kick_off\") to advance to kickoff.";
+               "Call control_match_flow(action=\"proceed_stage\") and recheck get_match_day_flow. Only use kick_off when offered in KickOffReady.";
     }
 }

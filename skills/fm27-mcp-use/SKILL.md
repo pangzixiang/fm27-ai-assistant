@@ -17,7 +17,8 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
   - 同一次决策的多个独立改动用 `propose_batch`（`items[{tool, arguments}]` 裸工具名，≤ 30 项，禁嵌套、禁混比赛内外）；纯战术/首发/角色/对手指令批量可直接用 `propose_tactic_change(operation="batch", changes=[...])`。
   - 返回 `Processing`/`Queued` 时用 `check_proposal(proposal_id=..., timeout_seconds=25)` 等待结果；瞬时回读或断线恢复用 `check_proposal(proposal_id=... 或 request_id=..., timeout_seconds=0)`；`PartialStopped` 先回读再仅重提剩余步。
 - **保护当前界面** 后台读取先看工具参数。对支持 `allow_navigation` 的查询传 `false`，避免切页、选中邮件或打开菜单。返回缺数据时查看 `pageReady`、`isPageOpen` 和导航提示。需要时显式调 `navigate_to_screen`。默认查询可能切页，定位球向导的预览也可能打开设置页。
-- **避免重复操作** 支持 `request_id` 的写入使用唯一请求号。超时、断线或收到 `PendingInGame`、`Unverified` 后先查原回执和游戏状态。在原存档和比赛确认结果，勿重复提交。批次失败看 `firstFailedStep` 和每步回读。
+- **请求号** 续接时在 `set_autonomy_policy` 带上派发给出的 `request_scope`，核对原样回执。本轮写入用递增短编号（最多 63 个 ASCII 字符）。其他连接使用全局唯一编号。相同操作保留原号。跨回合查 `check_proposal` 时使用完整 `requestId`。`RequestIdConflict` 表示不同参数占用了同一请求号，本次未提交。核对原回执和状态，不靠换号处理超时或未知结果。
+- **谈话金额** 出现 `确认当前金额` 时，用 `get_active_conversation` 核对提案和金额。仅当原授权明确涵盖该条件，才可用当前 `expected_conversation_key` 和展示的选项确认。未获授权停下询问。勿重按原发言，勿为退出而改选别的承诺。
 - **核对操作对象** 弹窗和对话优先带回 `expected_dialog_key`、`expected_conversation_key`。回复必须传本题的 `option_index`，回执已有下一题时沿用新选项和键。报名可传 `expected_competition`，职员操作尽量传 `staff_id`。指定日期推进要传真实的 `target_date`，游戏一次继续可能跨多天，核对实际日期。等待状态变化时成对传 `after_rev` 和 `state_epoch`。
 - **名单与个人调整** 按 ID 去重。分页核对 `rosterKey`，遇到 `squadTruncated` 保留上次完整名单。个人临场调整同时传 `scope="player"`、`player_id` 和 `slot_index`。赛前按 `teamSubmitted` 和当前阶段判断是否真正提交。
 - **事件增量** 历史回放传 `timeout_seconds=0, history_mode="incremental"`，从上次 `cursorSeq` 继续，按 `hasMore` 逐页读取。遇到 `gap`、`cursorReset`、进程或比赛变化时重建基线。长等待可回传 `lineup_key`，遇到 `lineupUnchanged` 时复用上一份阵容。
@@ -59,7 +60,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 
 ## 4. 比赛日、实时监控与精彩片段回放
 
-- **开球交接**：用 `control_match_flow(action="kick_off", pause_on_start=true)` 推进到开球；加载中连续调用 `wait_for_state_change(until="match_ready", timeout_seconds=12)`（禁止 terminal `sleep`）；`ReadyPaused` 后立即调 `wait_for_match_event(resume_first=true, auto_pause_on_event=true, until_minute=5)`。
+- **开球交接** 先查 `get_match_day_flow`。赛前谈话完成后仅在可用时用 `proceed_stage`。只在 `KickOffReady` 且动作可用时 `kick_off`。`MatchHandover` 表示未提交。`PendingInGame` 表示等待核实。两者都先观察，不重复点击。`FirstHalf` 已开球。
 - **比赛监控与事件回放**：
   - 阻塞等待用 `wait_for_match_event`（默认 `watch_events` 含进球/红黄牌/伤病/体能/阶段切换/弹窗，`timeout_seconds` 建议 25≤45，续调必传上次 `cursorSeq` 到 `since_seq`）。
   - 非阻塞读取历史事件流水用 `wait_for_match_event(timeout_seconds=0, since_seq=0, limit=50)`。
@@ -105,5 +106,5 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 ## 6. 素材与排障
 
 - 用 `story_moment(operation="record")` 记录文字高光，用 `report_issue` 记录文字与控件诊断。
-- **排障与工单** 发现工具错误、错人、缺字段、卡死、超时或回执矛盾，即使有其他入口也立即逐项 `report_issue`。聊天写「【工具故障】工具名 具体异常」，写清 `tool_name`、操作、预期、实测和请求号，重试复用 `issue_key`。`ok=true` 且返回 `issueId` 后将编号记入本档 `BUGS.md` 并告知玩家。否则标待补报，查 `get_diagnostics_bundle(include_issues=true)` 后补报。按玩家约定停手，绝不重复游戏写入。
+- **排障与工单** 确认工具故障立即停手，在原会话写「【工具故障】工具名 具体异常」。即使能绕行也逐项 `report_issue`，传 `tool_name` 和稳定 `issue_key`，不得与游戏写入并行。有 `ok=true`、`issueId` 且仍活跃才写 `BUGS.md`，报送失败标待补报。告知玩家编号或待补报状态，写 `dispatch=pause` 并结束。保留现场，只在安全时保存。
 - **断线恢复**：保留原 `request_id`/`proposal_id`，重连后用 `get_status` + `check_proposal(timeout_seconds=0)` 核对现场再继续；检查游戏机 `bootstrap.log`、`mcp.log` 与防火墙规则 `FM27AiAssistant-MCP`。

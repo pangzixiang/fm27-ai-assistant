@@ -5,7 +5,7 @@ import json
 import re
 
 from collector import MCP
-from dispatch_proof import unpack, user_message
+from dispatch_proof import Blocked, unpack, user_message
 
 PREFIX = "mcp__fm27__"
 TICKET = re.compile(r"[a-f0-9]{10}")
@@ -27,6 +27,56 @@ def round_messages(db, admission):
                 break
             continue
         yield row
+
+
+def report_receipts(db, admission):
+    """Only a paired FM tool result can stop the job. Ignore prompts and past turns."""
+    try:
+        start = user_message(db, admission)
+    except Blocked:
+        if admission["status"] == "started":
+            return []  # gateway hasn't persisted the first message yet
+        raise
+    calls = {}
+    found = {}
+    for row in db.execute(
+        """SELECT id,role,display_kind,tool_calls,tool_call_id,content FROM messages
+           WHERE session_id=? AND id>? AND active=1 AND
+           (role='user' OR (role='assistant' AND tool_calls LIKE '%mcp__fm27__report_issue%')
+            OR (role='tool' AND tool_name='mcp__fm27__report_issue')) ORDER BY id""",
+        (start["session_id"], start["id"]),
+    ):
+        if row["role"] == "user":
+            if row["display_kind"] == "steer":
+                continue
+            break
+        if row["role"] == "assistant":
+            for item in json.loads(row["tool_calls"] or "[]"):
+                fn = item.get("function") or {}
+                if fn.get("name") != PREFIX + "report_issue" or item.get("id") is None:
+                    continue
+                args = fn.get("arguments", {})
+                if isinstance(args, str):
+                    args = json.loads(args)
+                if args.get("category") != "feature_request":
+                    calls[item["id"]] = args
+            continue
+        args = calls.pop(row["tool_call_id"], None)
+        if args is None:
+            continue
+        try:
+            reply = unpack(row["content"] or "")
+        except (ValueError, TypeError, IndexError, AttributeError):
+            reply = {}
+        ticket = str(reply.get("issueId"))
+        if reply.get("ok") is True and TICKET.fullmatch(ticket):
+            if reply.get("active") is not False:
+                tool = str(args.get("tool_name", "")).removeprefix(PREFIX)
+                tool = tool if TOOL.fullmatch(tool) else "FM27"
+                found[ticket] = ("issue", f"Hermes 已上报 {tool}，工单 {ticket}")
+        else:
+            found["pending"] = ("issue_pending", "Hermes 已尝试上报，回执待核实。")
+    return list(found.values())
 
 
 def missing(messages):
@@ -68,6 +118,8 @@ def missing(messages):
             continue
         tool, args = pair
         if tool == "report_issue":
+            if args.get("category") == "feature_request":
+                continue
             attempts.append((row["id"], args))
         try:
             value = unpack(raw)
@@ -219,6 +271,29 @@ def previous_notices(conn, job):
     return result
 
 
+def active_notices(url, branch, notices):
+    """Never reintroduce a closed ticket via a historical event after maintenance."""
+    if not any(ticket != "pending" for ticket in notices):
+        return notices
+    data = MCP(url).read(
+        "get_diagnostics_bundle",
+        {
+            "include_issues": True,
+            "include_ui_probe": False,
+            "recent_tool_calls": 1,
+            "log_lines": 1,
+        },
+    )
+    if not data.get("ok") or data.get("issueFilter") != "active":
+        return ["pending"]
+    active = {
+        entry["issueId"]
+        for entry in data["recentIssues"]
+        if entry.get("saveBranchKey") == branch
+    }
+    return [ticket for ticket in notices if ticket == "pending" or ticket in active]
+
+
 def file_missing(url, job, problems):
     client = MCP(url)
     for (tool, op, symptom), (message, info) in problems.items():
@@ -242,7 +317,8 @@ def file_missing(url, job, problems):
             )
             ticket = result.get("issueId")
             if result.get("ok") is True and TICKET.fullmatch(str(ticket)):
-                yield "issue", f"已补报 {title}，工单 {ticket}"
+                if result.get("active") is not False:
+                    yield "issue", f"已补报 {title}，工单 {ticket}"
                 continue
         except (OSError, RuntimeError, ValueError, KeyError, IndexError):
             pass

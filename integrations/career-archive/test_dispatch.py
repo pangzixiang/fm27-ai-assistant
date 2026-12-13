@@ -100,6 +100,29 @@ class ProofTests(unittest.TestCase):
         self.assertIn("abcde01234", prompt)
         self.assertIn("report_issue", prompt)
 
+    def test_dispatch_identity_and_active_log(self):
+        a = "fm27-site-" + "a" * 32
+        b = "fm27-site-" + "b" * 32
+        text = relay.prompt("2033-05-29", START["branch"], request=a)
+        self.assertIn(a[-32:], text)
+        self.assertEqual(text, relay.prompt("2033-05-29", START["branch"], request=a))
+        self.assertNotIn(
+            a[-32:], relay.prompt("2033-05-29", START["branch"], request=b)
+        )
+        self.assertIn("dispatch=pause", text)
+        with TemporaryDirectory() as root:
+            file = Path(root) / "BUGS.md"
+            file.write_text("# 活跃\\n")
+            for _ in range(2):
+                relay.append_tickets(file, ["bad", "abcdef1234", "pending"])
+            self.assertEqual(file.read_text().count("abcdef1234"), 1)
+            self.assertEqual(file.read_text().count("待补报"), 1)
+            self.assertNotIn("bad", file.read_text())
+            alias = Path(root) / "link"
+            alias.symlink_to(file)
+            with self.assertRaises(OSError):
+                relay.append_tickets(alias, ["0123456789"])
+
     def test_same_save_can_change_club(self):
         self.assertTrue(proof.verify_round(START, END, evidence(), FILE))
         same = {**END, "club": START["club"], "branch": START["branch"]}
@@ -212,6 +235,9 @@ class QueueTests(unittest.TestCase):
         self.live = self.enterContext(
             patch.object(worker, "observe", return_value=(START, {}))
         )
+        self.exchange = self.enterContext(
+            patch.object(worker, "exchange", return_value="synced")
+        )
         self.send = self.enterContext(
             patch.object(worker, "send", return_value="accepted")
         )
@@ -273,7 +299,10 @@ class QueueTests(unittest.TestCase):
         self.db.commit()
         with patch("dispatch_issues.MCP") as mcp:
             mcp.return_value.read.return_value = {"ok": True, "issueId": "012345abcd"}
+            self.enable()
             successor = self.tick()
+            self.assertFalse(self.w.control(self.c)["enabled"])
+            self.assertEqual(self.exchange.call_args.args[0]["notices"], ["012345abcd"])
             self.assertEqual(successor["phase"], "queued")
             mcp.return_value.read.assert_called_once()
             self.assertEqual(mcp.return_value.read.call_args.args[0], "report_issue")
@@ -285,6 +314,96 @@ class QueueTests(unittest.TestCase):
             )
             self.assertFalse(self.w.previous_notices(self.c, successor))
             self.send.assert_not_called()
+
+    def report(self, category="bug", active=True, call=34):
+        fn = {
+            "name": "mcp__fm27__report_issue",
+            "arguments": {"category": category, "tool_name": "get_inbox"},
+        }
+        self.db.execute(
+            "INSERT INTO messages(role,tool_calls) VALUES ('assistant',?)",
+            (json.dumps([{"function": fn, "id": call}]),),
+        )
+        self.db.execute(
+            "INSERT INTO messages(role,tool_call_id,tool_name,content) VALUES ('tool',?,?,?)",
+            (
+                call,
+                fn["name"],
+                json.dumps(
+                    {"result": {"ok": True, "issueId": "012345abcd", "active": active}}
+                ),
+            ),
+        )
+        self.db.commit()
+
+    def test_live_receipt_disables_dispatch_before_end_and_preserves_ticket(self):
+        self.admit()
+        self.enable()
+        self.db.execute(
+            "INSERT INTO messages(role,platform_message_id) VALUES ('user','admit')"
+        )
+        self.report("feature_request")
+        self.report(active=False, call=35)
+        self.tick()
+        self.assertTrue(self.w.control(self.c)["enabled"])
+        self.report(call=36)
+        job = self.tick()
+        self.assertFalse(self.w.control(self.c)["enabled"])
+        self.assertIn("012345abcd", job["reason"])
+        self.assertEqual(job, self.tick())
+        self.exchange.assert_not_called()
+        self.db.execute(
+            "UPDATE session_admissions SET status='terminal',outcome='completed' WHERE seq=5"
+        )
+        self.db.commit()
+        job = self.tick()
+        self.assertEqual(job["phase"], "blocked")
+        self.assertIn("012345abcd", job["reason"])
+        self.assertEqual(self.exchange.call_args.args[0]["notices"], ["012345abcd"])
+        self.send.assert_not_called()
+
+    def test_closed_or_feature_ticket_does_not_pause_or_sync(self):
+        self.admit()
+        self.complete()
+        self.enable()
+        self.report("feature_request")
+        self.report(active=False, call=35)
+        self.assertEqual(self.tick()["phase"], "queued")
+        self.exchange.assert_not_called()
+        self.assertTrue(self.w.control(self.c)["enabled"])
+
+    def test_save_scope_must_be_this_dispatch(self):
+        self.admit()
+        self.complete()
+        fn = {
+            "name": "mcp__fm27__manage_save_game",
+            "arguments": {"operation": "save", "request_id": "save-a"},
+        }
+        self.db.execute(
+            "UPDATE messages SET tool_calls=? WHERE role='assistant' AND tool_calls LIKE '%\"save\"%'",
+            (json.dumps([{"function": fn, "id": 1}]),),
+        )
+        row = {"request_id": self.job["request_id"], "admission_id": "admit"}
+        self.db.row_factory = sqlite3.Row
+        for scope in ["d" * 32, row["request_id"][-32:]]:
+            self.db.execute(
+                "UPDATE messages SET content=? WHERE role='tool' AND tool_call_id=1",
+                (
+                    json.dumps(
+                        {
+                            "result": {
+                                "requestId": scope + ".save-a",
+                                "requestSaveBranchKey": START["branch"],
+                            }
+                        }
+                    ),
+                ),
+            )
+            if scope == "d" * 32:
+                with self.assertRaises(proof.Blocked):
+                    list(proof.receipts(self.db, row))
+            else:
+                self.assertIn("save", dict(proof.receipts(self.db, row)))
 
     def test_recheck_direct_save_advances_once_without_resubmission(self):
         self.admit()

@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 
-def prompt(day, branch, notices=()):
+def prompt(day, branch, notices=(), request=None):
     notice = ""
     if notices:
         notice = (
@@ -19,6 +19,13 @@ def prompt(day, branch, notices=()):
             + "。用 get_diagnostics_bundle(include_issues=true) 核对编号，告知玩家并同步未解决项。"
             "pending 表示回执待核实，核实前不能说已报。已复验修复的不要重新登记。"
         )
+    scope = (
+        f'先调用 set_autonomy_policy 并传 request_scope="{request[-32:]}"，核对回执 requestScope 完全一致。'
+        "本轮新写操作的 request_id 用递增短编号，最多 63 个 ASCII 字符。跨回合查旧回执用返回的完整 requestId。"
+        "原回执不明时禁止换号重发。"
+        if request
+        else ""
+    )
     cutoff = datetime.date.fromisoformat(day) + datetime.timedelta(days=7)
     return (
         f"【FM27 助教站续接】正式分支 {branch}，交班游戏日 {day}。"
@@ -28,10 +35,13 @@ def prompt(day, branch, notices=()):
         "把玩家新增长期要求写回 GOALS.md 并更新冲突旧条款，待办和结果写入 STATE.json。玩家明确要求停止或暂停时立即遵从，并记录 dispatch=pause。"
         "遇冲突、需要玩家确认、写入结果未知或审批受阻时立即停下汇报，不能绕行。"
         "按原授权在同一连接设置并回读自治策略及赛前备份。只用文字和原生工具，不截图、不读图。"
-        f"{notice}接班先读 BUGS.md。发现工具故障、缺字段、超时、错人或回执与实机矛盾，"
+        f"{scope}{notice}接班先读 BUGS.md。发现工具故障、缺字段、超时、错人或回执与实机矛盾，"
         "先说「【工具故障】工具名 具体异常」，即使可绕行也马上逐项 report_issue，传 tool_name 和稳定的 issue_key，"
         "不要等玩家提醒。核实 ok=true 和 issueId 后写入 BUGS.md 并告知玩家。失败时标待补报，勿重发游戏动作。"
-        "按 GOALS 的停手规则处理。交班前逐项对账，包括仅在对话中提到的问题。排阵 set_starter 逐项传 get_squad 同行的 player_name 和 player_id。"
+        "发现故障立即停手，严禁将上报与游戏写入并行。只可暂停比赛、查回执、逐项上报和在安全停点保存。"
+        "原聊天立即通知玩家工单编号或待补报状态，写 STATE.json 的 dispatch=pause 和 dispatch_reason 后结束本轮，禁止绕行。"
+        "只登记 recentIssues 返回的活跃工单及待补报项，不恢复历史工单。排阵 set_starter 逐项传 get_squad 同行的 player_name 和 player_id。"
+        "在职时，窗前、窗内和引援待办到期时先用 fm27-squad-planning 核实候选、回执、下次复查日，再推进。"
         "每轮最多完成一场比赛，无比赛最多七个游戏日。"
         f"本轮日常推进用 until_date，目标不得晚于 {cutoff}，"
         "每段核对实际日期与 targetReached，不重复发送已经过去的日期。玩家更早的停点优先。"
@@ -58,7 +68,17 @@ def check_request(data):
         )
     ):
         raise ValueError
-    if set(data) - {"notices"} != {"request", "source", "branch", "day", "probe"}:
+    if "sync" in data and (
+        data["sync"] is not True or data.get("probe") is not True or not notices
+    ):
+        raise ValueError
+    if set(data) - {"notices", "sync"} != {
+        "request",
+        "source",
+        "branch",
+        "day",
+        "probe",
+    }:
         raise ValueError
     if not re.fullmatch(r"fm27-site-[a-f0-9]{32}", data["request"]):
         raise ValueError
@@ -70,6 +90,28 @@ def check_request(data):
         re.escape(os.environ["FM27_BRANCH_PREFIX"]) + "[0-9a-f]{12}", data["branch"]
     ):
         raise ValueError
+
+
+def append_tickets(path, notices):
+    # Fixed local file, validated receipt numbers only. Keep hand-written notes intact.
+    import fcntl
+
+    with os.fdopen(os.open(path, os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW), "r+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        if os.fstat(f.fileno()).st_size > 256 * 1024:
+            raise ValueError
+        old = f.read()
+        for ticket in dict.fromkeys(notices):
+            if ticket == "pending":
+                if "待补报" not in old:
+                    f.write("\n- 待补报，核对本轮原始回执。暂停执教。\n")
+            elif TICKET_ID.fullmatch(ticket) and ticket not in old:
+                f.write(
+                    f"\n- **{ticket}** 助教站已核实工单，暂停执教。详见工具诊断。\n"
+                )
+
+
+TICKET_ID = re.compile("[a-f0-9]{10}")
 
 
 async def submit(data):
@@ -101,6 +143,15 @@ async def submit(data):
         ):
             return "changed"
         return None
+
+    if data.get("sync"):
+        if not db.execute(
+            "SELECT 1 FROM session_admissions WHERE target_session_id=? AND request_id=? AND status='terminal'",
+            (chat, data["request"]),
+        ).fetchone():
+            return "changed"
+        append_tickets(Path("/opt/data/workspace/fm/BUGS.md"), data["notices"])
+        return "synced"
 
     existing = verdict()
     if existing:
@@ -164,7 +215,9 @@ async def deliver(client, chat, data, verdict):
             "prompt.submit",
             session_id=chat,
             submission_id=data["request"],
-            text=prompt(data["day"], data["branch"], data.get("notices", ())),
+            text=prompt(
+                data["day"], data["branch"], data.get("notices", ()), data["request"]
+            ),
         )
     except (OSError, ValueError, RuntimeError, TimeoutError):
         return "uncertain"

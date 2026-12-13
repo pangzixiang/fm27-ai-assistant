@@ -56,7 +56,8 @@ public static class InboxMessageReadRules
     {
         if (alreadySelectedInHandler || currentlyFoundWithReadyContent)
             return false;
-        return poll == 0 || (poll == 2 && !clickedOnAttempt);
+        // The portal can expose the tab before rows mount. Retry discovery, never a successful click.
+        return !clickedOnAttempt && poll >= 0 && poll < MaxPollsPerAttempt && poll % 2 == 0;
     }
 
     public static bool IsReadyToReturn(InboxMessageDetailSnapshot detail, int poll, bool clickedThisPoll)

@@ -190,6 +190,7 @@ def observe(url, prefix, filename):
         "club": club,
         "save_stamp": current_file(detail, filename),
         "last_match": match_key(snap),
+        "blocking_issue": start.get("blockingIssueId"),
     }, snap
 
 
@@ -252,8 +253,14 @@ def receipts(db, row, boundaries=None):
             require(pending, "存档回执无法关联到本轮操作。")
             name, requested = pending
             if name == "save" and requested:
+                expected = {requested}
+                dispatch = row["request_id"] or ""
+                if re.fullmatch("fm27-site-[a-f0-9]{32}", dispatch) and not re.match(
+                    r"[a-f0-9]{32}\.", requested
+                ):
+                    expected.add(dispatch[-32:] + "." + requested)
                 require(
-                    result.get("requestId") == requested
+                    result.get("requestId") in expected
                     and result.get("requestSaveBranchKey"),
                     "保存请求编号或分支与回执不符。",
                 )

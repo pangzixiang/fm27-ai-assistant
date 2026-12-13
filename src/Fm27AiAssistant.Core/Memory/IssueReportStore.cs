@@ -141,8 +141,41 @@ public sealed class IssueReportStore
         return finalRecord;
     }
 
-    public List<JsonElement> ListRecentIssues(int limit = 20, string? branch = null) =>
-        Entries(branch).TakeLast(Math.Clamp(limit, 1, 100)).ToList();
+    // Owned locally by the maintainer. No MCP action can resolve a fault or release the pause.
+    private sealed record IssuePolicy(string[]? PauseOnFault, string[]? Resolved, string[]? Archived)
+    {
+        public bool Active(string id) => Resolved?.Contains(id) != true && Archived?.Contains(id) != true;
+    }
+
+    private IssuePolicy Policy()
+    {
+        var path = Path.Combine(_issuesDirectory, "STATUS.json");
+        if (!File.Exists(path)) return new(null, null, null);
+        return JsonSerializer.Deserialize<IssuePolicy>(File.ReadAllText(path, Encoding.UTF8), CompactJson)
+            ?? throw new InvalidDataException("Invalid FM27 issue policy.");
+    }
+
+    public bool IsActive(string issueId) => Policy().Active(issueId);
+
+    public List<JsonElement> ListRecentIssues(int limit = 20, string? branch = null)
+    {
+        var policy = Policy();
+        return Entries(branch).Where(item => item.TryGetProperty("issueId", out var id) &&
+            id.ValueKind == JsonValueKind.String && policy.Active(id.GetString()!))
+            .TakeLast(Math.Clamp(limit, 1, 100)).ToList();
+    }
+
+    public string? BlockingIssue(string branch)
+    {
+        var policy = Policy();
+        if (policy.PauseOnFault?.Contains(branch) != true) return null;
+        foreach (var item in Entries(branch))
+            if (item.TryGetProperty("issueId", out var id) && id.ValueKind == JsonValueKind.String &&
+                policy.Active(id.GetString()!) &&
+                (!item.TryGetProperty("category", out var category) || !category.ValueEquals("feature_request")))
+                return id.GetString();
+        return null;
+    }
 
     public string? FindIssue(string branch, string issueKey)
     {

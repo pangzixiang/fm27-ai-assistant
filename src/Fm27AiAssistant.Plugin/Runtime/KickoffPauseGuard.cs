@@ -59,7 +59,9 @@ internal static class KickoffPauseGuard
             return;
         }
 
-        if (blocked) return;
+        // During WarmUp the play flag can change even though the live controls are not
+        // mounted. Do not expend the pause attempts until the real FirstHalf is bound.
+        if (blocked || !header.Save.IsLoaded || !period.Contains("FirstHalf", StringComparison.OrdinalIgnoreCase)) return;
         var playing = GameMatchPlayback.TryReadIsPlaying(ui);
         if (handoff.Held)
         {
@@ -81,8 +83,8 @@ internal static class KickoffPauseGuard
             Clear();
             return;
         }
+        if (!NativeMatchDayFlow.TryPauseAtKickoffOnMainThread()) return;
         ++handoff.PauseAttempts;
         handoff.PauseSentAt = now;
-        GameMatchPlayback.TryTogglePlayPauseDirect(ui);
     }
 }

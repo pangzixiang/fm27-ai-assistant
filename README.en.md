@@ -4,6 +4,10 @@
 
 An MCP server for Football Manager 27 on Windows. Open the game from Steam and use your own agent session for game data and previews. After you confirm a change, the MCP submits it and reads back the result from FM27.
 
+## v2.3.6
+
+Kickoff, inbox and cash confirmations now expose the state needed to avoid duplicate input. The career dispatcher uses per-turn request scopes and pauses on fault reports. Player searches support grouped positions and pagination. See the [MCP guide](docs/MCP-2.3.0.md).
+
 ## v2.3.5
 
 `set_starter` now requires `player_name` and `player_id` from the same `get_squad` row, including in batches. Check the original proposal ID for slow set-piece edits. Team meetings can open from inbox invitations. Hermes checks ticket IDs for reported tool failures.

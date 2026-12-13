@@ -5,6 +5,21 @@ namespace Fm27AiAssistant.Core.Domain;
 
 public static class ConversationOptionRules
 {
+    public const string CashPanelNote = "Review the amount. Only confirm with explicit authority and this conversation key. Do not repeat the underlying reply.";
+
+    public static bool IsCashAmount(string text) =>
+        text.Length is > 1 and <= 32 && text.Any(char.IsDigit) &&
+        System.Text.RegularExpressions.Regex.IsMatch(text, @"^[\p{Sc}\d.,\s万亿千百萬億KkMmBb]+$") &&
+        text.Any(c => char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.CurrencySymbol);
+
+    public static ConversationOption CashConfirmation(string? amount, string prompt, bool enabled) =>
+        new()
+        {
+            Index = 0,
+            Text = $"确认当前金额 {amount ?? "（金额未读回）"} · {prompt}",
+            IsEnabled = enabled && amount is not null && IsCashAmount(amount) && !string.IsNullOrWhiteSpace(prompt)
+        };
+
     public static bool IsSpeakToActionDropdownName(string? elementName) =>
         string.IsNullOrWhiteSpace(elementName) ||
         !elementName.Contains("Gesture", StringComparison.OrdinalIgnoreCase);
@@ -32,6 +47,9 @@ public static class ConversationOptionRules
         ActiveDialogSnapshot? afterDialog)
     {
         var normalizedAction = (action ?? string.Empty).Trim().ToLowerInvariant();
+        if (after.Note == CashPanelNote)
+            return (VerificationStatus.PendingInGame, CashPanelNote);
+
         if (afterDialog is { IsOpen: true } dialog)
         {
             var buttons = dialog.Buttons.Count > 0 ? $" (buttons: {string.Join(", ", dialog.Buttons)})" : string.Empty;
