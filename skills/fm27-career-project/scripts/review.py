@@ -1,9 +1,11 @@
 """Read a scoped analysis, optionally log one decision hypothesis. No game calls."""
 
 import argparse
+import datetime
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 TOPICS = (
@@ -18,6 +20,41 @@ TOPICS = (
     "trend",
 )
 METRICS = ("net", "shots", "late", "feedback", "starts")
+
+
+def recruitment_review(state):
+    """Flag due items from the scoped project without replaying free text or changing the save."""
+    items = state.get("open_items")
+    if not isinstance(items, list) or state.get("club") == "Unemployed":
+        return None
+    today = datetime.date.fromisoformat(state["game_date"])
+    due, undated, upcoming = [], [], {}
+    for number, item in enumerate(items, 1):
+        if not isinstance(item, str) or not re.search(
+            r"引援|补强|夏窗|冬窗|转会窗|转会目标|免签|租入|派球探|招募目标|退役|合同到期|到期合同", item
+        ):
+            continue
+        marker = re.match(r"^\s*\[引援 (\d{4}-\d\d-\d\d)\]", item)
+        try:
+            day = datetime.date.fromisoformat(marker[1]) if marker else None
+        except ValueError:
+            day = None
+        if day is None:
+            undated.append(number)
+        elif day <= today:
+            due.append(number)
+        else:
+            upcoming.setdefault(day, []).append(number)
+    if not (due or undated or upcoming):
+        return None
+    next_day = min(upcoming, default=None)
+    return {
+        "due": due,
+        "undated": undated,
+        "nextDay": next_day.isoformat() if next_day else None,
+        "nextItems": upcoming.get(next_day, []),
+        "note": "编号对应 STATE.open_items 第几条，从 1 开始。用 fm27-squad-planning 复核到期和无日期项，推进前核最近期限。提示不构成操作授权。",
+    }
 
 
 def read(root, branch, club, day):
@@ -35,6 +72,9 @@ def read(root, branch, club, day):
         != (branch, club, day)
     ):
         raise ValueError("分析未与项目和现场同步")
+    reminder = recruitment_review(state)
+    if reminder:
+        a["recruitmentReview"] = reminder
     return a
 
 
@@ -68,7 +108,10 @@ def segments(rows):
 def select(a, topic, player, venue=None, band=None, score=None):
     r = a["review"]
     if not topic:
-        return {"checks": r["guidance"], "review": r.get("trials", [])[:3]}
+        result = {"checks": r["guidance"], "review": r.get("trials", [])[:3]}
+        if "recruitmentReview" in a:
+            result["recruitmentReview"] = a["recruitmentReview"]
+        return result
     if topic in ("minutes", "growth"):
         rows = [p for p in r["people"] if player is None or p["id"] == player]
         if player is not None:
