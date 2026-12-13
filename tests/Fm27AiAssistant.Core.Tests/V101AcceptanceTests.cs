@@ -24,6 +24,17 @@ public sealed class V101AcceptanceTests
             """), CancellationToken.None);
         Assert.Equal(AssistantActionKind.ManageSetPieceTakers, Assert.Single(Assert.IsType<ActionProposal>(move.Proposal).Steps).Kind);
 
+        var source = await executor.ExecuteAsync(new LlmToolCall("source", "propose_set_piece_takers_change", """
+            {"kind":"corner","side":"right","operation":"move","from_order":1,"to_order":2,"title":"Reorder","rationale":"Test"}
+            """), CancellationToken.None);
+        var bound = Assert.Single(Assert.IsType<ActionProposal>(source.Proposal).Steps).Parameters;
+        Assert.Equal("Zhang", bound["player"]);
+        Assert.Equal("1", bound["takerId"]);
+        var mismatch = await executor.ExecuteAsync(new LlmToolCall("mismatch", "propose_set_piece_takers_change", """
+            {"kind":"corner","side":"right","operation":"move","from_order":1,"player":"Li","to_order":2,"title":"Reorder","rationale":"Test"}
+            """), CancellationToken.None);
+        Assert.Null(mismatch.Proposal);
+
         var badRemove = await executor.ExecuteAsync(new LlmToolCall("3", "propose_set_piece_takers_change", """
             {"kind":"corner","side":"right","operation":"remove","expected_current":"Nobody","title":"Remove","rationale":"Test"}
             """), CancellationToken.None);

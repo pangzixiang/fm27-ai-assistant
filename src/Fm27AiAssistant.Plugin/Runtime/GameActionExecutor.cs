@@ -210,7 +210,7 @@ internal static partial class GameActionExecutor
         {
             var slot = int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var s) ? s : -1;
             var player = step.TargetPlayerId ?? (int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var p) ? p : -1);
-            return await VerifyLineupSlotAsync(currentSnapshot, slot, player, submitted: false, cancellationToken);
+            return await VerifyLineupSlotAsync(step, currentSnapshot, slot, player, submitted: false, cancellationToken);
         }
 
         if (step.Kind == AssistantActionKind.ApplyPreMatchRole && step.RequiresDuringMatch)
@@ -882,11 +882,7 @@ internal static partial class GameActionExecutor
                 && id == playerId;
         }, cancellationToken);
         if (existing)
-            return new()
-            {
-                ObservedStatus = VerificationStatus.Applied, ReadbackAfter = $"#{playerId}",
-                Message = $"槽位 {slotIndex} 已是球员 #{playerId}。"
-            };
+            return await VerifyLineupSlotAsync(step, expected, slotIndex, playerId, submitted: false, cancellationToken);
 
         await MainThreadDispatcher.RunAsync(() =>
         {
@@ -1000,7 +996,7 @@ internal static partial class GameActionExecutor
 
         var readbackTimer = System.Diagnostics.Stopwatch.StartNew();
         await Task.Delay(SettleDelayMs, cancellationToken);
-        var verified = await VerifyLineupSlotAsync(expected, slotIndex, playerId, submitted: true, cancellationToken);
+        var verified = await VerifyLineupSlotAsync(step, expected, slotIndex, playerId, submitted: true, cancellationToken);
         return verified with { NativeSubmitMs = submitMs, NativeReadbackMs = readbackTimer.ElapsedMilliseconds };
     }
 
@@ -1010,7 +1006,7 @@ internal static partial class GameActionExecutor
         current.Tactic.ActiveSlot == expected.Tactic.ActiveSlot;
 
     private static async Task<GameActionApplyResult> VerifyLineupSlotAsync(
-        GameSnapshot expected, int slot, int player, bool submitted, CancellationToken ct)
+        ActionStep step, GameSnapshot expected, int slot, int player, bool submitted, CancellationToken ct)
     {
         if (slot is < 0 or >= PreMatchSelection.SlotCount || player <= 0)
             return new() { Submitted = submitted, ObservedStatus = VerificationStatus.Unverified, Message = "无法核对目标槽位或球员。" };
@@ -1021,19 +1017,29 @@ internal static partial class GameActionExecutor
             var result = await MainThreadDispatcher.RunAsync(() =>
             {
                 if (!SameLineupContext(expected, GameStateReader.CaptureLightHeaderOnMainThread()))
-                    return (Current: false, Player: (string?)null);
+                    return (Current: false, Selected: (PlayerSnapshot?)null);
                 var bound = false;
-                var path = GameStateReader.BindLineupSlot(slot, ref bound);
-                return (Current: true, Player: BindingAccess.TryReadOrBindString(path + ".PlayerFromTeamSelectionIndex.UniqueId", ref bound));
+                var path = GameStateReader.BindLineupSlot(slot, ref bound) + ".PlayerFromTeamSelectionIndex";
+                int.TryParse(BindingAccess.TryReadOrBindString(path + ".UniqueId", ref bound), out var id);
+                var name = BindingAccess.TryReadOrBindString(path + ".Name", ref bound);
+                var position = BindingAccess.TryReadOrBindString(path + ".PositionCombinedString", ref bound);
+                return (Current: true, Selected: new PlayerSnapshot
+                {
+                    PlayerId = id, Name = name ?? string.Empty,
+                    Position = string.IsNullOrWhiteSpace(position) && id == player
+                        ? step.Parameters.GetValueOrDefault("playerPosition", string.Empty) : position ?? string.Empty
+                });
             }, ct);
             if (!result.Current)
                 break;
-            actual = result.Player;
-            if (int.TryParse(actual, out var id) && id == player)
+            var selected = result.Selected!;
+            actual = PreMatchSelection.Identity(selected);
+            if (selected.PlayerId == player && !string.IsNullOrWhiteSpace(selected.Name) &&
+                (!step.Parameters.TryGetValue("playerName", out var expectedName) || PreMatchSelection.MatchesName(selected, expectedName)))
                 return new()
                 {
                     Submitted = submitted, ObservedStatus = VerificationStatus.Applied,
-                    Message = $"已回读确认槽位 {slot} 为球员 #{player}。", ReadbackAfter = $"#{player}"
+                    Message = $"已回读确认槽位 {slot} 为 {actual}。", ReadbackAfter = actual
                 };
             if (attempt < 3) await Task.Delay(250, ct);
         }

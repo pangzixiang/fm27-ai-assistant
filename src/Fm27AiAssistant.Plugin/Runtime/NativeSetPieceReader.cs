@@ -8,7 +8,7 @@ namespace Fm27AiAssistant.Plugin.Runtime;
 /// <summary>
 /// Reads the set-piece routine shown on FM27's Set Pieces page. FM27 keeps the routine beside the
 /// page's duty lists rather than in a global binding, so this needs the page (or the in-match
-/// tactics panel) to be open. The caller names the kind; the page is expected to show it.
+/// tactics panel) to be open. Read the active kind from FM, independently of the request.
 /// </summary>
 internal static class NativeSetPieceReader
 {
@@ -25,6 +25,14 @@ internal static class NativeSetPieceReader
         newlyBound = false;
         if (GameActionExecutor.IsSetPieceCreatorVisible())
             return new SetPieceOverviewSnapshot { NeedsSetup = true, NavigationHint = "Use propose_setup_wizard with target=set_pieces." };
+
+        var activeKind = NativeScreenNavigation.ActiveSetPieceKind();
+        if (!string.IsNullOrWhiteSpace(kind) && kind is not ("all" or "current") &&
+            !string.Equals(kind, activeKind, StringComparison.OrdinalIgnoreCase))
+        {
+            var hint = $"Use navigate_to_screen(screen=set_pieces, kind={kind}) and read the routine again.";
+            return new SetPieceOverviewSnapshot { Error = $"Active kind: {activeKind ?? "unknown"}. {hint}", NavigationHint = hint };
+        }
 
         var deliveryButtons = GameActionExecutor.VisibleElements<SIButton>()
             .Where(b => HasEvent(b, DeliveryEvent))
@@ -63,9 +71,9 @@ internal static class NativeSetPieceReader
             var aimDropdown = strategyDropdowns.FirstOrDefault();
             routines.Add(new SetPieceRoutineSnapshot
             {
-                Kind = string.IsNullOrWhiteSpace(kind) ? "current" : kind!,
+                Kind = activeKind ?? "current",
                 Delivery = SelectedButtonLabel(deliveryButtons),
-                Aim = aimDropdown is null ? null : CurrentChoice(aimDropdown),
+                Aim = aimDropdown is null ? SelectedButtonLabel(strategyButtons) : ReadAim(aimDropdown),
                 AimChoices = strategyButtons.Count > 0
                     ? strategyButtons.Select(GameActionExecutor.ReadVisualElementLabel).Where(s => s.Length > 0).ToList()
                     : aimDropdown is null ? new List<string>() : Choices(aimDropdown),
@@ -84,10 +92,22 @@ internal static class NativeSetPieceReader
         };
     }
 
+    // The selector's local index may change before the game has accepted the routine.
+    internal static string? ReadAim(SIDropdown dropdown)
+    {
+        var key = dropdown.m_selectionValueBindingKey;
+        var path = BindingAccess.Bindings?.GetPathDebug(ref key)?.TrimStart('.');
+        const string suffix = ".setpiecestrategyrecord";
+        if (path?.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) != true)
+            return GameActionExecutor.ExtractChoiceText(dropdown.SelectedValue);
+        var value = BindingAccess.TryGetValue(path[..^suffix.Length] + ".routine.SetPieceStrategyDropdownValue");
+        return value is null ? null : GameActionExecutor.ExtractChoiceText(value);
+    }
+
     public static bool EnsurePageOpen()
     {
         if (GameActionExecutor.VisibleElements<SIButton>().Any(b => HasEvent(b, DeliveryEvent) || HasEvent(b, StrategyEvent)) ||
-            GameActionExecutor.VisibleElements<SIDropdown>().Any(d => HasEvent(d, DutyEvent)))
+            GameActionExecutor.VisibleElements<SIDropdown>().Any(d => HasEvent(d, DutyEvent) || HasEvent(d, StrategyEvent)))
             return true;
         return GameActionExecutor.TryOpenNavPageByGuid(SetPiecesPageGuid);
     }
@@ -100,7 +120,9 @@ internal static class NativeSetPieceReader
             if (events is null || events.Count == 0) return false;
             for (var i = 0; i < events.Events.Length; i++)
                 if (events.Events[i] is { } context &&
-                    string.Equals(GameActionExecutor.ReadEventContextId(context), eventId, StringComparison.OrdinalIgnoreCase))
+                    GameActionExecutor.ReadEventContextId(context) is { } id &&
+                    (id.Equals(eventId, StringComparison.OrdinalIgnoreCase) ||
+                     id.Equals("EventFmx" + eventId, StringComparison.OrdinalIgnoreCase)))
                     return true;
         }
         catch { }

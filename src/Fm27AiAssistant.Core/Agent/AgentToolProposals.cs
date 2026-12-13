@@ -212,7 +212,15 @@ internal sealed partial class AgentToolExecutor
         {
             var slot = live.Tactic.Starters.Concat(live.Tactic.Bench).FirstOrDefault(s => s.SlotIndex == slotIndex);
             before = slot?.PlayerName ?? (_english ? "Empty" : "空");
-            afterValue = live.Squad.FirstOrDefault(p => p.PlayerId == playerId)?.Name ?? afterValue;
+            var player = live.Squad.FirstOrDefault(p => p.PlayerId == playerId)
+                ?? throw new InvalidOperationException("A current squad player ID is required.");
+            if (!parameters.TryGetValue("playerName", out var expectedName) || string.IsNullOrWhiteSpace(expectedName))
+                throw new ArgumentException("Lineup changes require the exact player_name from get_squad.");
+            if (!PreMatchSelection.MatchesName(player, expectedName))
+                throw new InvalidOperationException($"球员编号与姓名不符。当前为 {PreMatchSelection.Identity(player)}，请从 get_squad 重新核对目标球员。");
+            parameters["playerName"] = player.Name;
+            parameters["playerPosition"] = player.Position ?? string.Empty;
+            afterValue = PreMatchSelection.Identity(player);
         }
         if (action == AssistantActionKind.ApplyPreMatchRole && int.TryParse(parameters.GetValueOrDefault("slotIndex"), out var roleSlotIndex))
         {
@@ -818,11 +826,13 @@ internal sealed partial class AgentToolExecutor
             case "set_aim":
             {
                 var aim = Required(args, "aim").Trim();
-                if (routine.AimChoices.Count > 0 &&
-                    !routine.AimChoices.Any(choice => choice.Equals(aim, StringComparison.OrdinalIgnoreCase)))
+                if (routine.AimChoices.Count == 0)
+                    throw new InvalidOperationException("No aim choices exposed. Open the requested routine and read it again.");
+                if (!routine.AimChoices.Any(choice => choice.Equals(aim, StringComparison.OrdinalIgnoreCase)))
                     throw new InvalidOperationException($"'{aim}' is not an aim for {routine.Kind}. Options: {string.Join(" · ", routine.AimChoices)}");
                 parameters["aim"] = aim;
                 before = routine.Aim ?? "Not readable";
+                if (!string.IsNullOrWhiteSpace(routine.Aim)) parameters["before"] = routine.Aim;
                 after = aim;
                 break;
             }

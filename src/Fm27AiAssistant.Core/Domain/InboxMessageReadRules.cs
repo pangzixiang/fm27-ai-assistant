@@ -19,6 +19,32 @@ public static class InboxMessageReadRules
     public const int MaxPollsPerAttempt = 20;
     public const int NonMustRespondMinPollsForBody = 4;
 
+    public static bool IsTeamMeeting(string subject) =>
+        subject.Trim() == "召开球队会议" || subject.Trim().Equals("Hold a Team Meeting", StringComparison.OrdinalIgnoreCase);
+
+    public static string? MeetingAction(InboxMessageDetailSnapshot detail)
+    {
+        if (!detail.Found || !IsTeamMeeting(detail.Subject) || !long.TryParse(detail.MessageId, out var id) || id <= 0 ||
+            !detail.Body.Contains("待回应信息", StringComparison.Ordinal) ||
+            detail.Body.Contains("已回应", StringComparison.Ordinal)) return null;
+        var enabled = detail.Actions.Where(a => a.IsEnabled).ToArray();
+        return enabled is [{ IsDestructive: false, Label: "与球队探讨夺冠机会", ActionId: "与球队探讨夺冠机会" }]
+            ? enabled[0].ActionId : null;
+    }
+
+    public static bool IsPressInvitation(string subject) =>
+        subject.Contains("新闻发布会即将开始", StringComparison.Ordinal) ||
+        subject.Contains("press conference", StringComparison.OrdinalIgnoreCase);
+
+    public static bool CompletedPress(string subject, bool responded, string? body = null) =>
+        IsPressInvitation(subject) && (responded ||
+            body is not null && System.Text.RegularExpressions.Regex.IsMatch(body,
+                @"已回应\s*你亲自出席了新闻发布会|You attended the press conference", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+
+    public static bool IsUnread(string subject, bool? read, bool canRespond, bool responded) =>
+        !CompletedPress(subject, responded) &&
+        (read == false || read is null && (canRespond || !IsPressInvitation(subject)));
+
     public static bool HasEnabledAction(InboxMessageDetailSnapshot detail) =>
         detail.Actions.Any(action => action.IsEnabled);
 
@@ -43,7 +69,8 @@ public static class InboxMessageReadRules
         if (clickedThisPoll)
             return false;
 
-        if (detail.MustRespond)
+        // Optional meeting invitations also mount the response after the body text.
+        if (detail.MustRespond || IsTeamMeeting(detail.Subject))
             return HasEnabledAction(detail) || poll >= MaxPollsPerAttempt - 1;
 
         var bodyHasMoreThanHeader = detail.Body.Length > detail.Subject.Length + 16;

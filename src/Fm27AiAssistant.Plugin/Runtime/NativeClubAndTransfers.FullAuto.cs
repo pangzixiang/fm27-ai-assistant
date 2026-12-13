@@ -1913,23 +1913,73 @@ internal static partial class NativeClubAndTransfers
 
     // ==================== New Human-Player Tools: Interaction, Shortlist/Scouting, Squad Move ====================
 
-    public static async Task<GameActionApplyResult> ExecuteManagePlayerInteractionAsync(ActionStep step, CancellationToken ct)
+    private static async Task<GameActionApplyResult> OpenTeamMeetingAsync(ActionStep step, CancellationToken ct)
     {
-        var op = step.Parameters.GetValueOrDefault("operation", string.Empty).Trim().ToLowerInvariant();
-        if (op == "hold_team_meeting")
+        static InboxMessageListItem[] Invitations() => NativeInboxAndTalk.ReadInboxListOnMainThread("all", 100)
+            .Messages.Where(m => m.HasActionButtons && InboxMessageReadRules.IsTeamMeeting(m.Subject)
+                && long.TryParse(m.MessageId, out var id) && id > 0).ToArray();
+
+        if (await MainThreadDispatcher.RunAsync(() => NativeInboxAndTalk.ReadActiveConversationOnMainThread().IsActive, ct))
+            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected,
+                Message = "A conversation is already active. Check get_active_conversation first." };
+        var invitations = await MainThreadDispatcher.RunAsync(Invitations, ct);
+        if (invitations.Length == 0)
+        {
+            await NativeScreenNavigation.NavigateAsync("inbox", null, ct);
+            invitations = await MainThreadDispatcher.RunAsync(Invitations, ct);
+        }
+
+        const string hint = "Check get_inbox(mode=list, filter=tasks) for 召开球队会议, then read the message and use respond_inbox_message with its exact message_id, expected_subject and enabled action_id.";
+        if (invitations.Length > 1)
+            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected, Message = hint };
+        string? source = null;
+        if (invitations.Length == 1)
+        {
+            var invite = invitations[0];
+            var detail = await NativeInboxAndTalk.ReadInboxMessageAsync(invite.MessageId, ct);
+            var action = InboxMessageReadRules.MeetingAction(detail);
+            if (action is null || detail.Subject != invite.Subject || detail.MessageId != invite.MessageId)
+                return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected,
+                    Message = $"Cannot select a unique meeting action for {invite.MessageId}. {hint}" };
+            var response = await NativeInboxAndTalk.ExecuteRespondInboxMessageAsync(step with
+            {
+                Parameters = new Dictionary<string, string>
+                {
+                    ["teamMeeting"] = "true", ["messageId"] = invite.MessageId,
+                    ["expectedSubject"] = invite.Subject, ["actionId"] = action
+                }
+            }, ct);
+            if (!response.Submitted) return response;
+            source = $"{invite.Subject} #{invite.MessageId} / {action}";
+        }
+        else
         {
             await NativeScreenNavigation.NavigateAsync("squad", null, ct);
             await Task.Delay(500, ct);
             var started = await MainThreadDispatcher.RunAsync(() =>
                 ClickButtonWithEvent("TeamHoldTeamMeeting") || ClickButtonWithEvent("HoldTeamMeeting"), ct);
-            await Task.Delay(450, ct);
-            return new GameActionApplyResult
-            {
-                Submitted = started,
-                ObservedStatus = started ? VerificationStatus.Applied : VerificationStatus.Failed,
-                Message = started ? "Opened Team Meeting (use get_active_conversation / respond_conversation)." : "Hold Team Meeting button is not currently available on Squad screen."
-            };
+            if (!started)
+                return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected,
+                    Message = $"No available team meeting on Squad or in the inbox. {hint}" };
         }
+
+        for (var poll = 0; poll < 8; poll++)
+        {
+            await Task.Delay(250, ct);
+            var chat = await MainThreadDispatcher.RunAsync(NativeInboxAndTalk.ReadActiveConversationOnMainThread, ct);
+            if (chat.IsActive && chat.Options.Any(o => o.IsEnabled))
+                return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied,
+                    Message = "Opened Team Meeting. Read get_active_conversation before choosing a reply.",
+                    ReadbackBefore = source ?? "Squad", ReadbackAfter = chat.ConversationType };
+        }
+        return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Unverified,
+            Message = "Meeting requested. Check get_active_conversation and game flow before any further action." };
+    }
+
+    public static async Task<GameActionApplyResult> ExecuteManagePlayerInteractionAsync(ActionStep step, CancellationToken ct)
+    {
+        var op = step.Parameters.GetValueOrDefault("operation", string.Empty).Trim().ToLowerInvariant();
+        if (op == "hold_team_meeting") return await OpenTeamMeetingAsync(step, ct);
 
         int? playerId = int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var pid) ? pid : null;
         var playerName = step.Parameters.GetValueOrDefault("playerName");

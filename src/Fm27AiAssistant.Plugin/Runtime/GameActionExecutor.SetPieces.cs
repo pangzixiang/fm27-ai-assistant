@@ -25,7 +25,9 @@ internal static partial class GameActionExecutor
         if (!ready) return Failed("请先打开 FM27 的定位球页面（比赛日 > 定位球），再重试。");
         await Task.Delay(500, ct);
 
-        var submitted = await MainThreadDispatcher.RunAsync(() => operation switch
+        var submitted = await MainThreadDispatcher.RunAsync(() =>
+            string.Equals(kind, NativeScreenNavigation.ActiveSetPieceKind(), StringComparison.OrdinalIgnoreCase) &&
+            operation switch
         {
             "set_delivery" => PressDelivery(step),
             "set_aim" => PressAim(step),
@@ -35,7 +37,7 @@ internal static partial class GameActionExecutor
         if (!submitted) return Failed($"定位球页面未找到目标控件（{operation}）；请确认已打开正确的定位球类型。");
 
         await Task.Delay(900, ct);
-        return await ReadbackSetPieceAsync(step, ct);
+        return await ReadbackSetPieceAsync(step, ct, submitted: true);
     }
 
     private static bool PressDelivery(ActionStep step)
@@ -76,7 +78,9 @@ internal static partial class GameActionExecutor
 
         var dropdown = VisibleElements<SIDropdown>().FirstOrDefault(d =>
             NativeSetPieceReader.HasEvent(d, SetPieceStrategyEvent) && d.m_choices is { Count: > 0 });
-        if (dropdown is null) return false;
+        if (dropdown is null || !dropdown.enabledInHierarchy) return false;
+        if (step.Parameters.TryGetValue("before", out var before) &&
+            !string.Equals(NativeSetPieceReader.ReadAim(dropdown), before, StringComparison.OrdinalIgnoreCase)) return false;
         var index = IndexOfChoice(dropdown, wanted);
         if (index < 0) return false;
         dropdown.OnSelectionChangedInternal(index);
@@ -114,15 +118,17 @@ internal static partial class GameActionExecutor
         return true;
     }
 
-    private static async Task<GameActionApplyResult> ReadbackSetPieceAsync(ActionStep step, CancellationToken ct)
+    private static async Task<GameActionApplyResult> ReadbackSetPieceAsync(ActionStep step, CancellationToken ct, bool submitted = false)
     {
         var kind = step.Parameters.GetValueOrDefault("kind", string.Empty);
         var operation = step.Parameters.GetValueOrDefault("operation", string.Empty);
-        var overview = await MainThreadDispatcher.RunAsync(() => NativeSetPieceReader.Read(kind, out _), ct);
+        var (overview, deliveryIndex) = await MainThreadDispatcher.RunAsync(() =>
+            (NativeSetPieceReader.Read(kind, out _), operation == "set_delivery" ? SelectedDeliveryIndex() : -1), ct);
         var routine = overview.Routines.FirstOrDefault();
         if (routine is null)
             return new GameActionApplyResult
             {
+                Submitted = submitted,
                 ObservedStatus = VerificationStatus.Unverified,
                 Message = "定位球页面已不在前台，无法回读 routine。",
                 ReadbackBefore = step.Parameters.GetValueOrDefault("before")
@@ -132,18 +138,20 @@ internal static partial class GameActionExecutor
         {
             "set_delivery" => new GameActionApplyResult
             {
-                Submitted = false,
-                ObservedStatus = SelectedDeliveryIndex() ==
+                Submitted = submitted,
+                ReadbackBefore = step.Parameters.GetValueOrDefault("before"),
+                ObservedStatus = deliveryIndex ==
                                  (step.Parameters.GetValueOrDefault("delivery") == "out" ? 1 : 0)
                     ? VerificationStatus.Applied : VerificationStatus.Unverified,
-                Message = SelectedDeliveryIndex() < 0
+                Message = deliveryIndex < 0
                     ? "已发送传球方式，但页面没有可读的当前值，请核对。"
-                    : $"定位球回读：传球方式 = {routine.Delivery ?? $"index {SelectedDeliveryIndex()}"}。",
+                    : $"定位球回读：传球方式 = {routine.Delivery ?? $"index {deliveryIndex}"}。",
                 ReadbackAfter = routine.Delivery
             },
             "set_aim" => new GameActionApplyResult
             {
-                Submitted = false,
+                Submitted = submitted,
+                ReadbackBefore = step.Parameters.GetValueOrDefault("before"),
                 ObservedStatus = string.Equals(routine.Aim, step.Parameters.GetValueOrDefault("aim"),
                     StringComparison.OrdinalIgnoreCase) ? VerificationStatus.Applied : VerificationStatus.Unverified,
                 Message = $"定位球回读：目标 = {routine.Aim ?? "未读到"}。",
@@ -151,7 +159,8 @@ internal static partial class GameActionExecutor
             },
             "set_duty" => new GameActionApplyResult
             {
-                Submitted = false,
+                Submitted = submitted,
+                ReadbackBefore = step.Parameters.GetValueOrDefault("before"),
                 ObservedStatus = DutyMatches(routine, step) ? VerificationStatus.Applied : VerificationStatus.Unverified,
                 Message = $"定位球回读：{step.Parameters.GetValueOrDefault("place")} = " +
                           (routine.Duties.FirstOrDefault(d => d.Place.Equals(

@@ -65,28 +65,14 @@ internal static class NativeV101Readers
         newlyBound = false;
         var elements = NativeUiTableHelper.AllElements();
 
-        // Detect currently selected set piece kind if Set Pieces dropdown is visible.
-        string? activeKind = null;
-        foreach (var e in elements)
-        {
-            var dd = e.TryCast<SIDropdown>();
-            if (dd is null || !NativeUiTableHelper.IsShown(dd)) continue;
-            string binds;
-            try { binds = dd.SelectionValueBinding?.Path ?? string.Empty; }
-            catch { continue; }
-            if (!binds.EndsWith("SetPieceTypeDropdownListSelectedValue", StringComparison.OrdinalIgnoreCase)) continue;
-            var val = ReadDropdownSelectedPropertyValue(dd);
-            activeKind = val switch
+        var activeKind = NativeScreenNavigation.ActiveSetPieceKind();
+        if (!string.IsNullOrWhiteSpace(requestedKind) &&
+            !string.Equals(activeKind, requestedKind, StringComparison.OrdinalIgnoreCase))
+            return new SetPieceTakersSnapshot
             {
-                0 => "corner",
-                1 => "freekick",
-                2 => "throw",
-                3 => "wide",
-                4 => "deep",
-                _ => NativeSetPieceReader.CurrentChoice(dd)
+                ActiveKind = activeKind, IsOpen = false,
+                Error = $"Use navigate_to_screen(screen=set_piece_takers, kind={requestedKind}) first."
             };
-            break;
-        }
 
         var tables = NativeUiTableHelper.FindStreamedTablesByEvent("SetPieceTakerMove", elements);
         if (tables.Count == 0)
@@ -154,7 +140,7 @@ internal static class NativeV101Readers
 
         return new SetPieceTakersSnapshot
         {
-            ActiveKind = activeKind ?? requestedKind,
+            ActiveKind = activeKind,
             Sides = sides,
             IsOpen = true
         };
@@ -1014,22 +1000,6 @@ internal static class NativeV101Readers
             catch { }
         }
         return NativeUiTableHelper.ReadLabel(row);
-    }
-
-    private static int? ReadDropdownSelectedPropertyValue(SIDropdown dd)
-    {
-        try
-        {
-            var selected = dd.SelectedValue;
-            if (selected?.Get()?.TryCast<DynamicReference>() is { } record)
-            {
-                var row = BindingAccess.TryGetDynamicProperty(record, "RowData")?.Get()?.TryCast<DynamicReference>() ?? record;
-                var val = BindingAccess.TryGetDynamicProperty(row, "PropertyValue");
-                if (int.TryParse(BindingAccess.FormatTypedValue(val), out var n)) return n;
-            }
-            return BindingAccess.ReadNumericValue(selected);
-        }
-        catch { return null; }
     }
 
     private static string StripParenthetical(string text) =>

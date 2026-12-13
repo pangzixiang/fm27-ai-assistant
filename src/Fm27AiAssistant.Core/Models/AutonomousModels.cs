@@ -542,6 +542,7 @@ public sealed record McpToolAuditEntry
 
 public sealed record IssueReportRecord
 {
+    public string? IssueKey { get; init; }
     public string IssueId { get; init; } = Guid.NewGuid().ToString("N")[..10];
     public DateTimeOffset ReportedAtUtc { get; init; } = DateTimeOffset.UtcNow;
     public string SaveBranchKey { get; init; } = string.Empty;

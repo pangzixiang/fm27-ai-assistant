@@ -345,6 +345,7 @@ internal static class GameStateReader
         return new PlayerSnapshot
         {
             PlayerId = playerId, Name = name,
+            Position = BindingAccess.TryReadOrBindString(path + ".PositionCombinedString", ref newlyBound) ?? "",
             IsInjured = string.Equals(injured, "True", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(injury),
             IsSuspended = string.Equals(suspended, "True", StringComparison.OrdinalIgnoreCase),
             IsIneligible = string.Equals(ineligible, "True", StringComparison.OrdinalIgnoreCase),
@@ -1361,7 +1362,7 @@ internal static class GameStateReader
         };
 
         var props = lineupOnly
-            ? ["UniqueId", "Name", "IsInjured", "IsSuspended", "IsIneligible", "InjuryDescription"]
+            ? ["UniqueId", "Name", "PositionCombinedString", "IsInjured", "IsSuspended", "IsIneligible", "InjuryDescription"]
             : new[]
         {
             "UniqueId",

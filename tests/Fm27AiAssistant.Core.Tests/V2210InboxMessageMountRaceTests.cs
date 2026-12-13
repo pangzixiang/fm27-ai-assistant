@@ -6,6 +6,42 @@ namespace Fm27AiAssistant.Core.Tests;
 
 public sealed class V2210InboxMessageMountRaceTests
 {
+    [Fact]
+    public void PressReceiptSuppressesGhostWithoutConcealingPendingInvites()
+    {
+        const string subject = "赛后新闻发布会即将开始";
+        Assert.True(InboxMessageReadRules.CompletedPress(subject, false, "已回应  你亲自出席了新闻发布会。 委派给助教"));
+        Assert.False(InboxMessageReadRules.CompletedPress(subject, false, "待回应信息 出席新闻发布会 委派给助教"));
+        Assert.False(InboxMessageReadRules.IsUnread(subject, false, true, true));
+        Assert.False(InboxMessageReadRules.IsUnread(subject, null, false, false));
+        Assert.True(InboxMessageReadRules.IsUnread(subject, null, true, false));
+        Assert.True(InboxMessageReadRules.IsUnread(subject, false, false, false));
+        Assert.True(InboxMessageReadRules.IsUnread("球员受伤", null, false, false));
+    }
+
+    [Fact]
+    public void OnlyOneVerifiedPendingTeamMeetingActionCanOpenTheConversation()
+    {
+        const string label = "与球队探讨夺冠机会";
+        var button = new InboxActionOption { ActionId = label, Label = label };
+        var detail = new InboxMessageDetailSnapshot
+        {
+            MessageId = "1626569", Subject = "召开球队会议", Found = true,
+            Body = "建议召开球队会议，激励球队。下场比赛预览。待回应信息 " + label
+        };
+        Assert.False(InboxMessageReadRules.IsReadyToReturn(detail, 1, false));
+        Assert.Null(InboxMessageReadRules.MeetingAction(detail));
+        detail = detail with { Actions = [button] };
+        Assert.True(InboxMessageReadRules.IsReadyToReturn(detail, 2, false));
+        Assert.Equal(label, InboxMessageReadRules.MeetingAction(detail));
+        Assert.Null(InboxMessageReadRules.MeetingAction(detail with { MessageId = "page.NewsItem" }));
+        Assert.Null(InboxMessageReadRules.MeetingAction(detail with { Body = "已回应" }));
+        Assert.Null(InboxMessageReadRules.MeetingAction(detail with { Subject = "召开董事会会议" }));
+        Assert.Null(InboxMessageReadRules.MeetingAction(detail with { Actions = [button, button] }));
+        Assert.Null(InboxMessageReadRules.MeetingAction(detail with { Actions = [button with { IsDestructive = true }] }));
+        Assert.Null(InboxMessageReadRules.MeetingAction(detail with { Actions = [button with { IsEnabled = false }] }));
+    }
+
     private static InboxMessageDetailSnapshot MakePressConferenceInvite(bool withActions, string? body = null) =>
         new()
         {

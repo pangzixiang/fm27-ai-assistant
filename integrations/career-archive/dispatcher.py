@@ -13,6 +13,7 @@ import uuid
 import psycopg
 from psycopg.rows import dict_row
 
+from dispatch_issues import file_missing, missing, previous_notices, round_messages
 from dispatch_proof import (
     Blocked,
     Waiting,
@@ -37,6 +38,8 @@ def send(job, probe=False):
         "branch": job["branch"],
         "day": job["day"].isoformat(),
     }
+    if job.get("notices"):
+        payload["notices"] = job["notices"]
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(43)
         s.connect("/run/fm27-career-relay/submit.sock")
@@ -153,6 +156,35 @@ class Dispatcher:
                 self.conn, source, live, "已核实正式存档和本轮保存回执，等待恢复。"
             )
 
+    def reconcile_issues(self, job, row):
+        # Independent of save proof. Only file diagnostics, never infer dispatch from chat.
+        try:
+            with ledger() as db:
+                problems = missing(round_messages(db, row))
+            for kind, reason in file_missing(self.url, job, problems):
+                with self.conn.transaction():
+                    if not self.conn.execute(
+                        "SELECT 1 FROM dispatch_events WHERE job=%s AND kind=%s AND reason=%s",
+                        (job["id"], kind, reason),
+                    ).fetchone():
+                        event(self.conn, job, kind, reason)
+        except (
+            Blocked,
+            sqlite3.Error,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            IndexError,
+        ) as exc:
+            LOG.warning("Could not verify issue receipts: %s", type(exc).__name__)
+            event(
+                self.conn,
+                job,
+                "issue_pending",
+                "无法核对本轮工单回执，请在原会话复核。",
+            )
+
     def finish(self, job, row):
         require(
             row["outcome"] == "completed", "Hermes 回合未正常完成，已停下避免重复操作。"
@@ -254,6 +286,7 @@ class Dispatcher:
                     job = current(c)
             require(row["status"] != "unknown", "Hermes 回合结果未知，已停止重发。")
             if row["status"] == "terminal":
+                self.reconcile_issues(job, row)
                 self.finish(job, row)
             else:
                 running = row["status"] == "started"
@@ -311,7 +344,7 @@ class Dispatcher:
             ):
                 update(c, job, "sending", "正在向原会话提交任务。")
         try:
-            result = send(job)
+            result = send(dict(job, notices=previous_notices(c, job)))
         except (OSError, UnicodeError):
             result = "uncertain"
         if result == "context":

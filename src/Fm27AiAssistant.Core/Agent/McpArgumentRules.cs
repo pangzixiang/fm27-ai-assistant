@@ -61,12 +61,13 @@ internal static class McpArgumentRules
                     throw new ArgumentException("player_id and slot_index require explicit scope=player.");
                 break;
             case "propose_tactic_change":
+                if (op != "set_starter") Reject("player_name");
                 if (op is "set_role" or "set_player_instruction" or "set_starter")
                 {
                     Need("slot_index");
                     if (op != "set_starter" && args.GetProperty("slot_index").GetInt32() > 10)
                         throw new ArgumentException($"{op} requires slot_index 0-10.");
-                    if (op == "set_starter") Need("player_id");
+                    if (op == "set_starter") Need("player_id", "player_name");
                     if (op == "set_role") Need("role");
                     if (op == "set_player_instruction") Need("instruction_id", "option_id");
                 }

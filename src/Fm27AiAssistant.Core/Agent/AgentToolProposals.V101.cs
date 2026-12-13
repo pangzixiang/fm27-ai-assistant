@@ -62,7 +62,20 @@ internal sealed partial class AgentToolExecutor
                     throw new ArgumentException("move requires player or from_order.");
                 if (toOrder is not > 0)
                     throw new ArgumentException("move requires to_order.");
-                after = $"Move {player ?? $"#{fromOrder}"} to #{toOrder} ({kind} {side})";
+                if (fromOrder is not null)
+                {
+                    var source = sideList?.SingleOrDefault(item => item.Order == fromOrder);
+                    if (source is null || string.IsNullOrWhiteSpace(source.Name) ||
+                        !string.Equals(liveTakers?.ActiveKind, kind, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException($"Open set_piece_takers ({kind} {side}) and read the source row first.");
+                    if (!string.IsNullOrWhiteSpace(player) && !source.Name.Equals(player.Trim(), StringComparison.OrdinalIgnoreCase)
+                        && source.PlayerId?.ToString() != player.Trim())
+                        throw new InvalidOperationException("from_order and player refer to different takers. Read the list again.");
+                    player = source.Name;
+                    parameters["player"] = player;
+                    if (source.PlayerId is > 0) parameters["takerId"] = source.PlayerId.Value.ToString();
+                }
+                after = $"Move {player} to #{toOrder} ({kind} {side})";
                 break;
             case "add":
                 if (string.IsNullOrWhiteSpace(player))

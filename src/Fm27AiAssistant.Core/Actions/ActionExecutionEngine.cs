@@ -475,6 +475,10 @@ public sealed class ActionExecutionEngine
 
                 if (player is not null)
                 {
+                    if (step.Kind == AssistantActionKind.ApplyPreMatchLineupSlot &&
+                        step.Parameters.TryGetValue("playerName", out var expectedName) &&
+                        !PreMatchSelection.MatchesName(player, expectedName))
+                        return $"排阵前复核失败，#{pid} 当前为 {player.Name}，请重新读取 get_squad。";
                     if (player.IsInjured)
                     {
                         return $"球员 {player.Name} 当前受伤，无法设为首发或替补登场。";

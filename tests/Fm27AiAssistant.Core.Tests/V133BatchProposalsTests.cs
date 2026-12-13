@@ -44,6 +44,34 @@ public sealed class V133BatchProposalsTests
         Assert.All(applied.StepOutcomes, outcome => Assert.Equal(VerificationStatus.Applied, outcome.Status));
     }
 
+    [Fact]
+    public async Task StarterRequiresNameAndChecksBothSingleAndBatchBeforeSubmission()
+    {
+        var game = new BatchGateway();
+        var args = new { operation = "set_starter", player_id = 206, slot_index = 6, title = "Select", rationale = "Rest" };
+        Assert.Throws<ArgumentException>(() => GameToolCatalog.ValidateCall("propose_tactic_change", JsonSerializer.SerializeToElement(args)));
+        var wrong = new { args.operation, args.slot_index, args.player_id, args.title, args.rationale, player_name = "Anchor" };
+        await Assert.ThrowsAsync<InvalidOperationException>(() => GameToolCatalog.ExecuteAsync(game, "propose_tactic_change",
+            JsonSerializer.SerializeToElement(wrong), default));
+        await Assert.ThrowsAsync<ArgumentException>(() => GameToolCatalog.ExecuteAsync(game, "propose_batch",
+            BatchJson("Raw", "No player name", ("propose_squad_or_training_action",
+                """{"action_kind":"ApplyPreMatchLineupSlot","target_player_id":206,"parameters":{"slotIndex":"6"}}""")), default));
+        var good = wrong with { player_name = "Young Gun" };
+        var preview = await GameToolCatalog.ExecuteAsync(game, "propose_tactic_change", JsonSerializer.SerializeToElement(good), default);
+        var step = Assert.Single(preview.Proposal!.Steps);
+        Assert.Equal("Young Gun", step.Parameters["playerName"]);
+        Assert.Contains("Young Gun (#206) · ST", step.Diff!.After);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => GameToolCatalog.ExecuteAsync(game, "propose_tactic_change",
+            JsonSerializer.SerializeToElement(new { operation = "batch", changes = new[] { good, wrong }, args.title, args.rationale }), default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => GameToolCatalog.ExecuteAsync(game, "propose_batch",
+            BatchJson("Pair", "Two", ("propose_tactic_change", JsonSerializer.Serialize(good)),
+                ("propose_tactic_change", JsonSerializer.Serialize(wrong))), default));
+        game.Snapshot = game.Snapshot with { Squad = [new PlayerSnapshot { PlayerId = 206, Name = "Someone Else" }] };
+        var result = await new ActionExecutionEngine(game).ConfirmAndApplyAsync(preview.Proposal);
+        Assert.NotEqual(VerificationStatus.Applied, result.OverallStatus);
+        Assert.Empty(game.ExecutedSteps);
+    }
+
     // ---------- propose_batch: homogeneous and heterogeneous batches ----------
 
     [Fact]
@@ -52,7 +80,7 @@ public sealed class V133BatchProposalsTests
         var gateway = new BatchGateway();
         var result = await GameToolCatalog.ExecuteAsync(gateway, "propose_batch", BatchJson("Line-up plan", "Two changes",
             ("propose_squad_or_training_action",
-                """{"action_kind":"ApplyPreMatchLineupSlot","target_player_id":206,"parameters":{"slotIndex":"16"}}"""),
+                """{"action_kind":"ApplyPreMatchLineupSlot","target_player_id":206,"parameters":{"slotIndex":"16","playerName":"Young Gun"}}"""),
             ("propose_squad_or_training_action",
                 """{"action_kind":"ApplyPreMatchRole","target_player_id":106,"parameters":{"slotIndex":"6","role":"DAM","phase":"ip"}}""")),
             CancellationToken.None);
@@ -217,7 +245,7 @@ public sealed class V133BatchProposalsTests
             BatchJson("Mixed", "Live and pre-match",
                 ("propose_live_tweak", """{"tweak_id":"Tweak_1"}"""),
                 ("propose_squad_or_training_action",
-                    """{"action_kind":"ApplyPreMatchLineupSlot","target_player_id":106,"parameters":{"slotIndex":"6"}}""")),
+                    """{"action_kind":"ApplyPreMatchLineupSlot","target_player_id":106,"parameters":{"slotIndex":"6","playerName":"Anchor"}}""")),
             CancellationToken.None));
     }
 

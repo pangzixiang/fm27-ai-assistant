@@ -57,10 +57,10 @@
 | `get_squad` | 按球员 ID 去重，分页核对 `rosterKey`。检查 `squadSourceCount` 和 `squadTruncated`。 |
 | `get_player_detail` | 查 `source`、`profileOpened` 和返回的 ID。优先使用编号区分同名球员。支持被动读取。 |
 | `get_tactics` | 查询概览或指令。球队及个人指令均按 `phase` 筛选。 |
-| `propose_tactic_change` | 单席选人支持 0–25，以本场席位为准。职责和个人指令限 0–10。批量修改逐项校验。 |
+| `propose_tactic_change` | 自 2.3.5 起，`set_starter` 必须同时传同一条 `get_squad` 的 `player_name` 与 `player_id`，包括批量排阵。单席选人支持 0–25，以本场席位为准。职责和个人指令限 0–10。批量修改逐项校验。 |
 | `propose_setup_wizard` | 有球与无球阵型分别传入，选择以各自向导可用选项为准。定位球预览可能进入设置页面，查看 `previewNavigation` 或拒绝原因。 |
 | `get_set_pieces_and_roles` | 分项读取定位球、主罚、点球和队长。按 `pageReady` 和下一步提示处理。 |
-| `propose_set_pieces_and_roles` | 类型和操作需匹配。排序提供目标顺序，移除前核对原人选。 |
+| `propose_set_pieces_and_roles` | 先打开 `set_pieces` 或 `set_piece_takers` 并核对类型。`set_aim` 用 `aimChoices` 原文。排序核对原人选及目标顺序，`Processing` 查原提案。 |
 | `get_training` | 个人计划保留原有字段并附两阶段职责、人数和截断提示。读取习惯时支持禁止开菜单。 |
 | `propose_training_change` | 校验日期、周风格和个人目标。单人编号与多人列表二选一。 |
 
@@ -87,5 +87,5 @@
 | `get_screen_snapshot` | 文字和控件读取。整行模式默认 25 行，其他模式默认 100 项。核对 `tableKey` 和 `viewportKey`。 |
 | `scroll_screen_table` | 先读对应表格，传表号与表键。页面或表头变化时重新读取。 |
 | `story_moment` | 记录与查询文字故事。导出分镜会写入文件。 |
-| `report_issue` | 独立记录问题。额外的故事操作参数会被拒绝。 |
+| `report_issue` | 每个新故障单独提交，游戏提案执行中也可上报。`expected_save_branch` 可防跨档，`issue_key` 用于同一分支重试去重。检查 `ok=true` 与 `issueId`。 |
 | `get_diagnostics_bundle` | 按分支筛选最近审计，只读有限长度的日志尾部。需要时另开界面探针。 |

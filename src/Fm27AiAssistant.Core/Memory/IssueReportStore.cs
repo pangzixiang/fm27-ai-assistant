@@ -125,6 +125,7 @@ public sealed class IssueReportStore
         var indexEntry = new
         {
             finalRecord.IssueId,
+            finalRecord.IssueKey,
             finalRecord.ReportedAtUtc,
             finalRecord.Category,
             finalRecord.Severity,
@@ -140,23 +141,33 @@ public sealed class IssueReportStore
         return finalRecord;
     }
 
-    public List<JsonElement> ListRecentIssues(int limit = 20, string? branch = null)
+    public List<JsonElement> ListRecentIssues(int limit = 20, string? branch = null) =>
+        Entries(branch).TakeLast(Math.Clamp(limit, 1, 100)).ToList();
+
+    public string? FindIssue(string branch, string issueKey)
+    {
+        foreach (var entry in Entries(branch))
+            if (entry.TryGetProperty("issueKey", out var key) && key.GetString() == issueKey &&
+                entry.TryGetProperty("issueId", out var id))
+                return id.GetString();
+        return null;
+    }
+
+    private IEnumerable<JsonElement> Entries(string? branch)
     {
         var indexPath = Path.Combine(_issuesDirectory, "INDEX.jsonl");
-        if (!File.Exists(indexPath)) return new List<JsonElement>();
-        var items = new List<JsonElement>();
+        if (!File.Exists(indexPath)) yield break;
         foreach (var line in File.ReadLines(indexPath, Encoding.UTF8))
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
-            try
-            {
-                using var document = JsonDocument.Parse(line);
-                if (branch == null || document.RootElement.TryGetProperty("saveBranchKey", out var key) && key.GetString() == branch)
-                    items.Add(document.RootElement.Clone());
-            }
-            catch { }
+            JsonElement item;
+            try { item = JsonSerializer.Deserialize<JsonElement>(line); }
+            catch (JsonException) { continue; }
+            if (item.ValueKind == JsonValueKind.Object &&
+                (branch is null || item.TryGetProperty("saveBranchKey", out var key) &&
+                 key.ValueKind == JsonValueKind.String && key.GetString() == branch))
+                yield return item;
         }
-        return items.TakeLast(Math.Clamp(limit, 1, 100)).ToList();
     }
 
     public Dictionary<string, List<string>> ReadLogTails(string? bepInExLogPath, int maxLines = 60)

@@ -111,7 +111,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
 
                 if (name is "get_proposal_status" or "check_proposal")
                     return FinishCall(name, arguments, CachedReceipt(arguments), null, sw.ElapsedMilliseconds, queueWaitMs);
-                if (name != "cancel_proposal" && (name != "get_diagnostics_bundle" || ReadBool(arguments, "include_ui_probe", false)))
+                if (name is not ("cancel_proposal" or "report_issue") && (name != "get_diagnostics_bundle" || ReadBool(arguments, "include_ui_probe", false)))
                     return FinishCall(name, arguments, Reply(new { ok = false, status = "Busy",
                         active.Proposal.ProposalId, retryAfterMs = 1000, nextAvailableActions = new[] { "check_proposal", "get_game_flow_state" },
                         message = "An FM27 proposal is still running." }), null, sw.ElapsedMilliseconds, queueWaitMs);
@@ -517,7 +517,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
     /// </summary>
     private static bool UsesProcessingReceipt(ProposalRecord entry) =>
         entry.Proposal.Steps.Count > 1 ||
-        entry.Name is "propose_batch" or "propose_tactic_change"
+        entry.Name is "propose_batch" or "propose_tactic_change" or "propose_set_pieces_and_roles"
             or "propose_match_substitution" or "propose_match_tweak"
             or "propose_ige" or "propose_ige_edit" or "propose_ige_quick_action"
             or "propose_transfer_or_loan_bid" or "propose_contract_offer" or "propose_shirt_numbers"
@@ -883,12 +883,21 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         var includeDiagnostics = ReadBool(arguments, "include_diagnostics", true);
 
         var header = await game.CaptureLightHeaderAsync(ct);
+        var expectedBranch = ReadString(arguments, "expected_save_branch");
+        if (expectedBranch is not null && expectedBranch != header.Save.SaveBranchKey)
+            throw new InvalidOperationException("The save branch changed. No issue was filed.");
+        var issueKey = ReadString(arguments, "issue_key")?.Trim();
+        if (issueKey is { Length: 0 or > 128 }) throw new ArgumentException("Invalid issue_key.");
+        // The session gate serializes lookup and append. A lost reply must not create a second ticket.
+        if (issueKey is not null && _issues.FindIssue(header.Save.SaveBranchKey, issueKey) is { } previous)
+            return (Reply(new { ok = true, issueId = previous, reused = true }), null);
         var issueId = Guid.NewGuid().ToString("N")[..10];
         var bundleDir = _issues.PrepareBundleDirectory(header.Save.SaveBranchKey, issueId);
 
         GameFlowStateSnapshot? flow = null;
         UiDiagnosticsProbeSnapshot? uiProbe = null;
-        if (includeDiagnostics)
+        // A report can be filed during a write. Never probe half-applied UI state.
+        if (includeDiagnostics && _activeProposal is null)
         {
             try { flow = await game.QueryGameFlowStateAsync(ct); } catch { }
             try { uiProbe = await game.QueryUiDiagnosticsProbeAsync(ct); } catch { }
@@ -902,6 +911,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         var record = new IssueReportRecord
         {
             IssueId = issueId,
+            IssueKey = issueKey,
             SaveBranchKey = header.Save.SaveBranchKey,
             ClubName = header.Save.ClubName,
             GameDate = header.CurrentDate,

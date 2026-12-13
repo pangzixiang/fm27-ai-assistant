@@ -48,11 +48,13 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 - **读战术**：`get_tactics(section="overview"|"instructions"|"opposition")`（默认 `overview`；`instructions` 查球队与单槽位指令 ID；`opposition` 查对手针对指令）。
 - **改战术/首发/角色/对手指令**：统一用 `propose_tactic_change`：
   - 原生操作：`set_style`、`set_mentality`、`set_team_instruction`、`set_player_instruction`、`switch_slot`、`copy_slot`、`clear_slot`（需 `expected_current`，最后一个战术不可删）、`delete_file`、`batch`。
-  - 赛前先读 `get_match_day_flow.lineupIssues`。首发 0–10，替补 11–25 以实际席位为准。用 `get_tactics`、`get_squad` 选未入选且健康合规的人，`propose_tactic_change(operation="set_starter", slot_index=原槽号, player_id=新球员ID, title=..., rationale=...)` 可单换该席。提交时如已单独移出受伤替补，先核对阵容并决定是否补选，再提交。因伤无法出场的确定键只关闭提示。勿反复确认或用快速挑选重排全队。
-  - 首发与角色：`operation="set_starter"`（`slot_index`, `player_id`）、`operation="set_role"`（`slot_index`, `role`, `phase="ip"|"oop"`）。
+  - 赛前先读 `get_match_day_flow.lineupIssues`。首发 0–10，替补 11–25 以实际席位为准。用 `get_tactics`、`get_squad` 选未入选且健康合规的人，`propose_tactic_change(operation="set_starter", slot_index=原槽号, player_id=新球员ID, player_name=对应姓名, title=..., rationale=...)` 可单换该席。提交时如已单独移出受伤替补，先核对阵容并决定是否补选，再提交。因伤无法出场的确定键只关闭提示。勿反复确认或用快速挑选重排全队。
+  - 首发与角色：`operation="set_starter"`（`slot_index`, `player_id`, `player_name`）、`operation="set_role"`（`slot_index`, `role`, `phase="ip"|"oop"`）。
   - 对手针对指令：`operation="set_opposition"`（`op_action="apply_advice"|"clear"|"set_player"`, `player`, `field`, `value`, `expected_current`）。
+  - `set_starter` 包括批量排阵，逐项传同一条 `get_squad` 的姓名和编号。先核对位置，执行后读名单核对人选，不能由位置推断惯用脚。
 - **新建战术到空槽（含三中卫等不同阵型）**：`propose_setup_wizard(target="tactics", style=..., ip_formation=..., oop_formation=..., quick_pick=true|false)` 同时支持**新档初始化**与**已有战术时向空槽位（槽 2/3）新建不同阵型战术**（3 槽全满时先 `clear_slot`）。有球和无球阵型使用不同的原生列表。遇到不支持的阵型时，根据回执标明的阶段更换对应参数，完成后用 `get_tactics` 核对两个阵型。
 - **定位球与队长**：`get_set_pieces_and_roles(section="routines"|"takers"|"penalties"|"captains", kind=...)` 与 `propose_set_pieces_and_roles(section="routine"|"takers"|"penalties"|"captains", operation=...)`（未初始化定位球用 `propose_setup_wizard(target="set_pieces")`）。
+  - 先 `navigate_to_screen(screen="set_pieces", kind="corner")`，按 `aimChoices` 的原文用 `section="routine", operation="set_aim", aim=...`。主罚名单先开 `screen="set_piece_takers"`，核对类型、左右侧和人选。`move` 后用 `check_proposal` 查原提案，再核实目标顺序。遇超时先查原请求，勿重发。
 - **对手情报**：`get_opponent_intel` 一站式获取（比赛中或免切页可将 `include_report_page`/`include_inbox_reports` 设为 `false`）。
 
 ## 4. 比赛日、实时监控与精彩片段回放
@@ -103,5 +105,5 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 ## 6. 素材与排障
 
 - 用 `story_moment(operation="record")` 记录文字高光，用 `report_issue` 记录文字与控件诊断。
-- **排障与工单**：遇 bug/卡死/UI 不匹配调 `report_issue`；深入排查用 `get_diagnostics_bundle(include_ui_probe=true)`。
+- **排障与工单** 发现工具错误、错人、缺字段、卡死、超时或回执矛盾，即使有其他入口也立即逐项 `report_issue`。聊天写「【工具故障】工具名 具体异常」，写清 `tool_name`、操作、预期、实测和请求号，重试复用 `issue_key`。`ok=true` 且返回 `issueId` 后将编号记入本档 `BUGS.md` 并告知玩家。否则标待补报，查 `get_diagnostics_bundle(include_issues=true)` 后补报。按玩家约定停手，绝不重复游戏写入。
 - **断线恢复**：保留原 `request_id`/`proposal_id`，重连后用 `get_status` + `check_proposal(timeout_seconds=0)` 核对现场再继续；检查游戏机 `bootstrap.log`、`mcp.log` 与防火墙规则 `FM27AiAssistant-MCP`。

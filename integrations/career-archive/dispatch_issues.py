@@ -1,0 +1,249 @@
+"""Reconcile local FM27 tickets before the next context reset. Never replay a game action."""
+
+import hashlib
+import json
+import re
+
+from collector import MCP
+from dispatch_proof import unpack, user_message
+
+PREFIX = "mcp__fm27__"
+TICKET = re.compile(r"[a-f0-9]{10}")
+TOOL = re.compile(r"[a-z][a-z0-9_]{1,70}")
+
+
+def round_messages(db, admission):
+    start = user_message(db, admission)
+    # Ordinary in-turn steering belongs to this admission. A subsequent chat does not.
+    for row in db.execute(
+        """SELECT id,role,display_kind,tool_name,tool_call_id,tool_calls,content
+           FROM messages WHERE session_id=? AND id>? AND active=1 AND
+           (role IN ('assistant','user') OR (role='tool' AND tool_name GLOB 'mcp__fm27__*'))
+           ORDER BY id""",
+        (start["session_id"], start["id"]),
+    ):
+        if row["role"] == "user":
+            if row["display_kind"] != "steer":
+                break
+            continue
+        yield row
+
+
+def missing(messages):
+    """Return distinct symptoms backed by a matched FM tool call in this turn."""
+    calls, problems, reports, proposals = {}, {}, [], {}
+    notes, attempts = [], []
+    for row in messages:
+        raw = row["content"] or ""
+        if row["role"] == "assistant":
+            # Only the visible assistant body, never user messages, reasoning or quoted tool output.
+            if raw:
+                notes.append(raw[:2000])
+            try:
+                items = json.loads(row["tool_calls"] or "[]")
+            except (ValueError, TypeError):
+                continue
+            for item in items or []:
+                if not isinstance(item, dict) or item.get("id") is None:
+                    continue
+                fn = item.get("function") or {}
+                if not fn.get("name", "").startswith(PREFIX):
+                    continue
+                tool = fn["name"][len(PREFIX) :]
+                if not TOOL.fullmatch(tool):
+                    continue
+                args = fn.get("arguments", {})
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except ValueError:
+                        continue
+                if isinstance(args, dict):
+                    calls[item["id"]] = (tool, args)
+            continue
+        if row["role"] != "tool":
+            continue
+        pair = calls.get(row["tool_call_id"])
+        if not pair or row["tool_name"] != PREFIX + pair[0]:
+            continue
+        tool, args = pair
+        if tool == "report_issue":
+            attempts.append((row["id"], args))
+        try:
+            value = unpack(raw)
+        except (ValueError, TypeError, IndexError, AttributeError):
+            continue  # e.g. large, truncated squad responses
+        if not isinstance(value, dict):
+            continue
+        if tool == "report_issue":
+            if value.get("ok") is True and TICKET.fullmatch(str(value.get("issueId"))):
+                reports.append(
+                    (
+                        args.get("tool_name") or "",
+                        f"{args.get('title')} {args.get('description')}",
+                    )
+                )
+            continue
+        status = value.get("status")
+        pid = value.get("proposalId")
+        if tool.startswith("propose_") and pid:
+            proposals[pid] = pair
+        if tool == "check_proposal" and pid in proposals:
+            tool, args = proposals[pid]
+        op = args.get("operation") or args.get("section") or args.get("action") or ""
+        op = op if isinstance(op, str) and TOOL.fullmatch(op) else ""
+        data = value.get("data") or {}
+        symptom = ""
+        if (
+            status in ("Failed", "TransportError", "UnknownOutcome", "PartialStopped")
+            or status == "Unverified"
+            and pid
+        ):
+            symptom = status
+        elif status in ("Applied", "Rejected", "Cancelled") and pid:
+            problems.pop((tool, op, "Unverified", pid), None)
+        elif "MCP call failed: TimeoutError" in str(value.get("error", "")):
+            symptom = "TimeoutError"
+        elif (
+            tool == "get_set_pieces_and_roles"
+            and op == "routines"
+            and isinstance(data, dict)
+        ):
+            if any(
+                r.get("kind") == "corner"
+                and r.get("duties")
+                and r.get("aimChoices") == []
+                and not r.get("aimUnavailableReason")
+                for r in data.get("routines", [])
+            ):
+                symptom = "角球任务可读但落点选项为空"
+        elif (
+            tool == "get_inbox"
+            and isinstance(data, dict)
+            and data.get("isUnread")
+            and "已回应 你亲自出席了新闻发布会" in str(data.get("body", ""))
+        ):
+            symptom = "已回应的发布会仍显示未读"
+        if symptom:
+            info = (
+                value.get("summary") or value.get("message") or value.get("error") or ""
+            )
+            if pid:
+                info = f"proposalId={pid} {info}"
+            if args.get("request_id"):
+                info = f"request_id={args['request_id']} {info}"
+            if symptom.startswith("已回应"):
+                info = (
+                    "正文确认已亲自出席，但邮件仍为未读。请核对已回应状态及残留委派动作。 "
+                    + str(info)
+                )
+            problems[tool, op, symptom, pid] = (row["id"], str(info)[:360])
+
+    for note in notes:
+        # Explicit in-chat fault notices must correspond to a real tool used in this round.
+        for tool, detail in re.findall(
+            r"【工具故障】\s*([a-z0-9_]+)[ \t]+([^\n]{1,240})", note
+        ):
+            if (
+                tool != "report_issue"
+                and any(t == tool for t, _ in calls.values())
+                and not any(k[0] == tool for k in problems)
+            ):
+                problems[tool, "", "助教报告工具异常", None] = (None, detail)
+        if re.search(
+            r"(?:误把|错填|填错|失误).{0,80}(?:player_id|球员编号|排错人)", note
+        ) and any(a.get("operation") == "set_starter" for _, a in calls.values()):
+            problems["propose_tactic_change", "set_starter", "排阵身份不一致", None] = (
+                None,
+                note[:360],
+            )
+
+    # A submission without a receipt is evidence even for an otherwise unknown defect.
+    for message, attempt in attempts:
+        target = str(attempt.get("tool_name") or "").removeprefix(PREFIX)
+        title = str(attempt.get("title") or "").strip()[:140]
+        if (
+            target != "report_issue"
+            and title
+            and any(t == target for t, _ in calls.values())
+            and not any(key[0] == target for key in problems)
+            and not any(title in report for _, report in reports)
+        ):
+            problems[target, "", "上报未获回执", None] = (
+                message,
+                f"{title} {str(attempt.get('description') or '')[:250]}",
+            )
+
+    distinct = {}
+    for (tool, op, symptom, _), evidence in problems.items():
+        if any(covers(tool, op, symptom, target, report) for target, report in reports):
+            continue
+        distinct.setdefault((tool, op, symptom), evidence)
+    return distinct
+
+
+def covers(tool, op, symptom, target, report):
+    if symptom == "TimeoutError":
+        return bool(
+            (tool in target or tool in report)
+            and re.search("超时|timeout|timed out", report, re.IGNORECASE)
+        )
+    if symptom.startswith("角球"):
+        return "aimChoices" in report or "落点" in report
+    if symptom.startswith("已回应"):
+        return "发布会" in report and "未读" in report
+    if symptom.startswith("排阵"):
+        return "set_starter" in report or "排错人" in report
+    return (
+        (tool in target or tool in report)
+        and (not op or op in report)
+        or (len(op) > 7 and op in report)
+    )
+
+
+def previous_notices(conn, job):
+    """Allow only receipt numbers and a fixed pending marker across a context reset."""
+    events = conn.execute(
+        """SELECT kind,reason FROM dispatch_events WHERE job=(
+            SELECT id FROM dispatch_jobs WHERE id<%s AND branch=%s ORDER BY id DESC LIMIT 1)
+           AND kind IN ('issue','issue_pending') ORDER BY id DESC LIMIT 20""",
+        (job["id"], job["branch"]),
+    )
+    result = []
+    for row in events:
+        ticket = row["reason"].split()[-1]
+        if row["kind"] == "issue_pending":
+            ticket = "pending"
+        if (ticket == "pending" or TICKET.fullmatch(ticket)) and ticket not in result:
+            result.append(ticket)
+    return result
+
+
+def file_missing(url, job, problems):
+    client = MCP(url)
+    for (tool, op, symptom), (message, info) in problems.items():
+        action = f"{tool}({op})" if op else tool
+        key = hashlib.sha256(
+            f"{job['request_id']}|{action}|{symptom}".encode()
+        ).hexdigest()
+        title = f"{action} · {symptom}"
+        try:
+            result = client.read(
+                "report_issue",
+                {
+                    "category": "bug" if symptom.isascii() else "data_gap",
+                    "title": title,
+                    "tool_name": tool,
+                    "description": f"助教站自动补报，任务 {job['id']}，起始游戏日 {job['day']}，消息 {message or '见本轮汇报'}。{info}",
+                    "include_diagnostics": False,
+                    "expected_save_branch": job["branch"],
+                    "issue_key": f"career-{key}",
+                },
+            )
+            ticket = result.get("issueId")
+            if result.get("ok") is True and TICKET.fullmatch(str(ticket)):
+                yield "issue", f"已补报 {title}，工单 {ticket}"
+                continue
+        except (OSError, RuntimeError, ValueError, KeyError, IndexError):
+            pass
+        yield "issue_pending", f"待核实 {title} 的上报回执"

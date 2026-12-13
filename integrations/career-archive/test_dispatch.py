@@ -77,6 +77,29 @@ class ProofTests(unittest.TestCase):
     def test_calendar_budget_across_new_year(self):
         self.assertIn("2032-01-05", relay.prompt("2031-12-29", START["branch"]))
 
+    def test_only_validated_ticket_ids_cross_the_reset(self):
+        payload = {
+            "request": "fm27-site-" + "a" * 32,
+            "source": 4,
+            "probe": False,
+            "branch": START["branch"],
+            "day": START["day"].isoformat(),
+        }
+        with patch.dict(os.environ, FM27_BRANCH_PREFIX=ROOT):
+            relay.check_request(dict(payload, notices=["abcde01234", "pending"]))
+            for value in [
+                "abcde01234",
+                ["load"],
+                ["123456789a\n"],
+                ["pending"] * 21,
+                [3],
+            ]:
+                with self.assertRaises(ValueError):
+                    relay.check_request(dict(payload, notices=value))
+        prompt = relay.prompt(payload["day"], payload["branch"], ["abcde01234"])
+        self.assertIn("abcde01234", prompt)
+        self.assertIn("report_issue", prompt)
+
     def test_same_save_can_change_club(self):
         self.assertTrue(proof.verify_round(START, END, evidence(), FILE))
         same = {**END, "club": START["club"], "branch": START["branch"]}
@@ -231,6 +254,37 @@ class QueueTests(unittest.TestCase):
             )
         self.db.commit()
         self.live.return_value = (END, {"dispatch": decision})
+
+    def test_missing_issue_is_reported_before_reset_without_replaying_actions(self):
+        self.admit()
+        self.complete()
+        fn = {
+            "name": "mcp__fm27__propose_club_management",
+            "arguments": {"operation": "hold_team_meeting"},
+        }
+        self.db.execute(
+            "INSERT INTO messages(role,tool_calls) VALUES ('assistant',?)",
+            (json.dumps([{"function": fn, "id": 11}]),),
+        )
+        self.db.execute(
+            "INSERT INTO messages(role,tool_call_id,tool_name,content) VALUES ('tool',11,?,?)",
+            (fn["name"], json.dumps({"result": {"status": "Failed"}})),
+        )
+        self.db.commit()
+        with patch("dispatch_issues.MCP") as mcp:
+            mcp.return_value.read.return_value = {"ok": True, "issueId": "012345abcd"}
+            successor = self.tick()
+            self.assertEqual(successor["phase"], "queued")
+            mcp.return_value.read.assert_called_once()
+            self.assertEqual(mcp.return_value.read.call_args.args[0], "report_issue")
+            self.assertEqual(
+                self.w.previous_notices(
+                    self.c, dict(successor, branch=START["branch"])
+                ),
+                ["012345abcd"],
+            )
+            self.assertFalse(self.w.previous_notices(self.c, successor))
+            self.send.assert_not_called()
 
     def test_recheck_direct_save_advances_once_without_resubmission(self):
         self.admit()

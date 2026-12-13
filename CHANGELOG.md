@@ -3,6 +3,13 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.5] - 2026-12-13
+
+- Hermes 发现独立故障时立即上报并核对编号。`report_issue` 支持执行中提交、按分支检查和按 `issue_key` 去重。助教站在交班前核对本轮工具回执并补报可识别的遗漏。
+- `set_starter` 新增必填 `player_name`，与 `player_id` 对照核验，批量排阵同样适用。
+- 按原生定位球类型读取和校验落点，主罚人移动绑定人选并回读顺序。耗时提案先返回编号。
+- 处理球队会议邀请，核实对话启动。已回应的发布会隐藏残留委派按钮，保留待办邀请。
+
 ## [2.3.4] - 2026-12-13
 
 - 修复职员接洽固定返回 `Unverified` 的问题。首次操作与 `check_proposal` 都核对目标会谈，遇到弹窗返回待处理状态，保留拒绝原因。

@@ -35,12 +35,12 @@ internal static class NativeInboxAndTalk
                          ?? prefix;
                 if (!seenIds.Add(id)) continue;
 
-                var hasBeenRead = IsTrue($"{prefix}.NewsItemHasBeenRead");
-                var canRespond = IsTrue($"{prefix}.CanRespond");
-                var hasResponded = IsTrue($"{prefix}.NewsHasResponded");
+                var hasBeenRead = ReadFlag(prefix, "NewsItemHasBeenRead", subject);
+                var hasResponded = ReadFlag(prefix, "NewsHasResponded", subject) == true;
+                var canRespond = IsTrue($"{prefix}.CanRespond") && !InboxMessageReadRules.CompletedPress(subject, hasResponded);
                 var isPriority = IsTrue($"{prefix}.NewsItemIsPriority");
                 var mustRespond = isPriority && canRespond && !hasResponded;
-                var isUnread = !hasBeenRead;
+                var isUnread = InboxMessageReadRules.IsUnread(subject, hasBeenRead, canRespond, hasResponded);
 
                 if (isUnread) totalUnread++;
                 if (mustRespond) mustRespondCount++;
@@ -254,6 +254,8 @@ internal static class NativeInboxAndTalk
                 var selected = ReadSelectedInboxMessageOnMainThread(messageId);
                 var state = ReadInboxResponseStateOnMainThread(messageId);
                 var hasEnabled = selected.Found && InboxMessageReadRules.HasEnabledAction(selected);
+                if (step.Parameters.ContainsKey("teamMeeting"))
+                    hasEnabled &= InboxMessageReadRules.MeetingAction(selected) == actionId;
                 return (selected, hasEnabled && TryInvokeInboxActionOnMainThread(actionId), state);
             }, ct);
 
@@ -691,6 +693,7 @@ internal static class NativeInboxAndTalk
         string sender = string.Empty;
         string date = string.Empty;
         bool isUnread = false;
+        bool responded = false;
         bool mustRespond = false;
 
         try
@@ -701,7 +704,9 @@ internal static class NativeInboxAndTalk
                 subject = BindingAccess.CleanRichText(BindingAccess.TryReadString($"{matchedPrefix}.NewsTitleString") ?? string.Empty);
                 sender = BindingAccess.CleanRichText(BindingAccess.TryReadString($"{matchedPrefix}.NewsPersonSender.Name") ?? string.Empty);
                 date = BindingAccess.CleanRichText(BindingAccess.TryReadString($"{matchedPrefix}.Date") ?? string.Empty);
-                isUnread = !IsTrue($"{matchedPrefix}.NewsItemHasBeenRead");
+                responded = ReadFlag(matchedPrefix, "NewsHasResponded", subject) == true;
+                isUnread = InboxMessageReadRules.IsUnread(subject, ReadFlag(matchedPrefix, "NewsItemHasBeenRead", subject),
+                    IsTrue($"{matchedPrefix}.CanRespond"), responded);
                 mustRespond = IsPrefixAwaitingResponse(matchedPrefix);
             }
 
@@ -780,6 +785,12 @@ internal static class NativeInboxAndTalk
             if (matchedPrefix is null || string.IsNullOrWhiteSpace(subject) || !contentMatches)
                 return new InboxMessageDetailSnapshot { Found = false, MessageId = messageId, Note = "Message not found in active inbox." };
 
+            // The mounted pane may still contain the delegation button after attendance.
+            if (InboxMessageReadRules.CompletedPress(subject, responded, body))
+            {
+                mustRespond = isUnread = false;
+                actions.Clear();
+            }
             return new InboxMessageDetailSnapshot
             {
                 Found = true, Selected = IsNewsItemSelectedInHandlerOnMainThread(messageId),
@@ -1080,6 +1091,16 @@ internal static class NativeInboxAndTalk
         }
         catch { }
         return false;
+    }
+
+    private static bool? ReadFlag(string prefix, string field, string subject)
+    {
+        var key = $"{prefix}.{field}";
+        var warm = false;
+        var value = InboxMessageReadRules.IsPressInvitation(subject)
+            ? BindingAccess.TryReadOrBindString(key, ref warm)
+            : BindingAccess.TryReadString(key);
+        return bool.TryParse(value, out var flag) ? flag : null;
     }
 
     private static bool IsTrue(string path) =>

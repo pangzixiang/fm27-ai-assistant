@@ -733,12 +733,15 @@ internal static class NativeScreenNavigation
         }
         if (!page.Routines) return Fail(screen, kind, "Set Pieces page did not expose its routine selector.");
 
-        // Select requested kind if specified.
-        if (kindCode is { } code)
+        // FM27 uses nested rows. A changed top-level index alone can still point to a corner.
+        var previous = await MainThreadDispatcher.RunAsync(() => ActiveSetPieceCode(), ct);
+        if (kindCode is { } code && previous != code)
         {
             var selected = await MainThreadDispatcher.RunAsync(() => SelectSetPieceKindOnMainThread(code), ct);
             if (!selected) return Fail(screen, kind, $"Could not select set-piece kind '{kind}'.");
             await Task.Delay(700, ct);
+            if (await MainThreadDispatcher.RunAsync(() => ActiveSetPieceCode(), ct) != code)
+                return Fail(screen, kind, $"FM27 did not confirm set-piece kind '{kind}'. No routine was changed.");
         }
 
         if (!openTakers)
@@ -748,8 +751,8 @@ internal static class NativeScreenNavigation
         var existingTables = await MainThreadDispatcher.RunAsync(() =>
             NativeUiTableHelper.FindStreamedTablesByEvent("SetPieceTakerMove").Select(t => t.Pointer).ToHashSet(), ct);
 
-        // If no kind was forced and two taker tables are already open, we are ready.
-        if (kindCode is null && existingTables.Count == 2)
+        // Avoid closing/reopening the active list during a proposal.
+        if ((kindCode is null || kindCode == previous) && existingTables.Count == 2)
             return Ok(screen, kind, "Set Piece Takers lists are already open.");
 
         var pressed = false;
@@ -1127,15 +1130,49 @@ internal static class NativeScreenNavigation
         return null;
     }
 
+    private static int? ActiveSetPieceCode()
+    {
+        var dropdown = FindSetPieceKindDropdown();
+        if (dropdown is null) return null;
+        var key = dropdown.m_selectionValueBindingKey;
+        var path = BindingAccess.Bindings?.GetPathDebug(ref key)?.TrimStart('.');
+        var selected = string.IsNullOrWhiteSpace(path) ? dropdown.SelectedValue : BindingAccess.TryGetValue(path);
+        return ChoicePropertyValue(selected);
+    }
+
+    internal static string? ActiveSetPieceKind() => ActiveSetPieceCode() switch
+    {
+        0 => "corner", 1 => "freekick", 2 => "throw", 3 => "wide", 4 => "deep",
+        _ => null
+    };
+
     private static bool SelectSetPieceKindOnMainThread(int kindCode)
     {
         var dd = FindSetPieceKindDropdown();
         if (dd?.m_choices is not { Count: > 0 } choices) return false;
         for (var i = 0; i < choices.Count; i++)
         {
-            var val = ChoicePropertyValue(choices[i]);
-            if (val != kindCode) continue;
-            dd.OnSelectionChangedInternal(i);
+            var choice = choices[i];
+            var row = choice?.Get()?.TryCast<DynamicReference>();
+            var children = row is null ? null : BindingAccess.TryGetValueList(BindingAccess.TryGetDynamicProperty(row, "ChildList"));
+            if (children is { Count: > 0 })
+            {
+                choice = null;
+                for (var j = 0; j < children.Count; j++)
+                    if (ChoicePropertyValue(children[j]) == kindCode)
+                    {
+                        choice = children[j];
+                        break;
+                    }
+            }
+            if (choice is null || ChoicePropertyValue(choice) != kindCode) continue;
+            // The native selection binds to the leaf's RowData. Passing the wrapper
+            // can update the local index but FM restores the previous kind next frame.
+            var selected = choice.Get()?.TryCast<DynamicReference>() is { } leaf
+                ? BindingAccess.TryGetDynamicProperty(leaf, "RowData") ?? choice
+                : choice;
+            dd.TrySelectChoiceByValue(selected);
+            dd.UpdateDropdownSelectionBinding(selected);
             if (dd.SelectionEvents is { Count: > 0 } evs) BindingAccess.UiEvents?.QueueEvents(evs);
             return true;
         }

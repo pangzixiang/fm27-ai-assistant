@@ -6,7 +6,14 @@ namespace Fm27AiAssistant.Core.Domain;
 public sealed record PreMatchSelection(IReadOnlyDictionary<int, int> Slots, IReadOnlyList<PlayerSnapshot> Squad)
 {
     public const int SlotCount = 26; // XI + S1..S15
-    public const string Repair = "用 get_tactics 和 get_squad 选未入选的健康球员，propose_tactic_change(operation=\"set_starter\", slot_index=原槽号, player_id=新球员ID) 只换该席，回读后再提交。";
+    public const string Repair = "用 get_tactics 和 get_squad 选未入选的健康球员，propose_tactic_change(operation=\"set_starter\", slot_index=原槽号, player_id=新球员ID, player_name=名单原名) 只换该席，回读后再提交。";
+
+    public static bool MatchesName(PlayerSnapshot player, string name) =>
+        !string.IsNullOrWhiteSpace(name) &&
+        string.Equals(player.Name.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    public static string Identity(PlayerSnapshot player) =>
+        $"{player.Name} (#{player.PlayerId})" + (string.IsNullOrWhiteSpace(player.Position) ? "" : $" · {player.Position}");
 
     public bool UnsafeQuickPick => Squad.Count == 0 || Squad.Any(Unavailable);
     public static bool Unavailable(PlayerSnapshot p) => p.IsInjured || p.IsSuspended || p.IsIneligible;

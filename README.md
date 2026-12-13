@@ -6,6 +6,10 @@
 
 个人生涯网页可以在关闭游戏后查看赛季战绩、逐场复盘和 AI 决策。[生涯档案与部署说明](integrations/career-archive/README.md)
 
+## v2.3.5
+
+`set_starter` 现在必须同时传 `get_squad` 同一行的 `player_name` 和 `player_id`。定位球主罚排序请按提案编号核对结果。球队会议支持收件箱邀请。Hermes 会逐项上报工具故障并核对工单号。
+
 ## v2.3.4
 
 职员聘用和续约分步核对。`propose_club_management` 的 `hire` 和 `renew` 只发起会谈。用 `get_transfers_and_contracts(section="contract_negotiation")` 查看本人、岗位、待遇、反馈和下一步。确认报价后仍需查收件箱和职员表核实入职。

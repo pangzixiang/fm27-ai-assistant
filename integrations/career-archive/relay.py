@@ -10,7 +10,15 @@ import sys
 from pathlib import Path
 
 
-def prompt(day, branch):
+def prompt(day, branch, notices=()):
+    notice = ""
+    if notices:
+        notice = (
+            "上一轮助教站工单记录 "
+            + "、".join(notices)
+            + "。用 get_diagnostics_bundle(include_issues=true) 核对编号，告知玩家并同步未解决项。"
+            "pending 表示回执待核实，核实前不能说已报。已复验修复的不要重新登记。"
+        )
     cutoff = datetime.date.fromisoformat(day) + datetime.timedelta(days=7)
     return (
         f"【FM27 助教站续接】正式分支 {branch}，交班游戏日 {day}。"
@@ -20,6 +28,10 @@ def prompt(day, branch):
         "把玩家新增长期要求写回 GOALS.md 并更新冲突旧条款，待办和结果写入 STATE.json。玩家明确要求停止或暂停时立即遵从，并记录 dispatch=pause。"
         "遇冲突、需要玩家确认、写入结果未知或审批受阻时立即停下汇报，不能绕行。"
         "按原授权在同一连接设置并回读自治策略及赛前备份。只用文字和原生工具，不截图、不读图。"
+        f"{notice}接班先读 BUGS.md。发现工具故障、缺字段、超时、错人或回执与实机矛盾，"
+        "先说「【工具故障】工具名 具体异常」，即使可绕行也马上逐项 report_issue，传 tool_name 和稳定的 issue_key，"
+        "不要等玩家提醒。核实 ok=true 和 issueId 后写入 BUGS.md 并告知玩家。失败时标待补报，勿重发游戏动作。"
+        "按 GOALS 的停手规则处理。交班前逐项对账，包括仅在对话中提到的问题。排阵 set_starter 逐项传 get_squad 同行的 player_name 和 player_id。"
         "每轮最多完成一场比赛，无比赛最多七个游戏日。"
         f"本轮日常推进用 until_date，目标不得晚于 {cutoff}，"
         "每段核对实际日期与 targetReached，不重复发送已经过去的日期。玩家更早的停点优先。"
@@ -36,7 +48,17 @@ def prompt(day, branch):
 
 
 def check_request(data):
-    if set(data) != {"request", "source", "branch", "day", "probe"}:
+    notices = data.get("notices", [])
+    if (
+        not isinstance(notices, list)
+        or len(notices) > 20
+        or any(
+            not isinstance(n, str) or not re.fullmatch(r"[a-f0-9]{10}|pending", n)
+            for n in notices
+        )
+    ):
+        raise ValueError
+    if set(data) - {"notices"} != {"request", "source", "branch", "day", "probe"}:
         raise ValueError
     if not re.fullmatch(r"fm27-site-[a-f0-9]{32}", data["request"]):
         raise ValueError
@@ -142,7 +164,7 @@ async def deliver(client, chat, data, verdict):
             "prompt.submit",
             session_id=chat,
             submission_id=data["request"],
-            text=prompt(data["day"], data["branch"]),
+            text=prompt(data["day"], data["branch"], data.get("notices", ())),
         )
     except (OSError, ValueError, RuntimeError, TimeoutError):
         return "uncertain"

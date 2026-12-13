@@ -810,6 +810,47 @@ public sealed class McpBridgeAcceptanceTests
         finally { directory.Delete(recursive: true); }
     }
 
+    [Fact]
+    public async Task SlowSetPieceReturnsAnEarlyReceiptAndDoesNotBlockIdempotentReporting()
+    {
+        using var owner = Process.GetCurrentProcess();
+        var directory = Directory.CreateTempSubdirectory("fm27-mcp-corner-");
+        var port = UnusedPort();
+        var game = new FakeGame();
+        game.LeaveMatch();
+        try
+        {
+            using var fixture = new CompanionFixture(owner, game, directory.FullName, port);
+            await fixture.WaitForStartupAsync();
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
+            var client = new JsonRpcClient(http, timeoutSeconds: 10);
+            await client.InitializeAsync();
+            await client.ToolAsync("set_autonomy_policy", new { policy = "full_auto", auto_checkpoint_before_match = false });
+            var branch = (await client.ToolAsync("get_status", new { })).GetProperty("saveBranchKey").GetString();
+            var receipt = await client.ToolAsync("propose_set_pieces_and_roles", new
+            {
+                section = "takers", operation = "move", side = "right", kind = "corner",
+                from_order = 1, to_order = 1, title = "Corner", rationale = "Slow native call",
+                request_id = "fixture-corner-001"
+            });
+            Assert.Equal("Processing", Status(receipt));
+            var ticket = new { category = "bug", title = "Slow takers", description = "One receipt",
+                expected_save_branch = branch, issue_key = "fixture-corner-001" };
+            Assert.Equal("Rejected", Status(await client.ToolAsync("report_issue", ticket with { expected_save_branch = "other" })));
+            var report = await client.ToolAsync("report_issue", ticket);
+            Assert.True(report.GetProperty("ok").GetBoolean(), report.GetRawText());
+            var repeated = await client.ToolAsync("report_issue", ticket);
+            Assert.True(repeated.GetProperty("reused").GetBoolean());
+            Assert.Equal(report.GetProperty("issueId").GetString(), repeated.GetProperty("issueId").GetString());
+            Assert.Single(File.ReadLines(Path.Combine(directory.FullName, "issues", "INDEX.jsonl")));
+            game.ReleaseTacticWrite.TrySetResult();
+            var settled = await client.ToolAsync("check_proposal", new { request_id = "fixture-corner-001", timeout_seconds = 5 });
+            Assert.Equal("Applied", Status(settled));
+            Assert.Equal(1, game.Submissions);
+        }
+        finally { game.ReleaseTacticWrite.TrySetResult(); directory.Delete(recursive: true); }
+    }
+
     private sealed class CompanionFixture : IDisposable
     {
         private readonly GamePipeServer _server;
@@ -1242,7 +1283,7 @@ public sealed class McpBridgeAcceptanceTests
                 return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied };
             }
             if (step.Kind is AssistantActionKind.ApplyPreMatchTeamInstruction or AssistantActionKind.SetTacticMentality
-                or AssistantActionKind.ApplySetPieceRoutine or AssistantActionKind.SetTrainingWeekStyle)
+                or AssistantActionKind.ApplySetPieceRoutine or AssistantActionKind.SetTrainingWeekStyle or AssistantActionKind.ManageSetPieceTakers)
             {
                 await ReleaseTacticWrite.Task.WaitAsync(cancellationToken);
                 return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied };

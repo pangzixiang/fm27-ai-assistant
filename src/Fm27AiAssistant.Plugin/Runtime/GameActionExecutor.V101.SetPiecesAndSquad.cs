@@ -147,6 +147,8 @@ internal static partial class GameActionExecutor
         if (!nav.Navigated) return Failed(nav.Message);
 
         var beforeSnap = await ReadSetPieceTakersSettledAsync(kind, ct);
+        if (!beforeSnap.IsOpen || !string.Equals(beforeSnap.ActiveKind, kind, StringComparison.OrdinalIgnoreCase))
+            return Failed("主罚名单未打开或定位球类型已变，请重新读取。");
         var beforeSide = beforeSnap.Sides.FirstOrDefault(s => s.Side == side)?.Takers ?? new List<SetPieceTakerItemSnapshot>();
         var beforeText = string.Join(", ", beforeSide.Select(t => $"{t.Order}. {t.Name}"));
 
@@ -207,6 +209,13 @@ internal static partial class GameActionExecutor
         var matchIdx = FindTakerIndex(beforeSide, player, fromOrder);
         if (matchIdx < 0) return Failed($"在 {kind} ({side}) 主罚者列表中未找到目标球员（{player} / #{fromOrder}）。", beforeText);
         var targetTaker = beforeSide[matchIdx];
+        if (operation == "move" && (!IsExpectedTaker(targetTaker, step) ||
+            beforeSide.Count(item => IsExpectedTaker(item, step)) != 1))
+            return new GameActionApplyResult
+            {
+                ObservedStatus = VerificationStatus.Stale,
+                Message = "主罚者身份或顺序已变化，请重新读取名单。", ReadbackBefore = beforeText
+            };
 
         if (operation == "remove")
         {
@@ -246,7 +255,12 @@ internal static partial class GameActionExecutor
 
     private static async Task<SetPieceTakersSnapshot> ReadSetPieceTakersSettledAsync(string kind, CancellationToken ct)
     {
-        var snap = await MainThreadDispatcher.RunAsync(() => NativeV101Readers.ReadSetPieceTakers(kind, out _), ct);
+        var (snap, warming) = await MainThreadDispatcher.RunAsync(() =>
+        {
+            var snapshot = NativeV101Readers.ReadSetPieceTakers(kind, out var newlyBound);
+            return (snapshot, newlyBound);
+        }, ct);
+        if (!warming && snap.IsOpen && snap.Sides.Count == 2 && snap.Sides.All(s => s.Takers.Count > 0)) return snap;
         await Task.Delay(260, ct);
         return await MainThreadDispatcher.RunAsync(() => NativeV101Readers.ReadSetPieceTakers(kind, out _), ct);
     }
@@ -292,6 +306,14 @@ internal static partial class GameActionExecutor
         catch { return false; }
     }
 
+    private static bool IsExpectedTaker(SetPieceTakerItemSnapshot taker, ActionStep step)
+    {
+        var player = step.Parameters.GetValueOrDefault("player", string.Empty).Trim();
+        if (step.Parameters.TryGetValue("takerId", out var id) && taker.PlayerId?.ToString() != id) return false;
+        return player.Length > 0 && (taker.Name.Equals(player, StringComparison.OrdinalIgnoreCase) ||
+            taker.PlayerId?.ToString() == player);
+    }
+
     private static async Task<GameActionApplyResult> ReadbackSetPieceTakersAsync(
         ActionStep step, string? beforeText, bool submitted, CancellationToken ct)
     {
@@ -303,8 +325,8 @@ internal static partial class GameActionExecutor
         int? toOrder = int.TryParse(step.Parameters.GetValueOrDefault("toOrder"), out var to) ? to : null;
 
         var afterSnap = await ReadSetPieceTakersSettledAsync(kind, ct);
-        if (!afterSnap.IsOpen)
-            return new GameActionApplyResult { Submitted = submitted, ObservedStatus = VerificationStatus.Unverified, Message = "定位球主罚者列表已关闭，无法回读。", ReadbackBefore = beforeText };
+        if (!afterSnap.IsOpen || !string.Equals(afterSnap.ActiveKind, kind, StringComparison.OrdinalIgnoreCase))
+            return new GameActionApplyResult { Submitted = submitted, ObservedStatus = VerificationStatus.Unverified, Message = "定位球主罚者列表已关闭或类型已变，无法回读。", ReadbackBefore = beforeText };
 
         var list = afterSnap.Sides.FirstOrDefault(s => s.Side == side)?.Takers ?? new List<SetPieceTakerItemSnapshot>();
         var afterText = string.Join(", ", list.Select(t => $"{t.Order}. {t.Name}"));
@@ -313,7 +335,7 @@ internal static partial class GameActionExecutor
             "add" => list.Any(t => MatchesPlayer(t.Name, t.PlayerId, player)),
             "remove" => !list.Any(t => MatchesPlayer(t.Name, t.PlayerId, expectedCurrent)),
             "move" when toOrder is { } pos && pos >= 1 && pos <= list.Count =>
-                string.IsNullOrWhiteSpace(player) || MatchesPlayer(list[pos - 1].Name, list[pos - 1].PlayerId, player),
+                list[pos - 1].Order == pos && IsExpectedTaker(list[pos - 1], step),
             _ => false
         };
 

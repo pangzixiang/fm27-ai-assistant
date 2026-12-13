@@ -50,16 +50,16 @@ public static class ToolNavigationHints
         : "需要修改战术风格、心态、战术槽或战术文件时，由玩家打开「战术」页面。");
 
     public static object SetPieces(bool isEnglish) => ForMissingScreen(SetPiecesScreen, isEnglish
-        ? "Open Match Day > Set Pieces (or the match tactics panel) to read or change set-piece routines."
-        : "需要读取或修改定位球 routine 时，由玩家打开「比赛日 > 定位球」（或比赛内战术面板）。");
+        ? "Call navigate_to_screen(screen='set_pieces', kind=...) and check the active routine before editing."
+        : "先调用 navigate_to_screen(screen='set_pieces', kind=目标类型)，确认当前套路再修改。");
 
     public static object PlayerReport(bool isEnglish) => ForMissingScreen(PlayerReportScreen, isEnglish
         ? "Open a player report only for scouted ranges that the game hides from the global binding layer. Omniscient squad attributes already work without opening a card."
         : "仅在需要查看游戏全局绑定层未开放的球探区间时，由玩家点击打开球员档案。队内球员全知属性无需打开档案即可读取。");
 
     public static object SetPieceTakers(bool isEnglish) => ForMissingScreen(SetPiecesScreen, isEnglish
-        ? "Open Match Day > Set Pieces and click the Takers button for the set-piece type to read or reorder its left/right takers."
-        : "请先在 FM27 打开「比赛日 > 定位球」，选择对应定位球类型后点击主罚者按钮，再重试读取。");
+        ? "Call navigate_to_screen(screen='set_piece_takers', kind=...) before reading or reordering takers."
+        : "先调用 navigate_to_screen(screen='set_piece_takers', kind=目标类型)，确认 pageReady 后重读主罚顺序。");
 
     public static object Penalties(bool isEnglish) => ForMissingScreen(PenaltiesScreen, isEnglish
         ? "Open Match Day > Penalties to read penalty takers and the three penalty rules."

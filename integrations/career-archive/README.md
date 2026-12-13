@@ -110,9 +110,15 @@ python3 -m pip download --only-binary=:all: --platform manylinux2014_aarch64 --p
 
 每次实际派发前，relay 在同一 LOCAL 聊天下执行原生 `session.mutate(reset)`。使用快照的版本和执行代数作为条件，网关在事务中检查空闲状态。通过 `session.resume(omit_messages=true)` 检查当前会话段的消息数为零后，才准许提交本轮。已接收任务、空段、探测和待处理消息都不会重复重置。超时后先重读准入和实际消息数。上一轮工具返回值不再加入新提示。新要求要写入 GOALS，已办与待办在 STATE 和 BRAIN 留简短记录。输入用量以新回合的 provider_usage 为准，模型最大上下文容量不变。
 
+### 工单回执
+
+Hermes 遇到独立工具故障立即调用 `report_issue`，按编号同步项目 `BUGS.md`。助教站在回合结束、重置上下文前检查同一轮配对的 FM27 工具调用与回执。对失败、超时、未核实提案、已识别的数据矛盾和带有「【工具故障】工具名 具体异常」的助教提醒，缺少成功回执时按本轮请求和症状生成固定键，在原分支补报。不会重发任何游戏写入，也不会把普通游戏拒绝、处理中或正常等待当作故障。
+
+补报成功和回执待核实均可在自动续接记录查看。下一轮只传工单编号或 `pending`，由 Hermes 核对并通知玩家。自由聊天中的其他语义错误仍需助教识别。聊天不决定续接，仍以原有玩家指令、存档和项目回执为准。
+
 ### 接入原会话
 
-1. 备份数据库和旧部署，在现有档案库执行 `dispatch.sql`。安装 `Dockerfile.dispatch`、`dispatcher.py`、`dispatch_proof.py`、`relay.sh` 和 `relay.py` 至应用目录，文件归 root 所有。更新 Compose、网页构建和 Nginx 的受保护 POST 路由。网页与分发容器都不挂载 Docker 套接字。
+1. 备份数据库和旧部署，在现有档案库执行 `dispatch.sql`。安装 `Dockerfile.dispatch`、`dispatcher.py`、`dispatch_proof.py`、`dispatch_issues.py`、`relay.sh` 和 `relay.py` 至应用目录，文件归 root 所有。更新 Compose、网页构建和 Nginx 的受保护 POST 路由。网页与分发容器都不挂载 Docker 套接字。
 2. 在 `/etc/server-maintain/fm27-career/dispatch.env` 以 root 0600 设置 FM27_CHAT 为原聊天稳定标识，FM27_SAVE_NAME 为正式文件名，沿用采集器的前缀和地址。核对 Compose 只读挂载与实际工作区、profile 一致。将 `fm27-career-relay.socket` 与 `fm27-career-relay@.service` 装入 `/etc/systemd/system`，执行 `systemctl daemon-reload` 和 `systemctl enable --now fm27-career-relay.socket`。只有本机固定脚本可调用 Hermes。套接字由 systemd 启动，若运行时重建挂载目录须重建分发容器。
 3. 在网关空闲时备份并移出旧 `fm27-career-rotation` 钩子和旧交接文件。用 [新的会话指引](../hermes/fm27-career-context/SOUL.md) 替换 SOUL 中旧轮换段。如果安装过按 42 万 token 轮换的 hooks/fm27-career-context，也请移出该目录。新部署只使用网关原生接口，旧会话记录保留在对应的历史段。平稳重载网关并刷新原聊天提示。
 4. 执行 `docker compose build archive dispatcher`。核对最近一次已完成且已存档的回合。首次接入使用 `docker compose run --rm --no-deps dispatcher python dispatcher.py --seed SEQ DAY BRANCH CLUB`，四项为该回合准入序号及回合开始时的游戏日、分支与俱乐部。导入会验证当轮首尾回执和当前实机，只能在空队列执行。暂停时通过 `docker compose run --rm --no-deps dispatcher python dispatcher.py --probe` 验证连接，不提交任务。
