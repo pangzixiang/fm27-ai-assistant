@@ -246,6 +246,28 @@ class QueueTests(unittest.TestCase):
         self.w.Dispatcher(self.c).tick()
         return self.w.current(self.c)
 
+    def test_desktop_controls_respect_active_admissions_and_dispatch(self):
+        self.admit()
+        for enabled in (False, True):
+            self.enable(enabled)
+            self.c.execute("""UPDATE game_control SET action='start',phase='queued',instance='off',
+                 target='off',seen_at=now(),changed_at=now()""")
+            self.tick()
+            r = self.c.execute("SELECT phase,reason FROM game_control").fetchone()
+            self.assertEqual(r["phase"], "idle")
+            self.assertIn("暂停" if enabled else "未完成", r["reason"])
+            self.send.assert_not_called()
+
+    def test_interrupted_desktop_offer_does_not_replay(self):
+        self.c.execute("""UPDATE game_control SET action='exit',phase='sent',instance='1-3',
+             target='1-3',seen_at=now(),changed_at=now()""")
+        job = self.tick()
+        r = self.c.execute("SELECT phase,reason FROM game_control").fetchone()
+        self.assertEqual(r["phase"], "idle")
+        self.assertIn("中断", r["reason"])
+        self.assertEqual(job["phase"], "queued")
+        self.send.assert_not_called()
+
     def enable(self, mode=True):
         self.c.execute("UPDATE dispatch_control SET enabled=%s", (mode,))
 

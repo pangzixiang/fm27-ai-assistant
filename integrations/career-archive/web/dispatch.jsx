@@ -29,7 +29,7 @@ const time = (at) =>
       }).format(new Date(at))
     : "尚无记录";
 const terminal = (j) => !j || ["blocked", "done", "finished"].includes(j.phase);
-export function Dispatch({ d }) {
+export function Dispatch({ d, gamePending, onControlChange }) {
   const [data, set] = useState(d),
     [busy, setBusy] = useState(false),
     [error, fail] = useState(""),
@@ -82,6 +82,7 @@ export function Dispatch({ d }) {
       if (active.current !== controller) return;
       set(latest);
       fail("");
+      if (command) onControlChange(latest.revision);
       if (command)
         say(latest.enabled ? "已恢复自动续接。" : "已暂停发放新回合。");
     } catch (e) {
@@ -143,7 +144,7 @@ export function Dispatch({ d }) {
           {job && (!terminal(job) || enabled || data.action === "recheck") && (
             <button
               className={enabled ? "" : "primary"}
-              disabled={busy}
+              disabled={busy || (!enabled && gamePending)}
               onClick={() => update(true)}
             >
               {enabled ? <Pause size={17} /> : <Play size={17} />}

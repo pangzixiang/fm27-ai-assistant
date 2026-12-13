@@ -1,5 +1,6 @@
 mod data;
 mod dispatch;
+mod game;
 mod operations;
 mod report;
 
@@ -25,6 +26,7 @@ use tower_http::compression::CompressionLayer;
 struct App {
     owner: String,
     gateway: String,
+    desktop: String,
     pool: Pool,
     index: Bytes,
     js: Bytes,
@@ -187,6 +189,7 @@ async fn main() {
         pool,
         owner: var("ARCHIVE_OWNER").trim().to_lowercase(),
         gateway: var("ARCHIVE_GATEWAY_TOKEN"),
+        desktop: env::var("FM27_DESKTOP_TOKEN").unwrap_or_default(),
         index: fs::read("web/index.html").unwrap().into(),
         js: fs::read("web/build/main.js").unwrap().into(),
         css: fs::read("web/build/main.css").unwrap().into(),
@@ -223,9 +226,14 @@ async fn main() {
         .route("/api", get(data::read))
         .route("/goals", post(save))
         .route("/dispatch", post(dispatch::change))
+        .route("/game", post(game::change))
         .layer(DefaultBodyLimit::max(100 * 1024))
         .layer(CompressionLayer::new())
         .layer(middleware::from_fn_with_state(app.clone(), guard))
+        .route(
+            "/desktop",
+            post(game::pulse).layer(DefaultBodyLimit::max(256)),
+        )
         .with_state(app);
     let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await.unwrap();
     axum::serve(listener, routes).await.unwrap();

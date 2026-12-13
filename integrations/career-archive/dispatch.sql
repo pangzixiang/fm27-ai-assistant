@@ -26,3 +26,18 @@ CREATE TABLE IF NOT EXISTS dispatch_events (
     at timestamptz NOT NULL DEFAULT now(),
     kind text NOT NULL, reason text NOT NULL
 );
+
+-- The interactive desktop can claim a short-lived offer once. It cannot enqueue one.
+CREATE TABLE IF NOT EXISTS game_control (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    instance text NOT NULL DEFAULT 'off',
+    seen_at timestamptz,
+    revision bigint NOT NULL DEFAULT 0,
+    target text,
+    action text CHECK (action IN ('start','exit')),
+    phase text NOT NULL DEFAULT 'idle' CHECK (phase IN ('idle','queued','offered','sent')),
+    changed_at timestamptz NOT NULL DEFAULT now(),
+    reason text NOT NULL DEFAULT '',
+    CHECK ((phase='idle') = (action IS NULL))
+);
+INSERT INTO game_control(singleton) VALUES (true) ON CONFLICT DO NOTHING;

@@ -13,6 +13,7 @@ import uuid
 import psycopg
 from psycopg.rows import dict_row
 
+import game
 from dispatch_issues import (
     active_notices,
     file_missing,
@@ -289,6 +290,10 @@ class Dispatcher:
             mode = control(c)
             c.execute("UPDATE dispatch_control SET heartbeat=now() WHERE singleton")
             job = current(c)
+            request = c.execute(game.STATUS).fetchone()
+        if request["action"]:
+            game.handle(self, job, mode, request)
+            return
         if (
             not job
             or job["phase"] in ("finished", "done")

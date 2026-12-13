@@ -1,0 +1,125 @@
+.gameControl,
+.gameTitle,
+.exitConfirm > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.gameControl {
+  justify-content: space-between;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  padding: 15px var(--panel);
+}
+.gameTitle {
+  font-size: 16px;
+  font-weight: 700;
+}
+.gameTitle > svg {
+  color: var(--blue);
+}
+.gameTitle span {
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: #50627a;
+  background: #eef2f7;
+  padding: 3px 9px;
+  border-radius: 18px;
+}
+.gameTitle [data-tone="on"] {
+  color: #076747;
+  background: #e0f5ed;
+}
+.gameTitle [data-tone="wait"] {
+  color: var(--blue);
+  background: #edf4ff;
+}
+.gameHint {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.gameHint a {
+  margin-left: 6px;
+}
+.gameControl button {
+  min-height: 44px;
+  white-space: nowrap;
+  justify-content: center;
+  font-weight: 600;
+  font-size: 14px;
+  padding: 9px 16px;
+}
+.gameControl .gameExit {
+  color: #9c341c;
+  border-color: #e9cbc5;
+  background: #fff;
+}
+.gameControl .gameExit:hover:enabled,
+.exitConfirm button.gameExit {
+  color: #fff;
+  background: #a83920;
+  border-color: #a83920;
+}
+.gameControl button:disabled {
+  background: #edf1f7;
+  border-color: transparent;
+  color: #50627a;
+  opacity: 1;
+}
+.exitConfirm {
+  color: inherit;
+  border: 0;
+  border-radius: 18px;
+  padding: 24px;
+  width: min(400px, calc(100% - 36px));
+  box-shadow: 0 12px 48px #0b244c29;
+}
+.exitConfirm::backdrop {
+  background: #101f3966;
+}
+.exitConfirm p {
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--muted);
+  margin: 12px 0 22px;
+}
+.exitConfirm > div {
+  justify-content: flex-end;
+}
+@media (max-width: 620px) {
+  .gameControl {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    padding: 12px 14px;
+    gap: 6px 4px;
+  }
+  .gameText {
+    display: contents;
+  }
+  .gameHint {
+    grid-column: 1/-1;
+    grid-row: 2;
+    margin: 0;
+  }
+  .gameControl > button {
+    grid-column: 2;
+    grid-row: 1;
+    min-height: 42px;
+    padding: 8px 10px;
+    gap: 5px;
+  }
+  .gameTitle {
+    gap: 6px;
+    font-size: 15px;
+  }
+}
+@media (max-width: 360px) {
+  .gameTitle > svg {
+    display: none;
+  }
+}

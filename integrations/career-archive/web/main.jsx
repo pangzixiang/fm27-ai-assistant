@@ -25,6 +25,7 @@ import { Home, Stories, Standings, Confidence, Season } from "./career";
 import { Match, Operations, Goals } from "./operations";
 import { Player, Squad, Tactics, Transfers } from "./team";
 import { Coach } from "./coach.jsx";
+import { GameControl } from "./game";
 import { Dispatch } from "./dispatch.jsx";
 import "./main.css";
 import "./competitions.css";
@@ -124,6 +125,8 @@ function Screen({ query, refresh }) {
   const p = Object.fromEntries(new URLSearchParams(query));
   const view = p.view || "home",
     [title, , Page] = pages[view] || [];
+  const [gamePending, setGamePending] = useState(false);
+  const [controlRevision, setControlRevision] = useState(0);
   const [d, set] = useState(null),
     [error, fail] = useState("");
   useEffect(() => {
@@ -200,6 +203,13 @@ function Screen({ query, refresh }) {
           )}
         </div>
       </header>
+      {["home", "dispatch", "coach"].includes(view) && (
+        <GameControl
+          view={view}
+          setPending={setGamePending}
+          refresh={controlRevision}
+        />
+      )}
       {error ? (
         <Panel>
           <p role="alert">{error}</p>
@@ -207,7 +217,12 @@ function Screen({ query, refresh }) {
         </Panel>
       ) : d ? (
         <Boundary>
-          <Page d={d} p={{ ...p, view }} />
+          <Page
+            d={d}
+            p={{ ...p, view }}
+            gamePending={gamePending}
+            onControlChange={setControlRevision}
+          />
         </Boundary>
       ) : (
         <p role="status" className="loading">

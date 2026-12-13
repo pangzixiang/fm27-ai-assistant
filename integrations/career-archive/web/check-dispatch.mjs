@@ -31,9 +31,49 @@ try {
       ],
     };
     let calls = 0;
+    let controls = 0;
+    let game = {
+      revision: 1,
+      action: "start",
+      online: true,
+      paused: true,
+      csrf: "start-1",
+      running: false,
+    };
+    const assertWidth = async () =>
+      assert.equal(
+        await p.evaluate(() => document.documentElement.scrollWidth),
+        width,
+      );
+    const button = (name) => p.getByRole("button", { name, exact: true });
     await p.route("**/*", async (route) => {
       const req = route.request(),
         file = new URL(req.url()).pathname.split("/").at(-1);
+      if (
+        file === "api" &&
+        new URL(req.url()).searchParams.get("view") === "game"
+      )
+        return route.fulfill({ json: game });
+      if (file === "game") {
+        assert.equal(req.method(), "POST");
+        assert.deepEqual(
+          Object.fromEntries(new URLSearchParams(req.postData())),
+          {
+            action: game.action,
+            revision: String(game.revision),
+            csrf: game.csrf,
+          },
+        );
+        controls++;
+        game = {
+          ...game,
+          pending: game.action,
+          reason: "正在核实存档状态",
+          revision: game.revision + 1,
+          csrf: null,
+        };
+        return route.fulfill({ json: game });
+      }
       if (file === "api") return route.fulfill({ json: data });
       if (file === "dispatch") {
         const post = Object.fromEntries(new URLSearchParams(req.postData()));
@@ -73,6 +113,46 @@ try {
       assert.equal(await p.locator(".dispatchLog li").count(), 1);
     };
     await p.goto("https://test.invalid/fm-career/?view=dispatch");
+    await check("已暂停");
+    await button("启动游戏").click();
+    await button("处理中…").waitFor();
+    assert.ok(await button("恢复续接").isDisabled());
+    await assertWidth();
+    game = {
+      ...game,
+      action: "exit",
+      pending: null,
+      csrf: "exit-2",
+      running: true,
+      reason: "已载入正式存档，保持暂停。",
+    };
+    await p.reload();
+    await button("退出游戏").click();
+    await button("取消").click();
+    assert.equal(controls, 1);
+    await button("退出游戏").click();
+    await button("确认退出").click();
+    await button("处理中…").waitFor();
+    assert.equal(controls, 2);
+    game = {
+      ...game,
+      pending: null,
+      online: false,
+      block: "游戏机未连接，请检查电脑是否开机并登录 Windows。",
+    };
+    await p.reload();
+    await p.getByText("游戏机离线").waitFor();
+    assert.ok(await button("退出游戏").isDisabled());
+    await assertWidth();
+    game = {
+      ...game,
+      online: true,
+      action: "start",
+      running: false,
+      block: "",
+      csrf: "start-3",
+    };
+    await p.reload();
     await check("已暂停");
     await p.getByRole("button", { name: "恢复续接" }).click();
     await check("执行中");

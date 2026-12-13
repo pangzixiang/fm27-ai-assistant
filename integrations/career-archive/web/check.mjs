@@ -50,6 +50,16 @@ try {
             Object.assign(result, { squads: [], profiles: [] });
           return route.fulfill({ json: result });
         }
+        if (view === "game")
+          return route.fulfill({
+            json: {
+              online: true,
+              action: "start",
+              csrf: "test",
+              revision: 1,
+              paused: true,
+            },
+          });
         if (!pages[key]) failures.push([width, view, "missing test data"]);
         return route.fulfill({ json: pages[key] || {} });
       }

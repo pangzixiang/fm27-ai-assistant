@@ -89,6 +89,18 @@ pub async fn change(
     if row.get::<_, i64>(1) != input.revision || row.get::<_, bool>(0) == enable {
         return Err(Error(StatusCode::CONFLICT, "续接状态已变化，请刷新核对。"));
     }
+    if enable
+        && tx
+            .query_one("SELECT phase FROM game_control WHERE singleton", &[])
+            .await?
+            .get::<_, &str>(0)
+            != "idle"
+    {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "游戏正在启动或退出，请等操作完成。",
+        ));
+    }
     let job = tx
         .query_opt(
             "SELECT id,phase FROM dispatch_jobs ORDER BY id DESC LIMIT 1",

@@ -132,7 +132,9 @@ def idle(db, chat, source):
 
 def stamp(item):
     require(
-        item.get("lastModifiedUtc") and int(item.get("sizeBytes", 0)) > 0,
+        item.get("lastModifiedUtc")
+        and isinstance(item.get("sizeBytes"), int)
+        and item["sizeBytes"] > 0,
         "未取得正式存档的写入时间和大小。",
     )
     return f"{item['lastModifiedUtc']}/{item['sizeBytes']}"

@@ -296,6 +296,8 @@ pub async fn read(
         .await?;
     let value = if p.view == "dispatch" {
         crate::dispatch::read(&tx, &app.gateway).await?
+    } else if p.view == "game" {
+        crate::game::read(&tx, &app.gateway).await?
     } else if p.view == "goals" {
         goals(&tx, &app.gateway).await?
     } else {
