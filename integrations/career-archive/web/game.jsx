@@ -75,28 +75,32 @@ export function GameControl({ view, setPending, refresh }) {
     const poll = () => {
       if (!document.hidden) read();
     };
-    const timer = setInterval(poll, game?.pending ? 2000 : 6000);
+    const timer = setInterval(
+      poll,
+      game?.checking ? 1200 : game?.pending ? 2000 : 6000,
+    );
     document.addEventListener("visibilitychange", poll);
     return () => {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", poll);
     };
-  }, [game?.pending]);
+  }, [game?.pending, game?.checking]);
 
   const running = game?.running,
     pending = game?.pending || sending,
     ready = game?.csrf && !error && !pending;
-  const label = !game
-    ? "正在连接"
-    : !game.online
-      ? "游戏机离线"
-      : pending
-        ? (running && game.pending !== "start") || game.pending === "exit"
-          ? "正在退出"
-          : "正在启动"
-        : running
-          ? "运行中"
-          : "未启动";
+  const label =
+    !game || game.checking
+      ? "正在连接"
+      : !game.online
+        ? "游戏机离线"
+        : pending
+          ? (running && game.pending !== "start") || game.pending === "exit"
+            ? "正在退出"
+            : "正在启动"
+          : running
+            ? "运行中"
+            : "未启动";
   const hint =
     error ||
     (game?.pending && game.online && game.reason) ||

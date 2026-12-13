@@ -94,6 +94,41 @@ class TestGame(unittest.TestCase):
             with patch.dict(self.status, {k: "active"}), self.assertRaises(Blocked):
                 self.check()
 
+    def test_short_archive_read_does_not_cancel_exit(self):
+        rpc = self.client.read.side_effect
+        busy = [True, False]
+
+        def read(name, args=None):
+            if name == "get_status" and busy.pop(0):
+                return {**self.status, "busyTool": "get_schedule_and_standings"}
+            return rpc(name, args)
+
+        self.client.read.side_effect = read
+        self.check()
+        self.assertEqual(busy, [])
+
+    def test_save_binding_can_settle_only_after_one_load(self):
+        self.answers["get_status"] = {"activeScreen": "MainMenu", "isLoaded": False}
+        self.listing.update(isSaveLoaded=False)
+        rpc = self.client.read.side_effect
+        samples = [{**self.flow, "clubName": ""}, self.flow]
+
+        def read(name, args=None):
+            r = rpc(name, args)
+            if args and args.get("operation") == "load":
+                self.answers["get_status"] = self.status
+                self.listing.update(isSaveLoaded=True)
+            if name == "get_game_flow_state":
+                return {"data": samples.pop(0)}
+            return r
+
+        self.client.read.side_effect = read
+        self.assertIn("2033-05-29", self.job.start())
+        self.assertFalse(samples)
+        self.assertEqual(
+            sum(1 for _, a in self.calls if a and a.get("operation") == "load"), 1
+        )
+
     def test_other_save_or_changed_time_is_not_safe(self):
         for k in ("fileName", "sizeBytes", "lastModifiedUtc", "isCurrent"):
             with (
@@ -115,7 +150,7 @@ class TestGame(unittest.TestCase):
     def test_desktop_must_report_process_gone(self):
         self.flow["activeDialog"] = DIALOG
         self.job.poll.side_effect = [
-            {"instance": x} for x in ("1-2", "1-2", "1-2", "off")
+            {"instance": x} for x in ("1-2", "1-2", "busy", "1-2", "off")
         ]
         self.assertIn("已退出", self.job.close(self.client))
         self.assertEqual(sum(n == "respond_dialog" for n, _ in self.calls), 1)
@@ -166,3 +201,45 @@ class TestGame(unittest.TestCase):
             with self.assertRaises(Blocked):
                 self.job.run()
         self.job.c.execute.assert_not_called()
+
+
+class TestGameSSH(unittest.TestCase):
+    def test_status_is_read_only_and_never_a_shell(self):
+        with patch.object(
+            game.subprocess, "run", return_value=SimpleNamespace(stdout="off\r\n")
+        ) as run:
+            self.assertEqual("off", game.remote("status"))
+            self.assertEqual(run.call_args.args, (game.SSH,))
+            self.assertIn("StrictHostKeyChecking=yes", game.SSH)
+            self.assertNotIn("shell", run.call_args.kwargs)
+            self.assertRegex(run.call_args.kwargs["input"], r"^status \d{10}\n$")
+
+    def test_only_valid_targets_and_actions(self):
+        with patch.object(game.subprocess, "run") as run:
+            for args in (
+                ("shell",),
+                ("exit",),
+                ("exit", "off"),
+                ("exit", "1-2\nstart"),
+                ("start", "other"),
+            ):
+                with self.assertRaises(Blocked):
+                    game.remote(*args)
+            run.assert_not_called()
+
+    def test_lost_ssh_reply_never_retries(self):
+        with patch.object(
+            game.subprocess, "run", side_effect=game.subprocess.TimeoutExpired("ssh", 4)
+        ) as run:
+            with self.assertRaises(Blocked):
+                game.remote("start")
+            run.assert_called_once()
+
+    def test_exit_names_one_specific_process(self):
+        with patch.object(
+            game.subprocess, "run", return_value=SimpleNamespace(stdout="sent")
+        ) as run:
+            game.remote("exit", "123-4848848")
+            self.assertRegex(
+                run.call_args.kwargs["input"], r"^exit 123-4848848 \d{10}\n$"
+            )

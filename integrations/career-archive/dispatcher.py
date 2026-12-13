@@ -7,7 +7,6 @@ import logging
 import os
 import socket
 import sqlite3
-import time
 import uuid
 
 import psycopg
@@ -451,12 +450,15 @@ def main():
             job = worker.seed(int(args.seed[0]), *args.seed[1:])
             print("seeded paused", job["id"], job["day"])
             return
+        conn.execute("LISTEN fm27_game")
         while True:
             try:
                 worker.tick()
             except (sqlite3.Error, OSError) as exc:
                 LOG.warning("Waiting for local evidence: %s", type(exc).__name__)
-            time.sleep(6)
+            for notice in list(conn.notifies(timeout=6, stop_after=1)):
+                if notice.payload == "status":
+                    game.observe_desktop(conn, user_request=True)
 
 
 if __name__ == "__main__":

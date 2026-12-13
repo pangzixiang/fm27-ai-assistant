@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS dispatch_events (
     kind text NOT NULL, reason text NOT NULL
 );
 
--- The interactive desktop can claim a short-lived offer once. It cannot enqueue one.
+-- SSH is invoked only after recording the send. Do not replay interrupted commands.
 CREATE TABLE IF NOT EXISTS game_control (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     instance text NOT NULL DEFAULT 'off',
@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS game_control (
     revision bigint NOT NULL DEFAULT 0,
     target text,
     action text CHECK (action IN ('start','exit')),
-    phase text NOT NULL DEFAULT 'idle' CHECK (phase IN ('idle','queued','offered','sent')),
+    phase text NOT NULL DEFAULT 'idle' CHECK (phase IN ('idle','queued','sent')),
     changed_at timestamptz NOT NULL DEFAULT now(),
     reason text NOT NULL DEFAULT '',
     CHECK ((phase='idle') = (action IS NULL))

@@ -1,10 +1,6 @@
-//! Only the owner may request a transition. The desktop can only claim an existing offer.
+//! The website has no SSH credentials. Only the dispatcher can contact Windows.
 use crate::{Error, Shared};
-use axum::{
-    Form, Json,
-    extract::State,
-    http::{HeaderMap, StatusCode},
-};
+use axum::{Form, Json, extract::State, http::StatusCode};
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,7 +21,7 @@ pub async fn read(tx: &Transaction<'_>, secret: &str) -> Result<Value, Error> {
                 CASE WHEN g.phase<>'idle' OR g.changed_at>now()-interval '2 minutes'
                      THEN g.reason ELSE '' END,
                 d.revision, d.enabled,
-                coalesce(g.seen_at > now()-interval '18 seconds',false),
+                coalesce(g.seen_at > now()-interval '60 seconds',false),
                 coalesce(d.heartbeat > now()-interval '90 seconds',false),
                 (SELECT phase FROM dispatch_jobs ORDER BY id DESC LIMIT 1)
          FROM game_control g CROSS JOIN dispatch_control d WHERE g.singleton AND d.singleton",
@@ -36,11 +32,19 @@ pub async fn read(tx: &Transaction<'_>, secret: &str) -> Result<Value, Error> {
     let instance: &str = row.get(1);
     let pending: Option<&str> = row.get(2);
     let enabled: bool = row.get(5);
-    let online: bool = row.get(6);
+    let fresh: bool = row.get(6);
+    let checking = !fresh && pending.is_none() && row.get::<_, bool>(7);
+    if checking {
+        tx.execute("SELECT pg_notify('fm27_game','status')", &[])
+            .await?;
+    }
+    let online = (fresh || pending.is_some()) && instance != "offline" && instance != "signedout";
     let phase: Option<&str> = row.get(8);
-    let running = instance != "off";
+    let running = !matches!(instance, "off" | "busy" | "offline" | "signedout");
     let action = if running { "exit" } else { "start" };
-    let block = if !online {
+    let block = if checking {
+        "正在通过 SSH 核对游戏状态…"
+    } else if !online {
         "游戏机未连接，请检查电脑是否开机并登录 Windows。"
     } else if instance == "busy" {
         "未找到唯一的 FM27 窗口，请在游戏机上检查。"
@@ -58,7 +62,7 @@ pub async fn read(tx: &Transaction<'_>, secret: &str) -> Result<Value, Error> {
     let csrf = (block.is_empty() && pending.is_none())
         .then(|| token(secret, revision, row.get(4), instance, action));
     Ok(
-        json!({"revision":revision,"online":online,"running":running,"pending":pending,
+        json!({"revision":revision,"online":online,"checking":checking,"running":running,"pending":pending,
         "reason":row.get::<_,&str>(3),"block":block,"paused":!enabled,"action":action,"csrf":csrf}),
     )
 }
@@ -116,63 +120,11 @@ pub async fn change(
         &[&form.action, &reason],
     )
     .await?;
+    tx.execute("SELECT pg_notify('fm27_game','command')", &[])
+        .await?;
     let answer = read(&tx, &app.gateway).await?;
     tx.commit().await?;
     Ok(Json(answer))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Pulse {
-    instance: String,
-}
-
-fn valid_instance(s: &str) -> bool {
-    matches!(s, "off" | "busy")
-        || (s.len() <= 32
-            && s.split_once('-').is_some_and(|(pid, ticks)| {
-                pid.parse::<u32>().is_ok_and(|n| n > 0) && ticks.parse::<u64>().is_ok_and(|n| n > 0)
-            }))
-}
-
-pub async fn pulse(
-    State(app): State<Shared>,
-    headers: HeaderMap,
-    Json(pulse): Json<Pulse>,
-) -> Result<Json<Value>, Error> {
-    let auth = headers
-        .get("authorization")
-        .map(|v| v.as_bytes())
-        .unwrap_or_default();
-    if app.desktop.len() < 32
-        || !bool::from(auth.ct_eq(format!("Bearer {}", app.desktop).as_bytes()))
-    {
-        return Err(Error(StatusCode::FORBIDDEN, "拒绝访问。"));
-    }
-    let instance = &pulse.instance;
-    if !valid_instance(instance) {
-        return Err(Error(StatusCode::BAD_REQUEST, "游戏状态无效。"));
-    }
-    let mut conn = app.pool.get().await?;
-    let tx = conn.transaction().await?;
-    // A new PID or a changed Windows session invalidates stale buttons.
-    tx.execute(
-        "UPDATE game_control SET seen_at=now(),instance=$1,
-        revision=revision+CASE WHEN instance<>$1 AND phase='idle' THEN 1 ELSE 0 END,
-        reason=CASE WHEN instance<>$1 AND phase='idle' THEN '' ELSE reason END
-        WHERE singleton",
-        &[instance],
-    )
-    .await?;
-    let offer = tx.query_opt(
-        "UPDATE game_control SET phase='sent',changed_at=now()
-         WHERE singleton AND phase='offered' AND target=$1 AND changed_at>now()-interval '12 seconds'
-         AND NOT EXISTS(SELECT 1 FROM dispatch_control WHERE enabled) RETURNING action",
-        &[instance]).await?;
-    tx.commit().await?;
-    Ok(Json(
-        json!({"action":offer.map(|r|r.get::<_,String>(0)), "target":instance}),
-    ))
 }
 
 #[cfg(test)]
@@ -189,8 +141,5 @@ mod tests {
         ] {
             assert_ne!(original, t);
         }
-        assert!(valid_instance("123-639327627414381096"));
-        assert!(!valid_instance("1-2-3"));
-        assert!(!valid_instance("fm.exe"));
     }
 }

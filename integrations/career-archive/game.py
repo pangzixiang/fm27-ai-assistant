@@ -1,20 +1,97 @@
 """Serialized Steam and FM27 controls for the paused career.
 
 The dispatcher's advisory lock ensures a single worker. Only a fresh queued row
-can enter run(). On restart, an interrupted offer/claim is never reissued.
+can enter run(). The send marker is durable before SSH is invoked. Never retry an ambiguous write.
 """
 
 import logging
+import re
+import subprocess
 import time
 import uuid
 
 from collector import MCP
 from dispatch_proof import Blocked, current_file, ledger, require, stamp
 
-LOG = logging.getLogger("fm27.desktop")
-STATUS = """SELECT *,seen_at>now()-interval '18 seconds' AS online,
+LOG = logging.getLogger("fm27.game")
+STATUS = """SELECT *,coalesce(seen_at>now()-interval '75 seconds',false) AS online,
             changed_at>now()-interval '24 seconds' AS fresh FROM game_control WHERE singleton"""
+PROCESS = re.compile(r"[1-9][0-9]{0,9}-[1-9][0-9]{0,18}")
+SSH = (
+    "/usr/bin/ssh",
+    "-T",
+    "-F",
+    "/run/fm27-ssh/config",
+    "-i",
+    "/run/fm27-ssh/key",
+    "-o",
+    "UserKnownHostsFile=/run/fm27-ssh/known_hosts",
+    "-o",
+    "StrictHostKeyChecking=yes",
+    "-o",
+    "IdentitiesOnly=yes",
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ConnectTimeout=4",
+    "-o",
+    "ClearAllForwardings=yes",
+    "-o",
+    "ConnectionAttempts=1",
+    "fm27-desktop",
+    "fm27",
+)
 NETWORK = (OSError, RuntimeError, KeyError, ValueError, TypeError, IndexError)
+
+
+def remote(action, target=None):
+    """The fixed server-side program ignores all shell commands. Its stdin is data only."""
+    if action == "exit":
+        require(bool(PROCESS.fullmatch(target or "")), "退出目标无效。")
+        line = f"exit {target}"
+    else:
+        require(action in ("start", "status") and target is None, "游戏指令无效。")
+        line = action
+    try:
+        reply = subprocess.run(
+            SSH,
+            input=f"{line} {int(time.time()) + 18}\n",
+            text=True,
+            capture_output=True,
+            check=True,
+            timeout=8 if action == "status" else 20,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Blocked("SSH 未返回确认，请检查游戏机和 Windows 登录状态。") from e
+    if action == "status":
+        require(
+            reply in ("off", "busy", "signedout") or PROCESS.fullmatch(reply),
+            "无法确认游戏进程。",
+        )
+    else:
+        require(reply == "sent", "游戏机状态已变化，未提交操作，请刷新核对。")
+    return reply
+
+
+def observe_desktop(conn, *, user_request=False):
+    # Only a visible page can request an idle refresh. Recheck the cache to
+    # collapse simultaneous tabs. Game actions always use a live observation.
+    if user_request:
+        row = conn.execute("""SELECT phase, seen_at>now()-interval '45 seconds' AS recent
+            FROM game_control WHERE singleton""").fetchone()
+        if row["phase"] != "idle" or row["recent"]:
+            return
+    try:
+        instance = remote("status")
+    except Blocked:
+        instance = "offline"
+    return conn.execute(
+        """UPDATE game_control SET seen_at=now(),instance=%s,
+        revision=revision+CASE WHEN instance<>%s AND phase='idle' THEN 1 ELSE 0 END,
+        reason=CASE WHEN instance<>%s AND phase='idle' THEN '' ELSE reason END
+        WHERE singleton RETURNING instance,revision""",
+        (instance, instance, instance),
+    ).fetchone()
 
 
 def check_idle():
@@ -42,7 +119,14 @@ def check_file(job, filename, status, flow, listing):
 
 
 def verify_exit(client, job, filename, confirming=False):
-    status = client.read("get_status")
+    # Background archive reads can briefly own MCP. Wait for reads only.
+    for _ in range(9):
+        status = client.read("get_status")
+        if status.get("activeProposalId") or not str(status.get("busyTool")).startswith(
+            "get_"
+        ):
+            break
+        time.sleep(0.25)
     require(
         not status.get("busyTool") and not status.get("activeProposalId"),
         "游戏正在执行其他操作。",
@@ -113,9 +197,10 @@ class Game:
 
     def poll(self):
         self.c.execute("UPDATE dispatch_control SET heartbeat=now() WHERE singleton")
-        row = self.c.execute(STATUS).fetchone()
+        row = observe_desktop(self.c)
         require(
-            row["online"] and row["revision"] == self.request["revision"],
+            row["instance"] not in ("offline", "signedout")
+            and row["revision"] == self.request["revision"],
             "游戏机连接中断，请核对游戏状态。",
         )
         return row
@@ -133,7 +218,7 @@ class Game:
         require(
             cmd["online"]
             and cmd["target"] == cmd["instance"]
-            and cmd["target"] != "busy"
+            and (cmd["target"] == "off" or PROCESS.fullmatch(cmd["target"]))
             and launch == (cmd["target"] == "off"),
             "游戏状态已变化，请刷新后重新确认。",
         )
@@ -142,48 +227,63 @@ class Game:
         if not launch:
             verify_exit(client, self.job, self.filename)
             check_idle()
-        # The target and short expiry also apply to a delayed desktop poll.
+        # The remote end checks the expected process in the interactive
+        # session as well. Losing the SSH response must never replay the action.
         reason = "正在通过 Steam 启动 FM27…" if launch else "正在请求游戏正常退出…"
         result = self.c.execute(
-            """UPDATE game_control SET phase='offered',changed_at=now(),reason=%s
-          WHERE singleton AND target=instance AND phase='queued' AND seen_at>now()-interval '18 seconds'
-          AND changed_at>now()-interval '24 seconds'""",
-            (reason,),
+            """UPDATE game_control SET phase='sent',changed_at=now(),reason=%s
+               WHERE singleton AND target=instance AND phase='queued' AND revision=%s
+               AND changed_at>now()-interval '24 seconds'""",
+            (reason, cmd["revision"]),
         )
         require(result.rowcount == 1, "游戏状态已变化，未发送操作。")
-        for _ in range(14):
-            time.sleep(1)
-            row = self.poll()
-            if row["phase"] == "sent":
-                if launch:
-                    return self.start()
-                return self.close(client)
-        raise Blocked("游戏机未及时接收操作，请核对游戏状态。")
+        if launch:
+            remote("start")
+            return self.start()
+        remote("exit", cmd["target"])
+        return self.close(client)
 
     def start(self):
         target = None
         sent = False
+        mismatches = 0
         deadline = time.monotonic() + 195
         while time.monotonic() < deadline:
-            row = self.poll()
-            if not target and row["instance"] not in ("off", "busy"):
-                target = row["instance"]
-                self.message("FM27 已启动，等待主菜单…")
+            # Once the exact process is known, wait via MCP. Recheck SSH
+            # before loading the save and before reporting success.
+            if not target:
+                instance = self.poll()["instance"]
+                if PROCESS.fullmatch(instance):
+                    target = instance
+                    self.message("FM27 已启动，等待主菜单…")
             if target:
-                require(row["instance"] == target, "游戏进程已变化，已停止载入。")
+                self.c.execute(
+                    "UPDATE dispatch_control SET heartbeat=now() WHERE singleton"
+                )
                 try:
                     client = MCP(self.url)
                     status = client.read("get_status")
                     if status.get("isLoaded") and status.get("canApplyWrites"):
-                        check_file(
-                            self.job,
-                            self.filename,
-                            status,
-                            client.read("get_game_flow_state")["data"],
-                            client.read("manage_save_game", {"operation": "list"})[
-                                "data"
-                            ],
-                        )
+                        # FM can publish isLoaded before binding the club, date
+                        # and file. Never issue a second load while they settle.
+                        try:
+                            check_file(
+                                self.job,
+                                self.filename,
+                                status,
+                                client.read("get_game_flow_state")["data"],
+                                client.read("manage_save_game", {"operation": "list"})[
+                                    "data"
+                                ],
+                            )
+                        except Blocked:
+                            if not sent or mismatches >= 6:
+                                raise
+                            self.message("正在核对载入后的存档和球队…")
+                            mismatches += 1
+                            time.sleep(2)
+                            continue
+                        require(self.poll()["instance"] == target, "游戏进程已变化。")
                         return f"已载入 {self.job['club']} · {self.job['day']}，自动续接保持暂停。"
                     if (
                         not sent
@@ -221,11 +321,18 @@ class Game:
 
     def close(self, client):
         confirmed = False
+        deadline = time.monotonic() + 40
         for _ in range(32):
+            if time.monotonic() >= deadline:
+                break
             time.sleep(1)
             instance = self.poll()["instance"]
             if instance == "off":
                 return "FM27 已退出，自动续接保持暂停。"
+            # During shutdown Windows may already have removed the executable
+            # path. An ambiguous process is never a target for confirmation.
+            if instance == "busy":
+                continue
             require(instance == self.request["target"], "游戏进程已变化，已停止退出。")
             if confirmed:
                 continue
@@ -245,6 +352,7 @@ class Game:
 
 
 def handle(worker, job, mode, request):
+    recheck = False
     try:
         require(
             not mode["enabled"] and job and job["phase"] not in ("running", "sending"),
@@ -252,10 +360,22 @@ def handle(worker, job, mode, request):
         )
         reason = Game(worker, job, request).run()
     except Blocked as exc:
+        recheck = True
         reason = str(exc)
     except Exception:
+        recheck = True
         LOG.exception("Game control failed")
         reason = "未能确认游戏状态，请检查游戏机与助教连接。未重复执行操作。"
+    # An uncertain result is resolved by a read, never a second write.
+    if (
+        recheck
+        and request["phase"] == "queued"
+        and worker.conn.execute(
+            "SELECT phase FROM game_control WHERE singleton"
+        ).fetchone()["phase"]
+        == "sent"
+    ):
+        observe_desktop(worker.conn)
     worker.conn.execute(
         """UPDATE game_control SET phase='idle',action=NULL,target=NULL,
         reason=%s,changed_at=now(),revision=revision+1 WHERE singleton AND revision=%s""",

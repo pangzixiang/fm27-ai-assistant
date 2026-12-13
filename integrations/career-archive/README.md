@@ -104,16 +104,22 @@ python3 -m pip download --only-binary=:all: --platform manylinux2014_aarch64 --p
 
 - **启动游戏** 通过 Steam 启动 FM27。进入主菜单后，核对绑定的文件名、修改时间和大小，只载入与队列回执一致的正式档。若已经打开其他存档，不切换。成功后回读分支、球队、日期和文件。需要继续执教时再点「恢复续接」。
 - **退出游戏** 需要二次确认。只处理主菜单或与队列相符的正式档。比赛中、处理中、正在保存、有谈话、弹窗或在途操作时停下。仅确认已匹配的游戏原生退出提示并等待进程结束，不强杀，不退出 Steam。退出不会重新保存。游戏接口无法证明同一天是否有未保存的手动修改，有手动操作时请先在游戏内保存。存档已与队列不一致时在游戏机上处理。
-- 页面会持续更新进度。若提示操作结果待核对，先看游戏机和页面最新状态。已领取的命令、载入和弹窗确认均不会自动重发。
+- 页面会持续更新进度。若提示操作结果待核对，先看游戏机和页面最新状态。已发出的命令、载入和弹窗确认均不会自动重发。
 
 ### 部署游戏控制
 
-1. 在自动续接已暂停、没有在途回合时备份原服务和配置。执行新版 `dispatch.sql` 创建 `game_control` 单行记录。将 `game.py`、`dispatcher.py`、`dispatch_proof.py` 和 `Dockerfile.dispatch` 与网页构建同步部署。服务容器的连接、权限和原有数据库沿用自动续接配置。
-2. 单独生成至少 32 个随机字节，编码为十六进制。在站点的 `/etc/fm27-career-archive.env` 设置 `FM27_DESKTOP_TOKEN`，仅 root 可读。将同一令牌安全放到玩家账户私有的桌面程序配置中，不复用网页网关密钥或把令牌传给浏览器。更新受保护的 Nginx 路由并按实际游戏机内网范围收紧 `/fm27-desktop` 的来源限制。检查 `nginx -t` 后重载。重建并更新 `archive` 和 `dispatcher`。
-3. 在本目录用 `dotnet publish desktop -c Release -r win-x64 --no-self-contained` 构建。游戏机使用 .NET 10，复制该程序和运行时配置文件到 `%LOCALAPPDATA%\FM27AiAssistant\Desktop`。同目录创建仅该用户和 SYSTEM 可读的 `desktop.json`，包含四个字符串字段。`Endpoint` 为站点的 HTTPS 绝对地址，路径固定为 `/fm27-desktop`。`LanAddress` 为站点局域网 IP，`SteamRoot` 为包含 Steam.exe 和本机 FM27 游戏库的目录，`Token` 为上一步的独立令牌。桌面程序直连局域网并按域名验证站点证书。
-4. 将 `Fm27Desktop.exe` 注册为当前玩家登录时运行的交互式普通权限计划任务 `FM27-Career-Desktop`。设置运行时长不限、忽略重复启动，首次启动该任务并核对心跳。它是无窗口程序，无需增加 Windows 监听端口。退出游戏后它继续待命。停用时先等控制请求结束，再禁用并停止此任务，移除站点与游戏机上的专用令牌。
+使用已有 Windows OpenSSH 服务和助教站派发器。无需玩家登录时启动辅助程序。Windows 的 SSH 会话不在游戏所在的交互式桌面。受限脚本只在启动和退出时创建普通权限、无触发器的临时任务，执行后立即注销任务。查询状态不创建任务。
 
-网页 `POST ./game` 沿用本人认证，动作和令牌绑定当前进程、游戏状态版本和续接版本。桌面端只能报告进程并领取一次已核准的请求，不能发起网页命令。服务端用同一把续接控制锁处理启动、退出和恢复的冲突。游戏机每四秒上报，心跳超过 18 秒视为离线。等候后台检查的请求有效期 24 秒，允许桌面领取的时间为 12 秒。
+1. 在自动续接已暂停、没有在途回合时备份原服务和配置。执行 `dispatch.sql` 初始化 `game_control` 单行记录。保留数据库中的正式存档绑定。部署 `game.py`、`dispatcher.py`、`dispatch_proof.py`、`Dockerfile.dispatch`、`compose.yaml` 和网页构建。分发器镜像需要 OpenSSH 客户端。
+2. 在服务器 `/etc/server-maintain/fm27-career/desktop-ssh/` 单独生成仅本功能使用的 Ed25519 密钥 `key`。在同目录的 `config` 定义 `Host fm27-desktop`，指定游戏机的 `HostName` 和玩家 Windows 用户 `User`。通过已有可信连接核对并固定主机公钥到 `known_hosts`。该目录仅以只读方式挂载到派发容器，目录和文件属主为 UID 10000，权限分别为 0500 和 0400。网页、浏览器和 Hermes 均不需要此密钥。
+3. 核对 `fm27-game.ps1` 中 Steam、游戏路径及 Steam App ID。将脚本装到 Windows 的 `C:\ProgramData\ssh\fm27-game.ps1`，仅管理员与 SYSTEM 可写。备份原公钥文件后，保留其他条目，为该公钥单独配置 `restrict`、`from`（仅助教服务器的实际内网出口地址）和 `command` 强制命令。给命令传固定的 `-Player` 用户名，脚本还会核实登录身份。示意行中的地址、账户和公钥请替换为本机值。
+
+~~~text
+restrict,from="192.0.2.10",command="C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:/ProgramData/ssh/fm27-game.ps1 -Player PLAYER" ssh-ed25519 PUBLIC_KEY fm27-game-control
+~~~
+
+4. 使用受限密钥先复核强制命令、登录用户、错误命令拒绝和目标进程不匹配的处理。脚本忽略客户端命令文本，仅接受标准输入中的状态、启动或带进程身份的退出请求及短期有效时间。部署 Nginx 和网页，重建并更新 `archive`、`dispatcher`。从旧版切换时停用并注销 `FM27-Career-Desktop` 登录任务，核对并移除旧程序、专用配置、`FM27_DESKTOP_TOKEN` 和旧的 `/fm27-desktop` 入口。保留 Windows SSH 服务和原有的个人登录方式。
+5. 网页 `POST ./game` 使用本人认证，操作令牌绑定进程、游戏与续接版本。可见页面读取状态时，超过一分钟的缓存会通过 PostgreSQL 通知现有派发器按需查一次 SSH。没有页面查询和游戏控制操作时，不会发起 SSH 连接。启动和退出共用续接锁，操作先记录再发送。超过 24 秒未发出的请求失效。丢失回执只查状态，禁止重发。停用本功能时在确认无操作后撤销这一条专用公钥及对应私钥。
 
 ## 自动续接
 
