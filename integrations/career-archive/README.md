@@ -79,6 +79,14 @@ Agent 每轮核实现场后读取自动生成的 `COACHING.md`。按需用生涯
 - 试排默认门槛 18/20，有球与无球位置不同取两项较低值。先填首套，再通过增广路调整兼任分配，最多填满 22 个不同人。可切换门槛、纳入其他梯队。排除外租，未核伤停、注册、场上职责与整体实力。存档首发与替补仅代表保存时选择。多个一队阵型时按槽位试算，无法确定的站位不生成深度。
 - 验证范围为 FM27 27.2.0+2531741。固定 [fmsave 0.18.5](https://pypi.org/project/fmsave/0.18.5/) 及 wheel 哈希。该版本只通过部分结构和实档抽查，见[字段与构建说明](https://rhiever.github.io/fmsave/guides/trust.html)。换构建先用受保护副本核对球员编号、首发槽位、位置、合同、租借及赛程，再更新 `windows/save_reader.py`。不直接信任库中未验证的字段。
 
+### 在 Hermes 里复核深度
+
+导入服务用同分支、同球队的存档和执教回读生成项目 `COACHING.md` 的「位置深度与选人」及 `COACHING.json` 的 `snapshot.depth`。在册与剔除已知伤停、资格受限及未核名单后的深度分列。存档落后交班日 1 至 7 天时只参考一线队名单交集，不沿用旧首发、替补或梯队。回档后、文件不符、日期超限时用游戏回读。报名、赛前身体状态和实际战术以当轮回读为准。
+
+用 [位置深度与选人](../../skills/fm27-career-project/references/position-depth.md) 的 `review.py --topic depth` 查缺口。`--shape` 比较实际有球和无球站位，`--xi` 和 `--bench` 复核拟定名单，`--position` 和 `--player` 查兼任、训练和人选，`--out` 试算伤停、外租或出售。18 和 15 是两档比较线。引援前先核替代与提拔，调整训练和战术后按期复查。
+
+部署时把 [position_depth.py](../../skills/fm27-career-project/scripts/position_depth.py) 同一版本放在归档机 `import_hermes.py` 旁与 Hermes 生涯技能的 `scripts/` 下。保留现有技能里的实战笔记，合并生涯、阵容规划和战术执教技能及引用文件。已有项目同步 `init_project.py` 中关于位置深度的 `AGENTS.md` 指引。在两轮之间更新导入脚本与 `relay.py`。核对下一次导入的简报、只读查询和下一次续接指令，原有审批、接单和比赛监控流程不变。
+
 ### 部署存档读取
 
 1. 沿用[游戏控制的 Windows-MCP 凭据](#部署游戏控制)和游戏机已有的 Python 3.14。WSL 在本目录用虚拟环境执行 `python -m pip download --only-binary=:all: --no-deps -d wheels fmsave==0.18.5` 和 `python save_snapshot.py --install wheels/fmsave-0.18.5-py3-none-any.whl`。该命令只在游戏机的用户本地目录 FM27-SaveReader 下写入校验过的脚本和 wheel，不改 Python 环境。改读取脚本后需重新部署对应摘要目录。

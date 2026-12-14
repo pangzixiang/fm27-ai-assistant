@@ -1,0 +1,233 @@
+"""No live MCP, game writes or actual career files in these tests."""
+
+import json
+import runpy
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import import_hermes
+import relay
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "skills/fm27-career-project/scripts"
+depth = runpy.run_path(str(SCRIPTS / "position_depth.py"))
+review = runpy.run_path(str(SCRIPTS / "review.py"))
+DAY = "2033-07-05"
+SHAPE = "GK,DCR,DC,DCL,WBR,DMR,DML,WBL,AMCR,AMCL,ST"
+SLOTS = depth["shape"](SHAPE)
+
+
+def player(pid, ratings, first=True, flags=()):
+    return {
+        "id": pid,
+        "name": f"P{pid}",
+        "first": first,
+        "group": "first" if first else "other",
+        "ratings": ratings,
+        "flags": list(flags),
+    }
+
+
+class PositionDepthTests(unittest.TestCase):
+    def setUp(self):
+        self.state = {
+            "club": "A",
+            "save_branch_key": "active",
+            "game_date": DAY,
+            "save_file": "main.fm",
+            "last_confirmed_save": {"game_date": DAY, "size_bytes": 125},
+        }
+        self.stamp = {"file": "main.fm", "stamp": "1/2/125"}
+        self.players = [
+            player(i + 1, {slot[0]: 20}) for i, slot in enumerate(SLOTS * 2)
+        ]
+        self.a = {
+            "club": "A",
+            "day": DAY,
+            "branch": "active",
+            "roster": self.players,
+            "review": {"guidance": []},
+        }
+        self.save = {
+            "branch": "active",
+            "club": "A",
+            "day": DAY,
+            "saved": "2026-01-01T00:00:00+00:00",
+            "plans": [{"slots": [{"ip": i, "oop": o} for i, o in SLOTS]}],
+            "players": self.players
+            + [
+                player(23, {"WBR": 20}, False),
+                dict(player(24, {"WBR": 20}), group="loanOut"),
+            ],
+            "starters": list(range(1, 12)),
+            "bench": [12, 13, 14],
+        }
+
+    def project(self):
+        return depth["project"](self.a, self.state, self.save, self.stamp)
+
+    def report(self, **args):
+        return depth["report"]({**self.a, "depth": self.project()}, **args)
+
+    def test_two_sides_phase_minimum_and_unknown_or_shared_players(self):
+        slots = depth["shape"]("GK,DCR,DC,DCL,MR/WBR,DMR,DML,WBL,AMCR,AMCL,ST")
+        self.assertEqual(slots[4], ("MR", "WBR"))
+        self.assertEqual(slots[8], ("AMC", "AMC"))
+        self.assertEqual(depth["level"](player(1, {"MR": 20, "WBR": 12}), slots[4]), 12)
+        self.assertEqual(depth["level"](player(1, {"MR": 20, "DR": 20}), slots[4]), 0)
+        with self.assertRaises(ValueError):
+            depth["shape"](SHAPE.replace("WBR", "DRR"))
+        # Reassign the versatile defender to cover the wing. Only one simultaneous seat.
+        players = [
+            player(1, {"DC": 20, "WBR": 20}),
+            player(2, {"DC": 19}),
+            player(3, {"DC": 18}),
+        ]
+        case, assigned = depth["coverage"](players, [("DC", "DC"), ("WBR", "WBR")], 18)
+        self.assertEqual((case["first"], case["rotation"], len(assigned)), (2, 1, 3))
+        both = [player(i, {"DC": 20, "WBR": 20}) for i in (1, 2)]
+        case, _ = depth["coverage"](both, [("DC", "DC"), ("WBR", "WBR")], 18)
+        self.assertEqual(set(case["shared"]), {"DC", "WBR"})
+
+    def test_availability_is_not_a_permanent_gap_and_sales_recompute(self):
+        self.players[4]["flags"] = ["suspended"]
+        r = self.report(position="WBR", player=16)
+        self.assertEqual(r["squad18"]["rotation"], 11)
+        self.assertEqual(r["available18"]["gaps"], {"WBR": 1})
+        self.assertEqual(r["afterExit18"]["gaps"], {"WBR": 1})
+        self.assertEqual(r["player"]["name"], "P16")
+        self.assertIn("WBR", r["savedXI"]["noDirectSub15"])
+        self.assertEqual(r["savedXI"]["check"][0]["flags"], ["suspended"])
+        self.assertEqual([p["id"] for p in r["candidates12"]], [5, 16, 23])
+        r = self.report(out=[5, 16])
+        self.assertEqual(r["squad15"]["first"], 10)
+        self.assertEqual(r["potential18"]["gaps"], {"WBR": 1})
+        with self.assertRaises(ValueError):
+            self.report(out=[24])
+
+    def test_lineup_and_bench_check_uses_supplied_ids(self):
+        xi = self.save["starters"].copy()
+        xi[8] = 999
+        self.players[4]["ratings"]["WBR"] = 16
+        self.players[9]["ratings"] = {"AMR": 20}
+        r = self.report(xi=xi, bench=[12, 16], formation=SHAPE)
+        checks = r["proposed"]["check"]
+        self.assertEqual(
+            [(x["id"], x["fit"]) for x in checks], [(5, 16), (999, None), (10, None)]
+        )
+        self.assertNotIn("GK", r["proposed"]["noDirectSub15"])
+        self.assertNotIn("WBR", r["proposed"]["noDirectSub15"])
+        self.assertIn("WBL", r["proposed"]["noDirectSub15"])
+        with self.assertRaises(ValueError):
+            self.report(xi=xi, bench=[1])
+        self.save["plans"].append(
+            {
+                "slots": [
+                    {"ip": i, "oop": o}
+                    for i, o in depth["shape"](SHAPE.replace("WBR", "DR"))
+                ]
+            }
+        )
+        self.assertNotIn("squad18", self.report())
+        self.assertEqual(self.report(formation=SHAPE)["squad15"]["first"], 11)
+
+    def test_stale_scope_file_and_partial_roster(self):
+        for field, value in [
+            ("club", "B"),
+            ("branch", "other"),
+            ("day", "2033-07-06"),
+            ("day", "2033-06-27"),
+        ]:
+            with self.subTest(field=field):
+                alt = {**self.save, field: value}
+                self.assertIsNone(depth["project"](self.a, self.state, alt, self.stamp))
+        self.stamp["stamp"] = "1/2/126"
+        self.assertIsNone(self.project())
+        self.stamp["stamp"] = "1/2/125"
+        self.stamp["file"] = "other.fm"
+        self.assertIsNone(self.project())
+        self.stamp["file"] = "main.fm"
+        self.a["roster"] = self.players[1:]
+        self.a["truncated"] = True
+        self.assertIn(1, self.report()["verify"])
+        self.save["day"] = "2033-06-29"
+        r = self.report()
+        self.assertTrue(r["truncated"])
+        self.assertNotIn("savedXI", r)
+        self.assertNotIn("potential18", r)
+        self.assertIn("上轮参考", r["note"])
+        self.assertEqual(r["squad18"]["gaps"], {"GK": 1})
+
+    def test_delivery_and_read_only_skill(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE meta(name TEXT PRIMARY KEY,value TEXT)")
+        db.execute("CREATE TABLE packets(branch TEXT,club TEXT,kind TEXT,at TEXT)")
+        for name, value in [("save_snapshot", self.save), ("save_file", self.stamp)]:
+            import_hermes.save(db, name, value)
+        a, brief = import_hermes.depth_delivery(
+            db, self.state, self.a, "标题\n## 训练与轮换"
+        )
+        self.assertNotIn("depth", self.a)
+        self.assertIn("位置深度与选人", brief)
+        self.assertIn("positionDepth", review["select"](a, None, None))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "STATE.json").write_text(json.dumps(self.state))
+            (root / "COACHING.json").write_text(
+                json.dumps({"generatedBy": "fm27-career-archive", "snapshot": a})
+            )
+            before = {p: p.read_bytes() for p in root.iterdir()}
+            cmd = [
+                sys.executable,
+                str(SCRIPTS / "review.py"),
+                "--project",
+                tmp,
+                "--branch",
+                "active",
+                "--club",
+                "A",
+                "--day",
+                DAY,
+                "--topic",
+                "depth",
+            ]
+            result = subprocess.run(
+                [*cmd, "--position", "WBR", "--live-day", "2033-07-06", "--out", "5"],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertIn("跨日参考", json.loads(result.stdout)["note"])
+            for more in (
+                ["--day", "2033-07-06"],
+                ["--live-day", "2033-07-13"],
+                ["--out", "5,5"],
+                ["--watch", "starts", "--action", "not a write"],
+            ):
+                self.assertNotEqual(
+                    subprocess.run(
+                        [*cmd, *more], capture_output=True, check=False
+                    ).returncode,
+                    0,
+                )
+            self.assertEqual(before, {p: p.read_bytes() for p in root.iterdir()})
+        db.execute("INSERT INTO packets VALUES('active','A','rewind','2026-01-02')")
+        self.assertIsNone(
+            import_hermes.depth_delivery(db, self.state, self.a, "标题")[0]["depth"]
+        )
+
+    def test_instructions_reach_new_context(self):
+        text = relay.prompt(DAY, "active")
+        for part in (
+            "position-depth.md",
+            "--topic depth",
+            "双阶段熟练度",
+            "训练",
+            "兼任",
+            "离队",
+        ):
+            self.assertIn(part, text)

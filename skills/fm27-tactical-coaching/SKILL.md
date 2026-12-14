@@ -11,6 +11,10 @@ description: 基于当前 FM27 存档比较阵型、安排训练、诊断球员�
 
 带队先看项目 COACHING.md 的下一轮建议。按 fm27-career-project 的 references/evidence-review.md，用 scripts/review.py 核上次复查和对应主题。赛前对照 opponent、plans、minutes 选一项要验证的假设。临场以实时比分和场上读回为准，待生效不能当已生效。赛后比较 changes 的同一时段前后与 trend，标注同时换人、比分和红牌等影响。训练看 training、growth、room，补强看 market。保留、撤回或待观察要说明证据。只在实际采纳决策时登记 --watch，比赛运行中不为翻档案中断事件监控。
 
+## 位置深度参与选人
+
+在安全的赛前阶段按 fm27-career-project 的 references/position-depth.md 用 scripts/review.py --topic depth。先按现场双阶段站位、伤停和赛事资格试排，再用 --xi 和 --bench 核打算提交的名单。逐项解释低熟练度人选是否值得保留，尤其替补门将、两翼及多面手调走后的原位。核职责和关键属性、体能、近期分钟和承诺，不能按分数机械换人。变阵、关键职责变化或离队后再算，遵守玩家指定打法。把核过的直接替补和连锁调位预案带进比赛，比赛中优先观察和处置，换人前核实时在场名单与余量。
+
 ## 训练和备战
 
 每周首轮、赛后、伤愈或出现训练邮件时用[训练和球员反馈](references/training.md)。先核原因与原计划。无球不满查 `oop`，有球查 `role`，附加专项查 `focus`，负荷查 `intensity`。不要重复清空、为清邮件重设周表或给整批投诉球员改同一个参数。核对下次新反馈。

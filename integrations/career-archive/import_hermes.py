@@ -4,6 +4,7 @@ import argparse
 import datetime as dt
 import json
 import logging
+import runpy
 import sqlite3
 import time
 from contextlib import closing
@@ -18,6 +19,36 @@ import insights
 import recruitment
 import transfers
 from archive import connect, encode, ingest, initialize, key, read_history
+
+
+def depth_delivery(db, state, snapshot, brief):
+    """Publish only to the scoped Hermes brief, never replace game receipts."""
+    saved = value(db, "save_snapshot")
+    if not saved or not snapshot or snapshot.get("club") == "Unemployed":
+        return snapshot, brief
+    # One source also powers the read-only elective simulations in review.py.
+    script = Path(__file__).with_name("position_depth.py")
+    if not script.is_file():
+        script = (
+            Path(__file__).resolve().parents[2]
+            / "skills/fm27-career-project/scripts/position_depth.py"
+        )
+    module = runpy.run_path(str(script))
+    data = module["project"](snapshot, state, saved, value(db, "save_file"))
+    if (
+        data
+        and db.execute(
+            "SELECT 1 FROM packets WHERE branch=? AND club=? AND kind='rewind' AND at>? LIMIT 1",
+            (snapshot["branch"], snapshot["club"], saved["saved"]),
+        ).fetchone()
+    ):
+        data = None
+    delivery = {**snapshot, "depth": data}
+    note = module["brief"](delivery)
+    delivery["depthBrief"] = note
+    section = "\n\n## 位置深度与选人\n\n" + note + "\n"
+    head, marker, rest = brief.partition("## 训练与轮换")
+    return delivery, head.rstrip() + section + "\n" + marker + rest
 
 
 def stamp(timestamp):
@@ -661,7 +692,12 @@ def sync(database, workspace, source):
                     )
             if value(db, "coaching_analysis") != snapshot:
                 save(db, "coaching_analysis", snapshot)
-        coaching.publish(workspace, state, brief, snapshot=snapshot)
+            delivery = snapshot
+            try:
+                delivery, brief = depth_delivery(db, state, snapshot, brief)
+            except (KeyError, TypeError, ValueError, OSError, OverflowError):
+                logging.getLogger(__name__).exception("FM27 depth projection skipped")
+        coaching.publish(workspace, state, brief, snapshot=delivery)
         if snapshot.get("review"):
             try:
                 with connect(database) as db:

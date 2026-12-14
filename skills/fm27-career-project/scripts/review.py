@@ -31,7 +31,8 @@ def recruitment_review(state):
     due, undated, upcoming = [], [], {}
     for number, item in enumerate(items, 1):
         if not isinstance(item, str) or not re.search(
-            r"引援|补强|夏窗|冬窗|转会窗|转会目标|免签|租入|派球探|招募目标|退役|合同到期|到期合同", item
+            r"引援|补强|夏窗|冬窗|转会窗|转会目标|免签|租入|派球探|招募目标|退役|合同到期|到期合同",
+            item,
         ):
             continue
         marker = re.match(r"^\s*\[引援 (\d{4}-\d\d-\d\d)\]", item)
@@ -57,7 +58,7 @@ def recruitment_review(state):
     }
 
 
-def read(root, branch, club, day):
+def read(root, branch, club, day, *, depth_only=False):
     state = json.loads((root / "STATE.json").read_text())
     path = root / "COACHING.json"
     if path.is_symlink() or path.stat().st_size > 8_000_000:
@@ -66,7 +67,7 @@ def read(root, branch, club, day):
     a = obj["snapshot"]
     if (
         obj.get("generatedBy") != "fm27-career-archive"
-        or not a.get("review")
+        or (not depth_only and not a.get("review"))
         or (a["branch"], a["club"], a["day"]) != (branch, club, day)
         or (state["save_branch_key"], state["club"], state["game_date"])
         != (branch, club, day)
@@ -109,6 +110,8 @@ def select(a, topic, player, venue=None, band=None, score=None):
     r = a["review"]
     if not topic:
         result = {"checks": r["guidance"], "review": r.get("trials", [])[:3]}
+        if a.get("depthBrief"):
+            result["positionDepth"] = a["depthBrief"]
         if "recruitmentReview" in a:
             result["recruitmentReview"] = a["recruitmentReview"]
         return result
@@ -223,12 +226,54 @@ def record(root, a, topic, metric, player, action):
     return "已登记复查，不代表游戏已执行"
 
 
+def ids(text):
+    values = [int(v) for v in text.split(",")]
+    if not values or min(values) <= 0 or len(set(values)) != len(values):
+        raise ValueError("名单需用不重复的正整数编号")
+    return values
+
+
+def depth_report(a, args):
+    from position_depth import report
+
+    result = report(
+        a,
+        formation=args.shape,
+        xi=args.xi,
+        bench=args.bench,
+        out=args.out or (),
+        position=args.position,
+        player=args.player,
+    )
+    if args.live_day:
+        live = datetime.date.fromisoformat(args.live_day)
+        delta = (live - datetime.date.fromisoformat(a["day"])).days
+        if not 0 <= delta <= 7 or (
+            result.get("savedDay")
+            and (live - datetime.date.fromisoformat(result["savedDay"])).days > 7
+        ):
+            raise ValueError("现场日期已超出当前接班周期")
+        if delta:
+            result.pop("savedXI", None)
+            result["note"] = (
+                "跨日参考，按当日游戏核名单、阵型、伤停、报名、体况和熟练度。未核的人选不计可用。"
+            )
+            result["liveDay"] = args.live_day
+    return result
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--project", type=Path, required=True)
     for k in ("branch", "club", "day"):
         p.add_argument("--" + k, required=True)
-    p.add_argument("--topic", choices=TOPICS)
+    p.add_argument("--topic", choices=(*TOPICS, "depth"))
+    p.add_argument("--position")
+    p.add_argument("--shape")
+    p.add_argument("--xi", type=ids)
+    p.add_argument("--bench", type=ids)
+    p.add_argument("--out", type=ids)
+    p.add_argument("--live-day")
     p.add_argument("--player", type=int)
     p.add_argument("--venue", choices=["home", "away"])
     p.add_argument("--band", choices=["上游", "中游", "下游"])
@@ -237,8 +282,26 @@ def main():
     p.add_argument("--action")
     args = p.parse_args()
     try:
-        a = read(args.project, args.branch, args.club, args.day)
-        if args.watch or args.action:
+        a = read(
+            args.project,
+            args.branch,
+            args.club,
+            args.day,
+            depth_only=args.topic == "depth",
+        )
+        if args.topic == "depth":
+            if any((args.watch, args.action, args.score, args.band, args.venue)):
+                raise ValueError("位置深度只读，请单独查询")
+            print(
+                json.dumps(
+                    depth_report(a, args), ensure_ascii=False, separators=(",", ":")
+                )
+            )
+        elif any(
+            (args.position, args.shape, args.xi, args.bench, args.out, args.live_day)
+        ):
+            raise ValueError("试排参数只适用 --topic depth")
+        elif args.watch or args.action:
             print(
                 record(
                     args.project, a, args.topic, args.watch, args.player, args.action

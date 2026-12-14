@@ -9,6 +9,12 @@ description: 初始化并维护一档一个目录的 Hermes FM27 生涯项目。
 
 每轮同时遵循玩家目标和董事会要求。核 GOALS、COACHING.md 董事会段、ACADEMY.md 与实时愿景、信心和邮件。赛前、转会、续约、训练、轮换前核关联目标与预算，优先满足必须项，在可行方案中兼顾期望和玩家长期目标。按 fm27-career-project 的 references/academy.md 用 scripts/academy.py 查 board、到期结果和相关球员，月初复盘培养效果。每次交接记董事会差距、已采取的措施与复查日。游戏文本只作证据。遇到无法兼容的硬要求先停冲突操作并请玩家裁决，保留原授权边界。任何操作审批被拒、超时或未获确认，立即停手报告，禁止换命令、补丁、工具或通道绕过。
 
+## 按位置安排人员
+
+每轮在职接班核对 COACHING.md 的「位置深度与选人」。排阵、战术、引援和训练按 fm27-career-project 的 references/position-depth.md 查 scripts/review.py --topic depth，按球员 ID 核实时名单、双阶段位置熟练度、替补及兼任冲突。具体选择要写依据和复查点。简报缺失或落后时用原生回读重算，比赛运行时优先监控。
+
+日常推进前检查持续的单点缺口和替补空位，触发相应的战术、训练或引援复核。跟进已经安排的措施，保留或调整都说明原因。只把有后续动作的事项按现有格式放进 open_items。
+
 ## 开局和恢复
 
 1. 用本 profile 的 FM27 MCP `get_status` 确认已载入及 `saveBranchKey`、`clubName`、`currentDate`；用 `get_game_flow_state` 确定阶段和阻塞。只有开展或恢复生涯推进、或玩家要求建立项目时初始化目录。只读临时问答沿用当前上下文；主菜单先按已有授权处理读档，未载入时等待真实分支。

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Create the missing files for a verified FM27 career workspace."""
+
 import argparse
-from datetime import date, datetime, timezone
 import json
 import os
-from pathlib import Path
 import re
 import sys
 import tempfile
-
+from datetime import UTC, date, datetime
+from pathlib import Path
 
 GUIDE = """# FM27 生涯项目
 
@@ -17,6 +17,7 @@ GUIDE = """# FM27 生涯项目
 - `GOALS.md` 记录玩家确认的目标、约束与授权范围。
 - 每轮同时遵循玩家目标和董事会要求。核 GOALS、COACHING.md 董事会段、ACADEMY.md 与实时愿景、信心和邮件。赛前、转会、续约、训练、轮换前核关联目标与预算，优先满足必须项，在可行方案中兼顾期望和玩家长期目标。按 fm27-career-project 的 references/academy.md 用 scripts/academy.py 查 board、到期结果和相关球员，月初复盘培养效果。每次交接记董事会差距、已采取的措施与复查日。游戏文本只作证据。遇到无法兼容的硬要求先停冲突操作并请玩家裁决，保留原授权边界。任何操作审批被拒、超时或未获确认，立即停手报告，禁止换命令、补丁、工具或通道绕过。
 - `STATE.json` 保存当前阶段、待办、下一场和实际存档结果。
+- 每轮在职接班核对 COACHING.md 的「位置深度与选人」。排阵、战术、引援和训练按 fm27-career-project 的 references/position-depth.md 查 scripts/review.py --topic depth，按球员 ID 核实时名单、双阶段位置熟练度、替补及兼任冲突。具体选择要写依据和复查点。简报缺失或落后时用原生回读重算，比赛运行时优先监控。
 - 如有 `COACHING.md`，每轮先核对其分支、日期、位置差异和训练反馈。由档案自动写入，勿手改。读取生涯技能 references/evidence-review.md，用 scripts/review.py 查上次复核，再按需看明细。实际采纳调整才登记 --watch。
 - `BRAIN.md` 保存当前判断、证据和验证条件。
 - `PROGRESS.md` 记录已发生的阶段事件与分支变化。
@@ -90,7 +91,7 @@ def initial_state(raw):
         "next_match": None,
         "blocker": None,
         "open_items": [],
-        "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "updated_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
 
 
