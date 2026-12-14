@@ -139,11 +139,19 @@ public sealed class McpBridgeAcceptanceTests
             var client = new JsonRpcClient(http);
             await client.InitializeAsync();
 
+            const string quote = "罗马 \"球员\" \\u8F6C\n<标记> & 😄";
             var moment = await client.CallAsync("tools/call", new { name = "story_moment",
-                arguments = new { operation = "record", title = "Derby winner", summary = "Scored in stoppage time.", category = "goal", take_screenshot = true } });
+                arguments = new { operation = "record", title = "罗马德比制胜球", summary = "补时进球 · João ⚽", quote = quote, category = "goal", take_screenshot = true } });
             Assert.False(moment.GetProperty("isError").GetBoolean());
             var momentData = moment.GetProperty("structuredContent");
             Assert.True(momentData.GetProperty("ok").GetBoolean());
+            var text = moment.GetProperty("content")[0].GetProperty("text").GetString()!;
+            Assert.Contains("罗马德比制胜球", text);
+            Assert.Contains("补时进球 · João", text);
+            Assert.DoesNotContain("<标记>", text);
+            using var parsed = JsonDocument.Parse(text);
+            Assert.True(JsonElement.DeepEquals(momentData, parsed.RootElement));
+            Assert.Equal(quote, parsed.RootElement.GetProperty("moment").GetProperty("quote").GetString());
             Assert.Equal(JsonValueKind.Null, momentData.GetProperty("screenshot").ValueKind);
             Assert.Equal(JsonValueKind.Null, momentData.GetProperty("moment").GetProperty("screenshotPath").ValueKind);
             Assert.All(moment.GetProperty("content").EnumerateArray(), b => Assert.Equal("text", b.GetProperty("type").GetString()));

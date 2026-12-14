@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.8] - 2026-12-14
+
+- MCP 文本结果减少中文转义，保留结构化结果和原有回执。
+- Hermes 可选插件仅在助教站自动派发的回合精简工具定义。手动聊天仍使用原工具清单。
+
 ## [2.3.7] - 2026-12-14
 
 - 转会和租借报价直接核对原生开价按钮。球员承诺的金额确认不再覆盖报价。找不到可用操作时记录可见提示和按钮状态。

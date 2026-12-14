@@ -1,0 +1,5 @@
+name: fm27_dispatch_tools
+manifest_version: 1
+version: 1.0.0
+description: Trim unrelated tool definitions on active FM27 career dispatches.
+kind: standalone

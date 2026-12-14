@@ -4,6 +4,10 @@
 
 An MCP server for Football Manager 27 on Windows. Open the game from Steam and use your own agent session for game data and previews. After you confirm a change, the MCP submits it and reads back the result from FM27.
 
+## v2.3.8
+
+MCP text results keep Chinese characters readable and preserve structured data and receipts. The career dispatcher can use a smaller tool list for automatic turns. See the [deployment guide](integrations/career-archive/README.md#自动续接).
+
 ## v2.3.7
 
 Transfer and loan bids check the native offer button independently of player promises. Failed bids include visible form details. Hermes tracks league transfer windows and cup registration deadlines separately and follows up on recruitment targets.

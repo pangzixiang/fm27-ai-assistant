@@ -1,5 +1,7 @@
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Unicode;
 using Fm27AiAssistant.Core.Agent;
 using Fm27AiAssistant.Core.Llm;
 using ModelContextProtocol.Protocol;
@@ -9,6 +11,12 @@ namespace Fm27AiAssistant.Mcp;
 
 internal sealed class FmMcpTool : McpServerTool
 {
+    // Only the model-facing text needs readable Unicode. Keep the structured payload and receipt bytes intact.
+    private static readonly JsonSerializerOptions TextJson = new()
+    {
+        Encoder = JavaScriptEncoder.Create(UnicodeRanges.All)
+    };
+
     private readonly GameToolSession _session;
 
     public static IEnumerable<LlmToolDefinition> Definitions => GameToolCatalog.McpDefinitions.Concat(new[]
@@ -76,7 +84,7 @@ internal sealed class FmMcpTool : McpServerTool
                 cancellationToken: ct);
         }
         var (data, error, png) = await _session.InvokeAsync(request.Server.SessionId, ProtocolTool.Name, arguments, cancellationToken, reportProgress);
-        var metadata = new TextContentBlock { Text = data.GetRawText() };
+        var metadata = new TextContentBlock { Text = JsonSerializer.Serialize(data, TextJson) };
         return new CallToolResult
         {
             IsError = error,

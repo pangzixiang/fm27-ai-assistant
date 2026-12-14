@@ -56,6 +56,9 @@ with ZipFile(hermes_archive, "w", ZIP_DEFLATED, compresslevel=6) as bundle:
     for name in ("HOOK.yaml", "handler.py", "SOUL-addendum.md", "README.md"):
         bundle.write(integration / name, f"fm27-career-rotation/{name}")
     bundle.write(integration.parent / "fm27-career-context/SOUL.md", "fm27-career-context/SOUL.md")
+    for name in ("plugin.yaml", "__init__.py", "README.md"):
+        plugin = Path("fm27_dispatch_tools") / name
+        bundle.write(integration.parent / plugin, plugin.as_posix())
     for skill in ("fm27-mcp-use", "fm27-career-project", "fm27-tactical-coaching", "fm27-squad-planning"):
         for item in sorted((Path("skills") / skill).rglob("*")):
             if item.is_file() and "__pycache__" not in item.parts and item.suffix != ".pyc":
