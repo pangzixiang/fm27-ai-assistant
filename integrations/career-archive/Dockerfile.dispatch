@@ -4,6 +4,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY requirements-collector.txt ./
 RUN --mount=type=bind,source=wheels,target=/wheels pip install --no-cache-dir --no-index --find-links=/wheels --require-hashes -r requirements-collector.txt
-COPY archive.py pgstore.py collector.py game.py screen.py dispatcher.py dispatch_proof.py dispatch_issues.py ./
+COPY --chmod=0644 archive.py pgstore.py collector.py game.py screen.py dispatcher.py dispatch_proof.py dispatch_issues.py ./
 USER 10000:10000
 CMD ["python","dispatcher.py"]
