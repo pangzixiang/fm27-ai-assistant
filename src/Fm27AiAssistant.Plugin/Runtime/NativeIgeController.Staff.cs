@@ -71,13 +71,27 @@ internal static partial class NativeIgeController
         var path = GameStateReader.StaffSearchPath(id.Value);
         var pinned = BindingAccess.TryGetValue(path)?.Get()?.TryCast<PersonReference>();
         if (pinned is null || FindIgePanelRootOnMainThread() is not { } root) return false;
-        var current = BindingAccess.TryGetValue("IGE.IGEObject")?.Get()?.TryCast<PersonReference>() ??
-            Resources.FindObjectsOfTypeAll<IGEModule>().FirstOrDefault(m => m?.m_igePanelRef is not null)
-                ?.m_igeObject?.Value?.TryCast<PersonReference>();
+        var current = BindingAccess.TryGetValue("IGE.IGEObject")?.Get()?.TryCast<PersonReference>();
+        if (current is null)
+        {
+            var module = Resources.FindObjectsOfTypeAll<IGEModule>().FirstOrDefault(m =>
+                m?.m_igePanelRef is not null && m.m_currentPanelIndex == IGEModule.IGEPanelIndex.Person);
+            current = module?.m_igeObject?.Value?.TryCast<PersonReference>();
+            if (current is null)
+            {
+                // A staff profile opened from search uses the report layer. Its stored
+                // reference alone can be stale, so also check the currently viewed profile.
+                var report = module?.m_reportLayerIGEObject?.TryCast<PersonReference>();
+                var viewed = BindingAccess.TryGetValue("gameworldsubtabsandbookmarks.CurrentViewedPlayer")
+                    ?.Get()?.TryCast<PersonReference>();
+                if (report is null || viewed?.CombinedIndexAndType != report.CombinedIndexAndType) return false;
+                current = report;
+            }
+        }
         return StaffIgeRead.MatchesReference(id.Value, EditingName(root, out _),
             BindingAccess.TryReadOrBindString($"{path}.UniqueId", ref bound),
             BindingAccess.TryReadOrBindString($"{path}.Name", ref bound),
-            current?.CombinedIndexAndType, pinned.CombinedIndexAndType);
+            current.CombinedIndexAndType, pinned.CombinedIndexAndType);
     }
 
     private static async Task<bool> WaitForStaffEditorAsync(string? name, int? id, CancellationToken ct)
