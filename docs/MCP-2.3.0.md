@@ -2,6 +2,12 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.7 的转会与租借报价
+
+- 在同一搜索页核对球员 ID、姓名和俱乐部，检查预算和在途报价。`propose_transfer_action(section="bid")` 按原生报价界面可用的唯一开价按钮提交。`get_active_conversation` 在该页面可能暂时显示 `TransferOffer`。不要使用普通谈话操作代为报价。
+- 发送后先查原提案。`submittedToGame=true` 且 `Applied` 表示游戏确认已送出。等待退出会谈后用 `get_transfers_and_contracts(section="offers", allow_navigation=true)` 核对本人、方向、金额和 `OfferMade`，再查回信。被动读取的 `ui-offer-*` 只涵盖当前可见部分，可能把「转会」当作名称，不足以据此重报或撤回。
+- 发送前被拒时核实 `submittedToGame`、原生费用、按钮状态和页面可见提示。必要时在离开页面前用 `get_screen_snapshot` 核对。工具无法确认具体限制时按故障规则处理。杯赛报名、临时窗口、主转会窗与到队时间分别记录。主窗日期应来自当前赛季规则或完整通知。
+
 ## 2.3.6 的续接与停手
 
 - 自动续接把派发请求末尾的 32 位小写十六进制字符传给 `set_autonomy_policy(request_scope=...)`。回执和 `get_status` 返回 `requestScope`。本轮 `request_id` 用不重复的 1 至 63 位短号。服务端以 `范围.短号` 持久化，`check_proposal` 兼容本轮短号。重连要恢复同一范围，跨轮查回执使用原来的完整 `requestId`。不传范围即恢复全局编号。`RequestIdConflict` 不提交，原回执仍有效。操作结果不明时勿用新编号再试。

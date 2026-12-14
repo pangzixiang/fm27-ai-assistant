@@ -502,8 +502,17 @@ internal static class NativeInboxAndTalk
                 }
             }
 
-            // Read StandardButton and SpeakToAction dropdown options in a single deterministic order.
             var elements = NativeUiTableHelper.AllElements();
+            // Offer controls share both SpeakToAction and cash increment/decrement events
+            // with player promises. Only the bid path may press these buttons.
+            if (NativeClubAndTransfers.IsOfferScreenOpenOnMainThread(elements))
+                return new ConversationSnapshot
+                {
+                    IsActive = true, ConversationType = "TransferOffer", Title = "TransferOffer",
+                    Note = TransferBidRules.EditorNote
+                };
+
+            // Read StandardButton and SpeakToAction dropdown options in a single deterministic order.
             foreach (var el in elements)
             {
                 if (el.TryCast<SIButton>() is { } btn)
@@ -635,6 +644,9 @@ internal static class NativeInboxAndTalk
         if (step.Parameters.TryGetValue("expectedConversationKey", out var key) && key != before.ConversationKey ||
             !string.IsNullOrWhiteSpace(gesture) && before.AvailableGestures.Count(g => string.Equals(g, gesture, StringComparison.OrdinalIgnoreCase)) != 1)
             return new GameActionApplyResult { ObservedStatus = VerificationStatus.Stale, Message = "Question, choices or gesture changed. Read the returned conversation." };
+
+        if (before.Note == TransferBidRules.EditorNote)
+            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Rejected, Message = TransferBidRules.EditorNote };
 
         if (before.Note == ConversationOptionRules.CashPanelNote &&
             (action != "reply" || optionIndex != 0 || key != before.ConversationKey || gesture is not null))

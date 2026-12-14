@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.7] - 2026-12-14
+
+- 转会和租借报价直接核对原生开价按钮。球员承诺的金额确认不再覆盖报价。找不到可用操作时记录可见提示和按钮状态。
+- Hermes 分别核实主转会窗、临时短窗、球员到队与赛事报名，持续跟进尚未补齐的位置。
+
 ## [2.3.6] - 2026-12-13
 
 - 开球读取交接阶段。收件箱等待完整邮件面板和按钮，全部已读以未读数归零为准。

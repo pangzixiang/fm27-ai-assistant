@@ -823,8 +823,9 @@ internal static partial class NativeClubAndTransfers
 
         var submitted = await MainThreadDispatcher.RunAsync(() =>
             (fee is null || ReadBidFeeOnMainThread() == fee) &&
+            NativeGameFlow.ReadActiveDialogOnMainThread()?.IsOpen != true &&
             FindBidSendOptionOnMainThread() is { } send &&
-            NativeInboxAndTalk.TryRespondConversationOnMainThread("reply", send, null), ct);
+            NativeUiTableHelper.ClickButton(send), ct);
         if (!submitted)
             return await BidUnavailableAsync("FM27 did not accept the verified offer submission.", ct, freeAgentNote);
 
@@ -832,8 +833,9 @@ internal static partial class NativeClubAndTransfers
             FindBidSendOptionOnMainThread() is null, ct);
         if (acknowledged)
         {
-            await MainThreadDispatcher.RunAsync(() => FindBidExitOptionOnMainThread() is { } close &&
-                NativeInboxAndTalk.TryRespondConversationOnMainThread("reply", close, null), ct);
+            await MainThreadDispatcher.RunAsync(() => NativeGameFlow.ReadActiveDialogOnMainThread()?.IsOpen != true &&
+                FindBidSendOptionOnMainThread() is null && FindBidExitOptionOnMainThread() is { } close &&
+                NativeUiTableHelper.ClickButton(close), ct);
         }
         var dialog = acknowledged ? null : await MainThreadDispatcher.RunAsync(NativeGameFlow.ReadActiveDialogOnMainThread, ct);
         return new GameActionApplyResult
@@ -866,11 +868,11 @@ internal static partial class NativeClubAndTransfers
 
     private static async Task<GameActionApplyResult> BidUnavailableAsync(string message, CancellationToken ct, string extraNote = "")
     {
-        var (dialog, fee, ready) = await MainThreadDispatcher.RunAsync(() =>
-            (NativeGameFlow.ReadActiveDialogOnMainThread(), ReadBidFeeOnMainThread(), FindBidSendOptionOnMainThread() is not null), ct);
+        var (dialog, fee, ready, detail) = await MainThreadDispatcher.RunAsync(() =>
+            (NativeGameFlow.ReadActiveDialogOnMainThread(), ReadBidFeeOnMainThread(), FindBidSendOptionOnMainThread() is not null, DescribeBidOnMainThread()), ct);
         return RejectRecruitment((dialog is { IsOpen: true }
             ? $"{message} FM27 dialog: {dialog.Title} {dialog.Body}"
-            : $"{message} Native fee: {fee?.ToString() ?? "unavailable"}, send available: {ready}.") + extraNote);
+            : $"{message} Native fee: {fee?.ToString() ?? "unavailable"}, send available: {ready}. {detail}") + extraNote);
     }
 
     private static FM.UI.Widgets.FMCombobox? FindBidFeeOnMainThread()
@@ -912,19 +914,41 @@ internal static partial class NativeClubAndTransfers
         return null;
     }
 
-    private static int? FindBidSendOptionOnMainThread() =>
-        IsOfferScreenOpenOnMainThread() ? FindBidConversationOptionOnMainThread("开价", "提出报价", "Make Offer", "Make an Offer") : null;
+    private static SIButton? FindBidSendOptionOnMainThread() => FindBidButtonOnMainThread(exit: false);
 
-    private static int? FindBidExitOptionOnMainThread() =>
-        FindBidConversationOptionOnMainThread("退出会谈", "Exit Talks", "Leave Talks");
+    private static SIButton? FindBidExitOptionOnMainThread() => FindBidButtonOnMainThread(exit: true);
 
-    private static int? FindBidConversationOptionOnMainThread(params string[] labels)
+    private static SIButton? FindBidButtonOnMainThread(bool exit)
     {
-        var conversation = NativeInboxAndTalk.ReadActiveConversationOnMainThread();
-        var matches = conversation.Options.Where(option => option.IsEnabled &&
-            labels.Contains(option.Text.Trim(), StringComparer.OrdinalIgnoreCase)).Take(2).ToArray();
-        return conversation.IsActive && matches.Length == 1 ? matches[0].Index : null;
+        var elements = NativeUiTableHelper.AllElements();
+        return TransferBidRules.SelectButton(ReadBidButtons(elements), IsOfferScreenOpenOnMainThread(elements), exit);
     }
+
+    private static IEnumerable<(SIButton Button, string Text, bool Enabled)> ReadBidButtons(List<VisualElement> elements)
+    {
+        foreach (var el in elements)
+        {
+            if (el.name != "StandardButton" || el.TryCast<SIButton>() is not { } button ||
+                !NativeUiTableHelper.IsShown(button) ||
+                !NativeGameFlow.DescribeButtonEvents(button).Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase))
+                continue;
+            yield return (button, NativeGameFlow.ReadButtonText(button), button.enabledInHierarchy);
+        }
+    }
+
+    private static string DescribeBidOnMainThread()
+    {
+        var elements = NativeUiTableHelper.AllElements();
+        var actions = ReadBidButtons(elements).Take(8).Select(x => $"{x.Text} (enabled={x.Enabled})");
+        var hints = elements.Select(e => e.TryCast<TextElement>()).Where(e => e is not null && NativeUiTableHelper.IsShown(e))
+            .Select(NativeUiTableHelper.ReadPlainText).Where(t => t.Length is > 0 and <= 400 &&
+                BidHintKeywords.Any(key => t.Contains(key, StringComparison.OrdinalIgnoreCase))).Distinct().Take(5);
+        return $"Offer editor: {IsOfferScreenOpenOnMainThread(elements)}. Native actions: [{string.Join(", ", actions)}]. " +
+            $"Visible text: [{string.Join(" | ", hints)}]. Check the form before leaving. A missing button alone does not establish a closed transfer window.";
+    }
+
+    private static readonly string[] BidHintKeywords =
+        ["财政公平", "财务公平", "上限", "无法", "不足", "转会窗", "预算", "financial fair play", "limit", "cannot", "budget", "transfer window"];
 
     public static async Task<GameActionApplyResult> ExecuteRealPlayerTransferStatusAsync(ActionStep step, CancellationToken ct)
     {
@@ -2174,11 +2198,7 @@ internal static partial class NativeClubAndTransfers
         Message = message
     };
 
-    private static bool IsOfferScreenOpenOnMainThread()
-    {
-        foreach (var el in NativeUiTableHelper.AllElements())
-            if (NativeUiTableHelper.IsShown(el) && el.name is "Text_TotalCostValue" or "transfer-offer-button" or "loan-offer-button")
-                return true;
-        return false;
-    }
+    internal static bool IsOfferScreenOpenOnMainThread(List<VisualElement>? elements = null) =>
+        (elements ?? NativeUiTableHelper.AllElements()).Any(el =>
+            TransferBidRules.IsEditorMarker(el.name) && NativeUiTableHelper.IsShown(el));
 }

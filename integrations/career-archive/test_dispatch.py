@@ -77,6 +77,14 @@ class ProofTests(unittest.TestCase):
     def test_calendar_budget_across_new_year(self):
         self.assertIn("2032-01-05", relay.prompt("2031-12-29", START["branch"]))
 
+    def test_cup_deadline_does_not_end_league_recruitment(self):
+        text = relay.prompt("2033-06-11", START["branch"])
+        self.assertIn("本队联赛主转会窗、临时短窗、杯赛报名与到队日", text)
+        self.assertIn("不能证明主窗关闭", text)
+        self.assertIn("保留引援待办", text)
+        self.assertIn("先核在途交易", text)
+        self.assertIn("不能重复报价", text)
+
     def test_only_validated_ticket_ids_cross_the_reset(self):
         payload = {
             "request": "fm27-site-" + "a" * 32,

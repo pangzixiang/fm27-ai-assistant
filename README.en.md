@@ -4,6 +4,10 @@
 
 An MCP server for Football Manager 27 on Windows. Open the game from Steam and use your own agent session for game data and previews. After you confirm a change, the MCP submits it and reads back the result from FM27.
 
+## v2.3.7
+
+Transfer and loan bids check the native offer button independently of player promises. Failed bids include visible form details. Hermes tracks league transfer windows and cup registration deadlines separately and follows up on recruitment targets.
+
 ## v2.3.6
 
 Kickoff, inbox and cash confirmations now expose the state needed to avoid duplicate input. The career dispatcher uses per-turn request scopes and pauses on fault reports. Player searches support grouped positions and pagination. See the [MCP guide](docs/MCP-2.3.0.md).
