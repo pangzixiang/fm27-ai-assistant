@@ -53,6 +53,86 @@ class Reports(unittest.TestCase):
             ]
         )
 
+    def inbox(self, request_id, *, success=False, args=None, result=None):
+        call = {
+            "message_id": "1676740",
+            "expected_subject": "佛罗伦萨求租菲奥里尼",
+            "action_id": "拒绝",
+            "request_id": request_id,
+            **(args or {}),
+        }
+        mid = call["message_id"]
+        receipt = {
+            "ok": success,
+            "status": "Applied" if success else "Failed",
+            "submitted": success,
+            "requestId": "a" * 32 + "." + request_id,
+            "requestSaveBranchKey": "main",
+            "flowState": {
+                "isLoaded": True,
+                "currentDate": "2033-07-13",
+                "saveBranchKey": "main",
+            },
+            "messageId": mid,
+            "message": f"Inbox message '{mid}' not found.",
+        }
+        if success:
+            receipt.update(
+                message=f"Submitted '{call['action_id']}' on '{call['expected_subject']}': mustRespond 1->0.",
+                readbackAfter="mustRespond 1->0",
+            )
+        self.call("respond_inbox_message", call, {**receipt, **(result or {})})
+
+    def test_only_same_inbox_lookup_is_grouped_and_exact_verified_retry_clears_it(self):
+        opts = {"request": "fm27-site-" + "a" * 32, "branch": "main"}
+        self.inbox("a2")
+        self.inbox("a3")
+        self.assertEqual(len(missing(self.messages)), 2)
+        ((_, detail),) = missing(self.messages, **opts).values()
+        self.assertIn("request_id=a2", detail)
+        self.assertIn("request_id=a3", detail)
+        for index, other in enumerate(
+            [
+                {"message_id": "1678720"},
+                {"action_id": "同意"},
+                {"expected_subject": "狼队希望租借菲奥里尼"},
+            ]
+        ):
+            self.inbox(f"b{index}", success=True, args=other)
+            self.assertTrue(missing(self.messages, **opts))
+        for index, other in enumerate(
+            [
+                {"requestSaveBranchKey": "elsewhere"},
+                {"requestId": "b" * 32 + ".a4"},
+                {"submitted": False},
+                {"readbackAfter": ""},
+                {"message": "ok"},
+                {
+                    "flowState": {
+                        "isLoaded": True,
+                        "currentDate": "2033-07-14",
+                        "saveBranchKey": "main",
+                    }
+                },
+            ]
+        ):
+            self.inbox(f"c{index}", success=True, result=other)
+            self.assertTrue(missing(self.messages, **opts))
+        self.inbox("a4", success=True)
+        self.assertFalse(missing(self.messages, **opts))
+
+    def test_distinct_or_uncertain_inbox_actions_are_never_coalesced(self):
+        opts = {"request": "fm27-site-" + "a" * 32, "branch": "main"}
+        self.inbox("a2")
+        self.inbox("a3", args={"message_id": "1678720"})
+        self.inbox("a4", args={"action_id": "同意"})
+        self.inbox("a5", result={"submitted": None})
+        self.inbox("a6", result={"message": "inbox button failed"})
+        self.inbox("a7", result={"status": "UnknownOutcome"})
+        self.assertEqual(len(missing(self.messages, **opts)), 6)
+        self.inbox("a8", success=True)
+        self.assertEqual(len(missing(self.messages, **opts)), 5)
+
     def test_only_complete_matching_scoped_receipt_can_settle_a_timeout(self):
         scope, pid = "a" * 32, "0b1c2d3e4f"
         tool = "propose_transfer_action"

@@ -19,6 +19,41 @@ public static class InboxMessageReadRules
     public const int MaxPollsPerAttempt = 20;
     public const int NonMustRespondMinPollsForBody = 4;
 
+    public static bool IsMessagesTab(string? label)
+    {
+        var parts = label?.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return parts is { Length: 1 or 2 } &&
+            (parts.Length == 1 || int.TryParse(parts[1], out var count) && count >= 0) &&
+            (parts[0] == "消息" || parts[0].Equals("Messages", StringComparison.OrdinalIgnoreCase) ||
+             parts[0].Equals("Inbox", StringComparison.OrdinalIgnoreCase));
+    }
+
+    // A Portal tab is only a route. Its presence says nothing about the message pane.
+    public static bool ShouldOpenMessages(bool contentReady, bool tabClicked, bool bookmarkOpened, int poll) =>
+        !contentReady && !bookmarkOpened && (!tabClicked || poll >= 5);
+
+    // Look through the virtualized rows only after a normal selection attempt failed.
+    // Leave two polls for the last viewport to mount and never disturb a selected row.
+    public static float? InboxScrollPosition(int attempt, int poll) =>
+        attempt == 1 && poll >= 2 && poll <= MaxPollsPerAttempt - 4 && poll % 2 == 0
+            ? (poll - 2f) / (MaxPollsPerAttempt - 6) : null;
+
+    public static bool IsMissingFromLoadedList(string messageId, bool contentReady, bool bindingPresent,
+        IEnumerable<string> visibleIds)
+    {
+        if (!contentReady || bindingPresent || !long.TryParse(messageId, out var id) || id <= 0) return false;
+        var populated = false;
+        foreach (var other in visibleIds)
+        {
+            // Portal tiles and the selected message header are also bound as NewsItem.
+            // Their path fallback is neither a numeric inbox row nor evidence of a loaded list.
+            if (other.EndsWith(".NewsItem", StringComparison.Ordinal)) continue;
+            if (!long.TryParse(other, out var visible) || visible <= 0 || visible == id) return false;
+            populated = true;
+        }
+        return populated;
+    }
+
     public static bool IsTeamMeeting(string subject) =>
         subject.Trim() == "召开球队会议" || subject.Trim().Equals("Hold a Team Meeting", StringComparison.OrdinalIgnoreCase);
 
@@ -44,6 +79,18 @@ public static class InboxMessageReadRules
     public static bool IsUnread(string subject, bool? read, bool canRespond, bool responded) =>
         !CompletedPress(subject, responded) &&
         (read == false || read is null && (canRespond || !IsPressInvitation(subject)));
+
+    public static string? ResolveEnabledAction(InboxMessageDetailSnapshot detail, string requested)
+    {
+        var wanted = requested.Trim();
+        if (!detail.Found || wanted.Length == 0) return null;
+        var enabled = detail.Actions.Where(a => a.IsEnabled).Select(a => a.ActionId.Trim()).ToList();
+        var exact = enabled.FirstOrDefault(id => id.Equals(wanted, StringComparison.OrdinalIgnoreCase));
+        if (exact != null) return exact;
+        // Support a complete unprefixed dropdown choice only if it identifies one control.
+        var choices = enabled.Where(id => id.EndsWith(": " + wanted, StringComparison.OrdinalIgnoreCase)).ToList();
+        return choices.Count == 1 ? choices[0] : null;
+    }
 
     public static bool HasEnabledAction(InboxMessageDetailSnapshot detail) =>
         detail.Actions.Any(action => action.IsEnabled);

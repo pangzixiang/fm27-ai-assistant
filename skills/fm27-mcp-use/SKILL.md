@@ -93,6 +93,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 - **引援、转会与合同续约**：
   - 检索与球探：`search_database(entity="players"|"staff", ...)`（自由身看 `isFreeAgent=true` & `canBeOfferedContract=true`）、`manage_shortlist_and_scouting`。
   - 查报价与谈判：`get_transfers_and_contracts(section="offers"|"contract_negotiation", player=...)`。
+  - **邮件与报价** 先核对当前报价来源。仅有 `ta:p…:r…` 时按最新转会行和完整球员名回复，邮件用于查俱乐部和条款。行号会变，同一球员可能有多份报价。回复邮件前重读原编号、完整主题和可用动作。未找到或 `Stale` 时先核对原回执，切勿只换请求号重发。结果不明先停手。
   - 转会操作：`propose_transfer_action(section="bid"|"respond_offer"|"player_status", ...)`（若报价带 `inboxMessageId` 用 `respond_inbox_message`，带 `ta:p*:r*` 用 `section="respond_offer"` 传 `offer_id` + `expected_player`）。
   - 转会与租借报价应由原生报价页提交。遇到 TransferOffer 时不要用普通谈话代为开价。先查原提案的 submittedToGame 和转会活动，再用 get_screen_snapshot 核对当前表单、可用按钮和限制全文。send available: False 仅说明未找到可用按钮，不能推断主转会窗关闭。原因不明按故障规则上报。未确认前不得重报。
   - **转会合同** 报价获接受后先查 `get_transfers_and_contracts(section="contract_negotiation",allow_navigation=false)`。确认尚未开始才从原邮件核对主题和「开始合同协商」。会谈期间不要导航到收件箱或转会页。核对 `playerId` 和全名，保留编号，按完整选项设置上场时间。确认承诺后单独审阅条款。面板消失先查弹窗、原提案与原邮件，不重报、不改用续约、不用退出谈判排错。

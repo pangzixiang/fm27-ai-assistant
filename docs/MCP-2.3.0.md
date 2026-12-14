@@ -2,6 +2,12 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.12 的收件箱
+
+`navigate_to_screen(screen="inbox")` 以 `pageReady` 表示消息面板就绪。用 `get_inbox(mode="message",message_id=原编号,allow_navigation=true)` 核对主题、正文及可用动作。编号不在已加载的当前列表或点击前选中邮件变化时，`respond_inbox_message` 会返回 `Stale` 和 `submitted=false`。先核实原处理结果，避免换请求号重试。
+
+转会和租借按最新报价的来源选择入口。活动列表的 `ta:p…:r…` 是当次行位置。回复前核对完整球员名、俱乐部、报价与竞争报价。不要用另一封邮件的编号代替报价编号。对同人多份报价须逐一核实。
+
 ## 2.3.11 的转会合同
 
 俱乐部接受报价后，先用 `get_transfers_and_contracts(section="contract_negotiation",allow_navigation=false)` 查看当前会谈。尚未开始时，核对原邮件的消息编号、主题和「开始合同协商」动作。进入谈判后留在当前面板，避免导航到转会或收件箱。按当前报告核对 `playerId` 和 `playerName`。编号缺失或与目标冲突时停止写入。

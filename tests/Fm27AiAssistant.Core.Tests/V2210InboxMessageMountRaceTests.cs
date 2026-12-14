@@ -6,6 +6,76 @@ namespace Fm27AiAssistant.Core.Tests;
 
 public sealed class V2210InboxMessageMountRaceTests
 {
+    [Theory]
+    [InlineData("消息", true)]
+    [InlineData("消息 18", true)]
+    [InlineData("Messages 0", true)]
+    [InlineData("Inbox 3", true)]
+    [InlineData("消息设置", false)]
+    [InlineData("Inbox Tasks", false)]
+    [InlineData("未读 2", false)]
+    public void RecognizesOnlyMessageTabsWithOptionalCount(string label, bool expected) =>
+        Assert.Equal(expected, InboxMessageReadRules.IsMessagesTab(label));
+
+    [Fact]
+    public void PortalTabAloneMustOpenAndWaitForMessages()
+    {
+        Assert.True(InboxMessageReadRules.ShouldOpenMessages(false, false, false, 0));
+        Assert.False(InboxMessageReadRules.ShouldOpenMessages(false, true, false, 4));
+        Assert.True(InboxMessageReadRules.ShouldOpenMessages(false, true, false, 5));
+        Assert.False(InboxMessageReadRules.ShouldOpenMessages(false, true, true, 6));
+        Assert.False(InboxMessageReadRules.ShouldOpenMessages(true, false, false, 0));
+        Assert.False(InboxMessageReadRules.ShouldOpenMessages(true, true, false, 6));
+    }
+
+    [Fact]
+    public void VirtualizedInboxVisitsBothEndsOnlyOnSecondAttempt()
+    {
+        var polls = Enumerable.Range(0, InboxMessageReadRules.MaxPollsPerAttempt);
+        Assert.All(polls, i => Assert.Null(InboxMessageReadRules.InboxScrollPosition(0, i)));
+        var positions = polls.Select(i => InboxMessageReadRules.InboxScrollPosition(1, i)).OfType<float>().ToArray();
+        Assert.Equal(0f, positions.First());
+        Assert.Equal(1f, positions.Last());
+        Assert.Equal(positions.OrderBy(x => x).Distinct(), positions);
+        Assert.Null(InboxMessageReadRules.InboxScrollPosition(1, InboxMessageReadRules.MaxPollsPerAttempt - 2));
+        Assert.False(InboxMessageReadRules.ShouldClickInboxRow(true, false, 4, false));
+        Assert.False(InboxMessageReadRules.ShouldClickInboxRow(false, false, 4, true));
+    }
+
+    [Fact]
+    public void MissingIdRequiresALoadedPopulatedInboxAndNoMatchingBinding()
+    {
+        const string id = "1676740";
+        Assert.True(InboxMessageReadRules.IsMissingFromLoadedList(id, true, false, ["1676746", "1678720"]));
+        Assert.False(InboxMessageReadRules.IsMissingFromLoadedList(id, false, false, ["1676746"]));
+        Assert.False(InboxMessageReadRules.IsMissingFromLoadedList(id, true, true, ["1676746"]));
+        Assert.False(InboxMessageReadRules.IsMissingFromLoadedList(id, true, false, []));
+        Assert.False(InboxMessageReadRules.IsMissingFromLoadedList(id, true, false, ["1676746", id]));
+        Assert.False(InboxMessageReadRules.IsMissingFromLoadedList(id, true, false, ["1676746", "path"]));
+        Assert.False(InboxMessageReadRules.IsMissingFromLoadedList("invalid", true, false, ["1676746"]));
+        Assert.True(InboxMessageReadRules.IsMissingFromLoadedList(id, true, false,
+            ["1676746", "PortalScreen.StoriesList.NewsItem", "Messages.SenderArea.NewsItem"]));
+        Assert.False(InboxMessageReadRules.IsMissingFromLoadedList(id, true, false, ["PortalScreen.StoriesList.NewsItem"]));
+    }
+
+    [Fact]
+    public void DelegateOrPartialLabelCannotStandInForTheSelectedResponse()
+    {
+        var detail = new InboxMessageDetailSnapshot
+        {
+            Found = true, Actions = [new() { ActionId = "委派给托尼", IsEnabled = true },
+                new() { ActionId = "拒绝所有报价", IsEnabled = true }, new() { ActionId = "拒绝", IsEnabled = false },
+                new() { ActionId = "报价: 同意", IsEnabled = true }]
+        };
+        Assert.Null(InboxMessageReadRules.ResolveEnabledAction(detail, "拒绝"));
+        Assert.Null(InboxMessageReadRules.ResolveEnabledAction(detail, "委派"));
+        Assert.Equal("报价: 同意", InboxMessageReadRules.ResolveEnabledAction(detail, "同意"));
+        detail.Actions.Add(new() { ActionId = "另一份报价: 同意", IsEnabled = true });
+        Assert.Null(InboxMessageReadRules.ResolveEnabledAction(detail, "同意"));
+        Assert.Equal("报价: 同意", InboxMessageReadRules.ResolveEnabledAction(detail, "报价: 同意"));
+        Assert.Null(InboxMessageReadRules.ResolveEnabledAction(detail with { Found = false }, "报价: 同意"));
+    }
+
     [Fact]
     public void PressReceiptSuppressesGhostWithoutConcealingPendingInvites()
     {

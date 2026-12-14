@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.12] - 2026-12-14
+
+- 收件箱区分门户标签和已加载的消息面板，兼容带未读数的中英文标签。首次定位失败后分段查找消息行。
+- 回复前再次核对原邮件主题及完整动作，避免误点包含同样文字的其他回复。当前列表已加载但缺少原编号时，返回 `Stale` 和未提交状态，提醒先刷新。无法确认面板或读取异常时保留故障信号。
+
 ## [2.3.11] - 2026-12-14
 
 - 从原邮件打开的转会合同、续约和自由身谈判均从当前会谈读取球员编号，核对报告全名。编号缺失、同名不同人或面板已关闭时阻止误操作。

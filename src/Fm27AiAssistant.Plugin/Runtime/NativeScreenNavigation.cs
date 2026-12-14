@@ -212,23 +212,20 @@ internal static class NativeScreenNavigation
 
         var view = await MainThreadDispatcher.RunAsync(ReadMessagesViewOnMainThread, ct);
         var inboxRoute = "none";
-        if (!view.IsOpen)
+        for (var poll = 0; poll < 14 && !view.IsReady; poll++)
         {
-            inboxRoute = route;
-            if (await MainThreadDispatcher.RunAsync(TryClickInboxTabOnMainThread, ct))
-                inboxRoute = "subtab";
-            else if (await MainThreadDispatcher.RunAsync(() => TryOpenPortalBookmarkOnMainThread("消息", "Messages", "Inbox"), ct))
-                inboxRoute = "bookmark";
-
-            for (var i = 0; i < 14; i++)
+            if (InboxMessageReadRules.ShouldOpenMessages(view.IsReady, inboxRoute == "subtab", inboxRoute == "bookmark", poll))
             {
-                await Task.Delay(150, ct);
-                view = await MainThreadDispatcher.RunAsync(ReadMessagesViewOnMainThread, ct);
-                if (view.IsOpen) break;
-                if (i == 4 && inboxRoute == "subtab" &&
-                    await MainThreadDispatcher.RunAsync(() => TryOpenPortalBookmarkOnMainThread("消息", "Messages", "Inbox"), ct))
-                    inboxRoute = "bookmark";
+                // Recheck on the main thread. Clicking an already mounted subtab can close it.
+                inboxRoute = await MainThreadDispatcher.RunAsync(() =>
+                {
+                    if (IsMessagesPanelContentVisibleOnMainThread()) return inboxRoute;
+                    if (inboxRoute == "none" && TryClickInboxTabOnMainThread()) return "subtab";
+                    return TryOpenPortalBookmarkOnMainThread("消息", "Messages", "Inbox") ? "bookmark" : inboxRoute;
+                }, ct);
             }
+            await Task.Delay(150, ct);
+            view = await MainThreadDispatcher.RunAsync(ReadMessagesViewOnMainThread, ct);
         }
 
         return view.IsOpen
@@ -271,9 +268,7 @@ internal static class NativeScreenNavigation
                 var ev = NativeGameFlow.DescribeButtonEvents(btn);
                 var label = NativeGameFlow.ReadButtonText(btn);
                 if (ev.Contains("OpenSubtab", StringComparison.OrdinalIgnoreCase) &&
-                    (label.Equals("消息", StringComparison.OrdinalIgnoreCase) ||
-                     label.Equals("Inbox", StringComparison.OrdinalIgnoreCase) ||
-                     label.Equals("Messages", StringComparison.OrdinalIgnoreCase)))
+                    InboxMessageReadRules.IsMessagesTab(label))
                     return true;
             }
         }
@@ -323,9 +318,7 @@ internal static class NativeScreenNavigation
                 if (!NativeGameFlow.DescribeButtonEvents(btn).Contains("OpenSubtab", StringComparison.OrdinalIgnoreCase)) continue;
                 var label = NativeGameFlow.ReadButtonText(btn).Trim();
                 if (label.Length == 0) continue;
-                if (label.Equals("消息", StringComparison.OrdinalIgnoreCase) ||
-                    label.Equals("Messages", StringComparison.OrdinalIgnoreCase) ||
-                    label.Equals("Inbox", StringComparison.OrdinalIgnoreCase))
+                if (InboxMessageReadRules.IsMessagesTab(label))
                     return "messages";
                 if (label.StartsWith("任务", StringComparison.OrdinalIgnoreCase) ||
                     label.StartsWith("Tasks", StringComparison.OrdinalIgnoreCase) ||
@@ -348,11 +341,8 @@ internal static class NativeScreenNavigation
             if (el.TryCast<SIButton>() is not { } btn) continue;
             var ev = NativeGameFlow.DescribeButtonEvents(btn);
             var label = NativeGameFlow.ReadButtonText(btn).Trim();
-            var title = label.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (ev.Contains("OpenSubtab", StringComparison.OrdinalIgnoreCase) &&
-                title.Length is 1 or 2 && (title.Length == 1 || int.TryParse(title[1], out _)) &&
-                (title[0] == "消息" || title[0].Equals("Messages", StringComparison.OrdinalIgnoreCase) ||
-                 title[0].Equals("Inbox", StringComparison.OrdinalIgnoreCase)))
+                InboxMessageReadRules.IsMessagesTab(label))
             {
                 if (NativeUiTableHelper.ClickButton(btn)) return true;
             }

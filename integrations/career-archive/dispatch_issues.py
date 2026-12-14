@@ -164,6 +164,32 @@ def confirms_timeout(branch, tool, query, value, scope):
     )
 
 
+def inbox_target(args, value, scope, branch):
+    """Identify a single inbox action from its own scoped, same-day receipt."""
+    mid, subject, action = (
+        args.get(k) for k in ("message_id", "expected_subject", "action_id")
+    )
+    flow = value.get("flowState")
+    rid = scoped_request(scope, args)
+    if (
+        not branch
+        or not rid
+        or value.get("requestId") != rid
+        or not isinstance(mid, str)
+        or not re.fullmatch(r"[1-9][0-9]*", mid)
+        or value.get("messageId") != mid
+        or not all(isinstance(x, str) and x.strip() for x in (subject, action))
+        or not isinstance(flow, dict)
+        or flow.get("isLoaded") is not True
+        or flow.get("saveBranchKey") != branch
+        or value.get("requestSaveBranchKey") != branch
+        or not isinstance(flow.get("currentDate"), str)
+        or not flow["currentDate"]
+    ):
+        return None
+    return ("inbox_lookup", flow["currentDate"], mid, subject, action)
+
+
 def missing(messages, *, request=None, branch=None):
     """Return distinct symptoms backed by a matched FM tool call in this turn."""
     calls, problems, reports, proposals = {}, {}, [], {}
@@ -278,6 +304,33 @@ def missing(messages, *, request=None, branch=None):
                             and marker[2] in name
                         ):
                             problems.pop(key)
+        # Only a failed lookup before invocation is safe to group. Transfer Activity
+        # row positions are mutable and cannot prove an inbox action was resolved.
+        if tool == "respond_inbox_message" and (
+            target := inbox_target(args, value, scope, branch)
+        ):
+            _, _, mid, subject, action = target
+            if (
+                status == "Failed"
+                and value.get("ok") is False
+                and value.get("submitted") is False
+                and value.get("message")
+                in (
+                    f"Inbox message '{mid}' not found.",
+                    f"Cannot verify inbox message '{mid}' and its content. Check the Messages pane and get_game_flow_state. No response was sent.",
+                )
+            ):
+                pid = target
+            elif (
+                status == "Applied"
+                and value.get("ok") is True
+                and value.get("submitted") is True
+                and value.get("readbackAfter")
+                and value.get("message")
+                == f"Submitted '{action}' on '{subject}': {value['readbackAfter']}."
+                and uses[value["requestId"]] == 1
+            ):
+                problems.pop((tool, op, "Failed", target), None)
         if agreed_transfer_refusal(tool, op, value):
             problems.pop((tool, op, "Unverified", pid), None)
             continue
@@ -336,6 +389,17 @@ def missing(messages, *, request=None, branch=None):
                 req = None
             marker = pid or (req, player)
             key = (tool, op, symptom, marker)
+            if (
+                isinstance(marker, tuple)
+                and len(marker) == 5
+                and marker[0] == "inbox_lookup"
+            ):
+                if key in problems:
+                    subjects[key].append(req)
+                    first, detail = problems[key]
+                    problems[key] = (first, f"{detail} request_id={req}"[:360])
+                    continue
+                info = f"message_id={marker[2]} action={marker[4]} {info}"
             problems[key] = (row["id"], str(info)[:360])
             subjects[key] = [
                 str(x) for x in (pid, req, player) if x and not isinstance(x, tuple)

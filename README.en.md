@@ -4,6 +4,10 @@
 
 An MCP server for Football Manager 27 on Windows. Open the game from Steam and use your own agent session for game data and previews. After you confirm a change, the MCP submits it and reads back the result from FM27.
 
+## v2.3.12
+
+Inbox navigation waits for the message pane. Check the current message ID, subject and available actions before responding. If the result is `Stale` with `submitted=false`, refresh the list and verify the outcome before another action.
+
 ## v2.3.11
 
 After a transfer bid is accepted, open talks from the original inbox message. Keep the panel open and check the player ID and full name. Playing time must match the complete option. Review the terms separately after confirming promises.
