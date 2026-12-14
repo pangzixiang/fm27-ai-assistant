@@ -4,6 +4,10 @@
 
 An MCP server for Football Manager 27 on Windows. Open the game from Steam and use your own agent session for game data and previews. After you confirm a change, the MCP submits it and reads back the result from FM27.
 
+## v2.3.11
+
+After a transfer bid is accepted, open talks from the original inbox message. Keep the panel open and check the player ID and full name. Playing time must match the complete option. Review the terms separately after confirming promises.
+
 ## v2.3.10
 
 Staff searches and squad pages list names without a verified ID in `unresolvedNames`. Look up the full name and verify the person before acting. The tools reject zero and negative person IDs.

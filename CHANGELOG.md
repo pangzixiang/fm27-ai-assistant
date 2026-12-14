@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.11] - 2026-12-14
+
+- 从原邮件打开的转会合同、续约和自由身谈判均从当前会谈读取球员编号，核对报告全名。编号缺失、同名不同人或面板已关闭时阻止误操作。
+- 上场时间按完整选项核对，允许中英文推荐标记。确认前检查当前选择，确认后核对同一球员的谈判阶段。
+- 合同面板已关闭时，提示从原转会邮件核查入口，避免重复开价或误走续约。
+
 ## [2.3.10] - 2026-12-14
 
 - 职员搜索等待编号加载，缺编号的姓名单独列出。可见球探和职员表格只认该行本人的编号，保留不同编号的同名候选人。

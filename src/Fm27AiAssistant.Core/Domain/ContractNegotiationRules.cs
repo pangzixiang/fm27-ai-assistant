@@ -35,16 +35,29 @@ public static class ContractNegotiationRules
         string.IsNullOrWhiteSpace(query) || (int.TryParse(query.Trim(), out var requested)
             ? requested > 0 && requested == id : SamePlayer(name, query));
 
-    // The live report is independent of the last command. A new, ambiguous or unreadable
-    // report must never acquire a previous negotiation's ID or submission state.
+    // Only the player's own remap on the active contract action identifies the client.
+    // Sender messages can instead point at an agent, a coach or the human manager.
+    public static string? ContractPlayerPath(string? actionPath)
+    {
+        if (string.IsNullOrWhiteSpace(actionPath)) return null;
+        var match = Regex.Match(actionPath.TrimStart('.'),
+            @"^(.+\.contract-(?:promises|negotiation)-speakto-remapper[0-9A-F]+)\.SpeakToContainerBindingVariables[0-9A-F]+\.");
+        return match.Success ? match.Groups[1].Value + "._remap0" : null;
+    }
+
+    public static int? VerifiedPanelId(string? reportName, string? clientName, string? clientId) =>
+        SamePlayer(reportName, clientName) && int.TryParse(clientId, out var id) && id > 0 ? id : null;
+
+    // A visible panel must prove identity independently of the previous command.
     public static bool CanReuseProposal(bool panelVisible, string? reportName, string? previousName,
-        int generation, int previousGeneration) =>
-        generation == previousGeneration && (!panelVisible || SamePlayer(reportName, previousName));
+        int generation, int previousGeneration, int? panelId, int? previousId) =>
+        generation == previousGeneration && (!panelVisible ||
+            panelId > 0 && panelId == previousId && SamePlayer(reportName, previousName));
 
     public static bool MatchesTarget(ContractNegotiationSnapshot panel, int? id, string? name) =>
         panel.IsActive && !panel.PlayerMismatch && panel.StaffId == null && panel.StaffName == null &&
-        !string.IsNullOrWhiteSpace(panel.PlayerName) &&
-        (id is null || id > 0 && panel.PlayerId == id) &&
+        panel.PlayerId > 0 && !string.IsNullOrWhiteSpace(panel.PlayerName) &&
+        (id is null || panel.PlayerId == id) &&
         (string.IsNullOrWhiteSpace(name) || SamePlayer(panel.PlayerName, name));
 
     private static readonly string[] ConfirmPromisesLabels =
@@ -172,7 +185,7 @@ public static class ContractNegotiationRules
             return new ContractPanelClassification
             {
                 Stage = ContractNegotiationStage.ReadyToFinalize,
-                NextAction = "propose_contract_offer(finalize) — agent accepted the terms; click Confirm Terms (确认协议) to submit the offer."
+                NextAction = "Review the complete terms. Only use propose_contract_offer(finalize) to submit an acceptable offer."
             };
         }
 
@@ -362,26 +375,25 @@ public static class ContractNegotiationRules
         return -1;
     }
 
+    private static string PlayingTimeLabel(string? text) =>
+        Regex.Replace(text?.Trim() ?? string.Empty, @"\s*[（(](?:推荐|Recommended)[）)]$", "",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Trim();
+
+    public static bool SamePlayingTime(string? actual, string? requested) =>
+        !string.IsNullOrWhiteSpace(actual) && !string.IsNullOrWhiteSpace(requested) &&
+        string.Equals(PlayingTimeLabel(actual), PlayingTimeLabel(requested), StringComparison.OrdinalIgnoreCase);
+
     public static int MatchPlayingTimeChoiceIndex(IReadOnlyList<string> choices, string playingTime)
     {
-        if (choices.Count == 0 || string.IsNullOrWhiteSpace(playingTime)) return -1;
-        var wanted = playingTime.Trim();
-
+        if (string.IsNullOrWhiteSpace(playingTime)) return -1;
+        var match = -1;
         for (var i = 0; i < choices.Count; i++)
         {
-            var c = choices[i]?.Trim() ?? string.Empty;
-            if (c.Equals(wanted, StringComparison.OrdinalIgnoreCase)) return i;
+            if (!SamePlayingTime(choices[i], playingTime)) continue;
+            if (match >= 0) return -1;
+            match = i;
         }
-
-        for (var i = 0; i < choices.Count; i++)
-        {
-            var c = choices[i]?.Trim() ?? string.Empty;
-            if (c.Contains(wanted, StringComparison.OrdinalIgnoreCase) ||
-                wanted.Contains(c, StringComparison.OrdinalIgnoreCase))
-                return i;
-        }
-
-        return -1;
+        return match;
     }
 
     private static bool IsReportMetadataToken(string token) =>

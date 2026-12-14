@@ -23,12 +23,53 @@ public sealed class V223ContractNegotiationTests
     public void ContractReportCannotInheritAnotherPlayersIdOrSubmittedOffer()
     {
         const string name = "Ricardo";
-        Assert.True(ContractNegotiationRules.CanReuseProposal(true, " Ricardo ", name, 7, 7));
-        Assert.True(ContractNegotiationRules.CanReuseProposal(false, null, name, 7, 7));
-        Assert.False(ContractNegotiationRules.CanReuseProposal(true, null, name, 7, 7));
-        Assert.False(ContractNegotiationRules.CanReuseProposal(true, "Ricardo Jr", name, 7, 7));
-        Assert.False(ContractNegotiationRules.CanReuseProposal(true, name, name, 8, 7));
-        Assert.False(ContractNegotiationRules.CanReuseProposal(false, null, name, 8, 7));
+        Assert.True(ContractNegotiationRules.CanReuseProposal(true, " Ricardo ", name, 7, 7, 11, 11));
+        Assert.True(ContractNegotiationRules.CanReuseProposal(false, null, name, 7, 7, 11, 11));
+        Assert.False(ContractNegotiationRules.CanReuseProposal(true, null, name, 7, 7, 11, 11));
+        Assert.False(ContractNegotiationRules.CanReuseProposal(true, "Ricardo Jr", name, 7, 7, 11, 11));
+        Assert.False(ContractNegotiationRules.CanReuseProposal(true, name, name, 8, 7, 11, 11));
+        Assert.False(ContractNegotiationRules.CanReuseProposal(false, null, name, 8, 7, 11, 11));
+    }
+
+    [Theory]
+    [InlineData("promises", "4")]
+    [InlineData("negotiation", "A")]
+    public void ContractActionIdentifiesTheClientInsteadOfTheSpeaker(string stage, string slot)
+    {
+        var root = $"card.TeamRemapper4.SpeakToVariables4.contract-{stage}-speakto-remapper{slot}";
+        var action = root + ".SpeakToContainerBindingVariables3.2.SingleNPCRemapper2.OptionalActionsAnchorVariables9";
+        Assert.Equal(root + "._remap0", ContractNegotiationRules.ContractPlayerPath(action));
+        Assert.Null(ContractNegotiationRules.ContractPlayerPath(root + ".Human"));
+        Assert.Null(ContractNegotiationRules.ContractPlayerPath(action.Replace("contract-", "other-")));
+    }
+
+    [Fact]
+    public void InboxNegotiationUsesLiveIdAndCannotBorrowANamesakesSubmission()
+    {
+        const string name = "奥贝德·恩卡姆巴迪奥";
+        var id = ContractNegotiationRules.VerifiedPanelId(name, name, "2000006104");
+        Assert.Equal(2000006104, id);
+        Assert.Null(ContractNegotiationRules.VerifiedPanelId(name, "恩卡姆巴迪奥", "2000006104"));
+        Assert.Null(ContractNegotiationRules.VerifiedPanelId(name, name, "0"));
+        Assert.Null(ContractNegotiationRules.VerifiedPanelId(null, name, "2000006104"));
+        Assert.False(ContractNegotiationRules.CanReuseProposal(true, name, name, 7, 7, id, 12));
+        Assert.False(ContractNegotiationRules.CanReuseProposal(true, name, name, 7, 7, null, id));
+        var panel = new ContractNegotiationSnapshot { IsActive = true, PlayerName = name, PlayerId = id };
+        Assert.True(ContractNegotiationRules.MatchesTarget(panel, id, name));
+        Assert.False(ContractNegotiationRules.MatchesTarget(panel with { PlayerId = null }, null, name));
+    }
+
+    [Fact]
+    public void PlayingTimeRequiresTheCompleteChoiceEvenWithRecommendationSuffixes()
+    {
+        string[] labels = ["", "替补", "应急替补 (推荐)"];
+        Assert.Equal(2, ContractNegotiationRules.MatchPlayingTimeChoiceIndex(labels, "应急替补"));
+        Assert.Equal(1, ContractNegotiationRules.MatchPlayingTimeChoiceIndex(labels, "替补"));
+        Assert.Equal(-1, ContractNegotiationRules.MatchPlayingTimeChoiceIndex(labels, "不存在的替补"));
+        Assert.Equal(-1, ContractNegotiationRules.MatchPlayingTimeChoiceIndex(["替补", "替补（推荐）"], "替补"));
+        Assert.True(ContractNegotiationRules.SamePlayingTime("应急替补（推荐）", "应急替补"));
+        Assert.True(ContractNegotiationRules.SamePlayingTime("Backup (Recommended)", "Backup"));
+        Assert.False(ContractNegotiationRules.SamePlayingTime("Backup", "Emergency Backup"));
     }
 
     [Fact]

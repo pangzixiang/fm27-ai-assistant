@@ -369,7 +369,7 @@ internal sealed class Fm27GameGateway(bool passive = false) : IGameGateway
             : NativeClubAndTransfers.QueryTransferOffersAutoNavAsync(cancellationToken);
 
     public Task<ContractNegotiationSnapshot> QueryContractNegotiationAsync(string? playerQuery, CancellationToken cancellationToken = default) =>
-        MainThreadDispatcher.RunAsync(() => NativeClubAndTransfers.ReadContractNegotiationOnMainThread(playerQuery), cancellationToken);
+        ReadWithBindingWarmupAsync((out bool bound) => NativeClubAndTransfers.ReadContractNegotiationOnMainThread(playerQuery, out bound), cancellationToken);
 
     public Task<StaffResponsibilitiesSnapshot> QueryStaffResponsibilitiesAsync(CancellationToken cancellationToken = default) =>
         passive ? MainThreadDispatcher.RunAsync(NativeClubAndTransfers.ReadStaffResponsibilitiesOnMainThread, cancellationToken)

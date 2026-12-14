@@ -2069,8 +2069,27 @@ internal static partial class NativeClubAndTransfers
         return null;
     }
 
-    public static ContractNegotiationSnapshot ReadContractNegotiationOnMainThread(string? playerQuery)
+    private static int? ReadContractPlayerId(HashSet<string> paths, string? reportName, ref bool bound)
     {
+        if (paths.Count != 1 || string.IsNullOrWhiteSpace(reportName)) return null;
+        var path = paths.Single();
+        if (BindingAccess.TryGetValue(path)?.Get()?.TryCast<PersonReference>() is null) return null;
+        var id = BindingAccess.TryReadOrBindString(path + ".UniqueId", ref bound);
+        var name = BindingAccess.TryReadOrBindString(path + ".Name", ref bound);
+        return ContractNegotiationRules.VerifiedPanelId(reportName, name, id);
+    }
+
+    private static bool IsPlayingTimeDropdown(SIDropdown dropdown) =>
+        string.Equals(dropdown.SelectionValueBinding?.Path, "negotiation.AgreedPlayingTime", StringComparison.OrdinalIgnoreCase) &&
+        NativeUiTableHelper.HasAncestorNamed(dropdown, "ContractNegotiationTool", 70);
+
+    public static ContractNegotiationSnapshot ReadContractNegotiationOnMainThread(string? playerQuery) =>
+        ReadContractNegotiationOnMainThread(playerQuery, out _);
+
+    public static ContractNegotiationSnapshot ReadContractNegotiationOnMainThread(string? playerQuery, out bool bound)
+    {
+        bound = false;
+        var playerPaths = new HashSet<string>(StringComparer.Ordinal);
         var termsVisible = false;
         var promisesVisible = false;
         var contractControlsVisible = false;
@@ -2106,11 +2125,22 @@ internal static partial class NativeClubAndTransfers
                     }
 
                     if (el.name == "StandardButton" && el.enabledInHierarchy &&
-                        events.Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase))
+                        events.Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase) &&
+                        NativeUiTableHelper.HasAncestorNamed(el, "ContractNegotiationTool", 70))
                     {
                         var label = NativeGameFlow.ReadButtonText(btn).Trim();
                         if (!string.IsNullOrWhiteSpace(label) && !actions.Contains(label, StringComparer.OrdinalIgnoreCase))
                             actions.Add(label);
+                        if (ContractNegotiationRules.IsContractActionLabel(label) && btn.Events is { Count: > 0 } group)
+                        {
+                            foreach (var action in group.Events)
+                            {
+                                if (action == null) continue;
+                                var key = action.SourceKey;
+                                var path = ContractNegotiationRules.ContractPlayerPath(BindingAccess.Bindings?.GetPathDebug(ref key));
+                                if (path != null) playerPaths.Add(path);
+                            }
+                        }
                     }
                     else if (el.name == "layout-tile-interaction-button")
                     {
@@ -2175,10 +2205,7 @@ internal static partial class NativeClubAndTransfers
                         {
                             contractLength = ddText;
                         }
-                        else if (playingTime is null && !string.IsNullOrWhiteSpace(ddText) &&
-                                 !ddText.StartsWith("立即", StringComparison.OrdinalIgnoreCase) &&
-                                 !ddText.StartsWith("Immediate", StringComparison.OrdinalIgnoreCase) &&
-                                 !ddText.Contains("年 (", StringComparison.OrdinalIgnoreCase))
+                        else if (IsPlayingTimeDropdown(dd))
                         {
                             playingTime = ddText;
                         }
@@ -2193,15 +2220,16 @@ internal static partial class NativeClubAndTransfers
         var agentComment = panelVisible ? ContractNegotiationRules.ExtractAgentComment(rawAgentText, actions) : null;
 
         var livePlayerName = reports.Count == 1 ? reports.Single() : null;
+        var livePlayerId = panelVisible ? ReadContractPlayerId(playerPaths, livePlayerName, ref bound) : null;
         var effectiveLast = _lastContractProposal;
         if (effectiveLast is not null &&
             (!ContractNegotiationRules.CanReuseProposal(panelVisible, livePlayerName, effectiveLast.PlayerName,
-                GameStateReader.PullGen, effectiveLast.Generation) ||
+                GameStateReader.PullGen, effectiveLast.Generation, livePlayerId, effectiveLast.PlayerId) ||
              !panelVisible && !ContractNegotiationRules.MatchesQuery(playerQuery, effectiveLast.PlayerId, effectiveLast.PlayerName)))
             effectiveLast = null;
 
         var effectivePlayerName = panelVisible ? livePlayerName ?? string.Empty : effectiveLast?.PlayerName ?? playerQuery ?? string.Empty;
-        var playerMatches = !panelVisible || ContractNegotiationRules.MatchesQuery(playerQuery, effectiveLast?.PlayerId, livePlayerName);
+        var playerMatches = !panelVisible || ContractNegotiationRules.MatchesQuery(playerQuery, livePlayerId, livePlayerName);
         var pendingMessageId = panelVisible && livePlayerName == null ? null : FindPendingOfferMessageIdOnMainThread(effectivePlayerName);
 
         var decision = NegotiationStageMapper.Evaluate(new ContractNegotiationInputs
@@ -2223,7 +2251,10 @@ internal static partial class NativeClubAndTransfers
         var dialogNote = ContractNegotiationDialogRules.FormatDialogBlockedNote(
             NativeGameFlow.ReadActiveDialogOnMainThread());
 
-        string? note = dialogNote;
+        var identityNote = panelVisible && livePlayerId == null
+            ? "Cannot verify a unique player ID against the open report. Keep this panel open and re-read contract_negotiation without navigation."
+            : null;
+        string? note = dialogNote ?? identityNote;
         if (note is null)
         {
             if (decision.Stage == ContractNegotiationStage.Submitted && !panelVisible && effectiveLast is not null)
@@ -2231,7 +2262,7 @@ internal static partial class NativeClubAndTransfers
                 note = $"Offer for '{effectivePlayerName}' ({effectiveLast.WageText ?? "agreed wage"}, {effectiveLast.ContractLength ?? "agreed length"}) was finalized and submitted. " +
                        "FM27 renewals are asynchronous: advance 1-4 in-game days to receive the signing confirmation in inbox (profile contractExpiry/wage updates only after signing).";
             }
-            else if (!decision.IsActive)
+            else if (!decision.IsActive && !decision.PlayerMismatch)
             {
                 note = "No open negotiation panel and no submitted contract offer for this player.";
             }
@@ -2241,7 +2272,7 @@ internal static partial class NativeClubAndTransfers
         {
             IsActive = decision.IsActive,
             Stage = decision.Stage.ToString(),
-            PlayerId = effectiveLast?.PlayerId,
+            PlayerId = panelVisible ? livePlayerId : effectiveLast?.PlayerId,
             PlayerName = effectivePlayerName,
             PlayingTime = panelVisible ? playingTime : null,
             WageText = (panelVisible ? wageText : null) ?? (!panelVisible ? effectiveLast?.WageText : null),
@@ -2253,7 +2284,7 @@ internal static partial class NativeClubAndTransfers
             LastProposalOperation = effectiveLast?.Operation,
             SubmittedToGame = decision.SubmittedToGame,
             PendingInboxMessageId = decision.PendingInboxMessageId,
-            NextAction = dialogNote ?? decision.NextAction,
+            NextAction = dialogNote ?? identityNote ?? decision.NextAction,
             PlayerMismatch = decision.PlayerMismatch,
             Note = note
         };
@@ -2267,7 +2298,8 @@ internal static partial class NativeClubAndTransfers
             foreach (var el in NativeUiTableHelper.AllElements())
             {
                 if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
-                if (el.TryCast<SIButton>() is not { } btn) continue;
+                if (el.TryCast<SIButton>() is not { } btn ||
+                    !NativeUiTableHelper.HasAncestorNamed(el, "ContractNegotiationTool", 70)) continue;
                 var label = NativeGameFlow.ReadButtonText(btn).Trim();
                 if (string.IsNullOrEmpty(label)) continue;
                 if (ContractNegotiationRules.ClassifyActionButton(label) != targetKind) continue;

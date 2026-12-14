@@ -2,6 +2,12 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.11 的转会合同
+
+俱乐部接受报价后，先用 `get_transfers_and_contracts(section="contract_negotiation",allow_navigation=false)` 查看当前会谈。尚未开始时，核对原邮件的消息编号、主题和「开始合同协商」动作。进入谈判后留在当前面板，避免导航到转会或收件箱。按当前报告核对 `playerId` 和 `playerName`。编号缺失或与目标冲突时停止写入。
+
+`set_promises` 的 `playing_time` 按完整选项匹配，忽略末尾的「(推荐)」或「(Recommended)」。只在选项回读一致后确认。回读同一人的 `Terms` 或 `ReadyToFinalize` 表示可以审阅条款，尚未提交合同。结果不明时先查原提案、当前会谈和弹窗，不自动重试。
+
 ## 2.3.10 的人员编号
 
 `search_database(entity="staff")` 等待职员编号绑定。结果的 `totalMatches` 仅统计有正编号的行。未解析的姓名见 `unresolvedNames`，用全名且不加岗位筛选复查，核对人员和岗位。俱乐部为空、工资为「无」都不能单独证明自由身。职员概览中未取得编号的行保留空值。

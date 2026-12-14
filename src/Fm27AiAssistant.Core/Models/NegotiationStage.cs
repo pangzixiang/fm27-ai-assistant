@@ -59,7 +59,7 @@ public static class NegotiationStageMapper
                 LastProposalId = input.LastProposalId,
                 SubmittedToGame = input.ProposalSubmittedToGame,
                 PendingInboxMessageId = input.PendingInboxMessageId,
-                NextAction = "The open negotiation belongs to another player; close it or query the matching player."
+                NextAction = "Cannot match this player. Read contract_negotiation without a filter and verify the full name and ID."
             };
 
         if (input.PanelVisible)
@@ -125,7 +125,7 @@ public static class NegotiationStageMapper
             PendingInboxMessageId = input.PendingInboxMessageId,
             NextAction = input.HasRecentProposal && !input.ProposalFinalized
                 ? "The last contract proposal has not reached the game yet; use wait_for_proposal or get_proposal_status."
-                : "No negotiation is open; start one with propose_contract_offer(start_free_agent | start_renewal)."
+                : "No negotiation is open. For an accepted transfer, check the original inbox action. Use start_free_agent for unattached players or start_renewal for your squad."
         };
     }
 }
