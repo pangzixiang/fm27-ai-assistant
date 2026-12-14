@@ -69,8 +69,12 @@ def verify():
     )
     with sqlite3.connect(home / "state.db") as db:
         db.executescript("""
-            CREATE TABLE sessions(chat_id,source,created_source,ended_at);
-            INSERT INTO sessions VALUES('owner','gui','desktop',NULL);
+            CREATE TABLE sessions(id,chat_id,source,created_source,ended_at,end_reason,archived);
+            INSERT INTO sessions VALUES('prev','owner','local','desktop',1,'session_reset',0);
+            INSERT INTO sessions VALUES('turn','owner','gui','desktop',2,'ws_orphan_reap',0);
+            CREATE TABLE state_meta(key PRIMARY KEY,value);
+            INSERT INTO state_meta VALUES ('gateway.local_policy.v1:owner',
+                '{"session_id":"owner","entry":{"session_id":"turn","suspended":false}}');
             CREATE TABLE session_admissions(seq,target_session_id,status,outcome);
             INSERT INTO session_admissions VALUES(10,'owner','terminal','completed');
         """)
@@ -103,6 +107,25 @@ def verify():
                 return result.content[0].text
 
             assert asyncio.run(check(False)) == "ready"
+            with sqlite3.connect(home / "state.db") as db:
+                assert db.execute(
+                    "SELECT ended_at,end_reason FROM sessions WHERE id='turn'"
+                ).fetchone() == (2, "ws_orphan_reap")
+                db.execute(
+                    "UPDATE sessions SET end_reason='session_reset' WHERE id='turn'"
+                )
+            assert asyncio.run(check(True)) == "waiting"
+            with sqlite3.connect(home / "state.db") as db:
+                db.execute(
+                    "INSERT INTO sessions VALUES('next','owner','local','desktop',NULL,NULL,0)"
+                )
+                db.execute(
+                    "UPDATE state_meta SET value=json_set(value,'$.entry.session_id','next')"
+                )
+            assert asyncio.run(check(False)) == "ready"
+            print(
+                "Reaped viewer verified read-only, retired target refused, reset target ready"
+            )
             assert call("set_autonomy_policy", request_scope="old") == "old"
             assert call("get_status") == "old"
             original = server.session

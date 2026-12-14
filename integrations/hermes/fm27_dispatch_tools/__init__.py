@@ -106,12 +106,21 @@ def idle_owner(home, session_id, source):
                 (home / "state.db").as_uri() + "?mode=ro", uri=True, timeout=0.1
             )
         ) as db:
+            # session.resume only mounts a chat. Hermes may have reaped the last
+            # viewer and won't reopen the row until a turn is admitted. Follow
+            # the LOCAL receipt across resets, never an arbitrary history row.
             return db.execute(
                 """SELECT a.seq, a.outcome FROM session_admissions a
+                   JOIN state_meta b ON b.key='gateway.local_policy.v1:' || a.target_session_id
+                   JOIN sessions s ON s.id=json_extract(b.value,'$.entry.session_id')
                    WHERE a.target_session_id=?
-                     AND EXISTS (SELECT 1 FROM sessions WHERE chat_id=a.target_session_id
-                                 AND (source='local' OR (source='gui' AND created_source='desktop'))
-                                 AND ended_at IS NULL)
+                     AND json_extract(b.value,'$.session_id')=a.target_session_id
+                     AND json_extract(b.value,'$.entry.suspended')=0
+                     AND s.chat_id=a.target_session_id AND s.archived=0
+                     AND (s.source='local' OR (s.source='gui' AND s.created_source='desktop'))
+                     AND ((s.ended_at IS NULL AND s.end_reason IS NULL)
+                          OR (s.ended_at IS NOT NULL AND s.end_reason IN
+                              ('ws_orphan_reap','startup_orphan_reap')))
                      AND NOT EXISTS (SELECT 1 FROM session_admissions WHERE status!='terminal')
                    ORDER BY a.seq DESC LIMIT 1""",
                 (session_id,),

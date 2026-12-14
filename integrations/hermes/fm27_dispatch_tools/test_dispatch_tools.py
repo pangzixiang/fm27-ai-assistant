@@ -133,34 +133,6 @@ class TestDispatchTools(unittest.TestCase):
         self.assertIsNone(self.run_filter())
         self.assertFalse((self.home / "state.db").exists())
 
-    def test_transport_checks_owner_cursor_and_all_active_turns(self):
-        self.db.executescript("""
-            ALTER TABLE sessions ADD COLUMN created_source TEXT DEFAULT 'desktop';
-            ALTER TABLE session_admissions ADD COLUMN seq INTEGER DEFAULT 7;
-            ALTER TABLE session_admissions ADD COLUMN outcome TEXT DEFAULT 'completed';
-        """)
-
-        def allowed():
-            self.db.commit()
-            return plugin.idle_owner(self.home, "owner", 7)
-
-        self.assertFalse(allowed())
-        self.db.execute("UPDATE session_admissions SET status='terminal'")
-        self.assertTrue(allowed())
-        self.assertFalse(plugin.idle_owner(self.home, "owner", 6))
-        self.assertFalse(plugin.idle_owner(self.home, "guest", 7))
-        self.db.execute("UPDATE sessions SET source='gui'")
-        self.assertTrue(allowed())
-        self.db.execute("UPDATE sessions SET created_source='other'")
-        self.assertFalse(allowed())
-        self.db.execute("UPDATE sessions SET source='local',ended_at=1")
-        self.assertFalse(allowed())
-        self.db.execute("UPDATE sessions SET ended_at=NULL")
-        self.db.execute(
-            "INSERT INTO session_admissions(target_session_id,status) VALUES('guest','started')"
-        )
-        self.assertFalse(allowed())
-
     def test_registration_is_profile_local(self):
         ctx = Mock()
         constants = Mock()
@@ -178,6 +150,108 @@ class TestDispatchTools(unittest.TestCase):
             self.assertEqual(
                 callback(request=self.request, session_id="current"), self.run_filter()
             )
+
+
+class OwnerTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.db = sqlite3.connect(self.home / "state.db")
+        self.addCleanup(self.db.close)
+        self.db.executescript("""
+            CREATE TABLE sessions(id PRIMARY KEY,chat_id,source,created_source,ended_at,end_reason,archived DEFAULT 0);
+            INSERT INTO sessions VALUES ('turn','owner','local','desktop',NULL,NULL,0);
+            CREATE TABLE state_meta(key PRIMARY KEY,value);
+            INSERT INTO state_meta VALUES ('gateway.local_policy.v1:owner',
+                '{"session_id":"owner","entry":{"session_id":"turn","suspended":false}}');
+            CREATE TABLE session_admissions(seq,target_session_id,status,outcome);
+            INSERT INTO session_admissions VALUES(7,'owner','terminal','completed');
+        """)
+
+    def allowed(self, source=7):
+        self.db.commit()
+        return plugin.idle_owner(self.home, "owner", source)
+
+    def test_cursor_and_all_active_turns(self):
+        self.assertTrue(self.allowed())
+        self.assertFalse(self.allowed(6))
+        self.assertFalse(plugin.idle_owner(self.home, "guest", 7))
+        self.db.execute("UPDATE sessions SET source='gui'")
+        self.assertTrue(self.allowed())
+        self.db.execute("UPDATE sessions SET created_source='other'")
+        self.assertFalse(self.allowed())
+        self.db.execute("UPDATE sessions SET source='local'")
+        self.db.execute("UPDATE session_admissions SET status='started'")
+        self.assertFalse(self.allowed())
+        self.db.execute("UPDATE session_admissions SET status='terminal'")
+        self.db.execute(
+            "INSERT INTO session_admissions VALUES(8,'guest','started',NULL)"
+        )
+        self.assertFalse(self.allowed())
+        self.db.execute("UPDATE session_admissions SET status='terminal'")
+        self.db.execute(
+            "INSERT INTO session_admissions VALUES(9,'owner','terminal','failed')"
+        )
+        self.assertFalse(self.allowed())
+        self.assertFalse(self.allowed(9))
+
+    def test_orphaned_viewer_can_preflight_before_and_after_reset(self):
+        for reason in ("ws_orphan_reap", "startup_orphan_reap"):
+            self.db.execute("UPDATE sessions SET ended_at=10,end_reason=?", (reason,))
+            self.assertTrue(self.allowed())
+            self.assertFalse(self.allowed(6))
+            self.assertEqual(
+                self.db.execute("SELECT ended_at,end_reason FROM sessions").fetchone(),
+                (10, reason),
+            )
+        self.db.executescript("""
+            UPDATE sessions SET end_reason='session_reset';
+            INSERT INTO sessions VALUES ('next','owner','local','desktop',NULL,NULL,0);
+            UPDATE state_meta SET value=json_set(value,'$.entry.session_id','next');
+        """)
+        self.assertTrue(self.allowed())
+
+    def test_stale_open_or_orphaned_history_cannot_authorize_current_target(self):
+        self.db.executescript("""
+            INSERT INTO sessions VALUES ('older','owner','local','desktop',12,'ws_orphan_reap',0);
+            INSERT INTO sessions VALUES ('other','owner','local','desktop',NULL,NULL,0);
+        """)
+        for reason in (
+            "session_reset",
+            "compression",
+            "user_close",
+            "superseded_by_resume",
+            None,
+        ):
+            with self.subTest(reason=reason):
+                self.db.execute(
+                    "UPDATE sessions SET ended_at=20,end_reason=? WHERE id='turn'",
+                    (reason,),
+                )
+                self.assertFalse(self.allowed())
+        self.db.execute(
+            "UPDATE sessions SET end_reason='ws_orphan_reap',archived=1 WHERE id='turn'"
+        )
+        self.assertFalse(self.allowed())
+        self.db.execute(
+            "UPDATE sessions SET archived=0,chat_id='guest' WHERE id='turn'"
+        )
+        self.assertFalse(self.allowed())
+
+    def test_invalid_or_suspended_binding_never_allows_wake(self):
+        for value in (
+            "invalid",
+            "{}",
+            '{"session_id":"owner","entry":{"session_id":"missing","suspended":false}}',
+            '{"session_id":"guest","entry":{"session_id":"turn","suspended":false}}',
+            '{"session_id":"owner","entry":{"session_id":"turn","suspended":true}}',
+        ):
+            with self.subTest(value=value):
+                self.db.execute("UPDATE state_meta SET value=?", (value,))
+                self.assertFalse(self.allowed())
+        self.db.execute("DELETE FROM state_meta")
+        self.assertFalse(self.allowed())
 
 
 class TransportTests(unittest.IsolatedAsyncioTestCase):

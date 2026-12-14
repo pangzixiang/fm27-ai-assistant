@@ -1,5 +1,5 @@
 name: fm27_dispatch_tools
 manifest_version: 1
-version: 1.1.0
+version: 1.1.1
 description: Check the FM27 connection before dispatch and trim unrelated tools during play.
 kind: standalone
