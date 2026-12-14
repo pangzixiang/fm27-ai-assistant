@@ -108,6 +108,16 @@ class ProofTests(unittest.TestCase):
         self.assertIn("abcde01234", prompt)
         self.assertIn("report_issue", prompt)
 
+    def test_policy_readback_follows_the_dispatch_scoped_set(self):
+        request = "fm27-site-" + "a" * 32
+        text = relay.prompt("2033-06-11", START["branch"], request=request)
+        _, scope, after = text.partition(f'request_scope="{request[-32:]}"')
+        self.assertTrue(scope)
+        readback = after.index("单独调用 get_status")
+        self.assertIn("requestScope", after[readback:])
+        self.assertIn("policyRevision", after[readback:])
+        self.assertIn("禁止反复设置或尝试保存", after[readback:])
+
     def test_dispatch_identity_and_active_log(self):
         a = "fm27-site-" + "a" * 32
         b = "fm27-site-" + "b" * 32

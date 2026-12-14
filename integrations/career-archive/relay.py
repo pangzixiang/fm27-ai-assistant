@@ -21,6 +21,8 @@ def prompt(day, branch, notices=(), request=None):
         )
     scope = (
         f'先调用 set_autonomy_policy 并传 request_scope="{request[-32:]}"，核对回执 requestScope 完全一致。'
+        "收到成功回执后再单独调用 get_status，核对 requestScope、policyRevision、自治模式及赛前备份与回执一致。"
+        "若授权丢失，立即按 set_autonomy_policy 故障上报停手，禁止反复设置或尝试保存。"
         "本轮新写操作的 request_id 用递增短编号，最多 63 个 ASCII 字符。跨回合查旧回执用返回的完整 requestId。"
         "原回执不明时禁止换号重发。"
         if request

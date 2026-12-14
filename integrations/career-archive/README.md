@@ -175,6 +175,8 @@ python3 -m pip download --only-binary=:all: --platform manylinux2014_aarch64 --p
 
 保存回执通过本轮 `tool_call_id` 与调用配对。指定 `request_id` 时需核对返回的编号和分支。直接保存没有请求日志字段，需核对 `submitted=true`、`Applied` 和已结束保存的 `flowState`。两种方式都要对照本轮保存后列出的当前文件与实机的分支、游戏日、文件时间和大小。较晚的保存失败会使先前的保存证据失效。点“重新核对”只复核原任务，已接收的任务不会再次发送。
 
+在 Hermes 1.0.3 的 `fm27` 配置中，给 `mcp_servers.fm27` 的 HTTP 地址配上 `protocol: handshake`，保留原有其他字段。自动协商可能选择无状态发现。工具全部可见也可能无法沿用刚设置的策略。原聊天空闲时执行 `reload.mcp`，再按[会话验证步骤](../../docs/MCP-2.3.0.md)比对策略版本和本轮请求范围。派发提示要求收到策略回执后独立查询，发现授权丢失立即上报停手。只读探测不验证写入授权。
+
 游戏重开后，网页可以直接读到存档，Hermes 原聊天里的游戏连接仍可能挂起。分发器在重置前和重置后的空会话分别检查 `session.resume` 的 `info.mcp_servers` 和 `info.tools`。必须有已连接的 `fm27`，且原聊天能使用状态、流程、自治、推进、存档、报障和诊断工具。只有 `gamepc` 无法满足这些条件。缺工具时保持原任务编号，显示“等待 Hermes 恢复 FM27 游戏工具”，并在会话空闲时发起 `reload.mcp`。下一次循环重新核对玩家开关、原任务回执、实机存档和工具，重载成功也不会直接提交。只读 `--probe` 不唤醒、不重置、不提交，返回 `tools` 表示工具未就绪。
 
 Orange Pi 的 [Hermes 镜像](https://github.com/pangzixiang/server-config/blob/main/hermes/README.md#fm27-ai-assistant) 在明确重载时唤醒临时挂起的游戏连接。游戏已在线但长期等待时核实该补丁、原聊天的工具选择和网关日志。已被接收的旧任务只对账，不能换号重放。若旧回合在读游戏前已收尾，先由维护者核实所有调用、存档和实机，处理对应活跃工单并保留旧任务记录。确认没有游戏写入后才可从同一已核实的存档继续。
