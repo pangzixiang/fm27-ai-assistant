@@ -53,6 +53,61 @@ class Reports(unittest.TestCase):
             ]
         )
 
+    def test_renewal_transfer_lock_requires_an_explicit_unsubmitted_verified_step(self):
+        args = {"operation": "start_renewal"}
+        reason = (
+            "FM27 did not expose an enabled renewal action in the requested player's verified menu for "
+            "'Player' on 2033-05-29 (CanContinue). FM27 shows an agreed future transfer for this player. "
+            "Check the transfer page for the destination and move date."
+        )
+        step = {"submittedToGame": False, "status": "Failed", "message": reason}
+        failed = {
+            "proposalId": "p",
+            "status": "Failed",
+            "totalSteps": 1,
+            "completedSteps": 0,
+            "firstFailedStep": 1,
+            "steps": [step],
+        }
+        self.call(
+            "propose_contract_offer", args, {"status": "Unverified", "proposalId": "p"}
+        )
+        self.call("check_proposal", {}, failed)
+        self.assertFalse(missing(self.messages))
+        for bad in (
+            {"completedSteps": 1},
+            {"steps": []},
+            {"steps": [step, step]},
+            {"steps": [dict(step, submittedToGame=True)]},
+            {"steps": [dict(step, submittedToGame=None)]},
+            {"steps": [dict(step, message="Unverified future transfer")]},
+            {
+                "steps": [
+                    dict(
+                        step,
+                        message=reason.replace(
+                            "requested player's verified", "visible profile"
+                        ),
+                    )
+                ]
+            },
+            {"status": "UnknownOutcome"},
+        ):
+            self.messages.clear()
+            self.call("propose_contract_offer", args, {**failed, **bad})
+            self.assertTrue(missing(self.messages), bad)
+        self.messages.clear()
+        self.call("propose_contract_offer", {"operation": "ask_agent"}, failed)
+        self.assertTrue(missing(self.messages))
+        self.messages.clear()
+        self.call(
+            "propose_contract_offer",
+            args,
+            failed,
+            "【工具故障】propose_contract_offer unexpected dialog",
+        )
+        self.assertTrue(missing(self.messages))
+
     def test_five_independent_problems_and_partial_reports(self):
         self.call(
             "get_set_pieces_and_roles",

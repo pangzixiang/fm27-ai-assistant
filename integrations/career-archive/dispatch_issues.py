@@ -79,6 +79,36 @@ def report_receipts(db, admission):
     return list(found.values())
 
 
+def agreed_transfer_refusal(tool, op, value):
+    """A single verified renewal menu can report a transfer lock as Failed."""
+    if not (
+        tool == "propose_contract_offer"
+        and op == "start_renewal"
+        and value.get("status") == "Failed"
+        and value.get("totalSteps") == 1
+        and value.get("completedSteps") == 0
+        and value.get("firstFailedStep") == 1
+    ):
+        return False
+    steps = value.get("steps")
+    if not isinstance(steps, list) or len(steps) != 1 or not isinstance(steps[0], dict):
+        return False
+    step = steps[0]
+    reason = step.get("message")
+    return (
+        step.get("submittedToGame") is False
+        and step.get("status") == "Failed"
+        and isinstance(reason, str)
+        and reason.startswith(
+            "FM27 did not expose an enabled renewal action in the requested player's verified menu for "
+        )
+        and reason.endswith(
+            "FM27 shows an agreed future transfer for this player. "
+            "Check the transfer page for the destination and move date."
+        )
+    )
+
+
 def missing(messages):
     """Return distinct symptoms backed by a matched FM tool call in this turn."""
     calls, problems, reports, proposals = {}, {}, [], {}
@@ -146,6 +176,9 @@ def missing(messages):
         op = op if isinstance(op, str) and TOOL.fullmatch(op) else ""
         data = value.get("data") or {}
         symptom = ""
+        if agreed_transfer_refusal(tool, op, value):
+            problems.pop((tool, op, "Unverified", pid), None)
+            continue
         if (
             status in ("Failed", "TransportError", "UnknownOutcome", "PartialStopped")
             or status == "Unverified"
