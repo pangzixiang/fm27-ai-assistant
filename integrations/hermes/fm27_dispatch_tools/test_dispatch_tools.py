@@ -1,5 +1,6 @@
 """Hermes request filtering with the production dispatcher's prompt and a disposable ledger."""
 
+import asyncio
 import copy
 import importlib.util
 import json
@@ -7,7 +8,8 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 HERE = Path(__file__).resolve().parent
 
@@ -131,6 +133,34 @@ class TestDispatchTools(unittest.TestCase):
         self.assertIsNone(self.run_filter())
         self.assertFalse((self.home / "state.db").exists())
 
+    def test_transport_checks_owner_cursor_and_all_active_turns(self):
+        self.db.executescript("""
+            ALTER TABLE sessions ADD COLUMN created_source TEXT DEFAULT 'desktop';
+            ALTER TABLE session_admissions ADD COLUMN seq INTEGER DEFAULT 7;
+            ALTER TABLE session_admissions ADD COLUMN outcome TEXT DEFAULT 'completed';
+        """)
+
+        def allowed():
+            self.db.commit()
+            return plugin.idle_owner(self.home, "owner", 7)
+
+        self.assertFalse(allowed())
+        self.db.execute("UPDATE session_admissions SET status='terminal'")
+        self.assertTrue(allowed())
+        self.assertFalse(plugin.idle_owner(self.home, "owner", 6))
+        self.assertFalse(plugin.idle_owner(self.home, "guest", 7))
+        self.db.execute("UPDATE sessions SET source='gui'")
+        self.assertTrue(allowed())
+        self.db.execute("UPDATE sessions SET created_source='other'")
+        self.assertFalse(allowed())
+        self.db.execute("UPDATE sessions SET source='local',ended_at=1")
+        self.assertFalse(allowed())
+        self.db.execute("UPDATE sessions SET ended_at=NULL")
+        self.db.execute(
+            "INSERT INTO session_admissions(target_session_id,status) VALUES('guest','started')"
+        )
+        self.assertFalse(allowed())
+
     def test_registration_is_profile_local(self):
         ctx = Mock()
         constants = Mock()
@@ -139,10 +169,84 @@ class TestDispatchTools(unittest.TestCase):
                 constants.get_hermes_home.return_value = home
                 plugin.register(ctx)
                 ctx.register_middleware.assert_not_called()
+                ctx.register_rpc.assert_not_called()
             constants.get_hermes_home.return_value = self.home
             plugin.register(ctx)
+            self.assertEqual(ctx.register_rpc.call_args.args[0], "check_connection")
             kind, callback = ctx.register_middleware.call_args.args
             self.assertEqual(kind, "llm_request")
             self.assertEqual(
                 callback(request=self.request, session_id="current"), self.run_filter()
             )
+
+
+class TransportTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.server = SimpleNamespace(
+            session=object(),
+            _ready=asyncio.Event(),
+            _reconnect_event=asyncio.Event(),
+            _shutdown_event=asyncio.Event(),
+            _rpc_lock=asyncio.Lock(),
+            _inflight_tasks=set(),
+            _config={"protocol": "handshake"},
+            _is_http=lambda: True,
+            _sse_fallback=False,
+            _in_connect_attempt=False,
+            _keepalive_probe=AsyncMock(),
+        )
+        self.server._ready.set()
+        self.lookup = Mock(return_value=self.server)
+        self.allow = Mock(return_value=True)
+
+    async def run_check(self):
+        return await plugin.probe_transport(self.lookup, self.allow)
+
+    async def test_live_probe_does_not_signal_or_reauthorize(self):
+        self.assertEqual(await self.run_check(), "ready")
+        self.server._keepalive_probe.assert_awaited_once_with()
+        self.assertFalse(self.server._reconnect_event.is_set())
+        self.allow.assert_not_called()
+
+    async def test_idle_stale_transport_signalled_once_unless_probe_only(self):
+        self.server._keepalive_probe.side_effect = ConnectionError()
+        self.allow.return_value = False
+        self.assertEqual(await self.run_check(), "waiting")
+        self.assertFalse(self.server._reconnect_event.is_set())
+        self.allow.return_value = True
+        self.assertEqual(await self.run_check(), "reconnecting")
+        self.assertTrue(self.server._reconnect_event.is_set())
+        self.assertEqual(await self.run_check(), "waiting")
+        self.assertEqual(self.server._keepalive_probe.await_count, 2)
+
+    async def test_busy_or_wrong_connections_are_not_probed(self):
+        async with self.server._rpc_lock:
+            self.assertEqual(await self.run_check(), "waiting")
+        self.server._inflight_tasks.add(asyncio.current_task())
+        self.assertEqual(await self.run_check(), "waiting")
+        self.server._inflight_tasks.clear()
+        self.server._config["protocol"] = "auto"
+        self.assertEqual(await self.run_check(), "waiting")
+        self.server._config["protocol"] = "handshake"
+        self.server._shutdown_event.set()
+        self.assertEqual(await self.run_check(), "waiting")
+        self.lookup.return_value = None
+        self.assertEqual(await self.run_check(), "waiting")
+        self.server._keepalive_probe.assert_not_awaited()
+        self.assertFalse(self.server._reconnect_event.is_set())
+
+    async def test_replacement_during_check_cannot_inherit_success_or_reconnect(self):
+        def change_session():
+            self.server.session = object()
+
+        self.server._keepalive_probe.side_effect = change_session
+        self.assertEqual(await self.run_check(), "waiting")
+        self.server._keepalive_probe.side_effect = ConnectionError()
+
+        def replace_server(exc):
+            self.lookup.return_value = object()
+            return True
+
+        self.allow.side_effect = replace_server
+        self.assertEqual(await self.run_check(), "waiting")
+        self.assertFalse(self.server._reconnect_event.is_set())

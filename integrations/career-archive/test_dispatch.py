@@ -111,8 +111,12 @@ class ProofTests(unittest.TestCase):
     def test_policy_readback_follows_the_dispatch_scoped_set(self):
         request = "fm27-site-" + "a" * 32
         text = relay.prompt("2033-06-11", START["branch"], request=request)
-        _, scope, after = text.partition(f'request_scope="{request[-32:]}"')
+        before, scope, after = text.partition(f'request_scope="{request[-32:]}"')
         self.assertTrue(scope)
+        self.assertLess(
+            before.index("单独只读 get_status"), before.index("set_autonomy_policy")
+        )
+        self.assertIn("禁止并行设置授权", before)
         readback = after.index("单独调用 get_status")
         self.assertIn("requestScope", after[readback:])
         self.assertIn("policyRevision", after[readback:])

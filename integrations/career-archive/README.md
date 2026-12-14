@@ -215,7 +215,9 @@ Orange Pi 的 [Hermes 镜像](https://github.com/pangzixiang/server-config/blob/
 
 每次实际派发前，relay 在同一 LOCAL 聊天下执行原生 `session.mutate(reset)`。使用快照的版本和执行代数作为条件，网关在事务中检查空闲状态。通过 `session.resume(omit_messages=true)` 检查当前会话段的消息数为零后，才准许提交本轮。已接收任务、空段、探测和待处理消息都不会重复重置。超时后先重读准入和实际消息数。上一轮工具返回值不再加入新提示。新要求要写入 GOALS，已办与待办在 STATE 和 BRAIN 留简短记录。输入用量以新回合的 provider_usage 为准，模型最大上下文容量不变。
 
-自动执教可以安装 [fm27_dispatch_tools](../hermes/fm27_dispatch_tools/README.md)。它只对正在执行且与原聊天准入记录相符的派发请求精简模型工具清单。手动聊天、网关注册表和原生 FM27 工具保持原样。插件独立于派发器，不需要启用旧轮换钩子。
+建议先安装或更新 [fm27_dispatch_tools 1.1.0](../hermes/fm27_dispatch_tools/README.md)，再部署 relay。原配置的插件目录存在时，派发前必须通过同一 Hermes MCP 客户端的实时心跳。游戏重启后旧工具清单仍可见时，预检会通知过期的客户端重新握手。当前任务保持等待，下一轮检查才可用原任务号提交。插件版本不符或未加载时也会等待，核对插件与 relay 配套版本。没有安装该插件的环境仍保留工具清单检查。所有续接均要求先单独调用只读 `get_status`，再设置本轮授权并另行核对。已发出的写入不自动重试。
+
+该插件也会对已核对原聊天和准入的派发请求精简模型工具清单，保留手动聊天、网关注册表和原生 FM27 工具。无需启用旧轮换钩子。
 
 ### 工单回执
 

@@ -20,7 +20,9 @@ def prompt(day, branch, notices=(), request=None):
             "pending 表示回执待核实，核实前不能说已报。已复验修复的不要重新登记。"
         )
     scope = (
-        f'先调用 set_autonomy_policy 并传 request_scope="{request[-32:]}"，核对回执 requestScope 完全一致。'
+        "本轮首个 FM27 调用必须单独只读 get_status，等待成功返回并核实正式分支、交班日期及无阻塞。"
+        "连接过期时只允许原生客户端恢复只读查询，禁止并行设置授权。"
+        f'核实后才调用 set_autonomy_policy 并传 request_scope="{request[-32:]}"，核对回执 requestScope 完全一致。'
         "收到成功回执后再单独调用 get_status，核对 requestScope、policyRevision、自治模式及赛前备份与回执一致。"
         "若授权丢失，立即按 set_autonomy_policy 故障上报停手，禁止反复设置或尝试保存。"
         "本轮新写操作的 request_id 用递增短编号，最多 63 个 ASCII 字符。跨回合查旧回执用返回的完整 requestId。"
@@ -171,7 +173,13 @@ async def submit(data):
         return existing
     with outside_restart_wait():
         async with connect_gateway(max_size=64 * 1024 * 1024) as client:
-            return await deliver(client, chat, data, verdict)
+            return await deliver(
+                client,
+                chat,
+                data,
+                verdict,
+                verify_transport=(home / "plugins" / "fm27_dispatch_tools").is_dir(),
+            )
 
 
 # A direct HTTP probe can succeed long before this chat's own client wakes.
@@ -214,7 +222,7 @@ def game_tools_ready(view):
     )
 
 
-async def deliver(client, chat, data, verdict):
+async def deliver(client, chat, data, verdict, *, verify_transport=True):
     """Rotate the verified turn's physical transcript, retaining the LOCAL owner and history."""
 
     async def snapshot():
@@ -240,7 +248,24 @@ async def deliver(client, chat, data, verdict):
         if state := guard(view):
             return state
         if game_tools_ready(view):
-            return None
+            if not verify_transport:
+                return None
+            try:
+                status = await client.rpc(
+                    "plugin.fm27_dispatch_tools.check_connection",
+                    session_id=chat,
+                    source=data["source"],
+                    repair=not data["probe"],
+                    _timeout=8,
+                )
+            except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
+                print(
+                    "FM27 transport check failed:", type(exc).__name__, file=sys.stderr
+                )
+                return verdict() or "tools"
+            # Reconnecting invalidates the snapshot. Recheck the same queued
+            # job, original chat and live file on the next dispatch tick.
+            return verdict() or (None if status == "ready" else "tools")
         if not data["probe"]:
             # The wake is asynchronous. Even a successful reload needs a new
             # queue, live-save, idle and tool check on the next dispatch tick.

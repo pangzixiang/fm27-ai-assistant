@@ -1,14 +1,28 @@
-# 自动执教的工具清单
+# 自动执教的连接检查与工具清单
 
-Hermes 的 fm27 配置可用此插件缩短模型请求。仅适用于助教站的自动续接，依赖 Hermes 的 `llm_request` 中间件、Chat Completions 消息格式及本地会话库。无需启用工具搜索或旧版轮换钩子。
+助教站通过 Hermes 的 `fm27` 配置核实游戏连接，并在续接时缩短模型请求。1.1.0 版使用 Hermes 1.0.3 的 `register_rpc`、MCP 客户端、`llm_request` 中间件、Chat Completions 消息格式及本地会话库。无需启用工具搜索或旧版轮换钩子。
 
 ## 安装与回退
 
 1. 暂停助教站续接，确认网关空闲。备份 fm27 配置的 `config.yaml` 与已有同名插件目录。
 2. 将 `plugin.yaml` 和 `__init__.py` 安装到该配置的 `plugins/fm27_dispatch_tools/`。在该配置的 `plugins.enabled` 列表追加 `fm27_dispatch_tools`，保留原有项目。网关使用的账户须能读取文件。
-3. 在空闲时重启网关。检查插件在 fm27 配置内加载，其他配置不受影响。用独立测试库核查请求，真实生涯仍按玩家指令决定是否恢复。停用时在空闲期移除该列表项和插件目录，重启网关。无需还原会话或队列。
+3. 确认游戏连接为 HTTP `protocol: handshake`，原会话空闲时用 `gateway.control_socket.reload_gateway_plugins` 指定 `profile_home` 为该配置目录，核对返回的插件名。先装插件再换助教站的 `relay.py`，运行 `dispatcher.py --probe`。收到 `ready` 后按玩家原开关恢复。回退时先还原 relay，再恢复旧插件并重载同一配置，保留队列和会话。
 
-## 行为
+## 派发前的连接检查
+
+Hermes 的工具清单可以在游戏重启后暂时保持在线。助教站在重置上下文前和提交前分别调用 `plugin.fm27_dispatch_tools.check_connection`。只对原聊天最近一次已完成的准入编号、当前配置和空闲的 FM27 客户端执行。探测复用同一个 HTTP 会话和 Hermes 自带的心跳，在客户端锁内发送 `ping` 或查工具列表，不执行游戏操作。会话更换、在途调用或有新准入时等待下一次核实。
+
+检测到传输过期且真实派发允许恢复时，仅通知该客户端重新握手。此时返回 `reconnecting`，原任务继续等待。只读探测、身份不符和普通应用错误不会触发恢复。调用已经发出后若写入结果未知，仍按工单停手并查原回执。该 RPC 不接收工具名、游戏参数或连接地址。
+
+在包含部署用镜像的机器上，从本目录运行下列隔离检查。它启动临时服务，保留 Hermes 旧会话并重启服务，再核实过期识别、被动检查、新握手和实际写入次数。容器不挂载个人数据，只使用回环网络。
+
+```sh
+tar cf - __init__.py plugin.yaml verify_transport.py | docker run --rm -i --network none \
+  --entrypoint /bin/bash -w /opt/hermes -e HERMES_HOME=/opt/data local/server-hermes:current \
+  -ec 'mkdir /tmp/check; tar xf - -C /tmp/check; PYTHONPATH=/opt/hermes exec /opt/hermes/.venv/bin/python -B /tmp/check/verify_transport.py'
+```
+
+## 模型请求
 
 每笔模型请求从最近一条用户消息中找到本轮 `request_scope`，以只读方式核对原 LOCAL 聊天、会话段、执行中的助教站任务号和完整派发文本。仅在吻合时，从这笔请求的工具定义中去掉 25 项展示、定位、计划任务和跨任务协作等工具，完整名称见 `OMIT`。原生 FM27、gamepc、审批、通知、文件和技能工具保持原顺序。新名称默认保留。插件不改变调用权限、会话工具快照、玩家消息、模型参数或回执。
 

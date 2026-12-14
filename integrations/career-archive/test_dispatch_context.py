@@ -4,12 +4,15 @@ import unittest
 
 import relay
 
+CHECK = "plugin.fm27_dispatch_tools.check_connection"
+
 
 class FakeClient:
     def __init__(self):
         self.calls = []
         self.drop_on_reset = False
         self.reload_error = False
+        self.transport = ["ready", "ready"]
         self.view = {
             "info": {
                 "tools": {"mcp-fm27": sorted(relay.REQUIRED_FM_TOOLS)},
@@ -34,6 +37,13 @@ class FakeClient:
         self.calls.append((method, params))
         if method == "session.resume":
             return dict(self.view)
+        if method == CHECK:
+            result = self.transport.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            if self.interrupt == "during-check":
+                self.verdict = "changed"
+            return result
         if method == "reload.mcp":
             if self.reload_error:
                 raise RuntimeError("mcp_servers_unavailable")
@@ -160,6 +170,74 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.calls("session.mutate")), 1)
         self.assertEqual(
             self.calls("prompt.submit")[0]["submission_id"], self.job["request"]
+        )
+
+    async def test_stale_connected_session_waits_and_uses_same_job_once(self):
+        self.c.transport = ["reconnecting", "ready", "ready"]
+        self.assertEqual(await self.send(), "tools")
+        self.assertFalse(self.calls("session.mutate"))
+        self.assertFalse(self.calls("prompt.submit"))
+        self.assertFalse(self.calls("reload.mcp"))
+        self.assertEqual(await self.send(), "accepted")
+        self.assertEqual(len(self.calls("session.mutate")), 1)
+        (submit,) = self.calls("prompt.submit")
+        self.assertEqual(submit["submission_id"], self.job["request"])
+        self.assertEqual(len(self.calls(CHECK)), 3)
+        for call in self.calls(CHECK):
+            self.assertTrue(call["repair"])
+            self.assertEqual((call["session_id"], call["source"]), ("owner", 443))
+
+    async def test_expired_after_reset_never_submits_on_a_stale_snapshot(self):
+        self.c.transport = ["ready", "reconnecting", "ready"]
+        self.assertEqual(await self.send(), "tools")
+        self.assertEqual(len(self.calls("session.mutate")), 1)
+        self.assertFalse(self.calls("prompt.submit"))
+        self.assertEqual(await self.send(), "accepted")
+        self.assertEqual(len(self.calls("session.mutate")), 1)
+        self.assertEqual(len(self.calls("prompt.submit")), 1)
+
+    async def test_failed_or_unknown_transport_cannot_downgrade_to_catalogue(self):
+        for result in (
+            TimeoutError(),
+            ValueError(),
+            "waiting",
+            None,
+            True,
+            {"ready": True},
+        ):
+            self.c = FakeClient()
+            self.c.transport = [result]
+            self.assertEqual(await self.send(), "tools")
+            self.assertFalse(self.calls("session.mutate"))
+            self.assertFalse(self.calls("prompt.submit"))
+
+    async def test_probe_does_not_request_repair_and_busy_chats_do_not_probe(self):
+        self.job["probe"] = True
+        self.c.transport = ["waiting"]
+        self.assertEqual(await self.send(), "tools")
+        self.assertIs(self.calls(CHECK)[0]["repair"], False)
+        self.job["probe"] = False
+        self.c.view["running"] = True
+        self.assertEqual(await self.send(), "changed")
+        self.assertEqual(len(self.calls(CHECK)), 1)
+        self.assertFalse(self.calls("session.mutate"))
+        self.assertFalse(self.calls("prompt.submit"))
+
+    async def test_admission_rechecked_after_transport(self):
+        self.c.interrupt = "during-check"
+        self.assertEqual(await self.send(), "changed")
+        self.assertFalse(self.calls("session.mutate"))
+        self.assertFalse(self.calls("prompt.submit"))
+
+    async def test_installation_without_plugin_keeps_read_before_write(self):
+        result = await relay.deliver(
+            self.c, "owner", self.job, lambda: None, verify_transport=False
+        )
+        self.assertEqual(result, "accepted")
+        self.assertFalse(self.calls(CHECK))
+        text = self.calls("prompt.submit")[0]["text"]
+        self.assertLess(
+            text.index("单独只读 get_status"), text.index("set_autonomy_policy")
         )
 
     async def test_empty_target_is_not_rotated_twice(self):

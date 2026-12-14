@@ -1,5 +1,6 @@
-"""Reduce the model's tool list for a verified site dispatch, never the registry."""
+"""FM27 career dispatches use the profile’s own live MCP session."""
 
+import asyncio
 import re
 import sqlite3
 from contextlib import closing
@@ -97,9 +98,119 @@ def filter_request(home, *, request, session_id="", **_):
         return {"request": {**request, "tools": kept}, "source": "fm27_dispatch_tools"}
 
 
+def idle_owner(home, session_id, source):
+    """Only the LOCAL chat at the dispatcher's completed cursor may request a wake."""
+    try:
+        with closing(
+            sqlite3.connect(
+                (home / "state.db").as_uri() + "?mode=ro", uri=True, timeout=0.1
+            )
+        ) as db:
+            return db.execute(
+                """SELECT a.seq, a.outcome FROM session_admissions a
+                   WHERE a.target_session_id=?
+                     AND EXISTS (SELECT 1 FROM sessions WHERE chat_id=a.target_session_id
+                                 AND (source='local' OR (source='gui' AND created_source='desktop'))
+                                 AND ended_at IS NULL)
+                     AND NOT EXISTS (SELECT 1 FROM session_admissions WHERE status!='terminal')
+                   ORDER BY a.seq DESC LIMIT 1""",
+                (session_id,),
+            ).fetchone() == (source, "completed")
+    except sqlite3.Error:
+        return False
+
+
+async def probe_transport(lookup, can_reconnect):
+    """Run on Hermes' own MCP loop, under the same lock as the normal heartbeat."""
+    server = lookup()
+    if server is None or server._rpc_lock.locked():
+        return "waiting"
+    session = server.session
+
+    def unchanged():
+        return (
+            session is not None
+            and lookup() is server
+            and server.session is session
+            and server._ready.is_set()
+            and not server._shutdown_event.is_set()
+            and not server._reconnect_event.is_set()
+            and not server._in_connect_attempt
+            and not any(not task.done() for task in server._inflight_tasks)
+        )
+
+    async with server._rpc_lock:
+        if (
+            not unchanged()
+            or not server._is_http()
+            or server._sse_fallback
+            or server._config.get("protocol") != "handshake"
+        ):
+            return "waiting"
+        try:
+            await asyncio.wait_for(server._keepalive_probe(), timeout=4)
+        except Exception as exc:  # noqa: BLE001 - Hermes classifies SDK transport errors across versions.
+            # A stale HTTP session can still advertise every tool. Wake this
+            # exact client only. Never retry a policy change or any game tool.
+            if (
+                unchanged()
+                and await asyncio.to_thread(can_reconnect, exc)
+                and unchanged()
+            ):
+                server._reconnect_event.set()
+                return "reconnecting"
+            return "waiting"
+        return "ready" if unchanged() else "waiting"
+
+
+def check_connection(home, params, *, session_id, **_):
+    """Fixed-scope plugin RPC. Accept no endpoint, tool name or game arguments."""
+    from hermes_constants import get_hermes_home
+    from tools.mcp import errors, models, runtime
+    from tools.registry import registry
+
+    source = params.get("source")
+    repair = params.get("repair")
+    scope = models._mcp_registry_scope()
+    if (
+        not session_id
+        or params.get("session_id", session_id) != session_id
+        or set(params) - {"session_id", "source", "repair"}
+        or type(source) is not int
+        or type(repair) is not bool
+        or get_hermes_home().resolve() != home
+        or not scope
+        or scope != registry.current_scope_key()
+        or not idle_owner(home, session_id, source)
+    ):
+        return "waiting"
+
+    def lookup():
+        # Never follow a server adopted from another profile.
+        servers = runtime.live_mcp_servers_in_scope(["fm27"], scope)
+        return servers[0] if len(servers) == 1 else None
+
+    def can_reconnect(exc):
+        return (
+            repair
+            and not errors._is_auth_error(exc)
+            and (
+                errors._is_session_expired_error(exc)
+                or errors._is_ts_session_gate_error(exc)
+                or isinstance(exc, (TimeoutError, ConnectionError))
+            )
+            and idle_owner(home, session_id, source)
+        )
+
+    return runtime._run_on_mcp_loop(
+        lambda: probe_transport(lookup, can_reconnect), timeout=6
+    )
+
+
 def register(ctx):
     from hermes_constants import get_hermes_home
 
     home = get_hermes_home().resolve()
     if home.name == "fm27" and home.parent.name == "profiles":
         ctx.register_middleware("llm_request", partial(filter_request, home))
+        ctx.register_rpc("check_connection", partial(check_connection, home))
