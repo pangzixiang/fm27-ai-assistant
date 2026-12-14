@@ -106,6 +106,15 @@ python3 -m pip download --only-binary=:all: --platform manylinux2014_aarch64 --p
 - **退出游戏** 需要二次确认。只处理主菜单或与队列相符的正式档。比赛中、处理中、正在保存、有谈话、弹窗或在途操作时停下。仅确认已匹配的游戏原生退出提示并等待进程结束，不强杀，不退出 Steam。退出不会重新保存。游戏接口无法证明同一天是否有未保存的手动修改，有手动操作时请先在游戏内保存。存档已与队列不一致时在游戏机上处理。
 - 页面会持续更新进度。若提示操作结果待核对，先看游戏机和页面最新状态。已发出的命令、载入和弹窗确认均不会自动重发。
 
+### 自动屏保
+
+首页、自动续接、助教分析页的「游戏控制」都能调节自动屏保。默认在网站派发的回合开始执行后计时，闲置 **3 分钟**显示纯黑画面。可选 1、3、5、10 分钟或关闭，选择会自动保存。单独启动游戏、手动聊天、查看网站都不会开启自动计时。
+
+- 「立即黑屏」和「恢复显示」只对本次运行的 FM27 生效。游戏在前台时可以单独使用，无需恢复执教。恢复后重新计时。黑屏时可轻触屏幕、移动鼠标、按键或操作 XInput 手柄。键盘和手柄按键仍可能传给游戏，建议用移动鼠标的方式查看。黑屏不会锁定电脑。
+- 网页显示游戏机上次确认的状态，切换后等状态刷新。平时由游戏机本地计时，AI 通过游戏内事件操作，网页查询不模拟输入。切到其他应用或最小化游戏会撤掉黑屏，返回后重新计时。Steam 将焦点留在任务栏时还会核对屏幕中央的窗口。只覆盖游戏所在屏幕。
+- 正常暂停自动续接或关闭自动屏保会解除自动保护。故障停手时保留本次保护，仍能通过本机输入或网页恢复显示。游戏进程结束后屏保一同退出。控制端断联超过 150 秒时停止自动计时，已经变黑的屏幕仍能在本机唤醒。恢复连接后复核同一游戏进程。
+- 屏保不更改全局亮度、电源策略或登录任务。Windows 更新、系统睡眠、锁屏、系统通知等仍可能打断显示或游戏。纯黑画面适用于 OLED，LCD 的背光仍可能点亮。
+
 ### 部署游戏控制
 
 游戏机 `Shawn` 在玩家登录后运行 [Windows-MCP](https://github.com/CursorTouch/Windows-MCP)，使用 `https://shawn:5729/mcp`。Windows-MCP 随桌面会话运行，负责输入、程序和电源。游戏内操作继续使用 `http://shawn:5728/mcp`，仅在 FM27 运行期间可用。关机、未登录、网络变化或睡眠时可能无法连接。关闭游戏机 SSH 服务后不要回退到旧的 SSH 控制镜像。
@@ -114,7 +123,7 @@ python3 -m pip download --only-binary=:all: --platform manylinux2014_aarch64 --p
 | --- | --- |
 | 本机 WSL | `winpc tools` 列出工具，`winpc status` 查询 FM27，`winpc start` 只请求 Steam 启动，`winpc ps 'hostname.exe'` 核实电脑名，`winpc call DisplayInventory` 查看显示器 |
 | 本机关机 | `winpc power-check` 只预检。明确要求立即关机时使用 `winpc shutdown --confirm`。先保存、正常退出并检查其他应用。FM27、伴随程序或已识别的其他 Steam 游戏仍在运行时拒绝关机。不给关机命令加 `/f` 或正延时 |
-| 助教站 | 暂停续接后可启动并核对、载入绑定的正式档。退出前确认保存情况，按已核实的进程、游戏状态和原生提示确认退出。网站没有关机权限 |
+| 助教站 | 暂停续接后可启动并核对、载入绑定的正式档。退出前确认保存情况，按已核实的进程、游戏状态和原生提示确认退出。可独立控制屏保，网站没有关机权限 |
 | Hermes 的 `fm27` 配置 | `game_pc_status` 查看状态，`start_fm27` 只启动游戏。`shutdown_game_pc` 默认预检，只有玩家明确要求时才传 `confirm=true`。不要在自动续接回合使用电源工具 |
 
 `status` 返回 `off` 表示电脑已连接且游戏已退出。进程号和启动时间同时匹配才能确认同一轮进程。`sent` 仅确认请求已发出。确认启动要再读 FM27 的 `get_status` 和 `get_game_flow_state`。登录或云存档冲突等提示需要处理时先停下，禁止自动跳过。网页超时不会补发命令。网络恢复后先查进程和游戏状态。退出后等待桌面状态为 `off`。关机回执可能因断电丢失，先核对机器状态，不自动重试。
@@ -127,10 +136,20 @@ python3 -m pip download --only-binary=:all: --platform manylinux2014_aarch64 --p
 4. WSL 在 `~/.config/winpc/` 保存凭据，目录 0700、文件 0600。把 `windows/winpc.py` 链接为 `~/.local/bin/winpc`。WSL 调 Windows 的名称解析，Orange Pi 向局域网路由器查询 `shawn` 的 A 记录。两端每次新连接都重新解析，直连且不经过出站代理。游戏机更换 DHCP 地址无需更新配置。控制端换地址需同步维护游戏机防火墙与 `server.toml` 来源白名单，重启任务后复测。
 5. 验证无令牌请求被拒、客户端能识别主机、桌面和游戏进程，登录任务重启后仍可连接。停用游戏机的 `sshd` 启动项、服务与对应入站放行规则。保留本地登录方式。续证或网络异常时从游戏机的本地桌面修复，不关闭 TLS 校验。
 
+#### 安装屏保组件
+
+在 Windows-MCP 的受保护目录中放置由 [FmScreen.cs](windows/FmScreen.cs) 构建的 `FmScreen.exe`。使用 Windows x64 的 .NET Framework 4.8，在源码目录运行以下 PowerShell 命令即可编译。关闭游戏后再替换文件。程序核对的 Steam 路径应与 `fm27-game.ps1` 一致。
+
+```powershell
+& "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /out:"$env:LOCALAPPDATA\Windows-MCP\FmScreen.exe" .\windows\FmScreen.cs
+```
+
+对现有站点重新执行幂等的 `dispatch.sql`，新增 `screen_control`。更新宿主的 `windows/winpc.py`、派发器和网站镜像。沿用本人认证的 `POST ./game` 和独立动作令牌。仅网站套接字有屏保指令，Hermes 无屏保权限。另一个数据库连接监听 `fm27_screen`，独立核对回合、进程和屏保回执。手动指令只取一次，等待超过 18 秒则丢弃。查询状态不会启动屏保程序。无需给游戏机增加网络监听、计划任务或管理员权限。
+
 #### Orange Pi 端
 
 1. 在派发已暂停、没有在途操作时备份配置与镜像，初装时执行 `dispatch.sql`。用主机的 `python3-dnspython`，将 `windows/winpc.py` 放入 `/opt/fm27-career-archive/windows/`。在 `/etc/server-maintain/fm27-career/windows-mcp` 存放 `server.pem`、`token`，限 root，目录 0700、文件 0600。检查 `windows/fm27-windows@.service` 中的 `LAN_DNS`。安装该单元和 `fm27-windows.socket`，执行 `systemctl daemon-reload` 和 `systemctl enable --now fm27-windows.socket`。
-2. 按需启动的短时客户端用 systemd 凭据访问 Windows-MCP。派发器只通过 `/run/fm27-career-relay/windows.sock` 发送状态、启动或带进程标识的退出。Hermes 通过独立 Unix 套接字发送状态、启动、关机预检和关机。每次只接受一条短时有效的固定格式请求。两个容器都拿不到 Windows 管理令牌。部署网页和派发器文件后重建 `archive` 和 `dispatcher`，移除旧 SSH 挂载。
+2. 按需启动的短时客户端用 systemd 凭据访问 Windows-MCP。派发器只通过 `/run/fm27-career-relay/windows.sock` 发送状态、启动或带进程标识的退出和屏保指令。Hermes 通过独立 Unix 套接字发送状态、启动、关机预检和关机。每次只接受一条短时有效的固定格式请求。两个容器都拿不到 Windows 管理令牌。部署网页和派发器文件后重建 `archive` 和 `dispatcher`，移除旧 SSH 挂载。
 3. 将 `windows/hermes_pc.py` 装到 Hermes 容器的持久化 `/opt/data/profiles/fm27/gamepc.py`。在原配置 `mcp_servers` 下增加以下条目，保留 `fm27` 游戏接口。在空闲会话重载并核实控制工具。游戏退出后 Hermes 可能暂停该连接。重新启动后，自动续接会在提交前检查原会话的游戏工具，见[自动续接](#自动续接)。
 
 ~~~yaml

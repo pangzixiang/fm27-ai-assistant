@@ -17,6 +17,19 @@ from pathlib import Path
 
 VERSION = "2025-11-25"
 PROCESS = re.compile(r"[1-9][0-9]{0,9}-[1-9][0-9]{0,18}")
+SCREEN = (
+    "screen-status",
+    "screen-wake",
+    "screen-black",
+    "screen-stop",
+    "screen-auto1",
+    "screen-auto3",
+    "screen-auto5",
+    "screen-auto10",
+)
+SCREEN_STATE = re.compile(
+    r"normal|changed|(?:black|other)(?:0|1|3|5|10)|waiting(?:1|3|5|10)"
+)
 HOST = "shawn"
 PORT = 5729
 
@@ -171,13 +184,23 @@ class PC:
         return match[1].strip()
 
     def game(self, action, expires, target=""):
-        if action == "exit":
+        if action == "exit" or action in SCREEN:
             if not PROCESS.fullmatch(target):
                 raise ValueError("Invalid exit target")
         elif action not in ("status", "start", "power-check", "shutdown") or target:
             raise ValueError("Unsupported game request")
         if type(expires) is not int or not time.time() <= expires <= time.time() + 30:
             raise ValueError("Expired request")
+        if action in SCREEN:
+            command = (
+                r'$ErrorActionPreference = "Stop"; '
+                r'[void][Reflection.Assembly]::LoadFrom("$env:LOCALAPPDATA\Windows-MCP\FmScreen.exe"); '
+                f"[FmScreen]::Request('{action[7:]}','{target}',{expires})"
+            )
+            reply = self.ps(command, 8)
+            if not SCREEN_STATE.fullmatch(reply):
+                raise RuntimeError("Invalid screen status")
+            return reply
         command = (
             r'& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" '
             r"-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned "
@@ -204,21 +227,20 @@ HERMES = "/var/lib/server-maintain/hermes/fm27-windows.sock"
 def parse_request(path, data):
     # The socket path, not a caller field, determines the allowed actions.
     match = re.fullmatch(
-        r"(status|start|exit|power-check|shutdown)(?: ([0-9-]{3,30}))? ([1-9][0-9]{9})\n",
+        r"(status|start|exit|power-check|shutdown|screen-[a-z0-9]{4,6})(?: ([0-9-]{3,30}))? ([1-9][0-9]{9})\n",
         data,
     )
     if not match:
         raise ValueError("Bad request")
     action, target, expires = match.groups()
     allowed = {
-        DASHBOARD: ("status", "start", "exit"),
+        DASHBOARD: ("status", "start", "exit", *SCREEN),
         HERMES: ("status", "start", "power-check", "shutdown"),
     }
     if action not in allowed.get(path, ()):
         raise ValueError("Not available on this socket")
-    if (action == "exit" and not PROCESS.fullmatch(target or "")) or (
-        action != "exit" and target
-    ):
+    targeted = action == "exit" or action in SCREEN
+    if (targeted and not PROCESS.fullmatch(target or "")) or (not targeted and target):
         raise ValueError("Invalid target")
     if not time.time() <= int(expires) <= time.time() + 30:
         raise ValueError("Stale request")

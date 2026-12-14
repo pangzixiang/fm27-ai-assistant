@@ -3,6 +3,7 @@ mod dispatch;
 mod game;
 mod operations;
 mod report;
+mod screen;
 
 use axum::{
     Json, Router,

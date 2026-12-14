@@ -41,3 +41,22 @@ CREATE TABLE IF NOT EXISTS game_control (
     CHECK ((phase='idle') = (action IS NULL))
 );
 INSERT INTO game_control(singleton) VALUES (true) ON CONFLICT DO NOTHING;
+
+-- Display settings survive a game restart. A one-shot button press never does.
+CREATE TABLE IF NOT EXISTS screen_control (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    minutes integer NOT NULL DEFAULT 3 CHECK (minutes IN (0,1,3,5,10)),
+    revision bigint NOT NULL DEFAULT 0,
+    auto_job bigint,
+    auto_instance text,
+    renewed_at timestamptz,
+    instance text,
+    state text,
+    seen_at timestamptz,
+    action text CHECK (action IN ('black','wake')),
+    target text,
+    requested_at timestamptz,
+    reason text NOT NULL DEFAULT '',
+    CHECK ((action IS NULL) = (target IS NULL))
+);
+INSERT INTO screen_control(singleton) VALUES (true) ON CONFLICT DO NOTHING;

@@ -1,7 +1,72 @@
 import React, { useEffect, useRef, useState } from "react";
-import { LoaderCircle, Monitor, Play, Power } from "lucide-react";
+import { LoaderCircle, Monitor, Moon, Play, Power, Sun } from "lucide-react";
 import { Link } from "./common";
 import "./game.css";
+
+function ScreenControl({ game, disabled, send }) {
+  const { minutes, revision, status, pending, reason, tokens } = game.screen;
+  const black = status === "black";
+  const button = black ? "screen-wake" : "screen-black";
+  const request = (action) => send({ action, revision, csrf: tokens[action] });
+  const label = pending
+    ? "正在切换"
+    : {
+        waiting: "等待保护",
+        normal: "正常显示",
+        black: "保护中",
+        background: "游戏在后台",
+      }[status];
+  const hint =
+    !game.online || !game.running || game.pending
+      ? "自动执教时生效。"
+      : reason ||
+        (black
+          ? "轻触屏幕或移动鼠标即可恢复。"
+          : status === "background"
+            ? "切回 FM27 后可保护屏幕。"
+            : status === "unknown" && !pending
+              ? "正在核对屏幕状态…"
+              : minutes
+                ? "自动执教时，闲置后显示纯黑画面。"
+                : "仅手动黑屏。");
+  return (
+    <div className="screenControl">
+      <div className="screenText" role="status">
+        <div className="gameTitle">
+          <Moon size={18} aria-hidden="true" />
+          自动屏保
+          {label && <span data-tone={black ? "on" : "mute"}>{label}</span>}
+        </div>
+        <div className="gameHint">{hint}</div>
+      </div>
+      <select
+        aria-label="自动屏保等待时间"
+        value={minutes}
+        disabled={disabled || !!pending || !tokens["screen-0"]}
+        onChange={(e) => request("screen-" + e.target.value)}
+      >
+        <option value="0">关闭自动屏保</option>
+        {[1, 3, 5, 10].map((n) => (
+          <option key={n} value={n}>
+            闲置 {n} 分钟
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        disabled={disabled || !tokens[button]}
+        onClick={() => request(button)}
+      >
+        {black ? (
+          <Sun size={16} aria-hidden="true" />
+        ) : (
+          <Moon size={16} aria-hidden="true" />
+        )}
+        {pending ? "切换中…" : black ? "恢复显示" : "立即黑屏"}
+      </button>
+    </div>
+  );
+}
 
 export function GameControl({ view, setPending, refresh }) {
   const [game, setGame] = useState(null),
@@ -19,8 +84,8 @@ export function GameControl({ view, setPending, refresh }) {
     active.current = req;
     const timeout = setTimeout(() => req.abort(), 10000);
     if (cmd) {
-      setSending(true);
-      setPending(true);
+      setSending(cmd.action);
+      if (!cmd.action.startsWith("screen-")) setPending(true);
     }
     try {
       const r = await fetch(cmd ? "./game" : "./api?view=game", {
@@ -77,18 +142,35 @@ export function GameControl({ view, setPending, refresh }) {
     };
     const timer = setInterval(
       poll,
-      game?.checking ? 1200 : game?.pending ? 2000 : 6000,
+      game?.checking ||
+        game?.screen?.pending ||
+        (game?.online &&
+          game?.running &&
+          game?.screen?.status === "unknown" &&
+          !game.screen.reason)
+        ? 1200
+        : game?.pending
+          ? 2000
+          : 6000,
     );
     document.addEventListener("visibilitychange", poll);
     return () => {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", poll);
     };
-  }, [game?.pending, game?.checking]);
+  }, [
+    game?.pending,
+    game?.checking,
+    game?.running,
+    game?.online,
+    game?.screen?.pending,
+    game?.screen?.status,
+    game?.screen?.reason,
+  ]);
 
   const running = game?.running,
-    pending = game?.pending || sending,
-    ready = game?.csrf && !error && !pending;
+    pending = game?.pending || (sending && !sending.startsWith("screen-")),
+    ready = game?.csrf && !error && !pending && !sending;
   const label =
     !game || game.checking
       ? "正在连接"
@@ -155,6 +237,13 @@ export function GameControl({ view, setPending, refresh }) {
         )}
         {pending ? "处理中…" : running ? "退出游戏" : "启动游戏"}
       </button>
+      {game?.screen && (
+        <ScreenControl
+          game={game}
+          disabled={!!sending || !!error || !!game.pending}
+          send={read}
+        />
+      )}
       <dialog
         className="exitConfirm"
         ref={dialog}

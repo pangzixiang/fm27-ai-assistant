@@ -54,6 +54,12 @@ try {
           return route.fulfill({
             json: {
               online: true,
+              screen: {
+                minutes: 3,
+                revision: 0,
+                status: "unknown",
+                tokens: { "screen-0": "test" },
+              },
               action: "start",
               csrf: "test",
               revision: 1,

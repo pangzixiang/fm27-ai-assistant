@@ -7,12 +7,14 @@ import logging
 import os
 import socket
 import sqlite3
+import threading
 import uuid
 
 import psycopg
 from psycopg.rows import dict_row
 
 import game
+import screen
 from dispatch_issues import (
     active_notices,
     file_missing,
@@ -455,6 +457,7 @@ def main():
             print("seeded paused", job["id"], job["day"])
             return
         conn.execute("LISTEN fm27_game")
+        threading.Thread(target=screen.serve, name="fm27-screen", daemon=True).start()
         while True:
             try:
                 worker.tick()

@@ -23,9 +23,11 @@ NETWORK = (OSError, RuntimeError, KeyError, ValueError, TypeError, IndexError)
 
 def remote(action, target=None):
     """The local Windows-MCP client accepts bounded data only. No bearer token in Docker."""
-    if action == "exit":
-        require(bool(PROCESS.fullmatch(target or "")), "退出目标无效。")
-        line = f"exit {target}"
+    if action == "exit" or re.fullmatch(
+        r"screen-(?:status|black|wake|stop|auto(?:1|3|5|10))", action
+    ):
+        require(bool(PROCESS.fullmatch(target or "")), "游戏进程无效。")
+        line = f"{action} {target}"
     else:
         require(action in ("start", "status") and target is None, "游戏指令无效。")
         line = action
@@ -47,6 +49,16 @@ def remote(action, target=None):
         require(
             reply in ("off", "busy", "signedout") or PROCESS.fullmatch(reply),
             "无法确认游戏进程。",
+        )
+    elif action.startswith("screen-"):
+        require(
+            bool(
+                re.fullmatch(
+                    r"normal|changed|(?:black|other)(?:0|1|3|5|10)|waiting(?:1|3|5|10)",
+                    reply,
+                )
+            ),
+            "屏幕状态无效。",
         )
     else:
         require(reply == "sent", "游戏机状态已变化，未提交操作，请刷新核对。")

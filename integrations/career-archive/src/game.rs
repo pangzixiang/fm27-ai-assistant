@@ -8,7 +8,13 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use tokio_postgres::Transaction;
 
-fn token(secret: &str, revision: i64, dispatch: i64, instance: &str, action: &str) -> String {
+pub(super) fn token(
+    secret: &str,
+    revision: i64,
+    dispatch: i64,
+    instance: &str,
+    action: &str,
+) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
     mac.update(format!("archive/game/{revision}/{dispatch}/{instance}/{action}").as_bytes());
     hex::encode(mac.finalize().into_bytes())
@@ -61,8 +67,16 @@ pub async fn read(tx: &Transaction<'_>, secret: &str) -> Result<Value, Error> {
     };
     let csrf = (block.is_empty() && pending.is_none())
         .then(|| token(secret, revision, row.get(4), instance, action));
+    let screen = crate::screen::read(
+        tx,
+        secret,
+        revision,
+        instance,
+        running && online && pending.is_none() && row.get::<_, bool>(7),
+    )
+    .await?;
     Ok(
-        json!({"revision":revision,"online":online,"checking":checking,"running":running,"pending":pending,
+        json!({"screen":screen,"revision":revision,"online":online,"checking":checking,"running":running,"pending":pending,
         "reason":row.get::<_,&str>(3),"block":block,"paused":!enabled,"action":action,"csrf":csrf}),
     )
 }
@@ -70,9 +84,9 @@ pub async fn read(tx: &Transaction<'_>, secret: &str) -> Result<Value, Error> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Command {
-    revision: i64,
-    action: String,
-    csrf: String,
+    pub(super) revision: i64,
+    pub(super) action: String,
+    pub(super) csrf: String,
 }
 
 pub async fn change(
@@ -82,6 +96,7 @@ pub async fn change(
     let reason = match form.action.as_str() {
         "start" => "正在核对启动条件…",
         "exit" => "正在核对当前存档和游戏状态…",
+        s if s.starts_with("screen-") => "",
         _ => return Err(Error(StatusCode::BAD_REQUEST, "不支持此操作。")),
     };
     let mut conn = app.pool.get().await?;
@@ -97,6 +112,18 @@ pub async fn change(
         &[],
     )
     .await?;
+    if form.action.starts_with("screen-") {
+        tx.query_one(
+            "SELECT singleton FROM screen_control WHERE singleton FOR UPDATE",
+            &[],
+        )
+        .await?;
+        let current = read(&tx, &app.gateway).await?;
+        crate::screen::change(&tx, &form, &current["screen"]).await?;
+        let answer = read(&tx, &app.gateway).await?;
+        tx.commit().await?;
+        return Ok(Json(answer));
+    }
     let current = read(&tx, &app.gateway).await?;
     if current["revision"] != form.revision
         || current["action"] != form.action

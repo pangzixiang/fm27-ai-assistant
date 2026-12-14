@@ -32,8 +32,29 @@ try {
     };
     let calls = 0;
     let controls = 0;
+    let screenCalls = 0;
+    function screen(status, minutes = 3) {
+      return {
+        minutes,
+        revision: 22 + screenCalls,
+        status,
+        tokens: {
+          "screen-0": "off",
+          "screen-1": "one",
+          "screen-3": "three",
+          "screen-5": "five",
+          "screen-10": "ten",
+          ...(status === "black"
+            ? { "screen-wake": "wake" }
+            : status === "waiting"
+              ? { "screen-black": "black" }
+              : {}),
+        },
+      };
+    }
     let game = {
       revision: 1,
+      screen: screen("unknown"),
       action: "start",
       online: true,
       paused: true,
@@ -56,6 +77,28 @@ try {
         return route.fulfill({ json: game });
       if (file === "game") {
         assert.equal(req.method(), "POST");
+        const post = Object.fromEntries(new URLSearchParams(req.postData()));
+        if (post.action.startsWith("screen-")) {
+          assert.deepEqual(post, {
+            action: post.action,
+            revision: String(game.screen.revision),
+            csrf: game.screen.tokens[post.action],
+          });
+          assert.ok(post.csrf);
+          screenCalls++;
+          const op = post.action.slice(7);
+          const status =
+            op === "wake"
+              ? "waiting"
+              : op === "black"
+                ? "black"
+                : game.screen.status;
+          game.screen = screen(
+            status,
+            /^\d+$/.test(op) ? Number(op) : game.screen.minutes,
+          );
+          return route.fulfill({ json: game });
+        }
         assert.deepEqual(
           Object.fromEntries(new URLSearchParams(req.postData())),
           {
@@ -114,6 +157,19 @@ try {
     };
     await p.goto("https://test.invalid/fm-career/?view=dispatch");
     await check("已暂停");
+    const delay = p.getByRole("combobox", { name: "自动屏保等待时间" });
+    await delay.waitFor();
+    assert.equal(await delay.inputValue(), "3");
+    assert.ok(await button("立即黑屏").isDisabled());
+    for (const value of ["0", "1", "5", "10", "3"]) {
+      await delay.selectOption(value);
+      await p.waitForFunction(
+        (v) =>
+          document.querySelector(".screenControl select")?.value === v &&
+          !document.querySelector(".screenControl select").disabled,
+        value,
+      );
+    }
     await button("启动游戏").click();
     await button("处理中…").waitFor();
     assert.ok(await button("恢复续接").isDisabled());
@@ -156,6 +212,33 @@ try {
     await check("已暂停");
     await p.getByRole("button", { name: "恢复续接" }).click();
     await check("执行中");
+    game = {
+      ...game,
+      action: "exit",
+      running: true,
+      paused: false,
+      csrf: null,
+      block: "请先暂停自动续接。",
+      screen: screen("waiting"),
+    };
+    await p.reload();
+    await p.getByText("等待保护", { exact: true }).waitFor();
+    await button("立即黑屏").click();
+    await p.getByText("保护中", { exact: true }).waitFor();
+    await assertWidth();
+    assert.ok(await button("退出游戏").isDisabled());
+    if (process.env.CHECK_SCREEN)
+      await p
+        .locator(".gameControl")
+        .screenshot({ path: process.env.CHECK_SCREEN + "/" + width + ".png" });
+    await button("恢复显示").click();
+    await p.getByText("等待保护", { exact: true }).waitFor();
+    assert.equal(screenCalls, 7);
+    assert.equal(controls, 2);
+    game.screen = screen("background");
+    await p.reload();
+    await p.getByText("游戏在后台", { exact: true }).waitFor();
+    assert.ok(await button("立即黑屏").isDisabled());
     await p.getByRole("button", { name: "暂停续接" }).click();
     await check("本轮结束后暂停");
     data = {
