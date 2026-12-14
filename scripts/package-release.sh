@@ -49,7 +49,7 @@ with ZipFile(loader) as bundle:
     bundle.extractall(staging / "bepinex")
 with ZipFile(archive, "w", ZIP_DEFLATED, compresslevel=6) as bundle:
     for item in sorted(staging.rglob("*")):
-        if item.is_file():
+        if item.is_file() and "__pycache__" not in item.parts and item.suffix != ".pyc":
             bundle.write(item, item.relative_to(staging).as_posix())
 integration = Path("integrations/hermes/fm27-career-rotation")
 with ZipFile(hermes_archive, "w", ZIP_DEFLATED, compresslevel=6) as bundle:

@@ -74,19 +74,32 @@ internal static partial class NativeIgeController
         }
 
         if (passive) openPanel = false;
-        var targetReady = !openPanel || await NavigateToTargetAsync(targetType, targetId, targetName, ct);
-        if (!targetReady)
+        var staffHidden = targetType == "staff" && StaffIgeRead.IsHiddenTab(tab);
+        if (openPanel && staffHidden && !string.IsNullOrWhiteSpace(targetName))
+        {
+            // Unlike player rows, staff search references are pinned outside the current screen.
+            targetName = targetName.Trim();
+            targetId = await OpenStaffReadAsync(targetName, targetId, ct);
+            if (targetId is null)
+                return new IgePanelStateSnapshot { IsIgeAvailable = true, TargetType = targetType,
+                    Note = "FM27 could not verify and open the exact staff record. Check the full name and staff ID in staff search." };
+        }
+        else if (openPanel && !await NavigateToTargetAsync(targetType, targetId, targetName, ct))
             return new IgePanelStateSnapshot { IsIgeAvailable = true, TargetType = targetType, Note = "FM27 did not open the requested IGE target." };
 
         if (openPanel)
         {
             await EnsureIgePanelOpenAsync(ct, targetType == "player" ? targetId : null);
+            if (staffHidden && !await WaitForStaffEditorAsync(targetName, targetId, ct))
+                return new IgePanelStateSnapshot { IsIgeAvailable = true, TargetType = targetType,
+                    IsIgePanelOpen = await MainThreadDispatcher.RunAsync(() => FindIgePanelRootOnMainThread() is not null, ct),
+                    Note = "The requested staff member was not verified in the IGE panel. No fields returned." };
             if (!string.IsNullOrWhiteSpace(tab) && !await SelectTabAsync(tab, ct))
                 return new IgePanelStateSnapshot { IsIgeAvailable = true, IsIgePanelOpen = true,
                     TargetType = targetType, Note = $"Requested IGE tab '{tab}' is unavailable. No fields returned." };
         }
 
-        var page = await MainThreadDispatcher.RunAsync(() =>
+        IgePanelStateSnapshot ReadPage()
         {
             if (targetType == "player" && targetId.HasValue && ReadIgePlayerIdOnMainThread() != targetId)
                 return new IgePanelStateSnapshot { IsIgeAvailable = true, TargetType = targetType, Note = "Requested player was not verified in the IGE panel." };
@@ -94,11 +107,35 @@ internal static partial class NativeIgeController
                 return new IgePanelStateSnapshot { IsIgeAvailable = true, IsIgePanelOpen = true, TargetType = targetType,
                     Note = "IGE target did not match. No fields returned." };
             var result = ReadCurrentIgePanelOnMainThread(targetType);
+            if (staffHidden && result.IsIgePanelOpen)
+            {
+                if (!result.ActiveTabs.Any(StaffIgeRead.IsHiddenTab))
+                    return result with { Fields = new(), Actions = new(), Note = "Staff hidden attributes tab is not active." };
+                return result with { TargetId = targetId };
+            }
             if (!openPanel && !string.IsNullOrWhiteSpace(tab) && !result.ActiveTabs.Contains(tab, StringComparer.OrdinalIgnoreCase))
                 return result with { Fields = new(), Actions = new(), Note = "Requested tab is not active. Open it before reading." };
             return result;
-        }, ct);
-        return openPanel && page.IsIgePanelOpen && page.Note is null ? await ReadPagesAsync(page, ct) : page;
+        }
+        var page = await MainThreadDispatcher.RunAsync(ReadPage, ct);
+        if (staffHidden && openPanel)
+        {
+            // Tab selection can settle before the streamed field controls have values.
+            for (var i = 0; i < 10 && page.IsIgePanelOpen && page.Note is null &&
+                 StaffIgeRead.Failure(page, targetName, targetId) == "ige_hidden_fields_empty"; i++)
+            {
+                await Task.Delay(120, ct);
+                page = await MainThreadDispatcher.RunAsync(ReadPage, ct);
+            }
+        }
+        if (!openPanel || !page.IsIgePanelOpen || page.Note is not null) return page;
+        var complete = await ReadPagesAsync(page, ct);
+        if (staffHidden && !await MainThreadDispatcher.RunAsync(() =>
+                MatchesPanel("staff", targetName, targetId) && FindIgePanelRootOnMainThread() is { } panel &&
+                SelectedTabs(panel).Any(StaffIgeRead.IsHiddenTab), ct))
+            return new IgePanelStateSnapshot { IsIgeAvailable = true, TargetType = targetType,
+                Note = "Staff target or tab changed during the read. No fields returned." };
+        return complete;
     }
 
     public static async Task<GameActionApplyResult> ExecuteIgeEditAsync(ActionStep step, CancellationToken ct)
@@ -452,6 +489,18 @@ internal static partial class NativeIgeController
         };
     }
 
+    private static async Task<bool> ClosePriorPanelAsync(CancellationToken ct)
+    {
+        var closed = await MainThreadDispatcher.RunAsync(TryCloseIgePanelOnMainThread, ct);
+        for (var i = 0; closed && i < 12; i++)
+        {
+            await Task.Delay(200, ct);
+            if (await MainThreadDispatcher.RunAsync(() => FindIgePanelRootOnMainThread() is null, ct))
+                break;
+        }
+        return await MainThreadDispatcher.RunAsync(() => FindIgePanelRootOnMainThread() is null, ct);
+    }
+
     private static async Task<bool> NavigateToTargetAsync(string targetType, int? targetId, string? targetName, CancellationToken ct)
     {
         if (targetType == "current") return true;
@@ -461,18 +510,7 @@ internal static partial class NativeIgeController
             await MainThreadDispatcher.RunAsync(ReadIgePlayerIdOnMainThread, ct) == targetId)
             return true;
 
-        var closed = await MainThreadDispatcher.RunAsync(TryCloseIgePanelOnMainThread, ct);
-        if (closed)
-        {
-            for (var attempt = 0; attempt < 12; attempt++)
-            {
-                await Task.Delay(200, ct);
-                if (await MainThreadDispatcher.RunAsync(() => FindIgePanelRootOnMainThread() is null, ct))
-                    break;
-            }
-        }
-        if (await MainThreadDispatcher.RunAsync(() => FindIgePanelRootOnMainThread() is not null, ct))
-            return false;
+        if (!await ClosePriorPanelAsync(ct)) return false;
 
         if (targetType is "player" or "staff" && (targetId.HasValue || !string.IsNullOrWhiteSpace(targetName)))
         {

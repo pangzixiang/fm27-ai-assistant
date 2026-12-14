@@ -2,6 +2,12 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.13 的职员隐藏属性
+
+先用职员搜索取得同一行的正编号和完整姓名，再传 `get_ige(mode="hidden_profile",target_type="staff",target_id=职员编号,target_name=全名)`。允许导航时按全名重新定位，按编号排除同名者。未给编号且全名匹配多名职员时终止。指定 `open_panel=false` 只检查现有面板。成功时核对 `data.targetId`、`targetTitle`、`activeTabs` 和 `fields`。
+
+失败时检查 `ok=false`、`code`、`error` 和 `nextAction`。`ige_unavailable` 表示编辑器不可用。其余情况包括目标未打开 `ige_target_not_open`、身份未核实 `ige_target_unverified`、标签不可用 `ige_hidden_tab_unavailable`、缺少有效字段 `ige_hidden_fields_empty`。面板状态仍可用 `mode="panel"` 查询。旧版可能在 `ok=true` 的结果内返回说明和空字段，不能推断能力值或用编辑操作测试。
+
 ## 2.3.12 的收件箱
 
 `navigate_to_screen(screen="inbox")` 以 `pageReady` 表示消息面板就绪。用 `get_inbox(mode="message",message_id=原编号,allow_navigation=true)` 核对主题、正文及可用动作。编号不在已加载的当前列表或点击前选中邮件变化时，`respond_inbox_message` 会返回 `Stale` 和 `submitted=false`。先核实原处理结果，避免换请求号重试。

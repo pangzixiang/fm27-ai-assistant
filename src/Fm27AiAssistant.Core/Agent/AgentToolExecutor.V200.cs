@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Fm27AiAssistant.Core.Actions;
 using Fm27AiAssistant.Core.Models;
+using Fm27AiAssistant.Core.Domain;
 
 namespace Fm27AiAssistant.Core.Agent;
 
@@ -112,6 +113,24 @@ internal sealed partial class AgentToolExecutor
             {
                 var ige = await _gateway.QueryIgePanelStateAsync(args.GetRawText(), ct);
                 VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                if (Read(args, "target_type") == "staff" && StaffIgeRead.IsHiddenTab(Read(args, "tab")))
+                {
+                    int? id = args.TryGetProperty("target_id", out var tid) ? tid.GetInt32() : null;
+                    var fullName = Read(args, "target_name");
+                    if (StaffIgeRead.Failure(ige, fullName, id) is { } code)
+                    {
+                        var message = ige.Note ?? (_english
+                            ? "The requested staff identity, hidden tab or attribute values could not be verified."
+                            : "未能核实职员身份、隐藏属性页或有效属性值。");
+                        return new ToolValue(new
+                        {
+                            ok = false, code, error = message, ige.IsIgeAvailable, ige.IsIgePanelOpen,
+                            targetType = "staff", requestedId = id, requestedName = fullName,
+                            nextAction = !ige.IsIgeAvailable ? "use_visible_staff_data" :
+                                Flag(args, "open_panel", true) ? "verify_staff_search" : "check_active_staff_panel"
+                        }, message, Success: false);
+                    }
+                }
                 return Data(ige, ige.IsIgeAvailable
                     ? $"IGE open={ige.IsIgePanelOpen} · {ige.Actions.Count} actions · {ige.Fields.Count} fields"
                     : "Official IGE not enabled in this save");

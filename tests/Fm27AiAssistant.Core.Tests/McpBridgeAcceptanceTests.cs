@@ -467,6 +467,31 @@ public sealed class McpBridgeAcceptanceTests
             Assert.False(facts.GetProperty("data").TryGetProperty("hiddenAttributes", out _));
             var igeHidden = await client.ToolAsync("get_ige", new { mode = "hidden_profile", query = "7" });
             Assert.Equal(120, igeHidden.GetProperty("data").GetProperty("currentAbility").GetInt32());
+
+            var staffQuery = new { mode = "hidden_profile", target_type = "staff", target_id = 27, query = "Fixture Coach" };
+            var missingStaff = await client.ToolAsync("get_ige", staffQuery);
+            Assert.False(missingStaff.GetProperty("ok").GetBoolean());
+            Assert.True(missingStaff.GetProperty("isIgeAvailable").GetBoolean());
+            Assert.Equal("ige_target_not_open", missingStaff.GetProperty("code").GetString());
+            Assert.Equal(27, missingStaff.GetProperty("requestedId").GetInt32());
+            Assert.False(missingStaff.TryGetProperty("data", out _));
+            game.StaffPage = new IgePanelStateSnapshot
+            {
+                IsIgeAvailable = true, IsIgePanelOpen = true, TargetType = "staff", TargetId = 27,
+                TargetTitle = "Fixture Coach", ActiveTabs = ["Staff Attributes", "Hidden Attributes"],
+                Fields = [new IgeFieldEntry { Label = "Professionalism", CurrentValue = "15", Kind = "number" }]
+            };
+            var staffData = (await client.ToolAsync("get_ige", staffQuery)).GetProperty("data");
+            Assert.Equal(27, staffData.GetProperty("targetId").GetInt32());
+            Assert.Equal("15", staffData.GetProperty("fields")[0].GetProperty("currentValue").GetString());
+            var mismatch = await client.ToolAsync("get_ige", new { mode = "hidden_profile", target_type = "staff",
+                target_id = 28, target_name = "Fixture Coach", open_panel = false });
+            Assert.False(mismatch.GetProperty("ok").GetBoolean());
+            Assert.Equal("ige_target_unverified", mismatch.GetProperty("code").GetString());
+            Assert.False(mismatch.TryGetProperty("data", out _));
+            game.StaffPage = new IgePanelStateSnapshot { Note = "IGE disabled" };
+            var passiveIge = await client.ToolAsync("get_ige", new { mode = "panel", open_panel = false });
+            Assert.False(passiveIge.GetProperty("data").GetProperty("isIgeAvailable").GetBoolean());
             var instructions = await client.ToolAsync("get_tactics", new { section = "instructions", scope = "all" });
             Assert.Equal(1, instructions.GetProperty("data").GetProperty("team").GetArrayLength());
             var setPieces = await client.ToolAsync("get_set_pieces_and_roles", new { section = "routines", kind = "corner" });
@@ -1141,6 +1166,14 @@ public sealed class McpBridgeAcceptanceTests
 
     private sealed class FakeGame : IGameGateway
     {
+        public IgePanelStateSnapshot StaffPage { get; set; } = new()
+        {
+            IsIgeAvailable = true, TargetType = "staff", Note = "FM27 did not open the requested IGE target."
+        };
+
+        public Task<IgePanelStateSnapshot> QueryIgePanelStateAsync(string? requestJson, CancellationToken cancellationToken = default)
+            => Task.FromResult(StaffPage);
+
         public static readonly byte[] ScreenshotPng = Convert.FromBase64String(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR9sAAAAASUVORK5CYII=");
         public bool IncompleteScreenshot { get; set; }

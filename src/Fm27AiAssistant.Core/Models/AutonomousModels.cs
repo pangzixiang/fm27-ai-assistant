@@ -587,6 +587,7 @@ public sealed record IgePanelStateSnapshot
     public bool IsIgePanelOpen { get; init; }
     public string TargetType { get; init; } = "current";
     public string TargetTitle { get; init; } = string.Empty;
+    public int? TargetId { get; init; }
     public List<string> ActiveTabs { get; init; } = new();
     public List<string> Tabs { get; init; } = new();
     public List<string> Actions { get; init; } = new();

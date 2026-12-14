@@ -4,6 +4,10 @@
 
 An MCP server for Football Manager 27 on Windows. Open the game from Steam and use your own agent session for game data and previews. After you confirm a change, the MCP submits it and reads back the result from FM27.
 
+## v2.3.13
+
+For a staff hidden profile, supply the staff ID and exact full name. The plugin looks up the person again after screen changes and checks the editor identity, tab and field values. If the result has `ok=false`, keep the error and use visible staff information for the assessment.
+
 ## v2.3.12
 
 Inbox navigation waits for the message pane. Check the current message ID, subject and available actions before responding. If the result is `Stale` with `submitted=false`, refresh the list and verify the outcome before another action.

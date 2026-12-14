@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.13] - 2026-12-14
+
+- 职员隐藏属性读取按完整姓名重新搜索，核对职员编号、存档和已绑定的记录。等待编辑器确认身份并加载隐藏属性，读取结束时再次核实目标。被动查询不导航。
+- 打不开目标、身份不符、标签未就绪或字段为空时明确返回 `ok=false` 和原因，避免把空字段当成成功。保留普通面板查询的启用状态和现有 IGE 写入权限。
+- 生涯管理、阵容规划和战术执教可用存档位置熟练度试排两套名单，评估替补覆盖、离队、提拔和训练安排。
+
 ## [2.3.12] - 2026-12-14
 
 - 收件箱区分门户标签和已加载的消息面板，兼容带未读数的中英文标签。首次定位失败后分段查找消息行。
