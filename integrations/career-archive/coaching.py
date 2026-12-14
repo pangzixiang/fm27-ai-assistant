@@ -236,6 +236,7 @@ def positions(xi, team, profiles):
         pos = CENTRAL.get(slot[1], slot[1])
         level = ability(pid, pos)
         row = rows[pid] = {
+            "slot": slot[0],
             "position": slot[1],
             "family": pos,
             "ip": slot[4],
@@ -344,6 +345,7 @@ def training_lines(prep, messages, day, profiles=None, snapshot=None):
             "sharpness": player[5],
             "fatigue": player[6],
             "risk": player[7],
+            "slot": player[15],
             "selection": selection.get(pid),
             "flags": [
                 k for k in ("injured", "loan", "suspended", "ineligible") if k in flags

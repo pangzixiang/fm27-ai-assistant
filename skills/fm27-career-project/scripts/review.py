@@ -255,6 +255,7 @@ def depth_report(a, args):
             raise ValueError("现场日期已超出当前接班周期")
         if delta:
             result.pop("savedXI", None)
+            result.pop("handoffXI", None)
             result["note"] = (
                 "跨日参考，按当日游戏核名单、阵型、伤停、报名、体况和熟练度。未核的人选不计可用。"
             )

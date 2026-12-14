@@ -8,7 +8,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
+import coaching
 import import_hermes
 import relay
 
@@ -161,6 +164,68 @@ class PositionDepthTests(unittest.TestCase):
         self.assertIn("上轮参考", r["note"])
         self.assertEqual(r["squad18"]["gaps"], {"GK": 1})
 
+    def test_handoff_lineup_requires_consistent_squad_tactics_and_positions(self):
+        self.save["day"] = "2033-07-04"
+        self.players[8]["ratings"]["AMC"] = 16
+        self.save["starters"] = list(range(12, 23))
+        self.save["bench"] = [16]
+        players = [
+            [p["id"], p["name"], *([None] * 12), "first_team", slot]
+            for slot, p in enumerate(self.players)
+        ]
+        # Keep only a reserve goalkeeper and a centre back on the bench, with a gap.
+        for row in players[12:]:
+            row[15] = None
+        players[13][15] = 20
+        starters = [
+            [i, pos, i + 1, f"P{i + 1}", "", ""]
+            for i, pos in enumerate(SHAPE.split(","))
+        ]
+        prep = {
+            "get_squad": {
+                "fields": "id,name,age,position,condition,sharpness,fatigue,injuryRisk,personality,bestIP,bestOOP,perceivedPotential,contract,wage,status,slot",
+                "players": players,
+                "total": len(players),
+            },
+            "get_tactics": {
+                "starterFields": "slot,position,id,name,IP role,OOP role",
+                "starters": starters,
+            },
+        }
+        coaching.training_lines(prep, {}, DAY, snapshot=self.a)
+        r = self.report()
+        self.assertNotIn("savedXI", r)
+        x = r["handoffXI"]
+        self.assertEqual([row["fit"] for row in x["check"]], [16])
+        self.assertNotIn("GK", x["noDirectSub15"])
+        self.assertNotIn("DC", x["noDirectSub15"])
+        self.assertIn("WBR", x["noDirectSub15"])
+        a = {**self.a, "depth": self.project()}
+        self.assertIn("交班替补", depth["brief"](a))
+        self.assertNotIn("handoffXI", self.report(formation=SHAPE))
+        args = SimpleNamespace(
+            shape=None,
+            xi=None,
+            bench=None,
+            out=None,
+            position=None,
+            player=None,
+            live_day="2033-07-06",
+        )
+        with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+            self.assertNotIn("handoffXI", review["depth_report"](a, args))
+        self.a["truncated"] = True
+        self.assertNotIn("handoffXI", self.report())
+        self.a["truncated"] = False
+        for field, value in (("slot", 1), ("family", "MC")):
+            with self.subTest(field=field):
+                old = self.a["roster"][0]["selection"][field]
+                self.a["roster"][0]["selection"][field] = value
+                self.assertNotIn("handoffXI", self.report())
+                self.a["roster"][0]["selection"][field] = old
+        self.a["roster"][13]["slot"] = 11
+        self.assertNotIn("handoffXI", self.report())
+
     def test_delivery_and_read_only_skill(self):
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
@@ -226,6 +291,9 @@ class PositionDepthTests(unittest.TestCase):
             "position-depth.md",
             "--topic depth",
             "双阶段熟练度",
+            "--shape --xi --bench",
+            "--out",
+            "--player",
             "训练",
             "兼任",
             "离队",

@@ -243,6 +243,36 @@ def audit(ids, bench, slots, roster, out):
     }
 
 
+def handoff_xi(a, slots, people, out):
+    """Use a complete same-token get_squad + get_tactics pair from the handoff."""
+    if a.get("truncated"):
+        return None
+    by_slot = {}
+    for row in a.get("roster", []):
+        ix = row.get("slot")
+        selection = row.get("selection")
+        if ix is None and not selection:
+            continue
+        if type(ix) is not int or ix < 0 or ix in by_slot:
+            return None
+        if ix < 11:
+            if (
+                not selection
+                or selection.get("slot") != ix
+                or selection.get("family") != slots[ix][0]
+            ):
+                return None
+        elif selection:
+            return None
+        by_slot[ix] = row["id"]
+    if not all(i in by_slot for i in range(11)):
+        return None
+    if len(set(by_slot.values())) != len(by_slot):
+        return None
+    selected = [by_slot[i] for i in sorted(by_slot)]
+    return audit(selected[:11], selected[11:], slots, people, out)
+
+
 def report(
     a, *, formation=None, xi=None, bench=None, out=(), position=None, player=None
 ):
@@ -304,6 +334,13 @@ def report(
         raise ValueError("检查替补需要同时提交 --xi")
     elif fresh and not formation and len(d["starters"]) == 11 and all(d["starters"]):
         result["savedXI"] = audit(d["starters"], d["bench"], slots, people, set(out))
+    elif not formation:
+        current = handoff_xi(a, slots, people, set(out))
+        if current is not None:
+            result["handoffXI"] = current
+            result["note"] += "。交班名单按存档站位试算，需核当前双阶段及变动"
+        else:
+            result["note"] += "。首发替补待核，按现场传 --shape --xi --bench"
     if player is not None:
         p = people[player]
         result["player"] = p
@@ -400,17 +437,18 @@ def brief(a):
             choices = "、".join(f"#{p['id']} {level(p, slot)}" for p in pool[:4])
             if choices:
                 lines.append(f"{code} 可复核 {choices}。")
-    if xi := r.get("savedXI"):
+    if xi := r.get("savedXI") or r.get("handoffXI"):
+        source = "存档" if "savedXI" in r else "交班"
         checks = "、".join(
             f"{x['at']}#{x['id']} {x['fit'] or '未知'}"
             for x in xi["check"]
             if "slot" in x
         )
         if checks:
-            lines.append("存档首发低于18或状态需核 " + checks + "。")
+            lines.append(source + "首发低于18或状态需核 " + checks + "。")
         if xi["noDirectSub15"]:
             lines.append(
-                "存档替补缺15分直接覆盖 " + "、".join(xi["noDirectSub15"]) + "。"
+                source + "替补缺15分直接覆盖 " + "、".join(xi["noDirectSub15"]) + "。"
             )
     lines.append(
         "按实际阵型用 review.py --topic depth 核首发和替补，--position 查候选，--out 试算缺阵或离队。优先核兼任和提拔，再比较职责、训练与引援。"

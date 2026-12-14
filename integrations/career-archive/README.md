@@ -81,11 +81,11 @@ Agent 每轮核实现场后读取自动生成的 `COACHING.md`。按需用生涯
 
 ### 在 Hermes 里复核深度
 
-导入服务用同分支、同球队的存档和执教回读生成项目 `COACHING.md` 的「位置深度与选人」及 `COACHING.json` 的 `snapshot.depth`。在册与剔除已知伤停、资格受限及未核名单后的深度分列。存档落后交班日 1 至 7 天时只参考一线队名单交集，不沿用旧首发、替补或梯队。回档后、文件不符、日期超限时用游戏回读。报名、赛前身体状态和实际战术以当轮回读为准。
+导入服务用同分支、同球队的存档和执教回读生成项目 `COACHING.md` 的「位置深度与选人」及 `COACHING.json` 的 `snapshot.depth`。在册与剔除已知伤停、资格受限及未核名单后的深度分列。存档落后交班日 1 至 7 天时只参考一线队名单交集，不沿用旧首发、替补或梯队。此时如同次采集的交班日阵容和战术完整、首发槽位及位置一致，会按存档站位试算交班名单，跨日后用当场名单重算。回档后、文件不符、日期超限时用游戏回读。报名、赛前身体状态和实际战术以当轮回读为准。
 
 用 [位置深度与选人](../../skills/fm27-career-project/references/position-depth.md) 的 `review.py --topic depth` 查缺口。`--shape` 比较实际有球和无球站位，`--xi` 和 `--bench` 复核拟定名单，`--position` 和 `--player` 查兼任、训练和人选，`--out` 试算伤停、外租或出售。18 和 15 是两档比较线。引援前先核替代与提拔，调整训练和战术后按期复查。
 
-部署时把 [position_depth.py](../../skills/fm27-career-project/scripts/position_depth.py) 同一版本放在归档机 `import_hermes.py` 旁与 Hermes 生涯技能的 `scripts/` 下。保留现有技能里的实战笔记，合并生涯、阵容规划和战术执教技能及引用文件。已有项目同步 `init_project.py` 中关于位置深度的 `AGENTS.md` 指引。在两轮之间更新导入脚本与 `relay.py`。核对下一次导入的简报、只读查询和下一次续接指令，原有审批、接单和比赛监控流程不变。
+部署时把 [position_depth.py](../../skills/fm27-career-project/scripts/position_depth.py) 同一版本放在归档机 `import_hermes.py` 旁与 Hermes 生涯技能的 `scripts/` 下。保留现有技能里的实战笔记，合并生涯、阵容规划和战术执教技能及引用文件。已有项目同步 `init_project.py` 中关于位置深度的 `AGENTS.md` 指引。在两轮之间更新导入脚本、`coaching.py` 与 `relay.py`。核对下一次导入的简报、只读查询和下一次续接指令，原有审批、接单和比赛监控流程不变。
 
 ### 部署存档读取
 
