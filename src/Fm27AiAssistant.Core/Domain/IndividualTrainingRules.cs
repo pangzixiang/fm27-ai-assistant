@@ -31,6 +31,15 @@ public static class IndividualTrainingRules
         };
     }
 
+    // A readable list for the exact player can reject an unavailable training choice.
+    // An empty, partial, unbound or ambiguous menu is still a lookup failure.
+    public static bool IsUnavailableChoice(int? playerId, int? boundId, int matchingMenus, string? wanted,
+        int choiceCount, IReadOnlyList<(string Label, bool Disabled)> choices) =>
+        playerId is > 0 && playerId == boundId && matchingMenus == 1 && !string.IsNullOrWhiteSpace(wanted) &&
+        choices.Count == choiceCount && choices.All(c => !string.IsNullOrWhiteSpace(c.Label)) &&
+        choices.Any(c => !c.Disabled && !IsExactNoneLabel(c.Label)) &&
+        !choices.Any(c => !c.Disabled && string.Equals(c.Label, wanted.Trim(), StringComparison.OrdinalIgnoreCase));
+
     /// <summary>True for the exact none labels only (used to prefer an exact "none" row over a partial match).</summary>
     public static bool IsExactNoneLabel(string? label)
     {

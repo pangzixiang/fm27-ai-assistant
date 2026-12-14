@@ -15,6 +15,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 - **预览确认与批量**：
   - 写入前先调 `propose_*` 生成预览，确认后带原 `proposalId` + `previewVersion` 调 `confirm_proposal`（`full_auto` 下自动确认）；未提交前可 `cancel_proposal`。
   - 同一次决策的多个独立改动用 `propose_batch`（`items[{tool, arguments}]` 裸工具名，≤ 30 项，禁嵌套、禁混比赛内外）；纯战术/首发/角色/对手指令批量可直接用 `propose_tactic_change(operation="batch", changes=[...])`。
+  - 所有提案在自动或手动确认后都可能仍在执行。客户端超时先查同分支、同范围的原请求号并逐步核实，禁止重发。
   - 返回 `Processing`/`Queued` 时用 `check_proposal(proposal_id=..., timeout_seconds=25)` 等待结果；瞬时回读或断线恢复用 `check_proposal(proposal_id=... 或 request_id=..., timeout_seconds=0)`；`PartialStopped` 先回读再仅重提剩余步。
 - **保护当前界面** 后台读取先看工具参数。对支持 `allow_navigation` 的查询传 `false`，避免切页、选中邮件或打开菜单。返回缺数据时查看 `pageReady`、`isPageOpen` 和导航提示。需要时显式调 `navigate_to_screen`。默认查询可能切页，定位球向导的预览也可能打开设置页。
 - **请求号** 续接时在 `set_autonomy_policy` 带上派发给出的 `request_scope`，核对原样回执。本轮写入用递增短编号（最多 63 个 ASCII 字符）。其他连接使用全局唯一编号。相同操作保留原号。跨回合查 `check_proposal` 时使用完整 `requestId`。`RequestIdConflict` 表示不同参数占用了同一请求号，本次未提交。核对原回执和状态，不靠换号处理超时或未知结果。
@@ -86,6 +87,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
     - `week_style`（整周风格，返回 `Processing`，用 `check_proposal(timeout_seconds=25)` 取最终结果）
     - `team_session`（`date`, `slot_index`, `session_name`）、`team_intensity`（`condition_band`, `level`）
     - `individual_set` / `individual_clear`（支持 `target_player_id` 或 `target_player_ids` 1–30 人快捷批量）。先按 `get_training(section="overview",include_individual=true)` 逐人核实。清除时 `part="oop"` 仅无球、`"role"` 有球、`"focus"` 额外专项、`"intensity"` 恢复自动强度。设置角色用 `phase="ip"|"oop"` 配 `position_role_focus`。个人强度 -1/0/1/2 对应自动/一半/普通/双倍，团队 0/1/2/3 对应不安排/一半/普通/双倍。回读同人四项。
+    - 个人专项和角色按该球员下拉选项原文填写，如「灵活和平衡」。`Rejected` 且未提交时检查完整列表与禁用标记。没有合适选项就保留原训练并记待办，不猜测近义项。身份不明、读取失败或回执矛盾仍按故障处理。
     - `coach` / `mentoring` / `trait`（配合 `sub_operation`：`assign|unassign|auto_assign|clear_all`、`auto_assign|create|disband`、`learn|unlearn|cancel`）。
 - **引援、转会与合同续约**：
   - 检索与球探：`search_database(entity="players"|"staff", ...)`（自由身看 `isFreeAgent=true` & `canBeOfferedContract=true`）、`manage_shortlist_and_scouting`。

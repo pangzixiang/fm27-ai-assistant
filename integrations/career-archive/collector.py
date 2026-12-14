@@ -47,7 +47,13 @@ class MCP:
             headers["Mcp-Session-Id"] = self.session
         payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
         req = request.Request(self.url, encode(payload).encode(), headers)
-        with self.http.open(req, timeout=18) as response:
+        # A full table can spend tens of seconds behind a game write. Do not
+        # start the next poll while FM27 is still building the previous table.
+        table = (
+            method == "tools/call"
+            and params.get("name") == "get_schedule_and_standings"
+        )
+        with self.http.open(req, timeout=75 if table else 18) as response:
             self.session = response.headers.get("Mcp-Session-Id", self.session)
             if response.headers.get_content_type() == "text/event-stream":
                 data = next(

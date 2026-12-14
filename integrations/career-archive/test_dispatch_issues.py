@@ -53,6 +53,125 @@ class Reports(unittest.TestCase):
             ]
         )
 
+    def test_only_complete_matching_scoped_receipt_can_settle_a_timeout(self):
+        scope, pid = "a" * 32, "0b1c2d3e4f"
+        tool = "propose_transfer_action"
+        opts = {"request": "fm27-site-" + scope, "branch": "main"}
+        args = {"request_id": "r6", "operation": "transfer_list", "player_id": 12}
+        timeout = {"error": "MCP call failed: TimeoutError: 60s"}
+        check = {"proposal_id": pid}
+        outcome = {
+            "proposalId": pid,
+            "requestId": scope + ".r6",
+            "saveBranchKey": "main",
+            "timing": {"name": tool, "proposalId": pid},
+            "status": "Applied",
+            "ok": True,
+            "totalSteps": 1,
+            "completedSteps": 1,
+            "steps": [{"status": "Applied", "submittedToGame": True}],
+        }
+        self.call(tool, args, timeout)
+        self.assertTrue(missing(self.messages, **opts))
+        for issue in (
+            {"saveBranchKey": "other"},
+            {"requestId": "r6"},
+            {"requestId": "b" * 32 + ".r6"},
+            {"proposalId": "aaaaaaaaaa"},
+            {"timing": {"name": "propose_tactic_change", "proposalId": pid}},
+            {"status": "Processing"},
+            {"ok": False},
+            {"totalSteps": 2},
+            {"steps": []},
+            {"steps": [{"status": "Applied", "submittedToGame": False}]},
+            {"steps": [{"status": "Unverified", "submittedToGame": True}]},
+        ):
+            self.call("check_proposal", check, {**outcome, **issue})
+            self.assertTrue(missing(self.messages, **opts), issue)
+        self.call("check_proposal", {"request_id": "r7"}, outcome)
+        self.assertTrue(missing(self.messages, **opts))
+        self.call("check_proposal", check, outcome)
+        self.assertTrue(missing(self.messages))
+        self.assertFalse(missing(self.messages, **opts))
+        self.messages.clear()
+        self.call(tool, args, timeout)
+        self.call("check_proposal", {"request_id": "r6"}, outcome)
+        self.assertFalse(missing(self.messages, **opts))
+        self.call(tool, args, timeout)
+        self.call("check_proposal", check, outcome)
+        self.assertTrue(missing(self.messages, **opts))
+
+    @patch("dispatch_issues.MCP")
+    def test_matching_failures_for_different_players_are_separate_and_repeatable(
+        self, mcp
+    ):
+        tool = "propose_training_change"
+        job = {"id": 2, "branch": "main", "request_id": "test", "day": "2031-04-05"}
+        for n in (1, 10):
+            self.call(
+                tool,
+                {
+                    "operation": "individual_set",
+                    "target_player_id": 20 + n,
+                    "request_id": f"r{n}",
+                },
+                {"status": "Failed", "proposalId": f"p{n}"},
+            )
+        problems = missing(self.messages)
+        self.assertEqual(len(problems), 2)
+        client = mcp.return_value
+        client.read.return_value = {"ok": True, "issueId": "abcdef0123"}
+        for _ in range(2):
+            self.assertEqual(len(list(file_missing("local", job, problems))), 2)
+        keys = [c.args[1]["issue_key"] for c in client.read.call_args_list]
+        self.assertNotEqual(keys[0], keys[1])
+        self.assertEqual(keys[:2], keys[2:])
+        self.call(
+            "report_issue",
+            {"tool_name": tool, "title": "individual_set r10"},
+            {"ok": True, "issueId": "abcdef0123"},
+        )
+        ((_, info),) = missing(self.messages).values()
+        self.assertIn("player_id=21", info)
+        self.assertIn("request_id=r1 ", info)
+
+    def test_shared_player_number_cannot_hide_a_second_request(self):
+        tool = "propose_training_change"
+        for req in ("r1", "r2"):
+            self.call(
+                tool,
+                {
+                    "operation": "individual_set",
+                    "target_player_id": 21,
+                    "request_id": req,
+                },
+                {"status": "Failed"},
+            )
+        self.call(
+            "report_issue",
+            {"tool_name": tool, "title": "individual_set 21 r1"},
+            {"ok": True, "issueId": "abcdef0123"},
+        )
+        ((_, info),) = missing(self.messages).values()
+        self.assertIn("request_id=r2 ", info)
+
+    def test_failures_without_proposal_ids_still_keep_each_target(self):
+        for n in (1, 2):
+            self.call(
+                "move_player_squad",
+                {"operation": "reserve", "player_id": n},
+                {"status": "Failed"},
+            )
+        self.assertEqual(len(missing(self.messages)), 2)
+        self.messages.clear()
+        for n in (1, 2):
+            self.call(
+                "propose_training_change",
+                {"operation": "individual_set", "request_id": f"r{n}"},
+                {"status": "Rejected", "proposalId": f"p{n}"},
+            )
+        self.assertFalse(missing(self.messages))
+
     def test_renewal_transfer_lock_requires_an_explicit_unsubmitted_verified_step(self):
         args = {"operation": "start_renewal"}
         reason = (

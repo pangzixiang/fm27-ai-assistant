@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.9] - 2026-12-14
+
+- 全自动和手动确认的提案均在执行约一秒后返回进度或最终结果，保留逐步回读。排队和预览时间另计。
+- 个人专项、有球和无球角色会区分选项不可用和读取故障。下拉诊断最多显示 64 项。强度变更已提交时不再重复发送。
+- 助教站按原请求核实超时提案的最终结果，分别保留同类操作中不同球员的故障，延长赛程采集的等待时间。
+
 ## [2.3.8] - 2026-12-14
 
 - MCP 文本结果减少中文转义，保留结构化结果和原有回执。

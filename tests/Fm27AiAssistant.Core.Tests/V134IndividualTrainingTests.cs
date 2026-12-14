@@ -13,6 +13,25 @@ namespace Fm27AiAssistant.Core.Tests;
 /// </summary>
 public sealed class V134IndividualTrainingTests
 {
+    [Fact]
+    public void OnlyACompletePlayerBoundMenuCanRejectAnUnavailableChoice()
+    {
+        (string, bool)[] choices = [("无", false), ("灵活和平衡", false), ("速度", true)];
+        bool Missing(string wanted, int? bound = 7, int menus = 1, int count = 3) =>
+            IndividualTrainingRules.IsUnavailableChoice(7, bound, menus, wanted, count, choices);
+        Assert.True(Missing("灵活平衡"));
+        Assert.True(IndividualTrainingRules.IsUnavailableChoice(7, 7, 1, "前锋", 2, [("边锋", false), ("前锋", true)]));
+        Assert.True(Missing("速度"));
+        Assert.False(Missing(" 灵活和平衡 "));
+        Assert.False(Missing("弱势脚", null));
+        Assert.False(Missing("弱势脚", 8));
+        Assert.False(Missing("弱势脚", menus: 2));
+        Assert.False(Missing("弱势脚", count: 25));
+        Assert.False(IndividualTrainingRules.IsUnavailableChoice(7, 7, 1, "弱势脚", 0, []));
+        Assert.False(IndividualTrainingRules.IsUnavailableChoice(7, 7, 1, "弱势脚", 1, [("无", false)]));
+        Assert.False(IndividualTrainingRules.IsUnavailableChoice(7, 7, 1, "弱势脚", 2, [("速度", false), ("", false)]));
+    }
+
     // ---------- IndividualTrainingRules ----------
 
     [Theory]

@@ -9,6 +9,14 @@ from collector import CURSOR, MCP, roster, sample, save
 
 
 class PassiveReadTest(unittest.TestCase):
+    def test_only_schedule_gets_a_longer_table_read_timeout(self):
+        client = MCP("http://localhost/mcp")
+        client.http.open = Mock(side_effect=TimeoutError)
+        for name, seconds in (("get_schedule_and_standings", 75), ("get_status", 18)):
+            with self.assertRaises(TimeoutError):
+                client.rpc("tools/call", {"name": name})
+            self.assertEqual(client.http.open.call_args.kwargs["timeout"], seconds)
+
     def test_passive_switch_and_forward_cursor_are_forced(self):
         client = MCP("unused")
         client.session = "test"

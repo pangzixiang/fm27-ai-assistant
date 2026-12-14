@@ -777,6 +777,51 @@ public sealed class McpBridgeAcceptanceTests
         listener.Stop();
     }
 
+    [Theory]
+    [InlineData("full_auto")]
+    [InlineData("supervised")]
+    public async Task TransferListingReturnsProcessingAndRechecksTheSameScopedWrite(string policy)
+    {
+        using var owner = Process.GetCurrentProcess();
+        var directory = Directory.CreateTempSubdirectory("fm27-mcp-listing-");
+        var port = UnusedPort();
+        var game = new FakeGame();
+        game.LeaveMatch();
+        try
+        {
+            using var fixture = new CompanionFixture(owner, game, directory.FullName, port);
+            await fixture.WaitForStartupAsync();
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
+            var client = new JsonRpcClient(http, timeoutSeconds: 8);
+            await client.InitializeAsync();
+            var scope = Guid.NewGuid().ToString("N");
+            await client.ToolAsync("set_autonomy_policy", new { policy, request_scope = scope });
+            var listing = new
+            {
+                section = "player_status", operation = "transfer_list", player_id = 7, player_name = "Test Player",
+                title = "Test listing", rationale = "Slow listing", request_id = "r6"
+            };
+            var receipt = await client.ToolAsync("propose_transfer_action", listing);
+            if (policy == "supervised")
+                receipt = await client.ToolAsync("confirm_proposal",
+                    new { proposal_id = receipt.GetProperty("proposalId").GetString(), preview_version = 1 });
+            Assert.Equal("Processing", Status(receipt));
+            Assert.Equal("check_proposal", receipt.GetProperty("nextAction").GetString());
+            Assert.Equal(scope + ".r6", receipt.GetProperty("requestId").GetString());
+            game.ReleaseTacticWrite.TrySetResult();
+            var final = await client.ToolAsync("check_proposal", new { request_id = "r6", timeout_seconds = 5 });
+            Assert.Equal("Applied", Status(final));
+            Assert.Equal(receipt.GetProperty("proposalId").GetString(), final.GetProperty("proposalId").GetString());
+            Assert.Equal("Applied", Status(await client.ToolAsync("propose_transfer_action", listing)));
+            Assert.Equal(1, game.Submissions);
+        }
+        finally
+        {
+            game.ReleaseTacticWrite.TrySetResult();
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public async Task TrainingWeekStyleProposalReturnsProcessingReceiptAndSettlesToApplied()
     {
@@ -1402,7 +1447,8 @@ public sealed class McpBridgeAcceptanceTests
                 return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied };
             }
             if (step.Kind is AssistantActionKind.ApplyPreMatchTeamInstruction or AssistantActionKind.SetTacticMentality
-                or AssistantActionKind.ApplySetPieceRoutine or AssistantActionKind.SetTrainingWeekStyle or AssistantActionKind.ManageSetPieceTakers)
+                or AssistantActionKind.ApplySetPieceRoutine or AssistantActionKind.SetTrainingWeekStyle or AssistantActionKind.ManageSetPieceTakers
+                or AssistantActionKind.ManagePlayerTransferStatus)
             {
                 await ReleaseTacticWrite.Task.WaitAsync(cancellationToken);
                 return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied };

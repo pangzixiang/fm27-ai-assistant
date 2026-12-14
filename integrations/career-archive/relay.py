@@ -24,7 +24,8 @@ def prompt(day, branch, notices=(), request=None):
         "收到成功回执后再单独调用 get_status，核对 requestScope、policyRevision、自治模式及赛前备份与回执一致。"
         "若授权丢失，立即按 set_autonomy_policy 故障上报停手，禁止反复设置或尝试保存。"
         "本轮新写操作的 request_id 用递增短编号，最多 63 个 ASCII 字符。跨回合查旧回执用返回的完整 requestId。"
-        "原回执不明时禁止换号重发。"
+        "所有提案返回 Processing 或 Queued 都用 check_proposal(timeout_seconds=25) 查原号。超时先核对同分支原请求及逐步回执，禁止重发。"
+        "个人训练按该球员可选项原文填写，如「灵活和平衡」。选项不可用且 Rejected 未提交时保留原训练，记录待办，不猜近义项。"
         if request
         else ""
     )

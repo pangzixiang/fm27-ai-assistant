@@ -307,7 +307,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
                 // Hand ownership of the auto-pause flag to the entry BEFORE starting background execution so
                 // DrainProposalQueueAsync can never observe a stale false if the write finishes right after the 1s wait.
                 entry.AutoPausedLiveMatch = autoPausedForLiveProposal;
-                return await AutoConfirmAsync(entry, cancellationToken);
+                return await StartProposalAsync(entry, cancellationToken);
             }
 
             return Show(entry);
@@ -482,14 +482,6 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         }
     }
 
-    private async Task<(JsonElement, bool)> AutoConfirmAsync(ProposalRecord entry, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (UsesProcessingReceipt(entry))
-            return await StartProposalAsync(entry, cancellationToken);
-        return await ApplyWithSoftCapAsync(entry, cancellationToken);
-    }
-
     private async Task<(JsonElement, bool)> ConfirmAsync(JsonElement arguments, CancellationToken requestToken)
     {
         CheckKeys(arguments, "proposal_id", "preview_version", "queue_if_busy");
@@ -534,29 +526,14 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         // The journal entry must exist before the first event reaches FM27, so a timeout at any moment stays
         // recoverable by request_id or proposal_id.
         EnsureRequestReserved(entry);
-        if (UsesProcessingReceipt(entry))
-            return await StartProposalAsync(entry, requestToken);
-        return await ApplyWithSoftCapAsync(entry, requestToken);
+        return await StartProposalAsync(entry, requestToken);
     }
 
-    /// <summary>
-    /// Multi-step proposals and batches always answer with a Processing receipt: the write keeps running on the
-    /// game side and the client collects the outcome with wait_for_proposal instead of holding the call open.
-    /// </summary>
-    private static bool UsesProcessingReceipt(ProposalRecord entry) =>
-        entry.Proposal.Steps.Count > 1 ||
-        entry.Name is "propose_batch" or "propose_tactic_change" or "propose_set_pieces_and_roles"
-            or "propose_match_substitution" or "propose_match_tweak"
-            or "propose_ige" or "propose_ige_edit" or "propose_ige_quick_action"
-            or "propose_transfer_or_loan_bid" or "propose_contract_offer" or "propose_shirt_numbers"
-            or "propose_training_week_style" ||
-        (entry.Name == "propose_transfer_action" && ReadString(entry.Arguments, "section") is null or "bid") ||
-        (entry.Name == "propose_registration_and_numbers" && ReadString(entry.Arguments, "section") == "shirt_numbers") ||
-        (entry.Name == "propose_training_change" && ReadString(entry.Arguments, "operation") == "week_style") ||
-        (entry.Proposal.Steps.Count == 1 && entry.Proposal.Steps[0].Kind == AssistantActionKind.ApplyPreMatchLineupSlot);
-
+    // Any proposal can wait behind a busy game thread. Keep the step readbacks and let the client
+    // collect the same durable receipt without paying for a second, discarded snapshot.
     private async Task<(JsonElement, bool)> StartProposalAsync(ProposalRecord entry, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         _activeProposal = entry;
         entry.Execution = ApplyProposalAsync(entry);
         _ = DrainProposalQueueAsync(entry);
@@ -601,63 +578,6 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         {
             entry.ApplyMs = timer.ElapsedMilliseconds;
             entry.ApplyFinishedUtc = DateTimeOffset.UtcNow;
-        }
-    }
-
-    private static readonly TimeSpan SynchronousWriteSoftCap = TimeSpan.FromSeconds(45);
-
-    /// <summary>
-    /// Runs a confirmed write and returns its receipt. A write that is still running after the soft cap hands back
-    /// a recoverable Processing receipt with nextAction=check_proposal instead of letting the client's own
-    /// timeout fire first; the write keeps running and its receipt is filled in when it finishes.
-    /// </summary>
-    private async Task<(JsonElement, bool)> ApplyWithSoftCapAsync(ProposalRecord entry, CancellationToken requestToken)
-    {
-        var execution = ApplyConfirmedAsync(entry);
-        if (await Task.WhenAny(execution, Task.Delay(SynchronousWriteSoftCap, requestToken)) == execution)
-        {
-            entry.Result = await execution;
-            PersistReceipt(entry);
-            return Show(entry);
-        }
-
-        entry.Execution = execution;
-        _activeProposal = entry;
-        _ = DrainProposalQueueAsync(entry);
-        return Reply(new
-        {
-            ok = true, entry.Proposal.ProposalId, entry.RequestId, entry.PreviewNavigation, status = "Processing",
-            nextAction = "check_proposal", entry.Proposal.SaveBranchKey,
-            summary = "The FM27 write is still running. Call check_proposal with this proposal_id (timeout_seconds=25 to wait)."
-        });
-    }
-
-    private async Task<ActionExecutionResult> ApplyConfirmedAsync(ProposalRecord entry)
-    {
-        try
-        {
-            var result = await _engine.ConfirmAndApplyAsync(entry.Proposal, gameStopping);
-            return result with { ReadbackSnapshot = null };
-        }
-        catch (Exception ex) when (ex is IOException or TimeoutException or InvalidOperationException or OperationCanceledException)
-        {
-            // An event could already have reached FM27. Leave the receipt available for readback.
-            return new ActionExecutionResult
-            {
-                ProposalId = entry.Proposal.ProposalId,
-                OverallStatus = VerificationStatus.Unverified,
-                Summary = "Submission outcome is uncertain. Use check_proposal to read back the action."
-            };
-        }
-        catch (Exception ex)
-        {
-            // Keep the proposal recoverable, including when the write finishes in the background.
-            return new ActionExecutionResult
-            {
-                ProposalId = entry.Proposal.ProposalId,
-                OverallStatus = VerificationStatus.Unverified,
-                Summary = $"FM27 may have applied the action ({ex.Message}). Check this proposal with check_proposal before retrying."
-            };
         }
     }
 

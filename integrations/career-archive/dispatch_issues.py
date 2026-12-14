@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from collections import Counter
 
 from collector import MCP
 from dispatch_proof import Blocked, unpack, user_message
@@ -117,10 +118,62 @@ def agreed_transfer_refusal(tool, op, value):
     )
 
 
-def missing(messages):
+def scoped_request(scope, args):
+    short = args.get("request_id")
+    if not scope or not isinstance(short, str):
+        return None
+    if re.fullmatch(r"[a-f0-9]{32}\.[A-Za-z0-9_.-]{1,63}", short):
+        return short if short.startswith(scope + ".") else None
+    if re.fullmatch(r"[A-Za-z0-9_.-]{1,63}", short):
+        return f"{scope}.{short}"
+
+
+def confirms_timeout(branch, tool, query, value, scope):
+    """A later check may settle a transport timeout, never a reported fault."""
+    pid, steps, timing = (
+        value.get("proposalId"),
+        value.get("steps"),
+        value.get("timing"),
+    )
+    by_id = query.get("proposal_id") == pid and "request_id" not in query
+    by_request = (
+        "proposal_id" not in query
+        and scoped_request(scope, query) == value["requestId"]
+    )
+    return (
+        bool(branch)
+        and value.get("saveBranchKey") == branch
+        and isinstance(pid, str)
+        and re.fullmatch(r"[a-f0-9]{10}", pid)
+        and (by_id or by_request)
+        and value.get("ok") is True
+        and value.get("status") == "Applied"
+        and isinstance(timing, dict)
+        and timing.get("name") == tool
+        and timing.get("proposalId") == pid
+        and isinstance(steps, list)
+        and len(steps) > 0
+        and value.get("completedSteps") == value.get("totalSteps") == len(steps)
+        and value.get("firstFailedStep") is None
+        and all(
+            isinstance(step, dict)
+            and step.get("status") == "Applied"
+            and step.get("submittedToGame") is True
+            for step in steps
+        )
+    )
+
+
+def missing(messages, *, request=None, branch=None):
     """Return distinct symptoms backed by a matched FM tool call in this turn."""
     calls, problems, reports, proposals = {}, {}, [], {}
     notes, attempts = [], []
+    scope = (
+        request[-32:]
+        if request and re.fullmatch("fm27-site-[a-f0-9]{32}", request)
+        else None
+    )
+    timeouts, uses, subjects = {}, Counter(), {}
     for row in messages:
         raw = row["content"] or ""
         if row["role"] == "assistant":
@@ -148,6 +201,10 @@ def missing(messages):
                         continue
                 if isinstance(args, dict):
                     calls[item["id"]] = (tool, args)
+                    if tool != "check_proposal" and (
+                        rid := scoped_request(scope, args)
+                    ):
+                        uses[rid] += 1
             continue
         if row["role"] != "tool":
             continue
@@ -178,6 +235,12 @@ def missing(messages):
         pid = value.get("proposalId")
         if tool.startswith("propose_") and pid:
             proposals[pid] = pair
+        if tool == "check_proposal" and isinstance(value.get("requestId"), str):
+            rid = value["requestId"]
+            if rid in timeouts and uses[rid] == 1:
+                original = timeouts[rid]
+                if confirms_timeout(branch, original[0], args, value, scope):
+                    problems.pop(original, None)
         if tool == "check_proposal" and pid in proposals:
             tool, args = proposals[pid]
         op = args.get("operation") or args.get("section") or args.get("action") or ""
@@ -261,7 +324,28 @@ def missing(messages):
                     "正文确认已亲自出席，但邮件仍为未读。请核对已回应状态及残留委派动作。 "
                     + str(info)
                 )
-            problems[tool, op, symptom, pid] = (row["id"], str(info)[:360])
+            player = args.get("target_player_id") or args.get("player_id")
+            if type(player) is int and player > 0:
+                info = f"player_id={player} {info}"
+            else:
+                player = None
+            req = args.get("request_id")
+            if not isinstance(req, str) or not re.fullmatch(
+                r"[A-Za-z0-9_.-]{1,96}", req
+            ):
+                req = None
+            marker = pid or (req, player)
+            key = (tool, op, symptom, marker)
+            problems[key] = (row["id"], str(info)[:360])
+            subjects[key] = [
+                str(x) for x in (pid, req, player) if x and not isinstance(x, tuple)
+            ]
+            if (
+                symptom == "TimeoutError"
+                and tool.startswith("propose_")
+                and (rid := scoped_request(scope, args))
+            ):
+                timeouts[rid] = key
 
     for note in notes:
         # Explicit in-chat fault notices must correspond to a real tool used in this round.
@@ -299,10 +383,31 @@ def missing(messages):
             )
 
     distinct = {}
-    for (tool, op, symptom, _), evidence in problems.items():
-        if any(covers(tool, op, symptom, target, report) for target, report in reports):
+    groups = Counter(key[:3] for key in problems)
+    identifiers = Counter(
+        (key[:3], token) for key in problems for token in set(subjects.get(key, ()))
+    )
+    for key, evidence in problems.items():
+        tool, op, symptom = key[:3]
+        multiple = groups[key[:3]] > 1
+        if any(
+            covers(tool, op, symptom, target, report)
+            and (
+                not multiple
+                or any(
+                    identifiers[key[:3], token] == 1
+                    and re.search(
+                        r"(?<![A-Za-z0-9_])" + re.escape(token) + r"(?![A-Za-z0-9_])",
+                        report,
+                    )
+                    for token in subjects.get(key, ())
+                )
+            )
+            for target, report in reports
+        ):
             continue
-        distinct.setdefault((tool, op, symptom), evidence)
+        # Keep existing single-issue keys. Separate independent requests even for one operation.
+        distinct[key if multiple else key[:3]] = evidence
     return distinct
 
 
@@ -368,10 +473,12 @@ def active_notices(url, branch, notices):
 
 def file_missing(url, job, problems):
     client = MCP(url)
-    for (tool, op, symptom), (message, info) in problems.items():
+    for problem, (message, info) in problems.items():
+        tool, op, symptom = problem[:3]
+        suffix = f"|{message}" if len(problem) > 3 else ""
         action = f"{tool}({op})" if op else tool
         key = hashlib.sha256(
-            f"{job['request_id']}|{action}|{symptom}".encode()
+            f"{job['request_id']}|{action}|{symptom}{suffix}".encode()
         ).hexdigest()
         title = f"{action} · {symptom}"
         try:

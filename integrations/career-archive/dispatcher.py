@@ -218,7 +218,11 @@ class Dispatcher:
         try:
             with ledger() as db:
                 reports = report_receipts(db, row)
-                problems = missing(round_messages(db, row))
+                problems = missing(
+                    round_messages(db, row),
+                    request=job["request_id"],
+                    branch=job["branch"],
+                )
             reports.extend(file_missing(self.url, job, problems))
             return self.pause_issues(job, row, reports)
         except (

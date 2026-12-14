@@ -2623,9 +2623,8 @@ internal static partial class GameActionExecutor
                             p.AdditionalFocus.Contains(wantedFocus, StringComparison.OrdinalIgnoreCase) ||
                             p.PositionRoleFocus.Contains(wantedFocus, StringComparison.OrdinalIgnoreCase));
                 }, cancellationToken);
-                var nativeResult = VerifyIndividualTraining(step, afterNative, beforeText, submitted: true);
-                if (nativeResult.ObservedStatus == VerificationStatus.Applied) return nativeResult;
-                Plugin.Log?.LogWarning($"Individual training #{nativeId} ({normalizedPart}): native Interop submitted but read-back is not Applied; falling back to the visible dropdown.");
+                // Never submit the same intensity change twice when FM27 is slow to reflect the event.
+                return VerifyIndividualTraining(step, afterNative, beforeText, submitted: true);
             }
             else
             {
@@ -2664,8 +2663,10 @@ internal static partial class GameActionExecutor
             return new GameActionApplyResult
             {
                 Submitted = false,
-                ObservedStatus = VerificationStatus.Failed,
-                Message = $"当前页面未找到可选择的「{wantedFocus}」。请核对目标球员与可选项后重试。{suffix}",
+                ObservedStatus = dropdown.Unavailable ? VerificationStatus.Rejected : VerificationStatus.Failed,
+                Message = dropdown.Unavailable
+                    ? $"球员 #{playerId} 的个人训练没有可选的「{wantedFocus}」，未提交。请核对下拉列表中启用的完整名称。{suffix}"
+                    : $"当前页面未找到可选择的「{wantedFocus}」。请核对目标球员与可选项后重试。{suffix}",
                 ReadbackBefore = beforeText
             };
         }
@@ -2688,12 +2689,12 @@ internal static partial class GameActionExecutor
     /// Submits one individual-training choice through a currently mounted native <c>SIDropdown</c> whose
     /// selection events carry <paramref name="targetEvent"/> (and whose bound player matches when known).
     /// </summary>
-    internal static (bool Submitted, string? Chosen, string Detail) TrySubmitIndividualTrainingDropdownOnMainThread(
+    internal static (bool Submitted, string? Chosen, string Detail, bool Unavailable) TrySubmitIndividualTrainingDropdownOnMainThread(
         string targetEvent, string part, int? playerId, string? wantedFocus, int? intensity, bool matchNone,
         bool allowSingleUnboundOnPlayerPage = false)
     {
         var queue = BindingAccess.UiEvents;
-        if (queue is null) return (false, null, "UIEventQueue unavailable");
+        if (queue is null) return (false, null, "UIEventQueue unavailable", false);
         var isIntensity = IndividualTrainingRules.NormalizePart(part) == IndividualTrainingRules.Intensity;
 
         var candidates = new List<(SIDropdown Dropdown, SI.Bindable.EventList Events, int? BoundPlayerId)>();
@@ -2739,6 +2740,8 @@ internal static partial class GameActionExecutor
             }
         }
 
+        var inspectLabels = !matchNone && !isIntensity;
+        var unavailable = false;
         foreach (var (dropdown, events, boundId) in candidates)
         {
             var idOk = playerId is not { } expected ||
@@ -2747,13 +2750,15 @@ internal static partial class GameActionExecutor
             if (!idOk) continue;
 
             var sample = new List<string>();
+            var choices = new List<(string Label, bool Disabled)>();
             for (var i = 0; i < dropdown.m_choices!.Count; i++)
             {
                 var choice = dropdown.m_choices[i];
                 var label = ExtractChoiceText(choice).Trim();
                 var code = ReadDropdownChoiceCode(choice);
                 var disabled = IsDropdownChoiceDisabled(choice);
-                if (sample.Count < 8)
+                if (inspectLabels && choices.Count < 64) choices.Add((label, disabled));
+                if (sample.Count < 64)
                     sample.Add($"{code?.ToString() ?? "?"}:{label}({(disabled ? "dis" : "ok")})");
                 var matches = matchNone
                     ? IndividualTrainingRules.IsNoneChoice(code, label)
@@ -2764,13 +2769,16 @@ internal static partial class GameActionExecutor
 
                 dropdown.OnSelectionChangedInternal(i);
                 queue.QueueEvents(events);
-                return (true, label, string.Empty);
+                return (true, label, string.Empty, false);
             }
+            if (inspectLabels && IndividualTrainingRules.IsUnavailableChoice(playerId, boundId,
+                    candidates.Count(x => x.BoundPlayerId == playerId), wantedFocus, dropdown.m_choices!.Count, choices))
+                unavailable = true;
             if (sample.Count > 0)
                 diag.Add($"seen=[{string.Join(", ", sample)}]");
         }
 
-        return (false, null, candidates.Count == 0 ? "no matching dropdown" : string.Join("; ", diag));
+        return (false, null, candidates.Count == 0 ? "no matching dropdown" : string.Join("; ", diag), unavailable);
     }
 
     internal static uint ResolveInteropEventId(string part) => (uint)(IndividualTrainingRules.NormalizePart(part) switch
