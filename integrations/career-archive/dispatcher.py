@@ -408,7 +408,7 @@ class Dispatcher:
                 "执教目标同步有冲突，请在目标页核实。",
             )
             if job["phase"] != "waiting" or not job["reason"].startswith(
-                "等待网关回执"
+                ("等待网关回执", "等待 Hermes 恢复 FM27 游戏工具")
             ):
                 update(c, job, "sending", "正在向原会话提交任务。")
         try:
@@ -416,6 +416,10 @@ class Dispatcher:
             result = send(dict(job, notices=notices))
         except (OSError, UnicodeError):
             result = "uncertain"
+        if result == "tools":
+            raise Waiting(
+                "等待 Hermes 恢复 FM27 游戏工具。尚未派发，恢复后将自动核对原任务。"
+            )
         if result == "context":
             raise Waiting("正在核对新上下文，保留原任务并稍后重试。")
         if result == "changed":

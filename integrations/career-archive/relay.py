@@ -161,6 +161,46 @@ async def submit(data):
             return await deliver(client, chat, data, verdict)
 
 
+# A direct HTTP probe can succeed long before this chat's own client wakes.
+# Require the session's effective catalogue as well as the transport. A parked
+# client can retain stale server metadata; gamepc only controls the desktop.
+REQUIRED_FM_TOOLS = frozenset(
+    "mcp__fm27__" + name
+    for name in (
+        "get_status",
+        "get_game_flow_state",
+        "set_autonomy_policy",
+        "advance_game",
+        "manage_save_game",
+        "report_issue",
+        "get_diagnostics_bundle",
+    )
+)
+
+
+def game_tools_ready(view):
+    info = view.get("info")
+    if not isinstance(info, dict):
+        return False
+    servers = info.get("mcp_servers")
+    catalog = info.get("tools")
+    if not isinstance(servers, list) or not isinstance(catalog, dict):
+        return False
+    tools = catalog.get("mcp-fm27")
+    return (
+        isinstance(tools, list)
+        and REQUIRED_FM_TOOLS.issubset(name for name in tools if isinstance(name, str))
+        and any(
+            isinstance(s, dict)
+            and s.get("name") == "fm27"
+            and s.get("connected") is True
+            and s.get("status") == "connected"
+            and not s.get("disabled")
+            for s in servers
+        )
+    )
+
+
 async def deliver(client, chat, data, verdict):
     """Rotate the verified turn's physical transcript, retaining the LOCAL owner and history."""
 
@@ -183,8 +223,24 @@ async def deliver(client, chat, data, verdict):
             return "changed"
         return None
 
+    async def check(view):
+        if state := guard(view):
+            return state
+        if game_tools_ready(view):
+            return None
+        if not data["probe"]:
+            # The wake is asynchronous. Even a successful reload needs a new
+            # queue, live-save, idle and tool check on the next dispatch tick.
+            try:
+                await client.rpc(
+                    "reload.mcp", session_id=chat, confirm=True, _timeout=15
+                )
+            except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
+                print("game tools unavailable:", type(exc).__name__, file=sys.stderr)
+        return verdict() or "tools"
+
     before = await snapshot()
-    if state := guard(before):
+    if state := await check(before):
         return state
     if data["probe"]:
         return "ready"
@@ -206,7 +262,7 @@ async def deliver(client, chat, data, verdict):
         except (OSError, ValueError, RuntimeError, TimeoutError):
             return verdict() or "context"
         fresh = await snapshot()
-        if state := guard(fresh):
+        if state := await check(fresh):
             return state
         if fresh["message_count"] != 0:
             return "context"

@@ -527,6 +527,26 @@ class QueueTests(unittest.TestCase):
             [self.job["request_id"]] * 3,
         )
 
+    def test_parked_tools_wait_and_respect_pause_without_duplicate_job(self):
+        self.enable()
+        self.send.side_effect = ["tools", "tools", "accepted"]
+        waiting = self.tick()
+        self.assertEqual(waiting["phase"], "waiting")
+        self.assertIn("等待 Hermes", waiting["reason"])
+        self.assertEqual(waiting, self.tick())
+        self.enable(False)
+        self.tick()
+        self.assertEqual(self.send.call_count, 2)
+        self.enable()
+        self.tick()
+        self.assertEqual(
+            [c.args[0]["request_id"] for c in self.send.call_args_list],
+            [self.job["request_id"]] * 3,
+        )
+        self.admit()
+        self.assertEqual(self.tick()["phase"], "running")
+        self.assertEqual(self.send.call_count, 3)
+
     def test_unknown_is_never_replayed(self):
         self.admit("unknown")
         for _ in range(2):

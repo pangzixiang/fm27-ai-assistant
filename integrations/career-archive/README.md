@@ -131,7 +131,7 @@ python3 -m pip download --only-binary=:all: --platform manylinux2014_aarch64 --p
 
 1. 在派发已暂停、没有在途操作时备份配置与镜像，初装时执行 `dispatch.sql`。用主机的 `python3-dnspython`，将 `windows/winpc.py` 放入 `/opt/fm27-career-archive/windows/`。在 `/etc/server-maintain/fm27-career/windows-mcp` 存放 `server.pem`、`token`，限 root，目录 0700、文件 0600。检查 `windows/fm27-windows@.service` 中的 `LAN_DNS`。安装该单元和 `fm27-windows.socket`，执行 `systemctl daemon-reload` 和 `systemctl enable --now fm27-windows.socket`。
 2. 按需启动的短时客户端用 systemd 凭据访问 Windows-MCP。派发器只通过 `/run/fm27-career-relay/windows.sock` 发送状态、启动或带进程标识的退出。Hermes 通过独立 Unix 套接字发送状态、启动、关机预检和关机。每次只接受一条短时有效的固定格式请求。两个容器都拿不到 Windows 管理令牌。部署网页和派发器文件后重建 `archive` 和 `dispatcher`，移除旧 SSH 挂载。
-3. 将 `windows/hermes_pc.py` 装到 Hermes 容器的持久化 `/opt/data/profiles/fm27/gamepc.py`。在原配置 `mcp_servers` 下增加以下条目，保留 `fm27` 游戏接口。在空闲会话重载并核实控制工具。若 FM27 关闭已久导致该游戏连接暂停重连，等启动读回主菜单后再单独重连 `fm27` 并核对游戏工具清单。
+3. 将 `windows/hermes_pc.py` 装到 Hermes 容器的持久化 `/opt/data/profiles/fm27/gamepc.py`。在原配置 `mcp_servers` 下增加以下条目，保留 `fm27` 游戏接口。在空闲会话重载并核实控制工具。游戏退出后 Hermes 可能暂停该连接。重新启动后，自动续接会在提交前检查原会话的游戏工具，见[自动续接](#自动续接)。
 
 ~~~yaml
   gamepc:
@@ -155,6 +155,10 @@ python3 -m pip download --only-binary=:all: --platform manylinux2014_aarch64 --p
 后台读取本轮 Hermes 工具回执、项目 STATE.json 和实机。需有游戏日或比赛进展、原档保存成功和相符的文件时间与大小。任职变化时允许同一文件内球队和分支一起改变。载入、另存、结果未知或缺少可靠回执时停止。游戏或网络短暂离线时自动重查。工程仅对现有正式生涯启用，切换会话或档案前必须暂停、确认无在途任务并独立核对数据。同轮插话由原会话处理，普通消息不改变开关。两轮之间聊天时后台等原会话空闲，核实没有额外游戏写入，再沿用任务编号和存档。网页暂停或明确停止指令优先。
 
 保存回执通过本轮 `tool_call_id` 与调用配对。指定 `request_id` 时需核对返回的编号和分支。直接保存没有请求日志字段，需核对 `submitted=true`、`Applied` 和已结束保存的 `flowState`。两种方式都要对照本轮保存后列出的当前文件与实机的分支、游戏日、文件时间和大小。较晚的保存失败会使先前的保存证据失效。点“重新核对”只复核原任务，已接收的任务不会再次发送。
+
+游戏重开后，网页可以直接读到存档，Hermes 原聊天里的游戏连接仍可能挂起。分发器在重置前和重置后的空会话分别检查 `session.resume` 的 `info.mcp_servers` 和 `info.tools`。必须有已连接的 `fm27`，且原聊天能使用状态、流程、自治、推进、存档、报障和诊断工具。只有 `gamepc` 无法满足这些条件。缺工具时保持原任务编号，显示“等待 Hermes 恢复 FM27 游戏工具”，并在会话空闲时发起 `reload.mcp`。下一次循环重新核对玩家开关、原任务回执、实机存档和工具，重载成功也不会直接提交。只读 `--probe` 不唤醒、不重置、不提交，返回 `tools` 表示工具未就绪。
+
+Orange Pi 的 [Hermes 镜像](https://github.com/pangzixiang/server-config/blob/main/hermes/README.md#fm27-ai-assistant) 在明确重载时唤醒临时挂起的游戏连接。游戏已在线但长期等待时核实该补丁、原聊天的工具选择和网关日志。已被接收的旧任务只对账，不能换号重放。若旧回合在读游戏前已收尾，先由维护者核实所有调用、存档和实机，处理对应活跃工单并保留旧任务记录。确认没有游戏写入后才可从同一已核实的存档继续。
 
 每次实际派发前，relay 在同一 LOCAL 聊天下执行原生 `session.mutate(reset)`。使用快照的版本和执行代数作为条件，网关在事务中检查空闲状态。通过 `session.resume(omit_messages=true)` 检查当前会话段的消息数为零后，才准许提交本轮。已接收任务、空段、探测和待处理消息都不会重复重置。超时后先重读准入和实际消息数。上一轮工具返回值不再加入新提示。新要求要写入 GOALS，已办与待办在 STATE 和 BRAIN 留简短记录。输入用量以新回合的 provider_usage 为准，模型最大上下文容量不变。
 
