@@ -1,0 +1,20 @@
+[Unit]
+Description=Send one limited FM27 request to Windows-MCP
+
+[Service]
+ExecStart=/usr/bin/python3 -I /opt/fm27-career-archive/windows/winpc.py bridge
+Environment=LAN_DNS=192.168.1.1
+LoadCredential=server.pem:/etc/server-maintain/fm27-career/windows-mcp/server.pem
+LoadCredential=token:/etc/server-maintain/fm27-career/windows-mcp/token
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=20
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+CapabilityBoundingSet=

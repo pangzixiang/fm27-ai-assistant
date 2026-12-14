@@ -1,5 +1,4 @@
 FROM python:3.12-slim-bookworm
-RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources && apt-get update --error-on=any && apt-get install -y --no-install-recommends openssh-client && rm -rf /var/lib/apt/lists/*
 RUN useradd --no-create-home --uid 10000 --user-group --shell /usr/sbin/nologin dispatcher
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app

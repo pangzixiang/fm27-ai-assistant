@@ -6,7 +6,7 @@ v2.3.0 的采集器根据 `tools/list` 选择被动查询和增量事件分页�
 
 ## 采集服务
 
-在 Orange Pi 建立权限 0600 的 `/etc/fm27-career-pull.env`，设置 `FM27_MCP_URL=http://shawn:5728/mcp` 和正式生涯的 `FM27_BRANCH_PREFIX`。采集容器使用与 Hermes 相同的局域网 DNS 解析游戏机主机名。游戏机只需运行原有 FM27 助手。
+在 Orange Pi 建立权限 0600 的 `/etc/fm27-career-pull.env`，设置 `FM27_MCP_URL=http://shawn:5728/mcp` 和正式生涯的 `FM27_BRANCH_PREFIX`。采集容器使用与 Hermes 相同的局域网 DNS 解析游戏机主机名。采集只依赖 FM27 助手。游戏外控制另见[部署游戏控制](#部署游戏控制)。
 
 每次成功采样将新记录和续读游标一起提交到 PostgreSQL。游戏退出、网络中断或 MCP 忙时会重试。比赛日志只包含实际读到的信息，停机时间超过游戏事件缓存时可能缺少过程数据。运行 `docker compose logs collector` 查看连接状态，`docker compose run --rm --no-deps collector python collector.py --probe` 验证游戏状态回读。单独停止或恢复采集用 `docker compose stop collector` 和 `docker compose start collector`。
 
@@ -108,18 +108,43 @@ python3 -m pip download --only-binary=:all: --platform manylinux2014_aarch64 --p
 
 ### 部署游戏控制
 
-使用已有 Windows OpenSSH 服务和助教站派发器。无需玩家登录时启动辅助程序。Windows 的 SSH 会话不在游戏所在的交互式桌面。受限脚本只在启动和退出时创建普通权限、无触发器的临时任务，执行后立即注销任务。查询状态不创建任务。
+游戏机 `Shawn` 在玩家登录后运行 [Windows-MCP](https://github.com/CursorTouch/Windows-MCP)，使用 `https://shawn:5729/mcp`。Windows-MCP 随桌面会话运行，负责输入、程序和电源。游戏内操作继续使用 `http://shawn:5728/mcp`，仅在 FM27 运行期间可用。关机、未登录、网络变化或睡眠时可能无法连接。关闭游戏机 SSH 服务后不要回退到旧的 SSH 控制镜像。
 
-1. 在自动续接已暂停、没有在途回合时备份原服务和配置。执行 `dispatch.sql` 初始化 `game_control` 单行记录。保留数据库中的正式存档绑定。部署 `game.py`、`dispatcher.py`、`dispatch_proof.py`、`Dockerfile.dispatch`、`compose.yaml` 和网页构建。分发器镜像需要 OpenSSH 客户端。
-2. 在服务器 `/etc/server-maintain/fm27-career/desktop-ssh/` 单独生成仅本功能使用的 Ed25519 密钥 `key`。在同目录的 `config` 定义 `Host fm27-desktop`，指定游戏机的 `HostName` 和玩家 Windows 用户 `User`。通过已有可信连接核对并固定主机公钥到 `known_hosts`。该目录仅以只读方式挂载到派发容器，目录和文件属主为 UID 10000，权限分别为 0500 和 0400。网页、浏览器和 Hermes 均不需要此密钥。
-3. 核对 `fm27-game.ps1` 中 Steam、游戏路径及 Steam App ID。将脚本装到 Windows 的 `C:\ProgramData\ssh\fm27-game.ps1`，仅管理员与 SYSTEM 可写。备份原公钥文件后，保留其他条目，为该公钥单独配置 `restrict`、`from`（仅助教服务器的实际内网出口地址）和 `command` 强制命令。给命令传固定的 `-Player` 用户名，脚本还会核实登录身份。示意行中的地址、账户和公钥请替换为本机值。
+| 入口 | 使用方法 |
+| --- | --- |
+| 本机 WSL | `winpc tools` 列出工具，`winpc status` 查询 FM27，`winpc start` 只请求 Steam 启动，`winpc ps 'hostname.exe'` 核实电脑名，`winpc call DisplayInventory` 查看显示器 |
+| 本机关机 | `winpc power-check` 只预检。明确要求立即关机时使用 `winpc shutdown --confirm`。先保存、正常退出并检查其他应用。FM27、伴随程序或已识别的其他 Steam 游戏仍在运行时拒绝关机。不给关机命令加 `/f` 或正延时 |
+| 助教站 | 暂停续接后可启动并核对、载入绑定的正式档。退出前确认保存情况，按已核实的进程、游戏状态和原生提示确认退出。网站没有关机权限 |
+| Hermes 的 `fm27` 配置 | `game_pc_status` 查看状态，`start_fm27` 只启动游戏。`shutdown_game_pc` 默认预检，只有玩家明确要求时才传 `confirm=true`。不要在自动续接回合使用电源工具 |
 
-~~~text
-restrict,from="192.0.2.10",command="C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:/ProgramData/ssh/fm27-game.ps1 -Player PLAYER" ssh-ed25519 PUBLIC_KEY fm27-game-control
+`status` 返回 `off` 表示电脑已连接且游戏已退出。进程号和启动时间同时匹配才能确认同一轮进程。`sent` 仅确认请求已发出。确认启动要再读 FM27 的 `get_status` 和 `get_game_flow_state`。登录或云存档冲突等提示需要处理时先停下，禁止自动跳过。网页超时不会补发命令。网络恢复后先查进程和游戏状态。退出后等待桌面状态为 `off`。关机回执可能因断电丢失，先核对机器状态，不自动重试。
+
+#### Windows 端
+
+1. 核对游戏机的 Windows 主机名、`fm27-game.ps1` 的 Steam 目录、游戏路径及 App ID。为玩家建立 `%LOCALAPPDATA%\Windows-MCP`，限制为该玩家、SYSTEM 与管理员可访问。复制 `windows/setup.py`、`windows/serve.py`、`windows/register.ps1` 和 `fm27-game.ps1` 到该目录。不要在源码目录生成凭据。
+2. 在该目录用独立 Python 3.14 环境 `venv` 安装 `windows-mcp==0.9.1` 和 `cryptography`。本机验证版本为 Python 3.14.11、FastMCP 4.2.9。保留本地 `packages.lock`。首次运行 `.\venv\Scripts\python.exe -I setup.py`，后面依次给出可信控制端有线、无线出口 IPv4。它生成服务器密钥、带主机名和 `.local` 的两年证书、随机令牌和无状态 HTTPS 配置。客户端固定校验证书与主机名，无需全局信任证书。只向受保护的客户端传输 `server.pem` 和 `token`。留在本机的 `server.key` 和 `server.toml` 不外传。
+3. 以该玩家的管理员权限在此目录执行 `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\register.ps1 -Player $env:USERNAME`。一次性注册普通权限交互登录任务 `Windows-MCP`，仅允许指定来源通过专用网络入站 TCP 5729。`serve.py` 关闭匿名遥测，日志留在本地。保留 Windows-MCP 原生桌面接管提示，使用完输入工具后调用 `ControlStatus(release=true)`。不恢复旧的 FM27 桌面后台。
+4. WSL 在 `~/.config/winpc/` 保存凭据，目录 0700、文件 0600。把 `windows/winpc.py` 链接为 `~/.local/bin/winpc`。WSL 调 Windows 的名称解析，Orange Pi 向局域网路由器查询 `shawn` 的 A 记录。两端每次新连接都重新解析，直连且不经过出站代理。游戏机更换 DHCP 地址无需更新配置。控制端换地址需同步维护游戏机防火墙与 `server.toml` 来源白名单，重启任务后复测。
+5. 验证无令牌请求被拒、客户端能识别主机、桌面和游戏进程，登录任务重启后仍可连接。停用游戏机的 `sshd` 启动项、服务与对应入站放行规则。保留本地登录方式。续证或网络异常时从游戏机的本地桌面修复，不关闭 TLS 校验。
+
+#### Orange Pi 端
+
+1. 在派发已暂停、没有在途操作时备份配置与镜像，初装时执行 `dispatch.sql`。用主机的 `python3-dnspython`，将 `windows/winpc.py` 放入 `/opt/fm27-career-archive/windows/`。在 `/etc/server-maintain/fm27-career/windows-mcp` 存放 `server.pem`、`token`，限 root，目录 0700、文件 0600。检查 `windows/fm27-windows@.service` 中的 `LAN_DNS`。安装该单元和 `fm27-windows.socket`，执行 `systemctl daemon-reload` 和 `systemctl enable --now fm27-windows.socket`。
+2. 按需启动的短时客户端用 systemd 凭据访问 Windows-MCP。派发器只通过 `/run/fm27-career-relay/windows.sock` 发送状态、启动或带进程标识的退出。Hermes 通过独立 Unix 套接字发送状态、启动、关机预检和关机。每次只接受一条短时有效的固定格式请求。两个容器都拿不到 Windows 管理令牌。部署网页和派发器文件后重建 `archive` 和 `dispatcher`，移除旧 SSH 挂载。
+3. 将 `windows/hermes_pc.py` 装到 Hermes 容器的持久化 `/opt/data/profiles/fm27/gamepc.py`。在原配置 `mcp_servers` 下增加以下条目，保留 `fm27` 游戏接口。在空闲会话重载并核实控制工具。若 FM27 关闭已久导致该游戏连接暂停重连，等启动读回主菜单后再单独重连 `fm27` 并核对游戏工具清单。
+
+~~~yaml
+  gamepc:
+    command: /opt/hermes/.venv/bin/python
+    args: [-I, /opt/data/profiles/fm27/gamepc.py]
+    tools:
+      include: [game_pc_status, start_fm27, shutdown_game_pc]
+    lazy: false
+    connect_timeout: 15
+    timeout: 25
 ~~~
 
-4. 使用受限密钥先复核强制命令、登录用户、错误命令拒绝和目标进程不匹配的处理。脚本忽略客户端命令文本，仅接受标准输入中的状态、启动或带进程身份的退出请求及短期有效时间。部署 Nginx 和网页，重建并更新 `archive`、`dispatcher`。从旧版切换时停用并注销 `FM27-Career-Desktop` 登录任务，核对并移除旧程序、专用配置、`FM27_DESKTOP_TOKEN` 和旧的 `/fm27-desktop` 入口。保留 Windows SSH 服务和原有的个人登录方式。
-5. 网页 `POST ./game` 使用本人认证，操作令牌绑定进程、游戏与续接版本。可见页面读取状态时，超过一分钟的缓存会通过 PostgreSQL 通知现有派发器按需查一次 SSH。没有页面查询和游戏控制操作时，不会发起 SSH 连接。启动和退出共用续接锁，操作先记录再发送。超过 24 秒未发出的请求失效。丢失回执只查状态，禁止重发。停用本功能时在确认无操作后撤销这一条专用公钥及对应私钥。
+4. 保持网页 `POST ./game` 本人认证、动作令牌、续接互斥锁和持久化发送标记。状态缓存一分钟，过期请求按需刷新。超过 24 秒未发出的操作失效。实机复核主菜单、正式档、不同进程标识、错误提示、重复提交和丢失回执。关机仅以无副作用预检验收，实际关机等待玩家指令。
 
 ## 自动续接
 

@@ -1,4 +1,4 @@
-//! The website has no SSH credentials. Only the dispatcher can contact Windows.
+//! Only the local Windows-MCP relay holds desktop credentials.
 use crate::{Error, Shared};
 use axum::{Form, Json, extract::State, http::StatusCode};
 use hmac::{Hmac, Mac};
@@ -43,7 +43,7 @@ pub async fn read(tx: &Transaction<'_>, secret: &str) -> Result<Value, Error> {
     let running = !matches!(instance, "off" | "busy" | "offline" | "signedout");
     let action = if running { "exit" } else { "start" };
     let block = if checking {
-        "正在通过 SSH 核对游戏状态…"
+        "正在通过 Windows-MCP 核对游戏状态…"
     } else if !online {
         "游戏机未连接，请检查电脑是否开机并登录 Windows。"
     } else if instance == "busy" {

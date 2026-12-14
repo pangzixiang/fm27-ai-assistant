@@ -147,6 +147,26 @@ class TestGame(unittest.TestCase):
             with self.assertRaises(Blocked):
                 game.exit_args({**DIALOG, key: None})
 
+    def test_main_menu_and_loaded_save_require_different_prompts(self):
+        menu = {**DIALOG, "body": "确定要退出《足球经理》吗?"}
+        self.flow["activeDialog"] = menu
+        with self.assertRaises(Blocked):
+            self.job.close(self.client)
+        self.status.update(isLoaded=False, activeScreen="MainMenu")
+        self.flow.update(isLoaded=False, stage="MainMenu", activeDialog=DIALOG)
+        with self.assertRaises(Blocked):
+            self.job.close(self.client)
+        self.flow.update(activeDialog=menu)
+        with patch.dict(self.flow, stage=None), self.assertRaises(Blocked):
+            self.job.close(self.client)
+        self.assertFalse(any(n == "respond_dialog" for n, _ in self.calls))
+        self.job.poll.side_effect = [{"instance": x} for x in ("1-2", "1-2", "off")]
+        self.assertIn("已退出", self.job.close(self.client))
+        self.assertEqual(
+            [a["expected_dialog_key"] for n, a in self.calls if n == "respond_dialog"],
+            ["current"],
+        )
+
     def test_desktop_must_report_process_gone(self):
         self.flow["activeDialog"] = DIALOG
         self.job.poll.side_effect = [
@@ -203,43 +223,47 @@ class TestGame(unittest.TestCase):
         self.job.c.execute.assert_not_called()
 
 
-class TestGameSSH(unittest.TestCase):
-    def test_status_is_read_only_and_never_a_shell(self):
-        with patch.object(
-            game.subprocess, "run", return_value=SimpleNamespace(stdout="off\r\n")
-        ) as run:
-            self.assertEqual("off", game.remote("status"))
-            self.assertEqual(run.call_args.args, (game.SSH,))
-            self.assertIn("StrictHostKeyChecking=yes", game.SSH)
-            self.assertNotIn("shell", run.call_args.kwargs)
-            self.assertRegex(run.call_args.kwargs["input"], r"^status \d{10}\n$")
+class TestDesktop(unittest.TestCase):
+    def setUp(self):
+        self.sock = self.enterContext(patch("game.socket.socket"))
+        self.conn = self.sock.return_value.__enter__.return_value
+        self.readline = self.conn.makefile.return_value.__enter__.return_value.readline
+
+    def test_status_is_bounded_and_never_a_shell(self):
+        self.readline.return_value = b"off\n"
+        self.assertEqual("off", game.remote("status"))
+        self.conn.connect.assert_called_once_with(game.DESKTOP)
+        self.assertRegex(self.conn.sendall.call_args.args[0], rb"^status \d{10}\n\Z")
 
     def test_only_valid_targets_and_actions(self):
-        with patch.object(game.subprocess, "run") as run:
-            for args in (
-                ("shell",),
-                ("exit",),
-                ("exit", "off"),
-                ("exit", "1-2\nstart"),
-                ("start", "other"),
-            ):
-                with self.assertRaises(Blocked):
-                    game.remote(*args)
-            run.assert_not_called()
+        for args in (
+            ("shell",),
+            ("shutdown",),
+            ("power-check",),
+            ("exit",),
+            ("exit", "off"),
+            ("exit", "1-2\nstart"),
+            ("start", "other"),
+        ):
+            with self.assertRaises(Blocked):
+                game.remote(*args)
+        self.sock.assert_not_called()
 
-    def test_lost_ssh_reply_never_retries(self):
-        with patch.object(
-            game.subprocess, "run", side_effect=game.subprocess.TimeoutExpired("ssh", 4)
-        ) as run:
+    def test_lost_reply_never_retries(self):
+        self.readline.side_effect = TimeoutError()
+        with self.assertRaises(Blocked):
+            game.remote("start")
+        self.conn.sendall.assert_called_once()
+
+    def test_no_partial_receipt(self):
+        for reply in [b"sent", b"", b"error\n", b"changed\n", b"\xff\n"]:
+            self.readline.return_value = reply
             with self.assertRaises(Blocked):
                 game.remote("start")
-            run.assert_called_once()
 
     def test_exit_names_one_specific_process(self):
-        with patch.object(
-            game.subprocess, "run", return_value=SimpleNamespace(stdout="sent")
-        ) as run:
-            game.remote("exit", "123-4848848")
-            self.assertRegex(
-                run.call_args.kwargs["input"], r"^exit 123-4848848 \d{10}\n$"
-            )
+        self.readline.return_value = b"sent\n"
+        game.remote("exit", "123-4848848")
+        self.assertRegex(
+            self.conn.sendall.call_args.args[0], rb"^exit 123-4848848 \d{10}\n\Z"
+        )

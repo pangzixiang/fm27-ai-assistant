@@ -259,12 +259,12 @@ class QueueTests(unittest.TestCase):
             self.send.assert_not_called()
 
     def test_only_web_demand_probes_and_coalesces(self):
-        with patch("game.remote", return_value="1-2") as ssh:
+        with patch("game.remote", return_value="1-2") as desktop:
             self.tick()
-            ssh.assert_not_called()
+            desktop.assert_not_called()
             self.w.game.observe_desktop(self.c, user_request=True)
             self.w.game.observe_desktop(self.c, user_request=True)
-            ssh.assert_called_once_with("status")
+            desktop.assert_called_once_with("status")
             self.assertEqual(
                 self.c.execute("select instance from game_control").fetchone()[
                     "instance"
@@ -272,14 +272,16 @@ class QueueTests(unittest.TestCase):
                 "1-2",
             )
 
-    def test_unknown_ssh_action_is_only_followed_by_status(self):
+    def test_unknown_desktop_action_is_only_followed_by_status(self):
         self.c.execute("""UPDATE game_control SET action='start',phase='queued',instance='off',
                  target='off',seen_at=now(),changed_at=now()""")
-        with patch("game.remote", side_effect=[proof.Blocked("timeout"), "1-2"]) as ssh:
+        with patch(
+            "game.remote", side_effect=[proof.Blocked("timeout"), "1-2"]
+        ) as desktop:
             self.tick()
             self.tick()
             self.assertEqual(
-                [c.args[0] for c in ssh.call_args_list], ["start", "status"]
+                [c.args[0] for c in desktop.call_args_list], ["start", "status"]
             )
             current = self.c.execute(
                 "select phase,instance from game_control"

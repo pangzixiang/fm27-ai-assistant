@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS dispatch_events (
     kind text NOT NULL, reason text NOT NULL
 );
 
--- SSH is invoked only after recording the send. Do not replay interrupted commands.
+-- Windows-MCP is invoked only after recording the send. Do not replay interrupted commands.
 CREATE TABLE IF NOT EXISTS game_control (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     instance text NOT NULL DEFAULT 'off',

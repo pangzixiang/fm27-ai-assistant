@@ -1,0 +1,15 @@
+[Unit]
+Description=Local FM27 desktop requests for Windows-MCP
+After=local-fs.target
+RequiresMountsFor=/var/lib/server-maintain/hermes
+
+[Socket]
+ListenStream=/run/fm27-career-relay/windows.sock
+ListenStream=/var/lib/server-maintain/hermes/fm27-windows.sock
+SocketMode=0600
+ExecStartPost=/usr/bin/chown --no-dereference 10000:10000 /run/fm27-career-relay/windows.sock /var/lib/server-maintain/hermes/fm27-windows.sock
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

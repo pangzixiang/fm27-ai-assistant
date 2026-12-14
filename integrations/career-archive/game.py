@@ -1,12 +1,12 @@
 """Serialized Steam and FM27 controls for the paused career.
 
 The dispatcher's advisory lock ensures a single worker. Only a fresh queued row
-can enter run(). The send marker is durable before SSH is invoked. Never retry an ambiguous write.
+can enter run(). The send marker is durable before Windows-MCP is invoked. Never retry an ambiguous write.
 """
 
 import logging
 import re
-import subprocess
+import socket
 import time
 import uuid
 
@@ -17,35 +17,12 @@ LOG = logging.getLogger("fm27.game")
 STATUS = """SELECT *,coalesce(seen_at>now()-interval '75 seconds',false) AS online,
             changed_at>now()-interval '24 seconds' AS fresh FROM game_control WHERE singleton"""
 PROCESS = re.compile(r"[1-9][0-9]{0,9}-[1-9][0-9]{0,18}")
-SSH = (
-    "/usr/bin/ssh",
-    "-T",
-    "-F",
-    "/run/fm27-ssh/config",
-    "-i",
-    "/run/fm27-ssh/key",
-    "-o",
-    "UserKnownHostsFile=/run/fm27-ssh/known_hosts",
-    "-o",
-    "StrictHostKeyChecking=yes",
-    "-o",
-    "IdentitiesOnly=yes",
-    "-o",
-    "BatchMode=yes",
-    "-o",
-    "ConnectTimeout=4",
-    "-o",
-    "ClearAllForwardings=yes",
-    "-o",
-    "ConnectionAttempts=1",
-    "fm27-desktop",
-    "fm27",
-)
+DESKTOP = "/run/fm27-career-relay/windows.sock"
 NETWORK = (OSError, RuntimeError, KeyError, ValueError, TypeError, IndexError)
 
 
 def remote(action, target=None):
-    """The fixed server-side program ignores all shell commands. Its stdin is data only."""
+    """The local Windows-MCP client accepts bounded data only. No bearer token in Docker."""
     if action == "exit":
         require(bool(PROCESS.fullmatch(target or "")), "退出目标无效。")
         line = f"exit {target}"
@@ -53,16 +30,19 @@ def remote(action, target=None):
         require(action in ("start", "status") and target is None, "游戏指令无效。")
         line = action
     try:
-        reply = subprocess.run(
-            SSH,
-            input=f"{line} {int(time.time()) + 18}\n",
-            text=True,
-            capture_output=True,
-            check=True,
-            timeout=8 if action == "status" else 20,
-        ).stdout.strip()
-    except (OSError, subprocess.SubprocessError) as e:
-        raise Blocked("SSH 未返回确认，请检查游戏机和 Windows 登录状态。") from e
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(8 if action == "status" else 20)
+            conn.connect(DESKTOP)
+            conn.sendall(f"{line} {int(time.time()) + 18}\n".encode("ascii"))
+            with conn.makefile("rb") as stream:
+                data = stream.readline(64)
+            if not data.endswith(b"\n") or data == b"error\n":
+                raise OSError("No desktop receipt")
+            reply = data[:-1].decode("ascii")
+    except (OSError, UnicodeError) as e:
+        raise Blocked(
+            "Windows-MCP 未返回确认，请检查游戏机和 Windows 登录状态。"
+        ) from e
     if action == "status":
         require(
             reply in ("off", "busy", "signedout") or PROCESS.fullmatch(reply),
@@ -155,21 +135,31 @@ def verify_exit(client, job, filename, confirming=False):
         )
     else:
         require(
-            not flow.get("isLoaded") and status.get("activeScreen") == "MainMenu",
+            status.get("isLoaded") is False
+            and flow.get("isLoaded") is False
+            and status.get("activeScreen") == "MainMenu"
+            and flow.get("stage") == "MainMenu",
             "游戏尚未就绪。",
         )
     dialog = flow.get("activeDialog")
     if not confirming:
         require(not dialog, "游戏内已有弹窗，请先在游戏机上处理。")
-    return dialog
+    if confirming and dialog:
+        return exit_args(dialog, main_menu=not status["isLoaded"])
+    return None
 
 
-def exit_args(dialog):
+def exit_args(dialog, *, main_menu=False):
+    body = (
+        "确定要退出《足球经理》吗?"
+        if main_menu
+        else "你确定要退出当前游戏并离开《足球经理》?"
+    )
     require(
         dialog.get("isOpen")
         and dialog.get("dialogKey")
         and dialog.get("title") == "退出游戏?"
-        and dialog.get("body") == "你确定要退出当前游戏并离开《足球经理》?"
+        and dialog.get("body") == body
         and dialog.get("buttons") == ["是", "否"]
         and dialog.get("primaryLabel") == "是",
         "出现了其他提示，请在游戏机上确认。不会自动放弃未保存的进度。",
@@ -228,7 +218,7 @@ class Game:
             verify_exit(client, self.job, self.filename)
             check_idle()
         # The remote end checks the expected process in the interactive
-        # session as well. Losing the SSH response must never replay the action.
+        # session as well. Losing the desktop response must never replay the action.
         reason = "正在通过 Steam 启动 FM27…" if launch else "正在请求游戏正常退出…"
         result = self.c.execute(
             """UPDATE game_control SET phase='sent',changed_at=now(),reason=%s
@@ -249,7 +239,7 @@ class Game:
         mismatches = 0
         deadline = time.monotonic() + 195
         while time.monotonic() < deadline:
-            # Once the exact process is known, wait via MCP. Recheck SSH
+            # Once the exact process is known, wait via MCP. Recheck Windows-MCP
             # before loading the save and before reporting success.
             if not target:
                 instance = self.poll()["instance"]
@@ -337,10 +327,9 @@ class Game:
             if confirmed:
                 continue
             try:
-                dialog = verify_exit(client, self.job, self.filename, confirming=True)
-                if not dialog:
+                args = verify_exit(client, self.job, self.filename, confirming=True)
+                if not args:
                     continue
-                args = exit_args(dialog)
                 check_idle()
                 supervised(client)
                 require(self.poll()["instance"] == instance, "游戏进程已变化。")
