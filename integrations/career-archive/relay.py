@@ -46,6 +46,7 @@ def prompt(day, branch, notices=(), request=None):
         "只登记 recentIssues 返回的活跃工单及待补报项，不恢复历史工单。排阵 set_starter 逐项传 get_squad 同行的 player_name 和 player_id。"
         "在职先读 COACHING.md「位置深度与选人」并按 fm27-career-project 的 references/position-depth.md 用 scripts/review.py --topic depth。"
         "赛前按主阵用 --shape --xi --bench 逐槽核拟定首发和替补双阶段熟练度、伤停报名及兼任冲突，低熟练度先比替代。战术调整重排，训练按 --player 补具体职责，买卖外租前用 --position 查替代、--out 试算离队。"
+        "提交前换人或调位要按最终整套名单重算。理由中的熟练度按 proposed.lineup 同槽号、球员编号、位置的 fit 核对，不沿用旧人或另一侧的分值。排阵回读与试排不同按实际名单复算。"
         "18/15 是深度比较线，不强制换人。存档落后或未同步按原生回读核实。实际取舍在提案依据或交接中写位置、分值、替代和复查日，不为分析打断比赛。"
         "在职时，窗前、窗内和引援待办到期时先用 fm27-squad-planning 核实候选、回执、下次复查日，再推进。"
         "分开核对本队联赛主转会窗、临时短窗、杯赛报名与到队日。按本赛季联赛规则或完整通知核实主窗起止。"

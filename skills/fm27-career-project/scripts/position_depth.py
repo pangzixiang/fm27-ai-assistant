@@ -205,7 +205,7 @@ def coverage(players, slots, minimum):
 def audit(ids, bench, slots, roster, out):
     if len(ids) != 11 or len(set(ids + bench)) != len(ids + bench):
         raise ValueError("首发需十一人，首发和替补编号均不可重复")
-    findings = []
+    findings, lineup = [], []
     for i, pid in enumerate(ids + bench):
         p = roster.get(pid)
         flags = list(p["flags"]) if p else ["unknown"]
@@ -215,16 +215,10 @@ def audit(ids, bench, slots, roster, out):
             flags.append("verifyPromotion")
         if i < 11:
             score = level(p, slots[i]) if p else 0
+            seat = {"slot": i, "id": pid, "at": key(slots[i]), "fit": score or None}
+            lineup.append({**seat, "name": p.get("name") if p else None})
             if score < 18 or flags:
-                findings.append(
-                    {
-                        "slot": i,
-                        "id": pid,
-                        "at": key(slots[i]),
-                        "fit": score or None,
-                        "flags": flags,
-                    }
-                )
+                findings.append({**seat, "flags": flags})
         elif flags:
             findings.append({"bench": pid, "flags": flags})
     subs = [
@@ -235,11 +229,15 @@ def audit(ids, bench, slots, roster, out):
         and roster[i]["first"]
         and not roster[i]["flags"]
     ]
+    direct = {
+        key(s): [{"id": p["id"], "fit": level(p, s)} for p in options(subs, s, 15)]
+        for s in dict.fromkeys(slots)
+    }
     return {
+        "lineup": lineup,
         "check": findings,
-        "noDirectSub15": [
-            key(s) for s in dict.fromkeys(slots) if not options(subs, s, 15)
-        ],
+        "noDirectSub15": [pos for pos, ready in direct.items() if not ready],
+        "directSub15": direct,
     }
 
 
@@ -329,6 +327,7 @@ def report(
         proposed = audit(xi, bench or [], slots, people, set(out))
         if bench is None:
             proposed.pop("noDirectSub15")
+            proposed.pop("directSub15")
         result["proposed"] = proposed
     elif bench is not None:
         raise ValueError("检查替补需要同时提交 --xi")

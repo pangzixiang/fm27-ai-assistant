@@ -164,6 +164,25 @@ class PositionDepthTests(unittest.TestCase):
         self.assertIn("上轮参考", r["note"])
         self.assertEqual(r["squad18"]["gaps"], {"GK": 1})
 
+    def test_changed_starter_uses_the_final_slot_player_and_side(self):
+        xi = self.save["starters"].copy()
+        self.players[7]["ratings"] = {"WBL": 15}
+        self.players[18]["ratings"] = {"WBL": 20, "WBR": 15}
+        before = self.report(xi=xi, bench=[19])["proposed"]
+        self.assertEqual(before["lineup"][7]["fit"], 15)
+        self.assertEqual(before["directSub15"]["WBR"], [{"id": 19, "fit": 15}])
+        xi[7] = 19
+        after = self.report(xi=xi, bench=[8])["proposed"]
+        self.assertEqual(len(after["lineup"]), 11)
+        self.assertEqual(
+            after["lineup"][7],
+            {"slot": 7, "id": 19, "name": "P19", "at": "WBL", "fit": 20},
+        )
+        self.assertIn("WBR", after["noDirectSub15"])
+        self.assertEqual(after["directSub15"]["WBL"], [{"id": 8, "fit": 15}])
+        self.assertFalse(after["check"])
+        self.assertNotIn("directSub15", self.report(xi=xi)["proposed"])
+
     def test_handoff_lineup_requires_consistent_squad_tactics_and_positions(self):
         self.save["day"] = "2033-07-04"
         self.players[8]["ratings"]["AMC"] = 16
@@ -292,6 +311,8 @@ class PositionDepthTests(unittest.TestCase):
             "--topic depth",
             "双阶段熟练度",
             "--shape --xi --bench",
+            "proposed.lineup",
+            "最终整套名单重算",
             "--out",
             "--player",
             "训练",
