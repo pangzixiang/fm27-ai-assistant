@@ -91,7 +91,7 @@ Agent 每轮核实现场后读取自动生成的 `COACHING.md`。按需用生涯
 
 1. 沿用[游戏控制的 Windows-MCP 凭据](#部署游戏控制)和游戏机已有的 Python 3.14。WSL 在本目录用虚拟环境执行 `python -m pip download --only-binary=:all: --no-deps -d wheels fmsave==0.18.5` 和 `python save_snapshot.py --install wheels/fmsave-0.18.5-py3-none-any.whl`。该命令只在游戏机的用户本地目录 FM27-SaveReader 下写入校验过的脚本和 wheel，不改 Python 环境。改读取脚本后需重新部署对应摘要目录。
 2. Orange Pi 的归档目录放入 `save_snapshot.py`、`windows/save_reader.py`、`windows/winpc.py`。安装 psycopg、dnspython，核对 LAN_DNS、dispatch.env 和 database.env。将 `fm27-career-save.service` 与 `fm27-career-save.timer` 安装到 /etc/systemd/system，执行 `systemctl daemon-reload`，先用 `systemctl start fm27-career-save.service` 单次验证，再 `systemctl enable --now fm27-career-save.timer`。独立更新网页镜像，无需修改游戏插件或派发、采集容器。
-3. 每次完成约三分钟后复查。默认 games 目录正式档至少稳定 45 秒，创建时间、最后写入时间、大小有变化时才复制和解码。Windows 共享只读打开，不阻止游戏替换文件。低优先级读取私有临时副本，结束后清理。导入前后核对文件戳，按游戏插件的默认目录规则重算生涯分支。仅当球队及分支匹配时在同一事务更新 `save_snapshot` 和 `save_file`。游戏机离线、正在保存、换档、版本不支持或读取失败时保留上次有效日期，分支不匹配时网页隐藏快照。
+3. 每次完成约一分钟后检查文件，减少连续交班时漏读中间存档的情况。默认 games 目录正式档至少稳定 45 秒，创建时间、最后写入时间、大小有变化时才复制和解码。Windows 共享只读打开，不阻止游戏替换文件。低优先级读取私有临时副本，结束后清理。导入前后核对文件戳，按游戏插件的默认目录规则重算生涯分支。仅当球队及分支匹配时在同一事务更新 `save_snapshot` 和 `save_file`。游戏机离线、正在保存、换档、版本不支持或读取失败时保留上次有效日期，分支不匹配时网页隐藏快照。
 4. 检查 `journalctl -u fm27-career-save.service`、`python3 verify.py` 和浏览器回归。停用执行 `systemctl disable --now fm27-career-save.timer`，等单次读取结束。网页可独立回退，历史游戏记录与原始存档不受影响。
 
 ## Orange Pi 部署
