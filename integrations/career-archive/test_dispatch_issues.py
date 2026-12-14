@@ -30,7 +30,7 @@ class Reports(unittest.TestCase):
 
     def setUp(self):
         self.messages = []
-        self.registration_opts = {"request": "fm27-site-" + "a" * 32, "branch": "main"}
+        self.round_opts = {"request": "fm27-site-" + "a" * 32, "branch": "main"}
 
     def call(self, tool, args, result, text=""):
         name = PREFIX + tool
@@ -52,6 +52,215 @@ class Reports(unittest.TestCase):
                     "content": json.dumps({"result": json.dumps(result)}),
                 },
             ]
+        )
+
+    def press(
+        self,
+        *,
+        failure=None,
+        before=None,
+        detail=None,
+        opened=None,
+        answer=None,
+        after=None,
+        batch=None,
+    ):
+        self.messages.clear()
+        base = {
+            "isLoaded": True,
+            "saveBranchKey": "main",
+            "currentDate": "2033-09-11",
+            "clubName": "Roma",
+            "isDuringMatch": False,
+        }
+        invite = {"messageId": "123", "subject": "赛后新闻发布会即将开始"}
+        action = "出席新闻发布会"
+
+        def receipt(rid, **fields):
+            return dict(
+                ok=True,
+                status="Applied",
+                submitted=True,
+                requestSaveBranchKey="main",
+                requestId="a" * 32 + "." + rid,
+                **fields,
+            )
+
+        def read(tool, data, **args):
+            self.call(tool, args, {"ok": True, "data": data})
+
+        flow = dict(
+            base,
+            stage="Daily",
+            continueState="CanContinue",
+            mustRespondGrouping="0",
+            mustRespondCount=1,
+            blockers=[{"kind": "MustRespondMessage"}],
+        )
+        flow.update(before or {})
+        result = receipt(
+            "a1",
+            flowState=flow,
+            message="FM27 did not expose a single required inbox message.",
+        )
+        result.update(ok=False, status="Failed", submitted=False)
+        result.update(failure or {})
+        self.call("advance_game", {"mode": "step", "request_id": "a1"}, result)
+        read(
+            "get_inbox",
+            {"mustRespondCount": 0, "messages": []},
+            mode="list",
+            filter="must_respond",
+        )
+        read("get_inbox", {"unreadMessageItems": [invite]}, mode="alerts")
+        info = dict(
+            invite,
+            found=True,
+            mustRespond=True,
+            actions=[{"actionId": action, "isEnabled": True}],
+        )
+        info.update(detail or {})
+        read("get_inbox", info, mode="message", message_id="123")
+        opened_flow = dict(
+            base,
+            stage="Conversation",
+            activeConversationType="PlayerChat",
+            mustRespondCount=0,
+        )
+        accepted = receipt(
+            "a2",
+            flowState=opened_flow,
+            messageId="123",
+            message=f"Submitted '{action}' on '{invite['subject']}': PlayerChat.",
+            readbackAfter="PlayerChat",
+        )
+        accepted.update(opened or {})
+        self.call(
+            "respond_inbox_message",
+            {
+                "request_id": "a2",
+                "message_id": "123",
+                "expected_subject": invite["subject"],
+                "action_id": action,
+            },
+            accepted,
+        )
+        chat = {
+            "isActive": True,
+            "conversationType": "PlayerChat",
+            "conversationKey": "q1",
+        }
+        read("get_active_conversation", chat)
+        self.call(
+            "respond_conversation",
+            {"request_id": "a3", "action": "reply", "expected_conversation_key": "q1"},
+            receipt("a3", conversation=dict(chat, conversationKey="q2")),
+        )
+        end = receipt(
+            "a4",
+            conversation={"isActive": False},
+            result={"readbackAfter": "ConversationEnded"},
+        )
+        end.update(answer or {})
+        self.call(
+            "respond_conversation",
+            {"request_id": "a4", "action": "reply", "expected_conversation_key": "q2"},
+            end,
+        )
+        clear = dict(base, stage="Daily", mustRespondCount=0, blockers=[])
+        clear.update(after or {})
+        read("get_game_flow_state", clear)
+        if batch:
+            row = self.messages[-2]
+            self.call(batch, {}, {"ok": True})
+            other = self.messages.pop(-2)
+            row["tool_calls"] = json.dumps(
+                json.loads(row["tool_calls"]) + json.loads(other["tool_calls"])
+            )
+        return missing(self.messages, **self.round_opts)
+
+    def test_press_step_closed_by_exact_invitation_and_serial_interview(self):
+        self.assertFalse(self.press())
+        named = "Inbox message '赛后新闻发布会即将开始' (123) has an available response. Choose it with respond_inbox_message."
+        self.assertFalse(self.press(failure={"message": named}, batch="get_squad"))
+        self.messages[-2:] = reversed(self.messages[-2:])
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.assertTrue(self.press(failure={"message": named.replace("123", "456")}))
+        self.assertTrue(self.press(batch="manage_save_game"))
+        self.assertTrue(self.press(batch="get_inbox"))
+        self.press()
+        del self.messages[2:6]
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        self.press()
+        self.messages[5]["content"] = self.messages[5]["content"].replace("123", "456")
+        self.assertTrue(missing(self.messages, **self.round_opts))
+
+    def test_unverified_press_step_is_still_a_fault(self):
+        for change in (
+            {"failure": {"submitted": True}},
+            {"failure": {"submitted": None}},
+            {"failure": {"message": "different failure"}},
+            {"failure": {"requestId": "b" * 32 + ".a1"}},
+            {"before": {"mustRespondCount": 2}},
+            {"before": {"blockers": [{"kind": "ActiveDialog"}]}},
+            {"detail": {"mustRespond": False}},
+            {"detail": {"messageId": "456"}},
+            {"detail": {"subject": "另一场发布会"}},
+            {
+                "detail": {
+                    "actions": [{"actionId": "出席新闻发布会", "isEnabled": False}]
+                }
+            },
+            {"opened": {"readbackAfter": ""}},
+            {"opened": {"messageId": "456"}},
+            {"answer": {"submitted": False}},
+            {"answer": {"requestSaveBranchKey": "other"}},
+            {"answer": {"conversation": {"isActive": True}}},
+            {"answer": {"result": {}}},
+            {"after": {"mustRespondCount": 1}},
+            {"after": {"saveBranchKey": "other"}},
+            {"after": {"currentDate": "2033-09-12"}},
+            {"after": {"clubName": "other"}},
+            {"after": {"activeDialog": {"dialogKey": "new"}}},
+            {"after": {"blockers": [{"kind": "Match"}]}},
+        ):
+            with self.subTest(change=change):
+                self.assertIn(("advance_game", "", "Failed"), self.press(**change))
+        self.press()
+        self.messages[-4]["tool_calls"] = self.messages[-4]["tool_calls"].replace(
+            "q2", "q1"
+        )
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.press()
+        del self.messages[-2:]
+        self.call("manage_save_game", {"request_id": "save"}, {"status": "Applied"})
+        self.assertTrue(missing(self.messages, **self.round_opts))
+
+    def test_press_recovery_does_not_hide_duplicates_other_failures_or_fault_notes(
+        self,
+    ):
+        self.press()
+        self.assertTrue(missing(self.messages))
+        self.call(
+            "advance_game", {"mode": "step", "request_id": "a1"}, {"status": "Applied"}
+        )
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.press()
+        self.call(
+            "advance_game",
+            {"mode": "step", "request_id": "a5"},
+            {"status": "Failed", "message": "other failure"},
+        )
+        remaining = missing(self.messages, **self.round_opts)
+        self.assertEqual(
+            list(remaining.values()),
+            [(len(self.messages) - 1, "request_id=a5 other failure")],
+        )
+        self.press()
+        self.messages[-2]["content"] = "【工具故障】advance_game 回执矛盾"
+        self.assertIn(
+            ("advance_game", "", "助教报告工具异常"),
+            missing(self.messages, **self.round_opts),
         )
 
     def inbox(self, request_id, *, success=False, args=None, result=None):
@@ -491,11 +700,11 @@ class Reports(unittest.TestCase):
     def test_registration_requires_scoped_serial_primary_and_exact_final_roster(self):
         for inbox in (True, False):
             self.registration(inbox=inbox)
-            self.assertFalse(missing(self.messages, **self.registration_opts))
-            self.assertTrue(missing(self.messages[:-1], **self.registration_opts))
+            self.assertFalse(missing(self.messages, **self.round_opts))
+            self.assertTrue(missing(self.messages[:-1], **self.round_opts))
             self.assertTrue(missing(self.messages))
             self.assertTrue(
-                missing(self.messages, **dict(self.registration_opts, branch="other"))
+                missing(self.messages, **dict(self.round_opts, branch="other"))
             )
         for row, field, value in (
             (4, "section", "shirt_numbers"),
@@ -525,14 +734,14 @@ class Reports(unittest.TestCase):
             with self.subTest(field=field):
                 self.registration()
                 self.change_registration(row, field, value)
-                self.assertTrue(missing(self.messages, **self.registration_opts))
+                self.assertTrue(missing(self.messages, **self.round_opts))
 
     def test_closed_registration_page_alone_is_not_confirmation(self):
         self.registration(closed=True)
-        self.assertFalse(missing(self.messages, **self.registration_opts))
-        self.assertTrue(missing(self.messages[4:], **self.registration_opts))
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        self.assertTrue(missing(self.messages[4:], **self.round_opts))
         self.registration(closed=True, inbox=True)
-        self.assertTrue(missing(self.messages, **self.registration_opts))
+        self.assertTrue(missing(self.messages, **self.round_opts))
         for row, field, value in (
             (
                 3,
@@ -546,16 +755,16 @@ class Reports(unittest.TestCase):
         ):
             self.registration(closed=True)
             self.change_registration(row, field, value)
-            self.assertTrue(missing(self.messages, **self.registration_opts), field)
+            self.assertTrue(missing(self.messages, **self.round_opts), field)
 
     def test_registration_never_masks_interleaving_duplicate_or_explicit_fault(self):
         self.registration()
         self.call("get_status", {}, {"ok": True})
         self.messages = self.messages[:8] + self.messages[-2:] + self.messages[8:-2]
-        self.assertTrue(missing(self.messages, **self.registration_opts))
+        self.assertTrue(missing(self.messages, **self.round_opts))
         self.registration()
         self.call("respond_dialog", {"request_id": "yes"}, {"status": "Applied"})
-        self.assertTrue(missing(self.messages, **self.registration_opts))
+        self.assertTrue(missing(self.messages, **self.round_opts))
         self.registration()
         self.call(
             "get_status",
@@ -563,7 +772,7 @@ class Reports(unittest.TestCase):
             {"ok": True},
             "【工具故障】propose_registration_and_numbers 名单异常",
         )
-        self.assertTrue(missing(self.messages, **self.registration_opts))
+        self.assertTrue(missing(self.messages, **self.round_opts))
 
     def test_five_independent_problems_and_partial_reports(self):
         self.call(

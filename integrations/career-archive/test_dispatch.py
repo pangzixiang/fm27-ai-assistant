@@ -85,6 +85,18 @@ class ProofTests(unittest.TestCase):
         self.assertIn("先核在途交易", text)
         self.assertIn("不能重复报价", text)
 
+    def test_after_leaving_match_verify_required_message_before_advancing(self):
+        text = relay.prompt(
+            "2033-09-11", START["branch"], request="fm27-site-" + "a" * 32
+        )
+        self.assertIn("leave_match 成功后先读 get_game_flow_state", text)
+        self.assertIn(
+            "must_respond 列表，列表空则查 alerts 的 unreadMessageItems", text
+        )
+        self.assertIn("按 message_id 读 message 详情", text)
+        self.assertIn("勿用 advance_game 试探", text)
+        self.assertIn("逐题核对最新 conversationKey 串行回答，结束再读流程", text)
+
     def test_only_validated_ticket_ids_cross_the_reset(self):
         payload = {
             "request": "fm27-site-" + "a" * 32,

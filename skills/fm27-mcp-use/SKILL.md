@@ -40,6 +40,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 ## 2. 日常推进、弹窗、对话与收件箱
 
 - **主循环**：`get_game_flow_state` → 主菜单 `manage_save_game(operation="load")` → 弹窗 `respond_dialog` → 对话/发布会 `get_active_conversation` + `respond_conversation` → 必答邮件 `get_inbox` + `respond_inbox_message` → 比赛日 `get_match_day_flow` + `control_match_flow` → 无阻塞 `advance_game`。
+- **离开比赛后先查必回邮件**。`control_match_flow(action="leave_match")` 成功后先读 `get_game_flow_state`。若唯一阻塞是 `MustRespondMessage`，先查 `get_inbox(mode="list", filter="must_respond")`。列表为空时用 `get_inbox(mode="alerts")` 的 `unreadMessageItems` 找候选，再用 `get_inbox(mode="message", message_id=...)` 核实编号、标题、`mustRespond` 与可用动作。空列表不能证明邮件无动作，勿用 `advance_game` 试探。按原授权凭编号、标题和动作回复。进入发布会后读 `get_active_conversation`，逐题核对最新 `conversationKey` 并串行回答，结束后再读流程。无法核实、结果未知或状态冲突时停手报告。
 - **收件箱与全局提醒**：`get_inbox(mode="list", filter="all"|"unread"|"must_respond"|"tasks")` 列表；`get_inbox(mode="message", message_id=...)` 读正文与动作；`get_inbox(mode="alerts")` 查伤病、停赛、外租、财政债务与全局提醒。下拉型邮件的 `actions` 展开为 `"<菜单>: <选项>"`；遇到 `NativeResponseRequired` 或必答信无动作且 `grouping=0` 时调一次 `advance_game(mode="step")`。
 - **弹窗**：`respond_dialog` 若同一弹窗重弹返回 `Rejected`（`reopened=true`），需游戏内处理勿死循环；若弹出下一个不同弹窗则按 `flowState.activeDialog` 继续应答。
 - **发布会与下拉题**：`PressConferencePending` 时调 `advance_game(mode="step")` 进入；`respond_conversation` 同时支持按钮与 `SpeakToAction` 下拉选择型问题（如「选择一支球队 >」），按 `option_index` 作答；`end_talk` 若弹出确认框再调 `respond_dialog`。

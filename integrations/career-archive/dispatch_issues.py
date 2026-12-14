@@ -370,7 +370,189 @@ def registration_receipt(trail, scope, branch):
         ):
             return None
         ids.append(trail[0][2]["requestId"])
-    return start[2]["proposalId"], check[3], ids
+    return (
+        (REGISTRATION, "confirm", "Unverified", start[2]["proposalId"]),
+        check[3],
+        ids,
+    )
+
+
+def press_receipt(trail, final, scope, branch):
+    """A step stopped before Continue. Prove the required press invitation was handled."""
+    if not scope or not branch or len(trail) < 5:
+        return None
+    first = next(
+        (i for i in reversed(range(len(trail))) if trail[i][0] == "advance_game"), None
+    )
+    if first is None:
+        return None
+    (_, advance, failure, message), *rest = list(trail)[first:]
+    before = failure.get("flowState")
+    blockers = before.get("blockers") if isinstance(before, dict) else None
+    rid = scoped_request(scope, advance)
+    if not (
+        advance.get("mode") == "step"
+        and rid
+        and failure.get("requestId") == rid
+        and failure.get("requestSaveBranchKey") == branch
+        and failure.get("status") == "Failed"
+        and failure.get("ok") is False
+        and failure.get("submitted") is False
+        and isinstance(blockers, list)
+        and len(blockers) == 1
+        and isinstance(blockers[0], dict)
+        and blockers[0].get("kind") == "MustRespondMessage"
+        and before.get("mustRespondCount") == 1
+        and before.get("stage") == "Daily"
+        and before.get("continueState") == "CanContinue"
+        and before.get("mustRespondGrouping") == "0"
+        and not before.get("activeDialog")
+        and not before.get("activeConversationType")
+    ):
+        return None
+
+    # Only list/alerts lookups may intervene before the enabled message detail.
+    split = next((i for i, row in enumerate(rest) if row[0] != "get_inbox"), 0)
+    if not split or len(rest) < split + 3:
+        return None
+    name, args, result, _ = rest[split]
+    target = inbox_target(args, result, scope, branch)
+    if name != "respond_inbox_message" or not target:
+        return None
+    _, day, mid, subject, action = target
+    if failure.get("message") not in (
+        "FM27 did not expose a single required inbox message.",
+        f"Inbox message '{subject}' ({mid}) has an available response. Choose it with respond_inbox_message.",
+    ):
+        return None
+    if not press_lookup(rest[:split], mid, subject, action):
+        return None
+
+    def applied(call, reply):
+        request = scoped_request(scope, call)
+        return (
+            request
+            and request == reply.get("requestId")
+            and reply.get("requestSaveBranchKey") == branch
+            and reply.get("ok") is True
+            and reply.get("submitted") is True
+            and reply.get("status") == "Applied"
+        )
+
+    opened = result["flowState"]
+    after = final.get("data")
+    if not (
+        applied(args, result)
+        and result.get("message") == f"Submitted '{action}' on '{subject}': PlayerChat."
+        and result.get("readbackAfter") == "PlayerChat"
+        and opened.get("stage") == "Conversation"
+        and opened.get("activeConversationType") == "PlayerChat"
+        and opened.get("mustRespondCount") == 0
+        and final.get("ok") is True
+        and isinstance(after, dict)
+        and after.get("stage") == "Daily"
+        and after.get("mustRespondCount") == 0
+        and not after.get("activeConversationType")
+        and not after.get("activeDialog")
+        and after.get("blockers") == []
+        and isinstance(before.get("clubName"), str)
+        and before["clubName"]
+        and all(
+            f.get("isLoaded") is True
+            and type(f.get("mustRespondCount")) is int
+            and f.get("saveBranchKey") == branch
+            and f.get("currentDate") == day
+            and f.get("clubName") == before["clubName"]
+            and f.get("isDuringMatch") is False
+            for f in (before, opened, after)
+        )
+    ):
+        return None
+    name, _, read, _ = rest[split + 1]
+    conversation = read.get("data")
+    if name != "get_active_conversation" or read.get("ok") is not True:
+        return None
+    ids = [rid, result["requestId"]]
+    replies = rest[split + 2 :]
+    for tool, call, reply, _ in replies:
+        if not (
+            tool == "respond_conversation"
+            and call.get("action") == "reply"
+            and isinstance(conversation, dict)
+            and conversation.get("isActive") is True
+            and conversation.get("conversationType") == "PlayerChat"
+            and isinstance(conversation.get("conversationKey"), str)
+            and conversation["conversationKey"]
+            and conversation["conversationKey"] == call.get("expected_conversation_key")
+            and applied(call, reply)
+        ):
+            return None
+        ids.append(reply["requestId"])
+        conversation = reply.get("conversation")
+    end = replies[-1][2].get("result")
+    if (
+        isinstance(conversation, dict)
+        and conversation.get("isActive") is False
+        and isinstance(end, dict)
+        and end.get("readbackAfter") == "ConversationEnded"
+    ):
+        return (
+            ("advance_game", "", "Failed", (advance["request_id"], None)),
+            message,
+            ids,
+        )
+
+
+def press_lookup(reads, mid, subject, action):
+    """List may lag behind alerts. Require an enabled action on the actual message."""
+    _, lookup, detail, _ = reads[-1]
+    for _, query, reply, _ in reads[:-1]:
+        data = reply.get("data")
+        if reply.get("ok") is not True or not isinstance(data, dict):
+            return False
+        if query.get("mode") == "list" and query.get("filter") == "must_respond":
+            items = data.get("messages")
+            if (
+                not isinstance(items, list)
+                or data.get("mustRespondCount") != len(items)
+                or len(items) > 1
+            ):
+                return False
+            if items and (
+                not isinstance(items[0], dict) or items[0].get("messageId") != mid
+            ):
+                return False
+        elif query.get("mode") == "alerts":
+            items = data.get("unreadMessageItems")
+            if not isinstance(items, list) or not any(
+                isinstance(i, dict)
+                and i.get("messageId") == mid
+                and i.get("subject") == subject
+                for i in items
+            ):
+                return False
+        else:
+            return False
+    item = detail.get("data")
+    return (
+        lookup.get("mode") == "message"
+        and lookup.get("message_id") == mid
+        and detail.get("ok") is True
+        and isinstance(item, dict)
+        and item.get("found") is True
+        and item.get("mustRespond") is True
+        and item.get("messageId") == mid
+        and item.get("subject") == subject
+        and subject in ("赛前新闻发布会即将开始", "赛后新闻发布会即将开始")
+        and action == "出席新闻发布会"
+        and isinstance(item.get("actions"), list)
+        and any(
+            isinstance(button, dict)
+            and button.get("actionId") == action
+            and button.get("isEnabled") is True
+            for button in item["actions"]
+        )
+    )
 
 
 def missing(messages, *, request=None, branch=None):
@@ -383,8 +565,8 @@ def missing(messages, *, request=None, branch=None):
         else None
     )
     timeouts, uses, subjects = {}, Counter(), {}
-    # Keep a bounded history of serial, paired FM calls for registration only.
-    trail, registrations = deque(maxlen=7), []
+    # Only contiguous paired calls can confirm a registration or press invitation.
+    trail, confirmed = deque(maxlen=24), []
     pending = None
     for row in messages:
         raw = row["content"] or ""
@@ -419,7 +601,27 @@ def missing(messages, *, request=None, branch=None):
                     except ValueError:
                         continue
                 if isinstance(args, dict):
-                    if len(items) == 1 and item["id"] not in calls:
+                    # After the final answer the first flow read may be
+                    # batched with schedule and squad reads. It must also return first.
+                    final_read = (
+                        item is items[0]
+                        and tool == "get_game_flow_state"
+                        and trail
+                        and trail[-1][0] == "respond_conversation"
+                        and all(
+                            isinstance(other, dict)
+                            and other.get("id") is not None
+                            and other["id"] != item["id"]
+                            and isinstance(other.get("function"), dict)
+                            and other["function"].get("name")
+                            in (
+                                PREFIX + "get_schedule_and_standings",
+                                PREFIX + "get_squad",
+                            )
+                            for other in items[1:]
+                        )
+                    )
+                    if (len(items) == 1 or final_read) and item["id"] not in calls:
                         pending = item["id"]
                     calls[item["id"]] = (tool, args)
                     if tool != "check_proposal" and (
@@ -455,6 +657,10 @@ def missing(messages, *, request=None, branch=None):
             trail.clear()
             continue
         if tool not in (
+            "advance_game",
+            "get_inbox",
+            "get_active_conversation",
+            "respond_conversation",
             REGISTRATION,
             "check_proposal",
             "get_game_flow_state",
@@ -464,11 +670,19 @@ def missing(messages, *, request=None, branch=None):
         ):
             trail.clear()
         elif serial:
+            if (
+                tool == "get_game_flow_state"
+                and trail
+                and trail[-1][0] == "respond_conversation"
+            ):
+                proof = press_receipt(trail, value, scope, branch)
+                if proof:
+                    confirmed.append(proof)
             trail.append((tool, args, value, row["id"]))
             if tool == "get_registration_and_numbers":
-                proof = registration_receipt(trail, scope, branch)
+                proof = registration_receipt(list(trail)[-7:], scope, branch)
                 if proof:
-                    registrations.append(proof)
+                    confirmed.append(proof)
         if tool == "report_issue":
             if value.get("ok") is True and TICKET.fullmatch(str(value.get("issueId"))):
                 reports.append(
@@ -632,8 +846,7 @@ def missing(messages, *, request=None, branch=None):
             ):
                 timeouts[rid] = key
 
-    for pid, message, ids in registrations:
-        key = (REGISTRATION, "confirm", "Unverified", pid)
+    for key, message, ids in confirmed:
         if (
             key in problems
             and problems[key][0] == message
