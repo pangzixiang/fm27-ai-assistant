@@ -30,6 +30,7 @@ class Reports(unittest.TestCase):
 
     def setUp(self):
         self.messages = []
+        self.registration_opts = {"request": "fm27-site-" + "a" * 32, "branch": "main"}
 
     def call(self, tool, args, result, text=""):
         name = PREFIX + tool
@@ -351,6 +352,218 @@ class Reports(unittest.TestCase):
         self.call(tool, args, {**failed, "submitted": True})
         self.call(tool, full, ok)
         self.assertTrue(missing(self.messages))
+
+    def registration(self, *, closed=False, inbox=False):
+        self.messages.clear()
+        tool = "propose_registration_and_numbers"
+        draft = "draft League [1,23]"
+        scope = "a" * 32 + "."
+        for operation, pid, req in [
+            ("register", "1111111111", "edit"),
+            ("confirm", "2222222222", "send"),
+        ]:
+            args = {
+                "section": "registration",
+                "operation": operation,
+                "request_id": req,
+            }
+            receipt = {
+                "proposalId": pid,
+                "requestId": scope + req,
+                "saveBranchKey": "main",
+                "totalSteps": 1,
+            }
+            self.call(tool, args, dict(receipt, ok=True, status="Processing"))
+            applied = operation == "register"
+            status = "Applied" if applied else "Unverified"
+            step = {"status": status, "submittedToGame": True, "readbackBefore": draft}
+            if applied:
+                step["readbackAfter"] = (
+                    draft
+                    + ", allRulesMet=False, canConfirm=True, selected=2/3, rules=[]"
+                )
+            self.call(
+                "check_proposal",
+                {"proposal_id": pid},
+                dict(
+                    receipt,
+                    ok=applied,
+                    status=status,
+                    timing={"name": tool, "proposalId": pid},
+                    steps=[step],
+                    completedSteps=int(applied),
+                    firstFailedStep=None if applied else 1,
+                ),
+            )
+        flow = {
+            "isLoaded": True,
+            "saveBranchKey": "main",
+            "clubName": "A",
+            "currentDate": "2032-07-01",
+        }
+        seen = dict(
+            flow,
+            stage="Dialog",
+            mustRespondCount=1,
+            activeDialog={
+                "title": "请确定",
+                "isOpen": True,
+                "body": "提交这个阵容名单吗?",
+                "dialogKey": "dialog",
+                "primaryLabel": "确定",
+            },
+        )
+        if inbox:
+            self.call(
+                "respond_inbox_message",
+                {
+                    "action_id": "确定选择",
+                    "expected_subject": "转会截止日已过",
+                    "message_id": "42",
+                    "request_id": "mail",
+                },
+                {
+                    "ok": True,
+                    "status": "Applied",
+                    "submitted": True,
+                    "message": "Submitted '确定选择' on '转会截止日已过': mustRespond 1->0.",
+                    "readbackAfter": "mustRespond 1->0",
+                    "messageId": "42",
+                    "flowState": seen,
+                    "requestId": scope + "mail",
+                    "requestSaveBranchKey": "main",
+                },
+            )
+        else:
+            self.call("get_game_flow_state", {}, {"ok": True, "data": seen})
+        self.call(
+            "respond_dialog",
+            {
+                "request_id": "yes",
+                "action": "primary",
+                "expected_dialog_key": "dialog",
+                "expected_title": "请确定",
+            },
+            {
+                "ok": True,
+                "status": "Applied",
+                "submitted": True,
+                "requestId": scope + "yes",
+                "requestSaveBranchKey": "main",
+                "readbackBefore": "请确定 (body=提交这个阵容名单吗?, buttons=确定/取消)",
+                "readbackAfter": "Closed",
+                "flowState": dict(
+                    flow, stage="Daily", canContinue=True, mustRespondCount=0
+                ),
+            },
+        )
+        players = [{"playerId": i, "isRegistered": i != 8} for i in (23, 8, 1)]
+        page = {
+            "isPageOpen": not closed,
+            "competitionName": "" if closed else "League",
+            "players": [] if closed else players,
+            "hasUnconfirmedChanges": False,
+        }
+        self.call(
+            "get_registration_and_numbers",
+            {"section": "registration", "allow_navigation": False},
+            {"ok": True, "data": page},
+        )
+
+    def change_registration(self, row, field, value):
+        message = self.messages[row]
+        if message["role"] == "tool":
+            data = json.loads(json.loads(message["content"])["result"])
+        else:
+            calls = json.loads(message["tool_calls"])
+            data = json.loads(calls[0]["function"]["arguments"])
+        parts = field.split(".")
+        item = data
+        for key in parts[:-1]:
+            item = item[int(key) if key.isdigit() else key]
+        item[parts[-1]] = value
+        if message["role"] == "tool":
+            message["content"] = json.dumps({"result": json.dumps(data)})
+        else:
+            calls[0]["function"]["arguments"] = json.dumps(data)
+            message["tool_calls"] = json.dumps(calls)
+
+    def test_registration_requires_scoped_serial_primary_and_exact_final_roster(self):
+        for inbox in (True, False):
+            self.registration(inbox=inbox)
+            self.assertFalse(missing(self.messages, **self.registration_opts))
+            self.assertTrue(missing(self.messages[:-1], **self.registration_opts))
+            self.assertTrue(missing(self.messages))
+            self.assertTrue(
+                missing(self.messages, **dict(self.registration_opts, branch="other"))
+            )
+        for row, field, value in (
+            (4, "section", "shirt_numbers"),
+            (4, "expected_competition", "Cup"),
+            (5, "requestId", "other"),
+            (6, "proposal_id", "1111111111"),
+            (7, "saveBranchKey", "other"),
+            (7, "steps.0.submittedToGame", False),
+            (7, "steps.0.readbackBefore", "draft Cup [1,23]"),
+            (7, "totalSteps", 2),
+            (9, "data.activeDialog.body", "提交这个交易吗?"),
+            (10, "expected_dialog_key", "different"),
+            (10, "action", "secondary"),
+            (11, "submitted", False),
+            (11, "readbackAfter", "Open"),
+            (11, "flowState.currentDate", "2032-07-02"),
+            (11, "requestId", "yes"),
+            (11, "flowState.mustRespondCount", 1),
+            (12, "section", "shirt_numbers"),
+            (13, "data.hasUnconfirmedChanges", True),
+            (13, "data.competitionName", "Cup"),
+            (13, "data.players.1.isRegistered", True),
+            (13, "data.players.0.playerId", 22),
+            (13, "data.players.1.playerId", 1),
+            (13, "data.players.0.isRegistered", None),
+        ):
+            with self.subTest(field=field):
+                self.registration()
+                self.change_registration(row, field, value)
+                self.assertTrue(missing(self.messages, **self.registration_opts))
+
+    def test_closed_registration_page_alone_is_not_confirmation(self):
+        self.registration(closed=True)
+        self.assertFalse(missing(self.messages, **self.registration_opts))
+        self.assertTrue(missing(self.messages[4:], **self.registration_opts))
+        self.registration(closed=True, inbox=True)
+        self.assertTrue(missing(self.messages, **self.registration_opts))
+        for row, field, value in (
+            (
+                3,
+                "steps.0.readbackAfter",
+                "draft League [1], allRulesMet=True, canConfirm=True, selected=1/3,",
+            ),
+            (3, "steps.0.submittedToGame", False),
+            (9, "data.mustRespondCount", 0),
+            (12, "allow_navigation", True),
+            (13, "data.isPageOpen", None),
+        ):
+            self.registration(closed=True)
+            self.change_registration(row, field, value)
+            self.assertTrue(missing(self.messages, **self.registration_opts), field)
+
+    def test_registration_never_masks_interleaving_duplicate_or_explicit_fault(self):
+        self.registration()
+        self.call("get_status", {}, {"ok": True})
+        self.messages = self.messages[:8] + self.messages[-2:] + self.messages[8:-2]
+        self.assertTrue(missing(self.messages, **self.registration_opts))
+        self.registration()
+        self.call("respond_dialog", {"request_id": "yes"}, {"status": "Applied"})
+        self.assertTrue(missing(self.messages, **self.registration_opts))
+        self.registration()
+        self.call(
+            "get_status",
+            {},
+            {"ok": True},
+            "【工具故障】propose_registration_and_numbers 名单异常",
+        )
+        self.assertTrue(missing(self.messages, **self.registration_opts))
 
     def test_five_independent_problems_and_partial_reports(self):
         self.call(

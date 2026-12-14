@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from collections import Counter
+from collections import Counter, deque
 
 from collector import MCP
 from dispatch_proof import Blocked, unpack, user_message
@@ -190,6 +190,189 @@ def inbox_target(args, value, scope, branch):
     return ("inbox_lookup", flow["currentDate"], mid, subject, action)
 
 
+REGISTRATION = "propose_registration_and_numbers"
+
+
+def registration_step(start, check, scope, branch, status):
+    """One submitted registration step, identified by both request and proposal."""
+    tool, args, result, _ = start
+    name, query, reply, _ = check
+    pid = result.get("proposalId")
+    rid = scoped_request(scope, args)
+    timing = reply.get("timing")
+    steps = reply.get("steps")
+    applied = status == "Applied"
+    if (
+        tool == REGISTRATION
+        and args.get("section") == "registration"
+        and rid
+        and rid == result.get("requestId") == reply.get("requestId")
+        and branch
+        and result.get("saveBranchKey") == reply.get("saveBranchKey") == branch
+        and result.get("ok") is True
+        and result.get("status") == "Processing"
+        and name == "check_proposal"
+        and "request_id" not in query
+        and isinstance(pid, str)
+        and re.fullmatch(r"[a-f0-9]{10}", pid)
+        and pid == query.get("proposal_id") == reply.get("proposalId")
+        and isinstance(timing, dict)
+        and timing.get("name") == REGISTRATION
+        and timing.get("proposalId") == pid
+        and reply.get("ok") is applied
+        and reply.get("status") == status
+        and result.get("totalSteps") == reply.get("totalSteps") == 1
+        and reply.get("completedSteps") == int(applied)
+        and reply.get("firstFailedStep") == (None if applied else 1)
+        and isinstance(steps, list)
+        and len(steps) == 1
+        and isinstance(steps[0], dict)
+        and steps[0].get("status") == status
+        and steps[0].get("submittedToGame") is True
+    ):
+        return steps[0]
+
+
+def registration_dialog(observation, answer, scope, branch):
+    """Match the specific list dialog, not just a generic confirmation title."""
+    tool, args, seen, _ = observation
+    action, chosen, result, _ = answer
+    ids = [scoped_request(scope, chosen)]
+    if tool == "get_game_flow_state":
+        before = seen.get("data")
+    elif (
+        tool == "respond_inbox_message"
+        and args.get("action_id") == "确定选择"
+        and inbox_target(args, seen, scope, branch)
+        and seen.get("submitted") is True
+        and seen.get("status") == "Applied"
+        and seen.get("readbackAfter")
+        and seen.get("message")
+        == f"Submitted '确定选择' on '{args['expected_subject']}': {seen['readbackAfter']}."
+    ):
+        before = seen["flowState"]
+        ids.append(seen["requestId"])
+    else:
+        return None
+    after = result.get("flowState")
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return None
+    dialog = before.get("activeDialog")
+    if (
+        seen.get("ok") is True
+        and before.get("stage") == "Dialog"
+        and isinstance(dialog, dict)
+        and dialog.get("isOpen") is True
+        and dialog.get("body") == "提交这个阵容名单吗?"
+        and dialog.get("title") == chosen.get("expected_title") == "请确定"
+        and dialog.get("primaryLabel") == "确定"
+        and isinstance(dialog.get("dialogKey"), str)
+        and dialog.get("dialogKey")
+        and dialog["dialogKey"] == chosen.get("expected_dialog_key")
+        and action == "respond_dialog"
+        and chosen.get("action") == "primary"
+        and ids[0]
+        and ids[0] == result.get("requestId")
+        and result.get("requestSaveBranchKey") == branch
+        and result.get("ok") is True
+        and result.get("submitted") is True
+        and result.get("status") == "Applied"
+        and result.get("readbackAfter") == "Closed"
+        and result.get("readbackBefore")
+        == "请确定 (body=提交这个阵容名单吗?, buttons=确定/取消)"
+        and before.get("isLoaded") is True
+        and after.get("isLoaded") is True
+        and before.get("saveBranchKey") == after.get("saveBranchKey") == branch
+        and isinstance(before.get("currentDate"), str)
+        and before.get("currentDate")
+        and before["currentDate"] == after.get("currentDate")
+        and isinstance(before.get("clubName"), str)
+        and before.get("clubName")
+        and before["clubName"] == after.get("clubName")
+        and after.get("stage") == "Daily"
+        and not after.get("activeDialog")
+        and after.get("mustRespondCount") == 0
+        and after.get("canContinue") is True
+    ):
+        return ids
+
+
+def registration_receipt(trail, scope, branch):
+    """Resolve only a contiguous confirm, check, dialog, answer and page read."""
+    if len(trail) < 5:
+        return None
+    start, check, seen, answer, read = list(trail)[-5:]
+    step = registration_step(start, check, scope, branch, "Unverified")
+    if not step or start[1].get("operation") != "confirm" or step.get("readbackAfter"):
+        return None
+    draft = step.get("readbackBefore")
+    match = re.fullmatch(
+        r"draft (.+) \[([1-9][0-9]*(?:,[1-9][0-9]*)*)\]",
+        draft if isinstance(draft, str) else "",
+    )
+    if not match or start[1].get("expected_competition") not in (None, match[1]):
+        return None
+    selected = match[2].split(",")
+    if selected != sorted(set(selected), key=lambda n: (len(n), n)):
+        return None
+    ids = registration_dialog(seen, answer, scope, branch)
+    page = read[2].get("data")
+    if (
+        not ids
+        or read[1].get("section") != "registration"
+        or read[2].get("ok") is not True
+        or not isinstance(page, dict)
+        or page.get("hasUnconfirmedChanges") is not False
+    ):
+        return None
+    ids.append(start[2]["requestId"])
+    if page.get("isPageOpen") is True:
+        players = page.get("players")
+        if page.get("competitionName") != match[1] or not isinstance(players, list):
+            return None
+        roster = {}
+        for p in players:
+            if (
+                not isinstance(p, dict)
+                or type(p.get("playerId")) is not int
+                or p["playerId"] <= 0
+                or p["playerId"] in roster
+                or type(p.get("isRegistered")) is not bool
+            ):
+                return None
+            roster[p["playerId"]] = p["isRegistered"]
+        if ",".join(str(i) for i in sorted(roster) if roster[i]) != match[2]:
+            return None
+    else:
+        # FM27 can dismiss the page on acceptance. Require the preceding
+        # applied draft, the exact same selection, and a cleared mandatory reply.
+        if (
+            len(trail) != 7
+            or seen[0] != "get_game_flow_state"
+            or seen[2]["data"].get("mustRespondCount") != 1
+            or read[1].get("allow_navigation") is not False
+            or page.get("isPageOpen") is not False
+            or page.get("players") != []
+            or page.get("competitionName") != ""
+        ):
+            return None
+        prior = registration_step(trail[0], trail[1], scope, branch, "Applied")
+        if (
+            not prior
+            or trail[0][1].get("operation")
+            not in ("register", "unregister", "auto_select")
+            or trail[0][2]["proposalId"] == start[2]["proposalId"]
+            or not re.match(
+                re.escape(draft)
+                + rf", allRulesMet=(?:True|False), canConfirm=True, selected={len(selected)}/[1-9][0-9]*,",
+                str(prior.get("readbackAfter")),
+            )
+        ):
+            return None
+        ids.append(trail[0][2]["requestId"])
+    return start[2]["proposalId"], check[3], ids
+
+
 def missing(messages, *, request=None, branch=None):
     """Return distinct symptoms backed by a matched FM tool call in this turn."""
     calls, problems, reports, proposals = {}, {}, [], {}
@@ -200,17 +383,27 @@ def missing(messages, *, request=None, branch=None):
         else None
     )
     timeouts, uses, subjects = {}, Counter(), {}
+    # Keep a bounded history of serial, paired FM calls for registration only.
+    trail, registrations = deque(maxlen=7), []
+    pending = None
     for row in messages:
         raw = row["content"] or ""
         if row["role"] == "assistant":
+            if pending is not None:
+                trail.clear()
+            pending = None
             # Only the visible assistant body, never user messages, reasoning or quoted tool output.
             if raw:
                 notes.append(raw[:2000])
             try:
                 items = json.loads(row["tool_calls"] or "[]")
             except (ValueError, TypeError):
+                trail.clear()
                 continue
-            for item in items or []:
+            if not isinstance(items, list):
+                trail.clear()
+                continue
+            for item in items:
                 if not isinstance(item, dict) or item.get("id") is None:
                     continue
                 fn = item.get("function") or {}
@@ -226,16 +419,27 @@ def missing(messages, *, request=None, branch=None):
                     except ValueError:
                         continue
                 if isinstance(args, dict):
+                    if len(items) == 1 and item["id"] not in calls:
+                        pending = item["id"]
                     calls[item["id"]] = (tool, args)
                     if tool != "check_proposal" and (
                         rid := scoped_request(scope, args)
                     ):
                         uses[rid] += 1
+            if pending is None:
+                trail.clear()
             continue
         if row["role"] != "tool":
+            trail.clear()
+            pending = None
             continue
+        serial = pending is not None and pending == row["tool_call_id"]
+        pending = None
+        if not serial:
+            trail.clear()
         pair = calls.get(row["tool_call_id"])
         if not pair or row["tool_name"] != PREFIX + pair[0]:
+            trail.clear()
             continue
         tool, args = pair
         if tool == "report_issue":
@@ -245,9 +449,26 @@ def missing(messages, *, request=None, branch=None):
         try:
             value = unpack(raw)
         except (ValueError, TypeError, IndexError, AttributeError):
+            trail.clear()
             continue  # e.g. large, truncated squad responses
         if not isinstance(value, dict):
+            trail.clear()
             continue
+        if tool not in (
+            REGISTRATION,
+            "check_proposal",
+            "get_game_flow_state",
+            "respond_inbox_message",
+            "respond_dialog",
+            "get_registration_and_numbers",
+        ):
+            trail.clear()
+        elif serial:
+            trail.append((tool, args, value, row["id"]))
+            if tool == "get_registration_and_numbers":
+                proof = registration_receipt(trail, scope, branch)
+                if proof:
+                    registrations.append(proof)
         if tool == "report_issue":
             if value.get("ok") is True and TICKET.fullmatch(str(value.get("issueId"))):
                 reports.append(
@@ -410,6 +631,16 @@ def missing(messages, *, request=None, branch=None):
                 and (rid := scoped_request(scope, args))
             ):
                 timeouts[rid] = key
+
+    for pid, message, ids in registrations:
+        key = (REGISTRATION, "confirm", "Unverified", pid)
+        if (
+            key in problems
+            and problems[key][0] == message
+            and len(set(ids)) == len(ids)
+            and all(uses[rid] == 1 for rid in ids)
+        ):
+            problems.pop(key)
 
     for note in notes:
         # Explicit in-chat fault notices must correspond to a real tool used in this round.
