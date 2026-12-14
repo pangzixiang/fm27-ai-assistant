@@ -1,6 +1,7 @@
 using FM.UI;
 using Fm27AiAssistant.Core.Domain;
 using SI.Bindable;
+using UnityEngine;
 
 namespace Fm27AiAssistant.Plugin.Runtime;
 
@@ -10,7 +11,7 @@ internal static partial class NativeIgeController
     // visit or another search can replace the visible rows between search_database and get_ige.
     private static async Task<int?> OpenStaffReadAsync(string name, int? requestedId, CancellationToken ct)
     {
-        if (requestedId is { } id && await MainThreadDispatcher.RunAsync(() => MatchesPanel("staff", name, id), ct))
+        if (requestedId is { } id && await MainThreadDispatcher.RunAsync(() => MatchesStaffReadPanel(name, id), ct))
             return id;
         if (!await ClosePriorPanelAsync(ct)) return null;
 
@@ -57,11 +58,33 @@ internal static partial class NativeIgeController
         return null;
     }
 
+    private static bool MatchesStaffReadPanel(string? name, int? id)
+    {
+        if (!MatchesPanel("staff", name)) return false;
+        if (id is null) return true;
+        var bound = false;
+        if (int.TryParse(BindingAccess.TryReadOrBindString("IGE.IGEObject.UniqueId", ref bound), out var direct) && direct > 0)
+            return direct == id;
+
+        // Some builds expose the person through the editor module but no UniqueId child.
+        // Compare the live editor object to the search row, never just the visible title.
+        var path = GameStateReader.StaffSearchPath(id.Value);
+        var pinned = BindingAccess.TryGetValue(path)?.Get()?.TryCast<PersonReference>();
+        if (pinned is null || FindIgePanelRootOnMainThread() is not { } root) return false;
+        var current = BindingAccess.TryGetValue("IGE.IGEObject")?.Get()?.TryCast<PersonReference>() ??
+            Resources.FindObjectsOfTypeAll<IGEModule>().FirstOrDefault(m => m?.m_igePanelRef is not null)
+                ?.m_igeObject?.Value?.TryCast<PersonReference>();
+        return StaffIgeRead.MatchesReference(id.Value, EditingName(root, out _),
+            BindingAccess.TryReadOrBindString($"{path}.UniqueId", ref bound),
+            BindingAccess.TryReadOrBindString($"{path}.Name", ref bound),
+            current?.CombinedIndexAndType, pinned.CombinedIndexAndType);
+    }
+
     private static async Task<bool> WaitForStaffEditorAsync(string? name, int? id, CancellationToken ct)
     {
         for (var i = 0; i < 12; i++)
         {
-            if (await MainThreadDispatcher.RunAsync(() => MatchesPanel("staff", name, id), ct)) return true;
+            if (await MainThreadDispatcher.RunAsync(() => MatchesStaffReadPanel(name, id), ct)) return true;
             await Task.Delay(150, ct);
         }
         return false;

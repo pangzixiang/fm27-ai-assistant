@@ -22,6 +22,18 @@ public class StaffIgeReadTests
         Assert.Equal(27, StaffIgeRead.Resolve([Coach(27)], "Fixture Coach", null)?.StaffId);
     }
 
+    [Theory]
+    [InlineData("27", "Fixture Coach", 123, 123, true)]
+    [InlineData("27", "Fixture Coach", 124, 123, false)]
+    [InlineData("27", "Fixture Coach", null, 123, false)]
+    [InlineData("27", "Fixture Coach", 0, 0, false)]
+    [InlineData("28", "Fixture Coach", 123, 123, false)]
+    [InlineData(null, "Fixture Coach", 123, 123, false)]
+    [InlineData("27", "Other Coach", 123, 123, false)]
+    public void MissingEditorNumberRequiresTheSamePersonAndVerifiedSearchRow(
+        string? number, string name, int? current, int pinned, bool expected) =>
+        Assert.Equal(expected, StaffIgeRead.MatchesReference(27, "Fixture Coach", number, name, current, pinned));
+
     private static IgePanelStateSnapshot Valid => new()
     {
         IsIgeAvailable = true, IsIgePanelOpen = true, TargetType = "staff", TargetId = 27,

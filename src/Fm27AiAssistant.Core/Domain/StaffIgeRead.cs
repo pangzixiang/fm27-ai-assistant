@@ -16,6 +16,12 @@ public static class StaffIgeRead
         return exact.Count == 1 && exact[0].StaffId > 0 ? exact[0] : null;
     }
 
+    public static bool MatchesReference(int expectedId, string title, string? pinnedId, string? pinnedName,
+        long? editorReference, long pinnedReference) =>
+        expectedId > 0 && int.TryParse(pinnedId, out var id) && id == expectedId &&
+        pinnedReference > 0 && editorReference == pinnedReference && !string.IsNullOrWhiteSpace(title) &&
+        string.Equals(title.Trim(), pinnedName?.Trim(), StringComparison.OrdinalIgnoreCase);
+
     public static string? Failure(IgePanelStateSnapshot page, string? name, int? id)
     {
         if (!page.IsIgeAvailable) return "ige_unavailable";

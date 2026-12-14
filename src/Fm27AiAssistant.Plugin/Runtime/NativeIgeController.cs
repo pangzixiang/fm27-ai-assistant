@@ -103,7 +103,8 @@ internal static partial class NativeIgeController
         {
             if (targetType == "player" && targetId.HasValue && ReadIgePlayerIdOnMainThread() != targetId)
                 return new IgePanelStateSnapshot { IsIgeAvailable = true, TargetType = targetType, Note = "Requested player was not verified in the IGE panel." };
-            if (FindIgePanelRootOnMainThread() is not null && !MatchesPanel(targetType, targetName, targetId))
+            if (FindIgePanelRootOnMainThread() is not null &&
+                !(staffHidden ? MatchesStaffReadPanel(targetName, targetId) : MatchesPanel(targetType, targetName, targetId)))
                 return new IgePanelStateSnapshot { IsIgeAvailable = true, IsIgePanelOpen = true, TargetType = targetType,
                     Note = "IGE target did not match. No fields returned." };
             var result = ReadCurrentIgePanelOnMainThread(targetType);
@@ -131,7 +132,7 @@ internal static partial class NativeIgeController
         if (!openPanel || !page.IsIgePanelOpen || page.Note is not null) return page;
         var complete = await ReadPagesAsync(page, ct);
         if (staffHidden && !await MainThreadDispatcher.RunAsync(() =>
-                MatchesPanel("staff", targetName, targetId) && FindIgePanelRootOnMainThread() is { } panel &&
+                MatchesStaffReadPanel(targetName, targetId) && FindIgePanelRootOnMainThread() is { } panel &&
                 SelectedTabs(panel).Any(StaffIgeRead.IsHiddenTab), ct))
             return new IgePanelStateSnapshot { IsIgeAvailable = true, TargetType = targetType,
                 Note = "Staff target or tab changed during the read. No fields returned." };
