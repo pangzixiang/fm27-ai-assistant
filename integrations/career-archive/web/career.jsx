@@ -315,6 +315,9 @@ export function Season({ d, p }) {
           <More to="standings" params={{ ...params, ...results.cupParams }}>
             积分榜与杯赛
           </More>
+          <More to="transfers" params={params}>
+            赛季转会
+          </More>
           <More to="confidence" params={params}>
             董事会与帅位
           </More>

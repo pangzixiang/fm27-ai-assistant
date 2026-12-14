@@ -22,6 +22,7 @@ import {
   Fixtures,
   Pairs,
 } from "./common";
+import { TransferLedger } from "./transfer-ledger";
 import { PlayerToday } from "./coach.jsx";
 import { Operations, Receipts } from "./operations";
 
@@ -446,12 +447,24 @@ export function Player({ d, p }) {
     </>
   );
 }
-export function Transfers({ d, p }) {
+export function Transfers({ d, p: initial }) {
+  const [p, setParams] = useState(initial);
+  function select(season, club) {
+    const next = { ...p, season, club };
+    const url = new URL(window.location.href);
+    for (const key of ["season", "club"]) {
+      if (next[key]) url.searchParams.set(key, next[key]);
+      else url.searchParams.delete(key);
+    }
+    url.hash = "";
+    history.replaceState(history.state, "", url);
+    setParams(next);
+  }
   const changes = [],
     previous = new Map();
   for (const r of d.squads) {
     const roster = new Map(players(r.body).map((x) => [x.id, x.name])),
-      old = previous.get(r.club);
+      old = previous.get(r.branch);
     if (old)
       for (const [id, name] of new Map([...old, ...roster])) {
         if (roster.has(id) !== old.has(id))
@@ -462,13 +475,14 @@ export function Transfers({ d, p }) {
             roster.has(id) ? "新进入名单" : "离开本次名单",
           ]);
       }
-    previous.set(r.club, roster);
+    previous.set(r.branch, roster);
   }
   return (
     <>
+      <TransferLedger d={d} p={p} select={select} />
       <Review r={d.review} targets />
       <Operations d={d} p={p} />
-      <Panel title="转会窗口快照">
+      <Panel title="转会窗口快照" id="windows">
         {[...d.windows].reverse().map(({ id, body: b, club, day }) => (
           <details key={id}>
             <summary>
@@ -495,7 +509,10 @@ export function Transfers({ d, p }) {
           </details>
         ))}
       </Panel>
-      <Panel title="阵容名单变化">
+      <Panel title="阵容名单变化" id="changes">
+        <p className="muted">
+          名单变化还可能来自梯队调整、合同到期或租借归队。
+        </p>
         <Table
           cols={["日期", "球队", "球员", "变化"]}
           rows={changes.reverse()}

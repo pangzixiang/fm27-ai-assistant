@@ -1,0 +1,241 @@
+:is(.transferCard, .transferTotals button) {
+  --move: #087052;
+  --tint: #e4f6ef;
+}
+:is(.transferCard, .transferTotals button):is(
+  [data-direction="sell"],
+  [data-direction="loanOut"]
+) {
+  --move: #a2441d;
+  --tint: #fff0e5;
+}
+.transferLedger > .title {
+  margin-bottom: 4px;
+}
+.transferLedger > .title select {
+  font-size: 14px;
+  min-width: min(100%, 184px);
+}
+.transferLedger > .muted {
+  margin: 5px 0 13px;
+}
+.transferSeason {
+  border-top: 1px solid var(--line);
+  padding: 17px 0 20px;
+}
+.transferHeading,
+.transferLine,
+.transferKind,
+.transferTotals,
+.transferPrice,
+.transferLinks {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.transferHeading,
+.transferLine {
+  justify-content: space-between;
+}
+.transferHeading {
+  margin-bottom: 12px;
+}
+.transferHeading h3 {
+  margin: 0;
+  font-size: 22px;
+}
+.transferHeading h3 span {
+  font-size: 16px;
+  padding-inline-start: 5px;
+  font-weight: 600;
+}
+.transferTotals button {
+  color: var(--move);
+  background: var(--tint);
+  border-color: transparent;
+  line-height: 1.35;
+  font-size: 14px;
+  font-weight: 600;
+  padding: 7px 12px;
+}
+.transferTotals b {
+  font-size: 17px;
+}
+.transferTotals button:disabled {
+  color: var(--muted);
+  background: #f0f4f9;
+  opacity: 1;
+}
+.transferTotals button:enabled:hover,
+.transferTotals button[aria-pressed="true"] {
+  background: var(--move);
+  color: white;
+}
+.transferGrid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 276px), 1fr));
+}
+.transferCard {
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 13px 15px 12px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.transferLine,
+.transferPrice {
+  font-size: 12px;
+  color: var(--muted);
+}
+.transferKind {
+  color: var(--move);
+  gap: 4px;
+  font-size: 14px;
+}
+.transferKind svg {
+  background: var(--tint);
+  border-radius: 6px;
+  box-sizing: content-box;
+  padding: 3px;
+}
+.transferCard h4 {
+  font-size: 17px;
+  line-height: 1.45;
+  margin: 4px 0 0;
+}
+.transferCard h4 a {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-decoration-color: #b8cce6;
+}
+.transferCard h4 a:hover {
+  color: var(--blue);
+  text-decoration-color: currentColor;
+}
+.transferClub {
+  font-size: 14px;
+  flex: 1;
+}
+.transferClub span {
+  margin-right: 3px;
+  color: var(--muted);
+}
+.transferPrice {
+  gap: 4px 12px;
+  border-top: 1px dashed var(--line);
+  margin-top: 6px;
+  padding-top: 9px;
+  min-height: 32px;
+}
+.transferPrice span {
+  white-space: nowrap;
+}
+.transferPrice b {
+  color: var(--ink);
+  font-size: 14px;
+}
+.transferPrice span + span b {
+  font-weight: 500;
+  color: var(--muted);
+}
+.transferSeason > .transferLoans {
+  margin-top: 12px;
+  padding: 0;
+  border: 0;
+  font-size: 14px;
+}
+.transferLoans summary {
+  padding-block: 6px;
+  width: fit-content;
+}
+.transferLinks {
+  font-size: 14px;
+  padding-top: 13px;
+  gap: 8px 22px;
+  border-top: 1px solid var(--line);
+}
+.transferLedger .transferEarlier:hover {
+  color: white;
+}
+.transferLedger .transferEarlier {
+  margin: 0 auto 16px;
+  justify-content: center;
+}
+.transferEarlier[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+@media (min-width: 760px) {
+  .transferCard:only-child {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto;
+    gap: 4px 24px;
+    align-items: center;
+    padding: 16px;
+  }
+  .transferCard:only-child .transferLine {
+    display: grid;
+    gap: 5px;
+  }
+  .transferCard:only-child h4 {
+    margin: 0;
+  }
+  .transferCard:only-child .transferPrice {
+    margin: 0;
+    padding: 0 0 0 20px;
+    border-top: 0;
+    border-left: 1px dashed var(--line);
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+  }
+}
+@media (max-width: 620px) {
+  .transferLedger > .title select {
+    min-width: 0;
+    max-width: 65%;
+    font-size: 13px;
+    padding: 8px 6px;
+  }
+  .transferHeading h3 {
+    font-size: 19px;
+  }
+  .transferHeading h3 span {
+    font-size: 14px;
+    padding-inline-start: 2px;
+  }
+  .transferTotals {
+    gap: 5px;
+  }
+  .transferTotals button {
+    padding: 7px 9px;
+    gap: 5px;
+    font-size: 13px;
+  }
+  .transferTotals b {
+    font-size: 15px;
+  }
+  .transferGrid {
+    gap: 10px;
+  }
+  .transferCard {
+    gap: 3px 9px;
+    padding: 11px 12px;
+  }
+  .transferPrice {
+    margin-top: 4px;
+    padding-top: 7px;
+  }
+  .transferSeason {
+    padding-block: 14px;
+  }
+  .transferLinks {
+    font-size: 13px;
+    gap: 8px 14px;
+    justify-content: space-between;
+  }
+}

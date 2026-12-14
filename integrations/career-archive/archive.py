@@ -67,6 +67,7 @@ KINDS = {
     "training_feedback",
     "coach_report",
     "training_edit",
+    "transfer",
     "baseline",
     "kickoff",
     "live",

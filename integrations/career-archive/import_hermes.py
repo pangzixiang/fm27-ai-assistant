@@ -16,6 +16,7 @@ import evidence
 import goals
 import insights
 import recruitment
+import transfers
 from archive import connect, encode, ingest, initialize, key, read_history
 
 
@@ -317,19 +318,14 @@ def recover_enrollment(db, src, since, cursor):
         save(db, marker, True)
 
 
-def training_receipts(db, src, since, cursor, reports=False):
-    # An independent cursor allows a bounded first pass on previously enrolled careers.
-    prefix = "reports_v2_" if reports else "training_"
-    start = value(db, prefix + "cursor", max(0, cursor - (60000 if reports else 15000)))
-    if start >= cursor:
-        return
-    scopes = value(db, prefix + "scopes", {})
+def scoped_mail(db, src, since, start, cursor, scopes, replies=False):
+    """A session must identify an enrolled save before its inbox can supply evidence."""
     rows = src.execute(
         """SELECT id, session_id, tool_name, timestamp, content FROM messages
         WHERE id>? AND id<=? AND timestamp>=? AND role='tool' AND tool_name IN (
         'mcp__fm27__get_status','mcp__fm27__get_game_flow_state','mcp__fm27__advance_game',
-        'mcp__fm27__manage_save_game','mcp__fm27__get_inbox') ORDER BY id""",
-        (start, cursor, since),
+        'mcp__fm27__manage_save_game','mcp__fm27__get_inbox',?) ORDER BY id""",
+        (start, cursor, since, "mcp__fm27__respond_inbox_message" if replies else None),
     )
     for row in rows:
         session = row["session_id"]
@@ -352,7 +348,8 @@ def training_receipts(db, src, since, cursor, reports=False):
                 scopes[session] = [
                     flow.get(k) for k in ("saveBranchKey", "clubName", "currentDate")
                 ]
-            continue
+            if name != "respond_inbox_message":
+                continue
         if (
             session not in scopes
             or not isinstance(data, dict)
@@ -368,6 +365,20 @@ def training_receipts(db, src, since, cursor, reports=False):
             dt.date.fromisoformat(day)
         except (ValueError, TypeError):
             continue
+        yield row, name, out, branch, club, day
+
+
+def training_receipts(db, src, since, cursor, reports=False):
+    # An independent cursor allows a bounded first pass on previously enrolled careers.
+    prefix = "reports_v2_" if reports else "training_"
+    start = value(db, prefix + "cursor", max(0, cursor - (60000 if reports else 15000)))
+    if start >= cursor:
+        return
+    scopes = value(db, prefix + "scopes", {})
+    for row, _, out, branch, club, day in scoped_mail(
+        db, src, since, start, cursor, scopes
+    ):
+        session, data = row["session_id"], out.get("data") or {}
         body = evidence.report(data, club) if reports else coaching.feedback(data)
         if not body:
             continue
@@ -388,6 +399,48 @@ def training_receipts(db, src, since, cursor, reports=False):
             )
     save(db, prefix + "cursor", cursor)
     save(db, prefix + "scopes", dict(list(scopes.items())[-32:]))
+
+
+def transfer_receipts(db, src, since, cursor):
+    # Revisit earlier careers once. Bound each pass so a backlog cannot hold
+    # the shared writer lock indefinitely or change the main import cursor.
+    start = value(db, "transfer_cursor")
+    if start is None:
+        start = src.execute(
+            "SELECT COALESCE(MAX(id),0) FROM messages WHERE timestamp<?", (since,)
+        ).fetchone()[0]
+    if start >= cursor:
+        return
+    end = min(cursor, start + 5000)
+    scopes = value(db, "transfer_scopes", {})
+    for row, name, out, branch, club, day in scoped_mail(
+        db, src, since, start, end, scopes, replies=True
+    ):
+        if name == "get_inbox":
+            body = transfers.mail(out.get("data") or {}, club)
+        else:
+            body = transfers.confirmation(out, club)
+            if body:
+                mid = out.get("messageId") or transfers.original_message_id(src, row)
+                if not mid or not str(mid).isdigit():
+                    continue
+                body["mid"] = str(mid)
+        if body:
+            ingest(
+                db,
+                {
+                    "id": key("transfer", row["session_id"], row["id"]),
+                    "at": stamp(row["timestamp"]),
+                    "branch": branch,
+                    "club": club,
+                    "day": day,
+                    "kind": "transfer",
+                    "attempt": "",
+                    "body": body,
+                },
+            )
+    save(db, "transfer_cursor", end)
+    save(db, "transfer_scopes", dict(list(scopes.items())[-32:]))
 
 
 def training_edits(db, src, since, cursor):
@@ -564,6 +617,18 @@ def sync(database, workspace, source):
         goals.sync(db, workspace)
         documents(db, workspace, state, since)
         tool_rows(db, source, since)
+    # Transfer evidence is independent of collection and coaching.
+    try:
+        with (
+            connect(database) as db,
+            closing(
+                sqlite3.connect(f"file:{source}?mode=ro", uri=True, timeout=3)
+            ) as src,
+        ):
+            src.row_factory = sqlite3.Row
+            transfer_receipts(db, src, since, value(db, "hermes_cursor", 0))
+    except Exception:
+        logging.getLogger(__name__).exception("FM27 transfer evidence skipped")
     # The brief must never block archival, save receipts or owner goal changes.
     try:
         with connect(database) as db:

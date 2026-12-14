@@ -227,7 +227,7 @@ async fn page(tx: &Transaction<'_>, p: &Params) -> Result<Value, Error> {
         let ops = records(tx, &["operation", "decision"], "").await?;
         data["operations"] = operations::page(ops, p);
     }
-    if matches!(view, "squad" | "transfers" | "player") {
+    if matches!(view, "squad" | "player") {
         data["squads"] = Value::Array(records(tx, &["squad"], "").await?);
         if view != "player" {
             data["review"] = meta(tx, "squad_review").await?;
@@ -240,7 +240,34 @@ async fn page(tx: &Transaction<'_>, p: &Params) -> Result<Value, Error> {
             let youth = meta(tx, "academy_analysis").await?;
             data["academy"] = coach_snapshot(&board, club, youth, false);
         }
-        "transfers" => data["windows"] = Value::Array(records(tx, &["window"], "").await?),
+        "transfers" => {
+            // The ledger needs the entire valid history, independent of the
+            // search term, status and page of the operation log below it.
+            let history = rows(
+                tx,
+                "SELECT row_to_json(r) FROM records r
+                WHERE (kind IN ('squad','window','transfer')
+                    OR (kind='story' AND body->>'category'='transfer'))
+                AND NOT EXISTS (SELECT FROM records w WHERE w.kind='rewind'
+                    AND w.branch=r.branch AND w.club=r.club AND w.day<=r.day
+                    AND (w.at,w.id)>(r.at,r.id))
+                ORDER BY r.at,r.id",
+                &[],
+            )
+            .await?;
+            let (mut squads, mut windows, mut transfers) = (vec![], vec![], vec![]);
+            for row in history {
+                match row["kind"].as_str() {
+                    Some("squad") => squads.push(row),
+                    Some("window") => windows.push(row),
+                    _ => transfers.push(row),
+                }
+            }
+            data["squads"] = Value::Array(squads);
+            data["windows"] = Value::Array(windows);
+            data["transfers"] = Value::Array(transfers);
+            data["review"] = meta(tx, "squad_review").await?;
+        }
         "stories" => data["stories"] = Value::Array(records(tx, &["story"], "").await?),
         "match" => data["match"] = match_page(tx, &p.id).await?,
         "tactics" => {

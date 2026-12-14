@@ -52,6 +52,7 @@ get("api?view=home", {}, 403)
 get("api?view=coach", {}, 403)
 get("api?view=academy", {}, 403)
 get("api?view=standings", {}, 403)
+get("api?view=transfers", {}, 403)
 get("api?view=goals", {**owner, "X-Authenticated-Email": "unrelated.invalid"}, 403)
 pages = {
     v: api(v)
@@ -70,6 +71,11 @@ pages = {
         "stories",
     ]
 }
+assert isinstance(pages["transfers"]["transfers"], list)
+assert all(
+    r["kind"] in ("transfer", "story") and r["branch"] and r["club"]
+    for r in pages["transfers"]["transfers"]
+)
 home = pages["home"]
 if home["history"]:
     first = home["history"][0]
@@ -87,11 +93,14 @@ shootout = next(
 if shootout:
     day = shootout["day"]
     year = int(day[:4]) - (day[5:7] < "07")
-    params = dict(club=shootout["club"], season=f"{year}/{(year + 1) % 100:02d}")
+    params = {"club": shootout["club"], "season": f"{year}/{(year + 1) % 100:02d}"}
     pages["cupMatch"] = api("match", id=shootout["attempt"])
     pages["cupStandings"] = api("standings", **params)
     pages["cupSeason"] = api("season", **params)
-    assert pages["cupMatch"]["match"]["attempts"][0]["annotation"] == shootout["annotation"]
+    assert (
+        pages["cupMatch"]["match"]["attempts"][0]["annotation"]
+        == shootout["annotation"]
+    )
 pages["quality2"] = api("quality", page=2)
 if options.fixtures:
     pages["goals"]["csrf"] = ""

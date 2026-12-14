@@ -62,6 +62,15 @@ v2.3.0 的采集器根据 `tools/list` 选择被动查询和增量事件分页�
 
 Agent 每轮核实现场后读取自动生成的 `COACHING.md`。按需用生涯技能 `scripts/review.py` 读取 `COACHING.json` 明细，脚本校验项目、现场与快照的球队、分支、日期。两个生成文件各自原子替换，保留手写同名文件。参见 [证据与决策复查](../../skills/fm27-career-project/references/evidence-review.md)。采纳选择时才登记，保留项目的 `state/coach-*.json`。三场联赛指标以当时最后一场正式赛果为锚点，十四天反馈指标从次日开始。切换分支、赛季或锚点失效时不套用。Agent 决策记录表明选择，游戏执行仍需另核。脚本不操作游戏。
 
+## 赛季转会
+
+「转会」顶部的「球员买卖」默认列出最近两个赛季。可切换赛季和执教球队，点买入或卖出只看该方向，再点一次恢复。赛季详情也有直达链接。每笔卡片列出球员、来源或去向、日期和已知费用。租借和待生效签约单列。球员编号能在本分支的完整名单中唯一对应时，姓名链接到球员档案。下方候选对比、转会操作、报价快照和名单变化仍可单独查阅。
+
+- 按游戏明确的转会日分季，7 月 1 日进入新赛季。缺少转会日时标为确认日。按已归档的签约确认统计，无法覆盖没有经过归档的自动成交或更早历史。买入含免签，未核实的费用留空提示。首付、议定报价、总费用和含条款的最高金额分列，不用工资、预算变化或球员身价推算。
+- 只接纳已登记分支、球队和日期一致的 FM27 回执。同意最终签约的回复须为已提交且 `Applied`。优先按原邮件编号和签约对象核对球员正文。仅有买卖标题时，须有邻近两份完整名单支持唯一球员的同向变化。排除职员入职，单有报价、合同谈判或名单增减不会生成买卖。近期同队同名的获批报价和指明该球员的免签纪事只用于补充已确认的签约。
+- `import_hermes.py` 通过独立游标 `transfer_cursor` 从本生涯的采集起点补读已有 FM 工具记录，每次最多跨 5000 个消息编号，追平后增量导入。只保留结构化信息，不保存邮件正文或聊天内容。记录沿用 `packets` 表，类型为 `transfer`。网页读取时排除同分支被回档撤销的观察，转会操作的翻页、搜索和状态筛选不改变卡片。
+- 现有站点更新 `archive.py`、`transfers.py` 后再安装 `import_hermes.py`，由原定时服务加载。同步更新网页二进制和前端构建，单独替换 `archive` 服务。无需改表或切换游戏插件。
+
 ## Orange Pi 部署
 
 网页使用 Rust、Axum 和 PostgreSQL，React 通过同源的 `./api?view=…` 取数。入口保留 `/fm-career/` 与原查询参数。应用在 `127.0.0.1:9157` 提供服务。Nginx 继续使用 `nginx.conf` 中的 Pocket ID 认证和专用目标提交路径。仅受信网关和本人邮箱同时匹配时才返回网页、静态文件或档案。部署目录为 `/opt/fm27-career-archive`。
@@ -88,7 +97,7 @@ python3 -m unittest discover -s .
 python3 -m pip download --only-binary=:all: --platform manylinux2014_aarch64 --python-version 3.12 --require-hashes -r requirements-collector.txt -d wheels
 ```
 
-在 Orange Pi 保留目录结构传入 Dockerfile、Dockerfile.collector、compose.yaml、两个 systemd 单元、采集与导入模块（含 `coaching.py`、`insights.py`、`evidence.py`、`touchline.py`、`board_expectations.py` 和 `academy.py`）、迁移与验证脚本、schema.sql、requirements-collector.txt、wheels、target/aarch64-unknown-linux-gnu/release/fm-career、web/index.html 和 web/build。运行 `docker compose build`。导入单元使用主机上的 Python，不需要在主机安装 Node.js 或 Rust。
+在 Orange Pi 保留目录结构传入 Dockerfile、Dockerfile.collector、compose.yaml、两个 systemd 单元、采集与导入模块（含 `coaching.py`、`insights.py`、`evidence.py`、`transfers.py`、`touchline.py`、`board_expectations.py` 和 `academy.py`）、迁移与验证脚本、schema.sql、requirements-collector.txt、wheels、target/aarch64-unknown-linux-gnu/release/fm-career、web/index.html 和 web/build。运行 `docker compose build`。导入单元使用主机上的 Python，不需要在主机安装 Node.js 或 Rust。
 
 ### 首次迁移和验收
 

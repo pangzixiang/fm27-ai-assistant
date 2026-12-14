@@ -2,6 +2,7 @@
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { transferSeasons } from "./transfers.js";
 import { season, totals } from "./model.js";
 import { kindOf, standings } from "./competitions.js";
 const pages = JSON.parse(readFileSync(0, "utf8"));
@@ -85,7 +86,7 @@ try {
       const info = await page.evaluate(() => {
         const problems = [];
         for (const node of document.querySelectorAll(
-          "main, section, .grid, .title, .tools, .teams, .fixture, .panel, .hero, .score, header, .results, .tenure, .receipt summary,nav,.coachTop,.coachBrief,.coachBrief a,.coachSwitch,.goalRow,.periodGames a,.coachMetrics > div,.coachOption,.coachWeek > div,.mailEntry,.coachTable .scroll,.reviewNav,.reviewPage,.reviewPage .scroll,.reviewSelect,.reviewEvent,.reviewLine,.reviewAdvice,.planResult summary,.yheader,.ystamp,.yfacts,.ynotes,.ycall,.cupSummary,.cupLatest,.cupRecord,.cupSchedule,.cupSchedule > div,.cupName,.cupDetails,.competition,.matchMeta,.matchSearch,.date",
+          "main, section, .grid, .title, .tools, .teams, .fixture, .panel, .hero, .score, header, .results, .tenure, .receipt summary,nav,.coachTop,.coachBrief,.coachBrief a,.coachSwitch,.goalRow,.periodGames a,.coachMetrics > div,.coachOption,.coachWeek > div,.mailEntry,.coachTable .scroll,.reviewNav,.reviewPage,.reviewPage .scroll,.reviewSelect,.reviewEvent,.reviewLine,.reviewAdvice,.planResult summary,.yheader,.ystamp,.yfacts,.ynotes,.ycall,.cupSummary,.cupLatest,.cupRecord,.cupSchedule,.cupSchedule > div,.cupName,.cupDetails,.competition,.matchMeta,.matchSearch,.date,.transferHeading,.transferLine,.transferCard,.transferGrid,.transferPrice,.transferTotals,.transferLinks",
         )) {
           if (
             !node.clientWidth ||
@@ -433,6 +434,12 @@ try {
     await check("home-back");
     await page.locator(".tenure").first().click();
     await check("season");
+    await page.getByRole("link", { name: "赛季转会" }).click();
+    await check("season-transfers");
+    assert.ok(new URL(page.url()).searchParams.has("season"));
+    assert.ok(await page.locator(".transferLedger").isVisible());
+    await page.goBack();
+    await check("back-from-transfers");
     for (const view of [
       "coach",
       "academy",
@@ -449,6 +456,66 @@ try {
       if (width <= 980) await page.locator(".bottom button").click();
       await page.locator('.side [href="?view=' + view + '"]').click();
       await check(view);
+      if (view === "transfers") {
+        const periods = transferSeasons(pages.transfers);
+        const selector = page.getByLabel("转会赛季与球队");
+        assert.ok(await selector.isVisible());
+        const earlier = page.locator(".transferEarlier");
+        if (await earlier.count()) {
+          await earlier.click();
+          await check("earlier-transfers");
+          assert.equal(
+            await page.locator(".transferSeason").count(),
+            periods.length,
+          );
+        }
+        const group = periods.find((g) => g.buys.length && g.sales.length);
+        if (group) {
+          const choice = group.year + " " + group.club;
+          await selector.selectOption(choice);
+          assert.equal(await page.locator(".transferSeason").count(), 1);
+          assert.equal(
+            new URL(page.url()).searchParams.get("season"),
+            group.year,
+          );
+          for (const [type, items] of [
+            ["buy", group.buys],
+            ["sell", group.sales],
+          ]) {
+            const button = page.locator(
+              '.transferTotals [data-direction="' + type + '"]',
+            );
+            await button.click();
+            await check("transfers-" + type);
+            assert.equal(await button.getAttribute("aria-pressed"), "true");
+            assert.deepEqual(
+              await page
+                .locator(".transferHeading + .transferGrid .transferCard h4")
+                .allTextContents(),
+              items.map((x) => x.name),
+            );
+            await button.click();
+          }
+          if (group.loans.length) {
+            await page.locator(".transferLoans summary").click();
+            await check("transfer-loans");
+            assert.equal(
+              await page.locator(".transferLoans article").count(),
+              group.loans.length,
+            );
+          }
+          const player = page.locator(".transferCard h4 a").first();
+          if (await player.count()) {
+            await player.click();
+            await check("transfer-player");
+            await page.goBack();
+            await check("transfer-player-back");
+            assert.equal(await selector.inputValue(), choice);
+          }
+          await selector.selectOption("");
+          await check("transfers-recent");
+        }
+      }
       if (view === "academy" && pages.academy.academy) {
         const x = pages.academy.academy;
         const nav = page.getByRole("navigation", { name: "青训栏目" });

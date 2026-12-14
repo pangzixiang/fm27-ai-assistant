@@ -31,6 +31,7 @@ import "./main.css";
 import "./competitions.css";
 import "./coach.css";
 import "./review.css";
+import "./transfers.css";
 import { Academy } from "./academy";
 import "./academy.css";
 
