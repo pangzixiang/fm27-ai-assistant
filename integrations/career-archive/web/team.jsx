@@ -22,6 +22,7 @@ import {
   Fixtures,
   Pairs,
 } from "./common";
+import { SavedPlayer, SavedRoster, SaveOffers } from "./save";
 import { TransferLedger } from "./transfer-ledger";
 import { PlayerToday } from "./coach.jsx";
 import { Operations, Receipts } from "./operations";
@@ -159,9 +160,7 @@ function Board({ board }) {
             ]}
           />
           <div className="actions">
-            <More to="squad" hash="#depth">
-              人员深度
-            </More>
+            <More to="save">人员深度</More>
             <More to="transfers" hash="#targets">
               引援比较
             </More>
@@ -268,9 +267,7 @@ function Review({ r, targets = false }) {
                 </details>
               ))}
               {!r.needs.length && <Empty>本次未列出需跟进的缺口。</Empty>}
-              <More to="squad" hash="#depth">
-                核对阵型深度
-              </More>
+              <More to="save">核对阵型深度</More>
             </>
           ) : (
             <>
@@ -329,9 +326,12 @@ export function Squad({ d }) {
   const [q, set] = useState("");
   return (
     <>
+      {d.save && <SavedRoster d={d} q={q} set={set} />}
       <Panel
-        title="球员与阵容"
-        aside={<Filter value={q} set={set} placeholder="球员姓名或位置" />}
+        title={d.save ? "历史阵容与工资 · 游戏回读" : "球员与阵容"}
+        aside={
+          !d.save && <Filter value={q} set={set} placeholder="球员姓名或位置" />
+        }
       >
         {latestBy(d.squads, (r) => r.club)
           .sort((a, b) => b.at.localeCompare(a.at))
@@ -379,7 +379,7 @@ export function Player({ d, p }) {
   const first = d.profiles[0]?.body,
     last = d.profiles.at(-1)?.body;
   const apps = new Map(d.appearances.map((x) => [x.attempt, x.minute]));
-  if (!snaps.length && !last && !d.today)
+  if (!snaps.length && !last && !d.today && !d.save)
     return (
       <Panel>
         <Empty>这名球员还没有档案。</Empty>
@@ -387,9 +387,12 @@ export function Player({ d, p }) {
     );
   return (
     <>
+      {d.save && <SavedPlayer save={d.save} />}
       {d.today && <PlayerToday row={d.today} board={d.board} />}
       <Panel
-        title={d.today ? "历史阵容记录" : snaps.at(-1)?.name || last?.name}
+        title={
+          d.today || d.save ? "历史阵容记录" : snaps.at(-1)?.name || last?.name
+        }
         aside={<More to="squad">阵容</More>}
       >
         <Table
@@ -480,6 +483,7 @@ export function Transfers({ d, p: initial }) {
   return (
     <>
       <TransferLedger d={d} p={p} select={select} />
+      {d.save && <SaveOffers s={d.save} />}
       <Review r={d.review} targets />
       <Operations d={d} p={p} />
       <Panel title="转会窗口快照" id="windows">

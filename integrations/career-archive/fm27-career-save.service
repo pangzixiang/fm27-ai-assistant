@@ -1,0 +1,21 @@
+[Unit]
+Description=Read a stable FM27 save via Windows-MCP
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+Environment=LAN_DNS=192.168.1.1
+EnvironmentFile=/etc/server-maintain/fm27-career/dispatch.env
+EnvironmentFile=/etc/server-maintain/fm27-career/database.env
+UnsetEnvironment=FM27_CHAT
+LoadCredential=server.pem:/etc/server-maintain/fm27-career/windows-mcp/server.pem
+LoadCredential=token:/etc/server-maintain/fm27-career/windows-mcp/token
+ExecStart=/usr/bin/python3 -E -s -B /opt/fm27-career-archive/save_snapshot.py
+TimeoutStartSec=140
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+CapabilityBoundingSet=

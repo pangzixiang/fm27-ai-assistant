@@ -49,6 +49,7 @@ def api(view, **params):
 for path in ("", "main.js", "main.css"):
     get(path)
 get("api?view=home", {}, 403)
+get("api?view=save", {}, 403)
 get("api?view=coach", {}, 403)
 get("api?view=academy", {}, 403)
 get("api?view=standings", {}, 403)
@@ -58,6 +59,7 @@ pages = {
     v: api(v)
     for v in [
         "home",
+        "save",
         "coach",
         "academy",
         "standings",
@@ -71,6 +73,18 @@ pages = {
         "stories",
     ]
 }
+offline = pages["save"]["save"]
+if offline:
+    assert offline["branch"] == pages["save"]["board"]["branch"]
+    assert len({p["id"] for p in offline["players"]}) == len(offline["players"])
+    assert all(
+        not p.get("end") or p["start"] <= offline["day"] <= p["end"]
+        for p in offline["players"]
+    )
+    assert all(f["day"] >= offline["day"] for f in offline["fixtures"])
+    assert api("save", club="__other__")["save"] is None
+    person = offline["players"][0]
+    assert api("player", id=person["id"])["save"]["player"] == person
 assert isinstance(pages["transfers"]["transfers"], list)
 assert all(
     r["kind"] in ("transfer", "story") and r["branch"] and r["club"]

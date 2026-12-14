@@ -38,6 +38,8 @@ try {
               json: view === "standings" ? pages.cupStandings : pages.cupSeason,
             });
         }
+        if (view === "save" && params.has("empty"))
+          return route.fulfill({ json: { ...pages.save, save: null } });
         if (view === "coach" && params.has("empty"))
           return route.fulfill({ json: { ...pages.coach, coach: null } });
         if (view === "player" && pages.coach.coach) {
@@ -46,7 +48,15 @@ try {
           const today = row
             ? { ...row, feedback: feedback.filter((m) => m.id === row.id) }
             : null;
-          const result = { ...pages.player, today };
+          const snapshot = pages.save.save;
+          const player = snapshot?.players.find(
+            (p) => String(p.id) === params.get("id"),
+          );
+          const save =
+            player && !params.has("dailyOnly")
+              ? { day: snapshot.day, club: snapshot.club, player }
+              : null;
+          const result = { ...pages.player, today, save };
           if (params.has("dailyOnly"))
             Object.assign(result, { squads: [], profiles: [] });
           return route.fulfill({ json: result });
@@ -86,7 +96,7 @@ try {
       const info = await page.evaluate(() => {
         const problems = [];
         for (const node of document.querySelectorAll(
-          "main, section, .grid, .title, .tools, .teams, .fixture, .panel, .hero, .score, header, .results, .tenure, .receipt summary,nav,.coachTop,.coachBrief,.coachBrief a,.coachSwitch,.goalRow,.periodGames a,.coachMetrics > div,.coachOption,.coachWeek > div,.mailEntry,.coachTable .scroll,.reviewNav,.reviewPage,.reviewPage .scroll,.reviewSelect,.reviewEvent,.reviewLine,.reviewAdvice,.planResult summary,.yheader,.ystamp,.yfacts,.ynotes,.ycall,.cupSummary,.cupLatest,.cupRecord,.cupSchedule,.cupSchedule > div,.cupName,.cupDetails,.competition,.matchMeta,.matchSearch,.date,.transferHeading,.transferLine,.transferCard,.transferGrid,.transferPrice,.transferTotals,.transferLinks",
+          "main, section, .grid, .title, .tools, .teams, .fixture, .panel, .hero, .score, header, .results, .tenure, .receipt summary,nav,.coachTop,.coachBrief,.coachBrief a,.coachSwitch,.goalRow,.periodGames a,.coachMetrics > div,.coachOption,.coachWeek > div,.mailEntry,.coachTable .scroll,.reviewNav,.reviewPage,.reviewPage .scroll,.reviewSelect,.reviewEvent,.reviewLine,.reviewAdvice,.planResult summary,.yheader,.ystamp,.yfacts,.ynotes,.ycall,.cupSummary,.cupLatest,.cupRecord,.cupSchedule,.cupSchedule > div,.cupName,.cupDetails,.competition,.matchMeta,.matchSearch,.date,.transferHeading,.transferLine,.transferCard,.transferGrid,.transferPrice,.transferTotals,.transferLinks,.saveHeader,.saveDepth,.savedRoster,.saveRatings,.depthGroup summary,.saveHome,.saveLayout,.pitchRow,.saveVerdict",
         )) {
           if (
             !node.clientWidth ||
@@ -443,6 +453,7 @@ try {
     for (const view of [
       "coach",
       "academy",
+      "save",
       "squad",
       "tactics",
       "standings",
@@ -456,6 +467,39 @@ try {
       if (width <= 980) await page.locator(".bottom button").click();
       await page.locator('.side [href="?view=' + view + '"]').click();
       await check(view);
+      if (view === "save" && pages.save.save?.plans.length) {
+        const s = pages.save.save;
+        assert.equal(
+          await page.locator(".pitchRow a").count(),
+          s.starters.filter(Boolean).length,
+        );
+        await page.locator(".depthGroup summary").first().click();
+        await check("expand-position");
+        const controls = page.locator(".saveDepth");
+        for (const level of [15, 20, 18]) {
+          await controls
+            .getByRole("button", { name: String(level), exact: true })
+            .click();
+          await controls.getByLabel("含其他梯队").click();
+          await check("depth-" + level);
+        }
+        const tabs = page.getByRole("navigation", { name: "存档内容" });
+        await tabs.getByText("赛程").click();
+        await check("save-fixtures");
+        assert.equal(
+          await page.locator("main tbody tr").count(),
+          s.fixtures.length,
+        );
+        await tabs.getByText("报价").click();
+        await check("save-offers");
+        assert.equal(
+          await page.locator("main tbody tr").count(),
+          s.offers.length,
+        );
+        await page.goto(url + "?view=save&empty=1");
+        await check("no-save");
+        assert.equal(await page.locator(".savePitch").count(), 0);
+      }
       if (view === "transfers") {
         const periods = transferSeasons(pages.transfers);
         const selector = page.getByLabel("转会赛季与球队");
@@ -580,8 +624,34 @@ try {
         await filter.fill("no-such-player");
         assert.equal(await rosterLinks.count(), 0);
         await filter.clear();
+        if (pages.squad.save) {
+          const roster = page.locator(".savedRoster");
+          await roster.getByRole("button", { name: /^外租/ }).click();
+          assert.equal(
+            await rosterLinks.count(),
+            pages.squad.save.players.filter((p) => p.group === "loanOut")
+              .length,
+          );
+          await check("loans");
+          await roster.getByRole("button", { name: /^全部/ }).click();
+          await roster.getByLabel("按位置熟练度排序").selectOption("WBR");
+          await check("by-position");
+          assert.equal(
+            await rosterLinks.count(),
+            pages.squad.save.players.length,
+          );
+        }
         await rosterLinks.first().click();
         await check("player");
+        if (pages.squad.save)
+          assert.equal(
+            await page
+              .locator(".savedPerson .saveRatings")
+              .first()
+              .locator(".saveMark")
+              .count(),
+            14,
+          );
       }
       if (view === "quality") {
         assert.equal(await page.locator(".receipt").count(), 32);
@@ -685,7 +755,7 @@ try {
     console.log(
       "verified",
       width,
-      "12 navigation destinations + season, player and match, filters and pagination",
+      "13 navigation destinations + season, player and match, filters and pagination",
     );
   }
   console.log("issues", JSON.stringify(failures.slice(0, 10)));

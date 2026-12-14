@@ -204,6 +204,17 @@ export function Home({ d, p }) {
           </Link>
         </Panel>
       </div>
+      {d.save && (
+        <Link to="save" className="panel saveHome">
+          <b>存档快照</b>
+          <span>
+            {d.save.day}　{d.save.count} 名球员
+          </span>
+          <strong>
+            当前阵容与深度 <ChevronRight size={17} />
+          </strong>
+        </Link>
+      )}
       {upcoming && (
         <div className="next">
           <CalendarDays size={19} />

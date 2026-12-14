@@ -1,3 +1,4 @@
+import { withSavedTerms } from "./depth.js";
 import React, { useState } from "react";
 import { ChevronRight, ClipboardCheck } from "lucide-react";
 import {
@@ -298,7 +299,12 @@ function List({ x, tab }) {
           tier(p),
           ...(contract
             ? [
-                p.expires,
+                <>
+                  {p.expires || "待核"}
+                  <small>
+                    {p.savedDay ? " · 存档 " + p.savedDay : " · 回读 " + p.asOf}
+                  </small>
+                </>,
                 p.days,
                 p.role,
                 p.days == null
@@ -410,7 +416,11 @@ function Personal({ x, id, tab }) {
                 ? [T.ip, T.oop, T.focus, T.intensity].join(" / ")
                 : p.samples.at(-1)?.training || "待核训练计划",
             ],
-            ["合同", p.expires || "待核"],
+            [
+              "合同",
+              (p.expires || "待核") +
+                (p.savedDay ? " · 存档 " + p.savedDay : ""),
+            ],
             ["联赛下限", measure(p)],
             [
               "近六轮",
@@ -860,7 +870,7 @@ function Details({ x, tab }) {
   );
 }
 export function Academy({ d, p }) {
-  const x = d.academy;
+  const x = withSavedTerms(d.academy, d.save);
   if (!x)
     return (
       <Panel title="等待青训档案">

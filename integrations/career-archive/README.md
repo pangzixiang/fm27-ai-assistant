@@ -71,6 +71,21 @@ Agent 每轮核实现场后读取自动生成的 `COACHING.md`。按需用生涯
 - `import_hermes.py` 通过独立游标 `transfer_cursor` 从本生涯的采集起点补读已有 FM 工具记录，每次最多跨 5000 个消息编号，追平后增量导入。只保留结构化信息，不保存邮件正文或聊天内容。记录沿用 `packets` 表，类型为 `transfer`。网页读取时排除同分支被回档撤销的观察，转会操作的翻页、搜索和状态筛选不改变卡片。
 - 现有站点更新 `archive.py`、`transfers.py` 后再安装 `import_hermes.py`，由原定时服务加载。同步更新网页二进制和前端构建，单独替换 `archive` 服务。无需改表或切换游戏插件。
 
+## 只读存档与阵容深度
+
+`?view=save` 显示正式存档中的一线队站位、替补、按位置试排的两套阵容、已知对手的后续赛程及在谈报价。`?view=squad` 可切换一线队、其他梯队、外租和一年内到期，按 14 个位置的熟练度降序比较。球员档案列出左右脚及 19 项关键属性。球员姓名优先使用同一分支和球队、截至存档日的回读译名。用球员 unique_id 关联档案，库内 uid 仅用于同一文件内的关联。页面读取 PostgreSQL 缓存，浏览器不接触 Windows 管理令牌、存档文件或原始路径。
+
+- 正式文件以 `FM27_SAVE_NAME` 指定。按保存时的游戏日选择生效合同，后续同俱乐部条款分开列，缺日期保留待核。合同保护页按球员编号套用同日或较新存档，显示来源。保留实际回读的历史记录、分析及原始凭据。在谈报价不计成交，租期不替代合同。文件金额未换算，不展示为欧元。
+- 试排默认门槛 18/20，有球与无球位置不同取两项较低值。先填首套，再通过增广路调整兼任分配，最多填满 22 个不同人。可切换门槛、纳入其他梯队。排除外租，未核伤停、注册、场上职责与整体实力。存档首发与替补仅代表保存时选择。多个一队阵型时按槽位试算，无法确定的站位不生成深度。
+- 验证范围为 FM27 27.2.0+2531741。固定 [fmsave 0.18.5](https://pypi.org/project/fmsave/0.18.5/) 及 wheel 哈希。该版本只通过部分结构和实档抽查，见[字段与构建说明](https://rhiever.github.io/fmsave/guides/trust.html)。换构建先用受保护副本核对球员编号、首发槽位、位置、合同、租借及赛程，再更新 `windows/save_reader.py`。不直接信任库中未验证的字段。
+
+### 部署存档读取
+
+1. 沿用[游戏控制的 Windows-MCP 凭据](#部署游戏控制)和游戏机已有的 Python 3.14。WSL 在本目录用虚拟环境执行 `python -m pip download --only-binary=:all: --no-deps -d wheels fmsave==0.18.5` 和 `python save_snapshot.py --install wheels/fmsave-0.18.5-py3-none-any.whl`。该命令只在游戏机的用户本地目录 FM27-SaveReader 下写入校验过的脚本和 wheel，不改 Python 环境。改读取脚本后需重新部署对应摘要目录。
+2. Orange Pi 的归档目录放入 `save_snapshot.py`、`windows/save_reader.py`、`windows/winpc.py`。安装 psycopg、dnspython，核对 LAN_DNS、dispatch.env 和 database.env。将 `fm27-career-save.service` 与 `fm27-career-save.timer` 安装到 /etc/systemd/system，执行 `systemctl daemon-reload`，先用 `systemctl start fm27-career-save.service` 单次验证，再 `systemctl enable --now fm27-career-save.timer`。独立更新网页镜像，无需修改游戏插件或派发、采集容器。
+3. 每次完成约三分钟后复查。默认 games 目录正式档至少稳定 45 秒，创建时间、最后写入时间、大小有变化时才复制和解码。Windows 共享只读打开，不阻止游戏替换文件。低优先级读取私有临时副本，结束后清理。导入前后核对文件戳，按游戏插件的默认目录规则重算生涯分支。仅当球队及分支匹配时在同一事务更新 `save_snapshot` 和 `save_file`。游戏机离线、正在保存、换档、版本不支持或读取失败时保留上次有效日期，分支不匹配时网页隐藏快照。
+4. 检查 `journalctl -u fm27-career-save.service`、`python3 verify.py` 和浏览器回归。停用执行 `systemctl disable --now fm27-career-save.timer`，等单次读取结束。网页可独立回退，历史游戏记录与原始存档不受影响。
+
 ## Orange Pi 部署
 
 网页使用 Rust、Axum 和 PostgreSQL，React 通过同源的 `./api?view=…` 取数。入口保留 `/fm-career/` 与原查询参数。应用在 `127.0.0.1:9157` 提供服务。Nginx 继续使用 `nginx.conf` 中的 Pocket ID 认证和专用目标提交路径。仅受信网关和本人邮箱同时匹配时才返回网页、静态文件或档案。部署目录为 `/opt/fm27-career-archive`。

@@ -164,6 +164,48 @@ fn player_today(snapshot: &Value, id: &str) -> Option<Value> {
     Some(row)
 }
 
+// A save may be older or newer than the live collector. Keep its own date
+// and do not reuse it on another branch, even if both manage the same club.
+fn saved_for(board: &Value, club: &str, mut save: Value, p: &Params) -> Value {
+    if club.is_empty()
+        || board["club"] != club
+        || save["club"] != club
+        || board["branch"].as_str().is_none_or(str::is_empty)
+        || save["branch"] != board["branch"]
+        || save["day"].as_str().is_none_or(str::is_empty)
+        || !save["players"].is_array()
+    {
+        return Value::Null;
+    }
+    match p.view.as_str() {
+        "save" | "squad" => save,
+        "player" => {
+            let Some(person) = save["players"]
+                .as_array_mut()
+                .and_then(|rows| {
+                    rows.iter_mut()
+                        .find(|v| v["id"].as_u64().is_some_and(|id| id.to_string() == p.id))
+                })
+                .map(Value::take)
+            else {
+                return Value::Null;
+            };
+            json!({"day":save["day"],"club":club,"player":person})
+        }
+        "academy" => {
+            let mut ends = serde_json::Map::new();
+            for player in save["players"].as_array().into_iter().flatten() {
+                if let Some(id) = player["id"].as_u64() {
+                    ends.insert(id.to_string(), player["end"].clone());
+                }
+            }
+            json!({"day":save["day"],"ends":ends})
+        }
+        "transfers" => json!({"day":save["day"],"offers":save["offers"].take()}),
+        _ => json!({"day":save["day"],"count":save["players"].as_array().map(Vec::len)}),
+    }
+}
+
 async fn page(tx: &Transaction<'_>, p: &Params) -> Result<Value, Error> {
     let board = meta(tx, "coaching_board").await?;
     let club = if p.club.is_empty() {
@@ -173,6 +215,12 @@ async fn page(tx: &Transaction<'_>, p: &Params) -> Result<Value, Error> {
     };
     let mut data = json!({"board":board,"connection":meta(tx,"collector:connection").await?});
     let view = p.view.as_str();
+    if matches!(
+        view,
+        "home" | "save" | "squad" | "player" | "transfers" | "academy"
+    ) {
+        data["save"] = saved_for(&board, club, meta(tx, "save_snapshot").await?, p);
+    }
     if matches!(view, "home" | "coach" | "player") {
         let snapshot = meta(tx, "coaching_analysis").await?;
         let coach = coach_snapshot(&board, club, snapshot, view == "home");
@@ -235,7 +283,7 @@ async fn page(tx: &Transaction<'_>, p: &Params) -> Result<Value, Error> {
     }
     match view {
         "home" | "coach" | "season" | "squad" | "confidence" | "standings" | "decisions"
-        | "quality" => {}
+        | "quality" | "save" => {}
         "academy" => {
             let youth = meta(tx, "academy_analysis").await?;
             data["academy"] = coach_snapshot(&board, club, youth, false);
@@ -337,6 +385,33 @@ pub async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_contracts_follow_the_file_and_its_branch() {
+        let board = json!({"branch":"a","club":"A","day":"2032-07-13"});
+        let save = json!({"branch":"a","club":"A","day":"2032-07-12","players":[{"id":7,"end":"2038-06-30"},{"id":8}]});
+        let mut p = Params {
+            view: "save".into(),
+            ..Params::default()
+        };
+        let read = |p: &Params| saved_for(&board, "A", save.clone(), p);
+        assert_eq!(read(&p), save);
+        assert!(saved_for(&board, "B", save.clone(), &p).is_null());
+        assert!(saved_for(&board, "A", Value::Null, &p).is_null());
+        let mut other = save.clone();
+        other["branch"] = json!("b");
+        assert!(saved_for(&board, "A", other, &p).is_null());
+        p.view = "academy".into();
+        assert_eq!(read(&p)["ends"]["7"], "2038-06-30");
+        p.view = "player".into();
+        p.id = "7".into();
+        let v = read(&p);
+        assert_eq!(v["player"]["end"], "2038-06-30");
+        assert_eq!(v["day"], save["day"]);
+        assert!(v["players"].is_null());
+        p.id = "99".into();
+        assert!(read(&p).is_null());
+    }
 
     #[test]
     fn daily_player_only_links_matching_ids() {

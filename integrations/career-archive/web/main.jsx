@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  Database,
   House,
   Sprout,
   ChartNoAxesCombined,
@@ -24,6 +25,7 @@ import { Panel, Link } from "./common";
 import { Home, Stories, Standings, Confidence, Season } from "./career";
 import { Match, Operations, Goals } from "./operations";
 import { Player, Squad, Tactics, Transfers } from "./team";
+import { Save } from "./save";
 import { Coach } from "./coach.jsx";
 import { GameControl } from "./game";
 import { Dispatch } from "./dispatch.jsx";
@@ -34,6 +36,7 @@ import "./review.css";
 import "./transfers.css";
 import { Academy } from "./academy";
 import "./academy.css";
+import "./save.css";
 
 const nav = {
   home: ["生涯", House, Home],
@@ -44,6 +47,7 @@ const nav = {
   squad: ["球员", Users, Squad],
   tactics: ["战术", PanelTop, Tactics],
   transfers: ["转会", ArrowRightLeft, Transfers],
+  save: ["存档快照", Database, Save],
   confidence: ["董事会与帅位", ShieldHalf, Confidence],
   goals: ["目标", Goal, Goals],
   decisions: ["决策", MessagesSquare, Operations],
