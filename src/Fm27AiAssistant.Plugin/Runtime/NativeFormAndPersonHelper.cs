@@ -212,7 +212,9 @@ internal static class NativeFormAndPersonHelper
                 }
                 // Rows pinned by search_players (verified search rows and recruitment table rows) open the same way,
                 // so free agents and other external players can be opened without a squad row.
-                if (PinnedCandidateLookup.TryOpenPinnedProfileOnMainThread(id)) return true;
+                // An explicit ID must never degrade to a name search if its row is still loading.
+                return id > 0 && (PinnedCandidateLookup.TryOpenPinnedProfileOnMainThread(id) ||
+                    TrySendProfileFromTreeOnMainThread(id.ToString(), null));
             }
             if (!string.IsNullOrWhiteSpace(personName))
             {
@@ -227,9 +229,6 @@ internal static class NativeFormAndPersonHelper
                     return true;
                 }
             }
-            var idStr = personId?.ToString();
-            if (idStr is not null && TrySendProfileFromTreeOnMainThread(idStr, null)) return true;
-            // Name fallback: an ID that is not bound anywhere still opens when the name is on screen.
             return !string.IsNullOrWhiteSpace(personName) && TrySendProfileFromTreeOnMainThread(null, personName);
         }
         catch { }
@@ -240,8 +239,7 @@ internal static class NativeFormAndPersonHelper
         NativeUiTableHelper.AllElements().Any(element =>
             element.name == "PlayerName" && NativeUiTableHelper.IsShown(element) &&
             NativeUiTableHelper.ReadPlainText(element.TryCast<TextElement>()) is { } shown &&
-            (shown.Equals(name, StringComparison.OrdinalIgnoreCase) ||
-             shown.Contains(name, StringComparison.OrdinalIgnoreCase)));
+            shown.Equals(name, StringComparison.OrdinalIgnoreCase));
 
     private static bool TrySendProfileFromTreeOnMainThread(string? idStr, string? personName)
     {
@@ -268,8 +266,7 @@ internal static class NativeFormAndPersonHelper
                 else if (idStr is null && !string.IsNullOrWhiteSpace(personName) && path.EndsWith(".Name", StringComparison.Ordinal))
                 {
                     var val = BindingAccess.CleanRichText(BindingAccess.TryReadString(path) ?? string.Empty);
-                    if (val.Equals(personName, StringComparison.OrdinalIgnoreCase) ||
-                        val.Contains(personName, StringComparison.OrdinalIgnoreCase))
+                    if (val.Equals(personName, StringComparison.OrdinalIgnoreCase))
                     {
                         isMatch = true;
                         personPath = path[..^".Name".Length];

@@ -12,6 +12,16 @@ public static class StaffNegotiationRules
     public static bool IsStaffContract(ActionStep step) =>
         IsApproach(step) || step.Kind == AssistantActionKind.ManageContractOffer && step.Parameters.ContainsKey("staffId");
 
+    // Budget advisers also appear as PrimarySender. Only the independent staff report
+    // can identify which of the speakers is negotiating. Never use their order or the request.
+    public static string? ReportedSpeaker(IEnumerable<string> speakers, IEnumerable<string> reports)
+    {
+        var names = reports.Select(name => name.Trim()).Where(name => name.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+        return names is [var name] && speakers.Any(s => name.Equals(s.Trim(), StringComparison.OrdinalIgnoreCase))
+            ? name : null;
+    }
+
     public static bool Matches(ContractNegotiationSnapshot panel, int id, string? name) =>
         panel.IsActive && id > 0 && panel.StaffId == id && !string.IsNullOrWhiteSpace(name) &&
         string.Equals(panel.StaffName, name.Trim(), StringComparison.OrdinalIgnoreCase);

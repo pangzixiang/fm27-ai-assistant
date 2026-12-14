@@ -7,6 +7,45 @@ namespace Fm27AiAssistant.Core.Tests;
 public sealed class V223ContractNegotiationTests
 {
     [Fact]
+    public void ContractReportMatchesOnlyFullNameOrVerifiedPositiveId()
+    {
+        const string name = "里卡多·卡拉菲奥里";
+        Assert.True(ContractNegotiationRules.MatchesQuery(name, null, name));
+        Assert.True(ContractNegotiationRules.MatchesQuery("43424738", 43424738, name));
+        Assert.False(ContractNegotiationRules.MatchesQuery("里卡多", 43424738, name));
+        Assert.False(ContractNegotiationRules.MatchesQuery(name + " Jr", 43424738, name));
+        Assert.False(ContractNegotiationRules.MatchesQuery(name, 43424738, null));
+        Assert.False(ContractNegotiationRules.MatchesQuery("43424738", null, name));
+        Assert.False(ContractNegotiationRules.MatchesQuery("0", 0, name));
+    }
+
+    [Fact]
+    public void ContractReportCannotInheritAnotherPlayersIdOrSubmittedOffer()
+    {
+        const string name = "Ricardo";
+        Assert.True(ContractNegotiationRules.CanReuseProposal(true, " Ricardo ", name, 7, 7));
+        Assert.True(ContractNegotiationRules.CanReuseProposal(false, null, name, 7, 7));
+        Assert.False(ContractNegotiationRules.CanReuseProposal(true, null, name, 7, 7));
+        Assert.False(ContractNegotiationRules.CanReuseProposal(true, "Ricardo Jr", name, 7, 7));
+        Assert.False(ContractNegotiationRules.CanReuseProposal(true, name, name, 8, 7));
+        Assert.False(ContractNegotiationRules.CanReuseProposal(false, null, name, 8, 7));
+    }
+
+    [Fact]
+    public void ContractActionChecksBothIdentitiesAndRejectsMissingEvidence()
+    {
+        var panel = new ContractNegotiationSnapshot { IsActive = true, PlayerName = "Ricardo", PlayerId = 11 };
+        Assert.True(ContractNegotiationRules.MatchesTarget(panel, 11, "Ricardo"));
+        Assert.True(ContractNegotiationRules.MatchesTarget(panel, 11, null));
+        Assert.False(ContractNegotiationRules.MatchesTarget(panel, 12, "Ricardo"));
+        Assert.False(ContractNegotiationRules.MatchesTarget(panel, 11, "Rica"));
+        Assert.False(ContractNegotiationRules.MatchesTarget(panel with { PlayerId = null }, 11, "Ricardo"));
+        Assert.False(ContractNegotiationRules.MatchesTarget(panel with { PlayerName = "" }, 11, null));
+        Assert.False(ContractNegotiationRules.MatchesTarget(panel with { StaffName = "Ricardo" }, null, "Ricardo"));
+        Assert.False(ContractNegotiationRules.MatchesTarget(panel with { IsActive = false }, 11, "Ricardo"));
+    }
+
+    [Fact]
     public void ClassifiesChineseAndEnglishContractActionButtonsAccurately()
     {
         Assert.Equal(ContractActionKind.ConfirmPromises, ContractNegotiationRules.ClassifyActionButton("确定承诺"));

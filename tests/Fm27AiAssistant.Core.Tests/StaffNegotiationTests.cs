@@ -6,6 +6,20 @@ namespace Fm27AiAssistant.Core.Tests;
 
 public sealed class StaffNegotiationTests
 {
+    [Fact]
+    public void StaffReportSelectsTheNegotiatorEvenWhenABudgetAdviserAlsoSpeaks()
+    {
+        const string target = "埃里克·阿贝热尔";
+        const string adviser = "雅各布·斯布拉瓦提";
+        Assert.Equal(target, StaffNegotiationRules.ReportedSpeaker([target, adviser], [target]));
+        Assert.Equal(target, StaffNegotiationRules.ReportedSpeaker([adviser, target], [target]));
+        Assert.Equal(target, StaffNegotiationRules.ReportedSpeaker([target], [target, target]));
+        Assert.Null(StaffNegotiationRules.ReportedSpeaker([adviser], [target]));
+        Assert.Null(StaffNegotiationRules.ReportedSpeaker([target], [target, adviser]));
+        Assert.Null(StaffNegotiationRules.ReportedSpeaker([target], []));
+        Assert.Null(StaffNegotiationRules.ReportedSpeaker(["阿贝热尔"], [target]));
+    }
+
     private static readonly ContractNegotiationSnapshot Terms = new()
     {
         IsActive = true, Stage = "Terms", StaffId = 2000123456, StaffName = "安东·林森",

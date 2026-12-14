@@ -20,7 +20,9 @@ internal static partial class NativeClubAndTransfers
     {
         var roots = elements.Where(e => e.name == "ContractNegotiationTool" && NativeUiTableHelper.IsShown(e)).ToList();
         if (roots.Count == 0) return null;
-        string? speaker = null, report = null, role = null, length = null, wage = null;
+        var speakers = new List<string>();
+        var reports = new List<string>();
+        string? role = null, length = null, wage = null;
         var comments = new List<string>();
         var actions = new List<string>();
         var staffForm = false;
@@ -46,14 +48,14 @@ internal static partial class NativeClubAndTransfers
             var path = NativeUiTableHelper.TextBindingPath(text);
             var value = NativeUiTableHelper.ReadPlainText(text).Trim();
             if (value.Length == 0) continue;
-            if (path == "Person.Name" && NativeUiTableHelper.HasAncestorNamed(el, "PrimarySender")) speaker = value;
-            if (path == "Person.Name" && NativeUiTableHelper.HasAncestorNamed(el, "nonplayer-visible")) report = value;
+            if (path == "Person.Name" && NativeUiTableHelper.HasAncestorNamed(el, "PrimarySender")) speakers.Add(value);
+            if (path == "Person.Name" && NativeUiTableHelper.HasAncestorNamed(el, "nonplayer-visible")) reports.Add(value);
             if (path == "bubble.DisplayString" && NativeUiTableHelper.HasAncestorNamed(el, "NPCBubbleFrame")) comments.Add(value);
             if (path == "cashselection.foreignvalue.displayvalue" && NativeUiTableHelper.HasAncestorNamed(el, "wage-term")) wage = value;
         }
-        if (!staffForm && report == null) return null;
-        var name = speaker ?? report ?? string.Empty;
-        var verified = roots.Count == 1 && currentOffer && speaker != null && speaker == report &&
+        if (!staffForm && reports.Count == 0) return null;
+        var name = StaffNegotiationRules.ReportedSpeaker(speakers, reports);
+        var verified = roots.Count == 1 && currentOffer && name != null &&
             _staffApproach is { } target && string.Equals(target.Name, name, StringComparison.OrdinalIgnoreCase) &&
             IsCurrentStaffTarget(target);
         var feedback = string.Join(" ", comments);

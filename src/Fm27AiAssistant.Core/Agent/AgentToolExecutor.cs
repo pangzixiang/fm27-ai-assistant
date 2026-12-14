@@ -666,7 +666,7 @@ internal sealed partial class AgentToolExecutor
                     locked = t.IsLocked, match = t.IsMatchSlot, recovery = t.IsRecoverySlot }).ToList(),
                 teamIntensity = s.Training.TeamIntensitySettings,
                 individualPlans = Flag(args, "include_individual", true) ? s.Training.IndividualPlans.Select(p =>
-                    new object?[] { p.PlayerId, p.PlayerName, p.PositionRoleFocus, p.AdditionalFocus, p.Intensity,
+                    new object?[] { p.PlayerId > 0 ? p.PlayerId : null, p.PlayerName, p.PositionRoleFocus, p.AdditionalFocus, p.Intensity,
                         p.IntensityCode, p.IsIntensityAutomatic, p.CanEditIntensity, p.InPossessionRole, p.OutOfPossessionRole }).ToList() : null,
                 individualFields = "id,name,role,focus,intensity,intensity code,is automatic,can edit intensity,ipRole,oopRole",
                 s.SquadSourceCount, s.SquadTruncated, individualCount = s.Training.IndividualPlans.Count,
@@ -679,8 +679,8 @@ internal sealed partial class AgentToolExecutor
                 s.Staff.StaffBudgetSummary, s.Staff.CategoryCoverage, departments = s.Staff.CurrentStaff.GroupBy(p => p.Department)
                     .ToDictionary(g => g.Key, g => g.Count()), staff = s.Staff.CurrentStaff.Select(p => new[] { p.Name, p.Role, p.Department }).ToList(),
                 s.Staff.StaffSourceCount, s.Staff.StaffComplete,
-                staffIds = s.Staff.CurrentStaff.Select(p => p.StaffId).ToList(),
-                candidateStaff = s.Staff.CandidateStaff.Select(c => new { c.StaffId, c.Name, c.Role, c.Department, c.WageText,
+                staffIds = s.Staff.CurrentStaff.Select(p => p.StaffId > 0 ? (int?)p.StaffId : null).ToList(),
+                candidateStaff = s.Staff.CandidateStaff.Select(c => new { staffId = c.StaffId > 0 ? (int?)c.StaffId : null, c.Name, c.Role, c.Department, c.WageText,
                     attributes = c.Attributes.ToDictionary(a => a.Key, a => a.Value.FormatDisplay()) }).ToList(),
                 debtsAndLoans = s.Alerts.DebtsAndLoans,
                 navigationHint = s.Staff.CandidateStaff.Count == 0 ? ToolNavigationHints.Staff(_english) : null },
@@ -718,35 +718,53 @@ internal sealed partial class AgentToolExecutor
         }, memory.SaveBranchKey);
     }
 
+    // A query and an explicit ID describe the same record. Resolve them together even
+    // for a passive roster lookup, then check the returned row before exposing details.
+    private async Task<PlayerSnapshot?> ResolveProfileAsync(string query, string? playerName, int? playerId, CancellationToken ct)
+    {
+        query = query.Trim();
+        if (int.TryParse(query, out var queryId))
+        {
+            if (queryId <= 0 || playerId.HasValue && playerId != queryId) return null;
+            playerId = queryId;
+        }
+        else if (query.Length > 0)
+        {
+            if (!string.IsNullOrWhiteSpace(playerName) && !query.Equals(playerName.Trim(), StringComparison.OrdinalIgnoreCase)) return null;
+            playerName = query;
+        }
+        var name = playerName?.Trim();
+        bool Matches(PlayerSnapshot p) =>
+            p.PlayerId > 0 && (playerId == null || playerId == p.PlayerId) &&
+            (string.IsNullOrWhiteSpace(name) || string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(p.EnglishName, name, StringComparison.OrdinalIgnoreCase));
+
+        var player = playerId is { } id && !string.IsNullOrWhiteSpace(name)
+            ? await _gateway.QueryPlayerDetailByIdAsync(id, name, ct)
+            : await _gateway.QueryPlayerDetailAsync(playerId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? query, ct);
+        VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+        if (player != null) return Matches(player) ? player : null;
+
+        var snapshot = await SnapshotAsync();
+        var matches = snapshot.Squad.Concat(snapshot.Scouting.Candidates).Where(Matches)
+            .DistinctBy(p => p.PlayerId).Take(2).ToList();
+        if (matches.Count > 1) throw new ArgumentException("Multiple players share this name. Pass player_id.");
+        if (matches.Count == 0) return null;
+        player = matches[0];
+        return player with
+        {
+            Source = snapshot.Squad.Contains(player) ? "squad" : "recruitment_row",
+            ProfileOpened = false,
+            IndividualTraining = snapshot.Training.IndividualPlans.FirstOrDefault(t => t.PlayerId == player.PlayerId)
+        };
+    }
+
     private async Task<ToolValue> PlayerAsync(string query, string? playerName, int? playerId, CancellationToken ct)
     {
-        var effectiveQuery = string.IsNullOrWhiteSpace(query)
-            ? playerId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty
-            : query;
-        var numericId = int.TryParse(effectiveQuery, out var parsedId) && parsedId > 0;
-        var verifyName = numericId && !string.IsNullOrWhiteSpace(playerName);
-        var player = verifyName
-            ? await _gateway.QueryPlayerDetailByIdAsync(parsedId, playerName!.Trim(), ct)
-            : await _gateway.QueryPlayerDetailAsync(effectiveQuery, ct);
-        VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
-        if (player is null && !verifyName)
-        {
-            var snapshot = await SnapshotAsync();
-            var matches = snapshot.Squad.Concat(snapshot.Scouting.Candidates).Where(p =>
-                int.TryParse(effectiveQuery, out var id) ? p.PlayerId == id : p.Name.Equals(effectiveQuery, StringComparison.OrdinalIgnoreCase))
-                .DistinctBy(p => p.PlayerId).Take(2).ToList();
-            if (matches.Count > 1) throw new ArgumentException("Multiple players share this name. Pass player_id.");
-            player = matches.FirstOrDefault();
-            if (player is not null)
-            {
-                player = player with
-                {
-                    Source = snapshot.Squad.Contains(player) ? "squad" : "recruitment_row",
-                    ProfileOpened = false,
-                    IndividualTraining = snapshot.Training.IndividualPlans.FirstOrDefault(t => t.PlayerId == player.PlayerId)
-                };
-            }
-        }
+        var player = await ResolveProfileAsync(query, playerName, playerId, ct);
+        var numericQuery = int.TryParse(query, out _);
+        var numericId = playerId.HasValue || numericQuery;
+        var verifyName = numericId && (!string.IsNullOrWhiteSpace(playerName) || !numericQuery && !string.IsNullOrWhiteSpace(query));
         if (player is null)
         {
             return new ToolValue(new
@@ -782,7 +800,7 @@ internal sealed partial class AgentToolExecutor
     private ToolValue Tactics(GameSnapshot s, bool includeBench)
     {
         var tactic = s.Tactic;
-        var players = s.Squad.GroupBy(p => p.PlayerId).ToDictionary(group => group.Key, group => group.First());
+        var players = s.Squad.Where(p => p.PlayerId > 0).GroupBy(p => p.PlayerId).ToDictionary(group => group.Key, group => group.First());
         return Data(new { tactic.ActiveSlot, tactic.TacticCount,
             slots = tactic.TacticSlots.Select(s => new { s.Slot, s.Name, s.Valid, s.Active, s.AvailabilityKnown }).ToList(),
             tactic.TacticName, style = tactic.TacticalStyle, tactic.Mentality, tactic.TeamInstructions,
@@ -790,12 +808,12 @@ internal sealed partial class AgentToolExecutor
             tactic.NeedsSetPieceSetup, starterFields = "slot,position,id,name,IP role,OOP role",
             ipRoleOptions = tactic.InPossessionRoleOptions.Select(o => new object[] { o.Code, o.Label }).ToList(),
             oopRoleOptions = tactic.OutOfPossessionRoleOptions.Select(o => new object[] { o.Code, o.Label }).ToList(),
-            starters = tactic.Starters.Select(p => new object?[] { p.SlotIndex, p.PositionLabel, p.PlayerId, p.PlayerName,
+            starters = tactic.Starters.Select(p => new object?[] { p.SlotIndex, p.PositionLabel, p.PlayerId > 0 ? p.PlayerId : null, p.PlayerName,
                 p.InPossessionRole, p.OutOfPossessionRole }).ToList(),
             benchFields = "slot,id,name,condition,sharpness", bench = includeBench ? tactic.Bench.Select(p =>
             {
                 var player = p.PlayerId is { } id ? players.GetValueOrDefault(id) : null;
-                return new object?[] { p.SlotIndex, p.PlayerId, p.PlayerName, player?.Condition, player?.Sharpness };
+                return new object?[] { p.SlotIndex, p.PlayerId > 0 ? p.PlayerId : null, p.PlayerName, player?.Condition, player?.Sharpness };
             }).ToList() : null },
             _english ? $"{tactic.InPossessionFormation} · {tactic.Starters.Count} starters/{tactic.Bench.Count} bench"
                 : $"{tactic.InPossessionFormation} · {tactic.Starters.Count}首发/{tactic.Bench.Count}替补");
@@ -805,7 +823,8 @@ internal sealed partial class AgentToolExecutor
     {
         var filter = Read(args, "filter") ?? "all";
         var position = Read(args, "position");
-        var squad = s.Squad.Where(p => filter switch
+        var unresolved = s.Squad.Where(p => p.PlayerId <= 0).Select(p => p.Name).ToList();
+        var squad = s.Squad.Where(p => p.PlayerId > 0).Where(p => filter switch
         {
             "all" => true,
             "starters" => p.SelectionSlotIndex is >= 0 and < 11 || s.Tactic.Starters.Any(x => x.PlayerId == p.PlayerId),
@@ -828,7 +847,8 @@ internal sealed partial class AgentToolExecutor
             System.Text.Encoding.UTF8.GetBytes($"{s.Save.SaveBranchKey}|{s.CurrentDate}|{filter}|{identity}")));
         return Data(new
             {
-                total = squad.Count, s.SquadSourceCount, s.SquadTruncated, offset, rosterKey, hasMore = next < squad.Count,
+                total = squad.Count, s.SquadSourceCount, squadTruncated = s.SquadTruncated || unresolved.Count > 0,
+                unresolvedNames = unresolved, offset, rosterKey, hasMore = next < squad.Count,
                 nextOffset = next < squad.Count ? (int?)next : null,
                 development = Flag(args, "include_development", false) ? page.Select(p => new {
                     id = p.PlayerId, p.LoanClub, p.AgreedPlayingTime, p.AverageRating
@@ -884,7 +904,7 @@ internal sealed partial class AgentToolExecutor
     }
 
     private static object?[] MatchPlayer(PlayerSnapshot p) =>
-        new object?[] { p.PlayerId, p.Name, p.Position, p.Condition, p.HasYellowCard, p.HasRedCard, p.IsInjured, p.AverageRating, p.SelectionSlotIndex };
+        new object?[] { p.PlayerId > 0 ? p.PlayerId : null, p.Name, p.Position, p.Condition, p.HasYellowCard, p.HasRedCard, p.IsInjured, p.AverageRating, p.SelectionSlotIndex };
 
     private static ToolValue Data(object? data, string summary) => new(new { ok = true, data }, summary);
 

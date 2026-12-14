@@ -266,7 +266,8 @@ internal static partial class NativeClubAndTransfers
         var role = doc.RootElement.TryGetProperty("role", out var r) ? r.GetString()?.Trim() : null;
         var named = passive || string.IsNullOrWhiteSpace(query) ? new List<StaffSearchResultEntry>() :
             await new Fm27GameGateway().QueryStaffNameAsync(query, ct);
-        return await MainThreadDispatcher.RunAsync(() => ReadSearchStaffOnMainThread(named, query, role, limit), ct);
+        return await Fm27GameGateway.ReadWithBindingWarmupAsync((out bool bound) =>
+            ReadSearchStaffOnMainThread(named, query, role, limit, out bound), ct);
     }
 
     private static TransferOffersSnapshot ReadTransferOffersEnhancedOnMainThread()
@@ -1071,13 +1072,17 @@ internal static partial class NativeClubAndTransfers
                     return (Negotiation: ReadContractNegotiationOnMainThread(null),
                         Dialog: dialog is { IsOpen: true } ? dialog.Title : null);
                 }, ct);
-                if (state.Negotiation is { IsActive: true } negotiation)
+                if (state.Negotiation is { } negotiation && IsNegotiationPanelOpen(negotiation) &&
+                    ContractNegotiationRules.MatchesTarget(negotiation, null, target.Player.Name))
+                {
+                    RecordContractProposal(step, op, submitted: false, observedPlayerName: negotiation.PlayerName);
                     return new GameActionApplyResult
                     {
                         Submitted = true, ObservedStatus = VerificationStatus.Applied,
                         ReadbackAfter = negotiation.Stage,
                         Message = $"Opened contract negotiations for '{target.Player.Name}' ({negotiation.Stage}). Contract terms require a separate action."
                     };
+                }
                 pendingDialog = state.Dialog;
                 await Task.Delay(250, ct);
             }
@@ -1096,6 +1101,15 @@ internal static partial class NativeClubAndTransfers
 
         if (op is "start_renewal" or "ask_agent")
         {
+            if (op == "start_renewal")
+            {
+                var verified = await Fm27GameGateway.ReadWithBindingWarmupAsync(
+                    (out bool bound) => GameStateReader.VerifiedContractPlayer(playerId, playerName, out bound), ct);
+                if (verified == null)
+                    return RejectRecruitment("Cannot verify a unique player for this renewal. Check the exact name and positive ID in get_squad.");
+                (playerId, playerName) = verified.Value;
+                step = step with { TargetPlayerId = playerId };
+            }
             var playerLabel = playerName ?? playerId?.ToString() ?? "the player";
             var confirmPressed = false;
             var detail = op == "ask_agent" ? "ask agent" : "start renewal";
@@ -1106,17 +1120,18 @@ internal static partial class NativeClubAndTransfers
                 // whereas a panel open for ANOTHER player must be rejected instead of misreported.
                 var pre = await MainThreadDispatcher.RunAsync(() =>
                 {
-                    var existing = ReadContractNegotiationOnMainThread(playerName);
-                    var openAny = ReadContractNegotiationOnMainThread(null);
-                    if (IsNegotiationPanelOpen(openAny))
+                    var existing = ReadContractNegotiationOnMainThread(null);
+                    if (IsNegotiationPanelOpen(existing))
                     {
-                        if (existing.PlayerMismatch)
-                            return (AlreadyActive: false, OtherPlayer: openAny.PlayerName, Existing: (ContractNegotiationSnapshot?)openAny, ConfirmPressed: false);
+                        if (!ContractNegotiationRules.MatchesTarget(existing, playerId, playerName))
+                            return (AlreadyActive: false, OtherPlayer: string.IsNullOrWhiteSpace(existing.PlayerName) ? "unknown" : existing.PlayerName,
+                                Existing: (ContractNegotiationSnapshot?)existing, ConfirmPressed: false);
                         return (AlreadyActive: true, OtherPlayer: (string?)null, Existing: (ContractNegotiationSnapshot?)existing, ConfirmPressed: false);
                     }
 
                     var dialog = NativeGameFlow.ReadActiveDialogOnMainThread();
                     var pressed = ContractNegotiationDialogRules.IsStartContractNegotiationConfirmDialog(dialog) &&
+                                  playerId is { } id && NativeContextMenuHelper.FindPersonMenuOnMainThread(id) != null &&
                                   NativeGameFlow.TryAnswerDialogOnMainThread("primary", null);
                     return (AlreadyActive: false, OtherPlayer: (string?)null, Existing: (ContractNegotiationSnapshot?)null, ConfirmPressed: pressed);
                 }, ct);
@@ -1158,18 +1173,7 @@ internal static partial class NativeClubAndTransfers
                     ? (new[] { "AskAgentAboutAvailability", "PersonAskAgent" }, new[] { "询问经纪人", "Ask Agent" })
                     : (new[] { "PersonOfferContract", "PersonApproachToSign" }, new[] { "开始合同协商", "提供新合同", "提供合同", "Offer New Contract", "Enter Contract Negotiations", "Approach to Sign" });
 
-                var verifiedSquadId = op == "start_renewal"
-                    ? await MainThreadDispatcher.RunAsync(() =>
-                    {
-                        var newlyBound = false;
-                        if (playerId is { } targetId && GameStateReader.VerifiedSquadPersonPath(targetId, ref newlyBound) is not null)
-                            return (int?)targetId;
-                        if (!string.IsNullOrWhiteSpace(playerName) &&
-                            GameStateReader.FindVerifiedSquadPersonByName(playerName, ref newlyBound) is { } byName)
-                            return (int?)byName.PlayerId;
-                        return null;
-                    }, ct)
-                    : null;
+                var verifiedSquadId = op == "start_renewal" ? playerId : null;
                 var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(ids, kws, ct, personId: verifiedSquadId);
                 if (!ok && op == "start_renewal" && verifiedSquadId is not null &&
                     !matched.Contains("is DISABLED", StringComparison.OrdinalIgnoreCase))
@@ -1190,6 +1194,7 @@ internal static partial class NativeClubAndTransfers
                 {
                     var btnClicked = await MainThreadDispatcher.RunAsync(() =>
                     {
+                        if (playerId is not { } id || NativeContextMenuHelper.FindPersonMenuOnMainThread(id) == null) return false;
                         var button = FindButtonWithEvent("PersonOfferContract") ?? FindButtonWithEvent("PersonApproachToSign");
                         if (button is null)
                         {
@@ -1277,11 +1282,19 @@ internal static partial class NativeClubAndTransfers
                 conversationType = state.ConversationType;
                 blockingDialog = state.Dialog is { IsOpen: true } ? state.Dialog : null;
 
-                if (negotiationActive || conversationActive) break;
+                if (conversationActive || negotiationActive && !string.IsNullOrWhiteSpace(openedNegotiation?.PlayerName)) break;
                 await Task.Delay(250, ct);
             }
             while (Environment.TickCount64 < deadline);
 
+            if (negotiationActive && (openedNegotiation == null ||
+                !ContractNegotiationRules.MatchesTarget(openedNegotiation, null, playerName)))
+                return new GameActionApplyResult
+                {
+                    Submitted = true, ObservedStatus = VerificationStatus.Unverified,
+                    ReadbackAfter = openedNegotiation?.PlayerName,
+                    Message = $"Cannot verify the open player report for '{playerLabel}'. Check contract_negotiation before proceeding."
+                };
             if (negotiationActive && openedNegotiation is not null)
             {
                 RecordContractProposal(step, op, submitted: false, finalizedOverride: false,
@@ -1333,7 +1346,8 @@ internal static partial class NativeClubAndTransfers
 
         if (!IsNegotiationPanelOpen(preState.Any))
         {
-            if (op == "finalize" && preState.ForPlayer.Stage == "Submitted")
+            if (op == "finalize" && preState.ForPlayer.Stage == "Submitted" &&
+                ContractNegotiationRules.MatchesTarget(preState.ForPlayer, playerId, playerName))
             {
                 return new GameActionApplyResult
                 {
@@ -1347,8 +1361,7 @@ internal static partial class NativeClubAndTransfers
             return Fail($"Could not execute contract '{op}' on current screen. No contract negotiation panel is open. Call propose_contract_offer(operation=\"start_renewal\") first, then read get_transfers_and_contracts(section=\"contract_negotiation\") before retrying.");
         }
 
-        if (!string.IsNullOrWhiteSpace(playerName) && preState.ForPlayer.PlayerMismatch ||
-            playerId.HasValue && preState.Any.PlayerId.HasValue && preState.Any.PlayerId != playerId)
+        if (!ContractNegotiationRules.MatchesTarget(preState.Any, playerId, playerName))
         {
             return new GameActionApplyResult
             {
@@ -1359,12 +1372,20 @@ internal static partial class NativeClubAndTransfers
             };
         }
 
-        var activePlayer = !string.IsNullOrWhiteSpace(preState.Any.PlayerName) ? preState.Any.PlayerName : (playerName ?? "the player");
+        var activePlayer = preState.Any.PlayerName;
+        playerId ??= preState.Any.PlayerId;
+        step = step with { TargetPlayerId = playerId };
+
+        bool StillSamePlayer() =>
+            NativeGameFlow.ReadActiveDialogOnMainThread() is not { IsOpen: true } &&
+            ReadContractNegotiationOnMainThread(null) is { } latest && IsNegotiationPanelOpen(latest) &&
+            ContractNegotiationRules.MatchesTarget(latest, playerId, activePlayer);
 
         if (op == "walk_away")
         {
             var clickedExit = await MainThreadDispatcher.RunAsync(() =>
             {
+                if (!StillSamePlayer()) return (Ok: false, Label: (string?)null);
                 if (ClickContractActionButtonOnMainThread(ContractActionKind.ExitTalks, out var label) ||
                     ClickContractActionButtonOnMainThread(ContractActionKind.CancelNegotiation, out label))
                     return (Ok: true, Label: label);
@@ -1455,6 +1476,7 @@ internal static partial class NativeClubAndTransfers
             var promiseResult = await MainThreadDispatcher.RunAsync(() =>
             {
                 string? appliedPlayingTime = null;
+                if (!StillSamePlayer()) return (Ok: false, Label: (string?)null, PlayingTime: appliedPlayingTime);
                 if (!string.IsNullOrWhiteSpace(playingTime))
                 {
                     NativeFormAndPersonHelper.TrySelectVisibleDropdownChoiceOnMainThread(
@@ -1485,7 +1507,7 @@ internal static partial class NativeClubAndTransfers
                     !string.Equals(a, promiseResult.Label, StringComparison.OrdinalIgnoreCase)))
             {
                 var step2 = await MainThreadDispatcher.RunAsync(() =>
-                    ClickContractActionButtonOnMainThread(ContractActionKind.ConfirmPromises, out var lbl)
+                    StillSamePlayer() && ClickContractActionButtonOnMainThread(ContractActionKind.ConfirmPromises, out var lbl)
                         ? (Ok: true, Label: lbl)
                         : (Ok: false, Label: (string?)null), ct);
                 if (step2.Ok)
@@ -1552,6 +1574,7 @@ internal static partial class NativeClubAndTransfers
             // (e.g. changing 确认协议 back to 推荐条款 if terms were modified).
             var edits = await MainThreadDispatcher.RunAsync(() =>
             {
+                if (!StillSamePlayer()) return (WageSet: false, SelectedLength: (string?)null);
                 var wageSet = false;
                 if (wage.HasValue)
                     wageSet = NativeFormAndPersonHelper.WageControl() is { } box &&
@@ -1576,7 +1599,7 @@ internal static partial class NativeClubAndTransfers
             var submitClick = await MainThreadDispatcher.RunAsync(() =>
             {
                 var latest = ReadContractNegotiationOnMainThread(playerName);
-                if (latest.PlayerMismatch || playerId.HasValue && latest.PlayerId.HasValue && latest.PlayerId != playerId ||
+                if (!IsNegotiationPanelOpen(latest) || !ContractNegotiationRules.MatchesTarget(latest, playerId, activePlayer) ||
                     NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true } ||
                     wage.HasValue && (!edits.WageSet || NativeFormAndPersonHelper.WageControl()?.m_numericInput?.value != wage.Value) ||
                     lengthYears.HasValue && (edits.SelectedLength == null || !NativeFormAndPersonHelper.ContractLengthSelected(lengthYears.Value)))
@@ -1664,7 +1687,7 @@ internal static partial class NativeClubAndTransfers
             {
                 // Already finalized on screen: exit the green screen cleanly and report Submitted.
                 await MainThreadDispatcher.RunAsync(() =>
-                    ClickContractActionButtonOnMainThread(ContractActionKind.ExitTalks, out _), ct);
+                    StillSamePlayer() && ClickContractActionButtonOnMainThread(ContractActionKind.ExitTalks, out _), ct);
                 await Task.Delay(350, ct);
                 RecordContractProposal(step, "finalize", submitted: true, finalizedOverride: false,
                     observedPlayerName: activePlayer,
@@ -1682,6 +1705,7 @@ internal static partial class NativeClubAndTransfers
 
             var finalizeClick = await MainThreadDispatcher.RunAsync(() =>
             {
+                if (!StillSamePlayer()) return (Ok: false, Label: (string?)null);
                 if (ClickContractActionButtonOnMainThread(ContractActionKind.ConfirmDeal, out var label))
                     return (Ok: true, Label: label);
                 if (ClickButtonWithEvent("EventFmxConfirmTerms"))
@@ -1738,7 +1762,7 @@ internal static partial class NativeClubAndTransfers
             if (!panelClosed && afterFinalize.AvailableActions.Any(a => ContractNegotiationRules.ClassifyActionButton(a) == ContractActionKind.ExitTalks))
             {
                 await MainThreadDispatcher.RunAsync(() =>
-                    ClickContractActionButtonOnMainThread(ContractActionKind.ExitTalks, out _), ct);
+                    StillSamePlayer() && ClickContractActionButtonOnMainThread(ContractActionKind.ExitTalks, out _), ct);
                 await Task.Delay(400, ct);
             }
 

@@ -3,6 +3,13 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.10] - 2026-12-14
+
+- 职员搜索等待编号加载，缺编号的姓名单独列出。可见球探和职员表格只认该行本人的编号，保留不同编号的同名候选人。
+- 球员资料和隐藏资料查询核对全部身份条件。阵容与比赛中缺少编号的位置保留空值。
+- 职员会谈按报告匹配发言人，避免预算顾问覆盖本人。球员会谈按完整姓名和正编号核实，报告不匹配、缺失或切换存档时不继承旧编号和报价状态。
+- 球员名单缺少编号会标记不完整。职员、球员、换人双方及批量训练等参数在提案或提交前校验正整数，保留从 0 开始的槽位和选项。
+
 ## [2.3.9] - 2026-12-14
 
 - 全自动和手动确认的提案均在执行约一秒后返回进度或最终结果，保留逐步回读。排队和预览时间另计。

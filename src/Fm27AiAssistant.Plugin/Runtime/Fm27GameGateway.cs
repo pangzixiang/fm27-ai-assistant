@@ -406,9 +406,9 @@ internal sealed class Fm27GameGateway(bool passive = false) : IGameGateway
     public Task<MatchEventsQueryResult> QueryMatchEventsAsync(long sinceSeq, int limit, CancellationToken cancellationToken = default) =>
         Task.FromResult(LiveMatchEventWatcher.QueryEvents(sinceSeq, limit));
 
-    private delegate T ReadWithBindings<T>(out bool newlyBound);
+    internal delegate T ReadWithBindings<T>(out bool newlyBound);
 
-    private static async Task<T> ReadWithBindingWarmupAsync<T>(ReadWithBindings<T> read, CancellationToken cancellationToken, int warmupPasses = 4)
+    internal static async Task<T> ReadWithBindingWarmupAsync<T>(ReadWithBindings<T> read, CancellationToken cancellationToken, int warmupPasses = 4)
     {
         (T Value, bool NewlyBound) Read()
         {

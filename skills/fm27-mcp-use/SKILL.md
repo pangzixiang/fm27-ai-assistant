@@ -20,6 +20,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 - **保护当前界面** 后台读取先看工具参数。对支持 `allow_navigation` 的查询传 `false`，避免切页、选中邮件或打开菜单。返回缺数据时查看 `pageReady`、`isPageOpen` 和导航提示。需要时显式调 `navigate_to_screen`。默认查询可能切页，定位球向导的预览也可能打开设置页。
 - **请求号** 续接时在 `set_autonomy_policy` 带上派发给出的 `request_scope`，核对原样回执。本轮写入用递增短编号（最多 63 个 ASCII 字符）。其他连接使用全局唯一编号。相同操作保留原号。跨回合查 `check_proposal` 时使用完整 `requestId`。`RequestIdConflict` 表示不同参数占用了同一请求号，本次未提交。核对原回执和状态，不靠换号处理超时或未知结果。
 - **谈话金额** 出现 `确认当前金额` 时，用 `get_active_conversation` 核对提案和金额。仅当原授权明确涵盖该条件，才可用当前 `expected_conversation_key` 和展示的选项确认。未获授权停下询问。勿重按原发言，勿为退出而改选别的承诺。
+- **人员编号** 只用正整数。遇到编号为空、为 0 或 `unresolvedNames`，按全名重新查询并核对本人。球员名单 `squadTruncated=true` 时不能据此判定离队。职员先查 `search_database(entity="staff",query=全名)`，去掉岗位筛选。不得用同名人员或其他行的编号补位，不凭俱乐部空白判定自由身。
 - **核对操作对象** 弹窗和对话优先带回 `expected_dialog_key`、`expected_conversation_key`。回复必须传本题的 `option_index`，回执已有下一题时沿用新选项和键。报名可传 `expected_competition`，职员操作尽量传 `staff_id`。指定日期推进要传真实的 `target_date`，游戏一次继续可能跨多天，核对实际日期。等待状态变化时成对传 `after_rev` 和 `state_epoch`。
 - **名单与个人调整** 按 ID 去重。分页核对 `rosterKey`，遇到 `squadTruncated` 保留上次完整名单。个人临场调整同时传 `scope="player"`、`player_id` 和 `slot_index`。赛前按 `teamSubmitted` 和当前阶段判断是否真正提交。
 - **事件增量** 历史回放传 `timeout_seconds=0, history_mode="incremental"`，从上次 `cursorSeq` 继续，按 `hasMore` 逐页读取。遇到 `gap`、`cursorReset`、进程或比赛变化时重建基线。长等待可回传 `lineup_key`，遇到 `lineupUnchanged` 时复用上一份阵容。

@@ -31,6 +31,18 @@ internal static class McpArgumentRules
         var section = Text("section");
         switch (tool)
         {
+            case "get_player_detail":
+                if (Text("query")?.Trim() is { Length: > 0 } query)
+                {
+                    if (int.TryParse(query, out var queryId))
+                    {
+                        if (queryId <= 0 || Has("player_id") && args.GetProperty("player_id").GetInt32() != queryId)
+                            throw new ArgumentException("A numeric query must be positive and agree with player_id.");
+                    }
+                    else if (Text("player_name") is { } name && !query.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase))
+                        throw new ArgumentException("The name in query must match player_name.");
+                }
+                break;
             case "advance_game":
                 if (Text("mode") == "until_date") Date("target_date");
                 else Reject("target_date");

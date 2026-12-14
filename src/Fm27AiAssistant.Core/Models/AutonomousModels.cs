@@ -386,6 +386,7 @@ public sealed record StaffSearchSnapshot
     public bool IsPageOpen { get; init; }
     public int TotalMatches { get; init; }
     public List<StaffSearchResultEntry> Results { get; init; } = new();
+    public List<string> UnresolvedNames { get; init; } = new();
     public string? NavigationHint { get; init; }
     public string? Note { get; init; }
 }

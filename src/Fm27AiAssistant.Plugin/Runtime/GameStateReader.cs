@@ -369,7 +369,7 @@ internal static class GameStateReader
         var found = matches.FirstOrDefault();
         if (found is null)
         {
-            if (card is not null && Matches(card))
+            if (card is { PlayerId: > 0 } && Matches(card))
                 return EnrichWithOmniscientProfile(card, ref newlyBound);
             if (numeric && id > 0 && SquadRowPaths.TryGetValue(id, out var youthPath)
                 && youthPath.StartsWith($"fm27ai.g{_pullGen}.development.", StringComparison.Ordinal)
@@ -406,14 +406,14 @@ internal static class GameStateReader
                     }, ref newlyBound);
                 }
             }
-            var visible = ReadVisibleRecruitmentPlayers(squad, ref newlyBound).FirstOrDefault(Matches);
-            if (visible is not null)
+            var visibleMatches = ReadVisibleRecruitmentPlayers(squad, ref newlyBound).Where(Matches).Take(2).ToArray();
+            if (visibleMatches.Length > 1) return null;
+            if (visibleMatches is [var visible])
                 return EnrichWithOmniscientProfile(visible with { Source = "recruitment_row", ProfileOpened = false }, ref newlyBound);
             return numeric && id > 0 ? ReadBoundExternalPlayer(id, ref newlyBound) : null;
         }
         found = found with { Source = "squad", ProfileOpened = false };
-        if (card is not null && (card.PlayerId > 0 ? card.PlayerId == found.PlayerId :
-                found.Name.Equals(card.Name, StringComparison.OrdinalIgnoreCase)))
+        if (card is { PlayerId: > 0 } && card.PlayerId == found.PlayerId)
             found = found with { Source = "profile", ProfileOpened = true, Attributes = card.Attributes, UnknownScoutFields = card.UnknownScoutFields };
         return EnrichWithOmniscientProfile(
             found with { IndividualTraining = training.FirstOrDefault(p => p.PlayerId == found.PlayerId) },
@@ -903,6 +903,7 @@ internal static class GameStateReader
     {
         if (string.IsNullOrWhiteSpace(playerName)) return null;
         var expected = playerName.Trim();
+        (int PlayerId, string Path)? match = null;
         foreach (var (id, path) in SquadRowPaths)
         {
             if (string.IsNullOrWhiteSpace(path)) continue;
@@ -910,16 +911,26 @@ internal static class GameStateReader
             if (string.IsNullOrWhiteSpace(actualName))
                 actualName = BindingAccess.TryReadOrBindString($"{path}.LongName", ref bound);
             if (string.IsNullOrWhiteSpace(actualName)) continue;
-            var cleaned = BindingAccess.CleanRichText(actualName);
-            if (SamePlayerName(cleaned, expected) ||
-                cleaned.Contains(expected, StringComparison.OrdinalIgnoreCase) ||
-                expected.Contains(cleaned, StringComparison.OrdinalIgnoreCase))
-            {
-                if (ParseInt(BindingAccess.TryReadOrBindString($"{path}.UniqueId", ref bound)) == id)
-                    return (id, path);
-            }
+            if (id <= 0 || !SamePlayerName(BindingAccess.CleanRichText(actualName), expected) ||
+                ParseInt(BindingAccess.TryReadOrBindString($"{path}.UniqueId", ref bound)) != id) continue;
+            if (match != null) return null;
+            match = (id, path);
         }
-        return null;
+        return match;
+    }
+
+    internal static (int Id, string Name)? VerifiedContractPlayer(int? id, string? name, out bool bound)
+    {
+        bound = false;
+        if (id == null)
+        {
+            var match = FindVerifiedSquadPersonByName(name, ref bound);
+            return match.HasValue ? (match.Value.PlayerId, name!.Trim()) : null;
+        }
+        if (id <= 0 || VerifiedSquadPersonPath(id.Value, ref bound) is not { } path) return null;
+        var actual = BindingAccess.CleanRichText(BindingAccess.TryReadOrBindString($"{path}.Name", ref bound) ?? "").Trim();
+        if (actual.Length == 0 || !string.IsNullOrWhiteSpace(name) && !SamePlayerName(actual, name.Trim())) return null;
+        return (id.Value, actual);
     }
 
     private static string? ResolvePersonPath(PlayerSnapshot player)
@@ -3837,7 +3848,7 @@ internal static class GameStateReader
 
         // Capture visible PlayerCard (if user opened a scouted player profile) preserving exact/masked attribute ranges.
         var openCard = TryReadOpenPlayerCard(ref newlyBound);
-        if (openCard is not null && !squad.Any(p => string.Equals(p.Name, openCard.Name, StringComparison.OrdinalIgnoreCase)))
+        if (openCard is { PlayerId: > 0 } && !squad.Any(p => p.PlayerId == openCard.PlayerId))
         {
             candidates.Add(openCard);
         }
@@ -3845,9 +3856,7 @@ internal static class GameStateReader
         // Capture visible recruitment player database rows (scoped strictly to rows rendered in active game UI).
         foreach (var candidate in ReadVisibleRecruitmentPlayers(squad, ref newlyBound))
         {
-            if (!candidates.Any(existing =>
-                    (candidate.PlayerId > 0 && existing.PlayerId == candidate.PlayerId) ||
-                    string.Equals(existing.Name, candidate.Name, StringComparison.OrdinalIgnoreCase)))
+            if (!candidates.Any(existing => existing.PlayerId == candidate.PlayerId))
             {
                 candidates.Add(candidate);
             }
@@ -3872,7 +3881,7 @@ internal static class GameStateReader
             return results;
         }
 
-        var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenKeys = new HashSet<int>();
 
         foreach (var (path, node) in BindingAccess.WalkTree(50000))
         {
@@ -3894,16 +3903,13 @@ internal static class GameStateReader
             }
 
             var id = ParseInt(BindingAccess.TryReadOrBindString($"{itemPath}.binding.UniqueId", ref newlyBound));
-            if (id <= 0)
-            {
-                id = FindDescendantPositiveInt(node, "UniqueId", 80);
-            }
-            if (squad.Any(p => id > 0 ? p.PlayerId == id : string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)) ||
-                !seenKeys.Add(id > 0 ? $"#{id}" : name))
+            // Only the row's own person binding identifies the player. Other descendants include clubs.
+            if (id <= 0) continue;
+            if (squad.Any(p => p.PlayerId == id) || !seenKeys.Add(id))
             {
                 continue;
             }
-            if (id > 0 && BindingAccess.TryGetValue($"{itemPath}.binding")?.Get()?.TryCast<FM.UI.PersonReference>() is not null)
+            if (BindingAccess.TryGetValue($"{itemPath}.binding")?.Get()?.TryCast<FM.UI.PersonReference>() is not null)
             {
                 SquadRowPaths[id] = $"{itemPath}.binding";
             }
@@ -4091,7 +4097,7 @@ internal static class GameStateReader
         return new AttributeValue { Name = name, TextDescription = trimmed };
     }
 
-    private static StaffOverviewSnapshot ReadStaff(ref bool newlyBound)
+    internal static StaffOverviewSnapshot ReadStaff(ref bool newlyBound)
     {
         var currentStaff = new List<StaffMemberSnapshot>();
         var coverage = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -4228,7 +4234,7 @@ internal static class GameStateReader
             return results;
         }
 
-        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<(int, string)>();
         foreach (var (path, node) in BindingAccess.WalkTree(50000))
         {
             if (results.Count >= 25)
@@ -4254,16 +4260,9 @@ internal static class GameStateReader
                 continue;
             }
 
-            if (currentStaff.Any(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)) || !seenNames.Add(name))
-            {
-                continue;
-            }
-
             var id = ParseInt(BindingAccess.TryReadOrBindString($"{itemPath}.binding.UniqueId", ref newlyBound));
-            if (id <= 0)
-            {
-                id = FindDescendantPositiveInt(node, "UniqueId", 80);
-            }
+            if ((id > 0 && currentStaff.Any(s => s.StaffId == id)) || !seen.Add((id, name)))
+                continue;
 
             var job = FindDescendantString(node, "JobString", 100);
             if (string.IsNullOrWhiteSpace(job) || job == "-")
@@ -4428,12 +4427,6 @@ internal static class GameStateReader
         {
             return new List<string>();
         }
-    }
-
-    private static int FindDescendantPositiveInt(IReadOnlyNode root, string targetName, int maxNodes)
-    {
-        var raw = FindDescendantString(root, targetName, maxNodes);
-        return int.TryParse(raw, out var value) && value > 0 ? value : 0;
     }
 
     private static string? FindDescendantString(IReadOnlyNode root, string targetName, int maxNodes)

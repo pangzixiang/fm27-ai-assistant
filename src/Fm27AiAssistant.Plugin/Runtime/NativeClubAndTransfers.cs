@@ -1754,31 +1754,22 @@ internal static partial class NativeClubAndTransfers
         });
     }
 
-    private static StaffSearchSnapshot ReadSearchStaffOnMainThread(List<StaffSearchResultEntry> named, string? query, string? role, int limit)
+    private static StaffSearchSnapshot ReadSearchStaffOnMainThread(List<StaffSearchResultEntry> named, string? query,
+        string? role, int limit, out bool newlyBound)
     {
+        newlyBound = false;
         if (!NativeScreenNavigation.IsStaffSearchOpenOnMainThread())
             return new StaffSearchSnapshot { NavigationHint = "Navigate to 'staff' via navigate_to_screen first." };
-        var snap = GameStateReader.CaptureOnMainThread(out _);
-        var results = snap.Staff.CandidateStaff.Concat(snap.Staff.CurrentStaff)
-            .Select(s => new StaffSearchResultEntry
-            {
-                StaffId = s.StaffId, Name = s.Name, WageText = s.WageText,
-                Role = s.Role,
-                Club = s.IsCurrentClubStaff ? snap.Save.ClubName : string.Empty,
-                Summary = s.Department
-            })
-            .Concat(named)
-            .Where(s => (string.IsNullOrWhiteSpace(query) || s.Name.Contains(query, StringComparison.OrdinalIgnoreCase)) &&
-                        (string.IsNullOrWhiteSpace(role) || s.Role.Contains(role, StringComparison.OrdinalIgnoreCase)))
-            .DistinctBy(s => (s.StaffId, s.Name))
-            .ToList();
-
-        return new StaffSearchSnapshot
+        var club = GameStateReader.CaptureLightHeaderOnMainThread().Save.ClubName;
+        var staff = GameStateReader.ReadStaff(ref newlyBound);
+        var rows = staff.CandidateStaff.Concat(staff.CurrentStaff).Select(s => new StaffSearchResultEntry
         {
-            IsPageOpen = true,
-            TotalMatches = results.Count,
-            Results = results.Take(Math.Clamp(limit, 1, 50)).ToList()
-        };
+            StaffId = s.StaffId, Name = s.Name, WageText = s.WageText, Role = s.Role,
+            Club = s.IsCurrentClubStaff ? club : string.Empty, Summary = s.Department
+        });
+        var result = StaffSearchRules.Results(rows.Concat(named), query, role, limit);
+        newlyBound |= result.UnresolvedNames.Count > 0;
+        return result;
     }
 
     public static TransferOffersSnapshot ReadTransferOffersOnMainThread()
@@ -2008,6 +1999,7 @@ internal static partial class NativeClubAndTransfers
 
     private sealed record LastContractProposal
     {
+        public int Generation { get; init; } = GameStateReader.PullGen;
         public string Operation { get; init; } = string.Empty;
         public int? PlayerId { get; init; }
         public string? PlayerName { get; init; }
@@ -2052,30 +2044,6 @@ internal static partial class NativeClubAndTransfers
         };
     }
 
-    private static bool ContractPlayerMatches(string? query, string? livePlayerName, LastContractProposal? last)
-    {
-        if (string.IsNullOrWhiteSpace(query)) return true;
-        var trimmed = query.Trim();
-
-        if (!string.IsNullOrWhiteSpace(livePlayerName))
-        {
-            if (int.TryParse(trimmed, out var qid) && last?.PlayerId is { } lastId &&
-                !string.IsNullOrWhiteSpace(last.PlayerName) &&
-                (livePlayerName.Contains(last.PlayerName, StringComparison.OrdinalIgnoreCase) ||
-                 last.PlayerName.Contains(livePlayerName, StringComparison.OrdinalIgnoreCase)))
-                return lastId == qid;
-
-            return livePlayerName.Contains(trimmed, StringComparison.OrdinalIgnoreCase) ||
-                   trimmed.Contains(livePlayerName, StringComparison.OrdinalIgnoreCase);
-        }
-
-        if (last is null) return true;
-        if (int.TryParse(trimmed, out var id) && last.PlayerId is { } lid) return lid == id;
-        if (string.IsNullOrWhiteSpace(last.PlayerName)) return true;
-        return last.PlayerName.Contains(trimmed, StringComparison.OrdinalIgnoreCase) ||
-               trimmed.Contains(last.PlayerName, StringComparison.OrdinalIgnoreCase);
-    }
-
     private static string? FindPendingOfferMessageIdOnMainThread(string? player)
     {
         try
@@ -2086,7 +2054,7 @@ internal static partial class NativeClubAndTransfers
             {
                 var name = player.Trim();
                 var byPlayer = mustRespond.FirstOrDefault(m => m.Subject.Contains(name, StringComparison.OrdinalIgnoreCase));
-                if (byPlayer is not null) return byPlayer.MessageId;
+                return byPlayer?.MessageId;
             }
 
             var byTopic = mustRespond.FirstOrDefault(m =>
@@ -2107,7 +2075,7 @@ internal static partial class NativeClubAndTransfers
         var promisesVisible = false;
         var contractControlsVisible = false;
         var actions = new List<string>();
-        string? livePlayerName = null;
+        var reports = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string? rawAgentText = null;
         string? wageText = null;
         string? contractLength = null;
@@ -2147,11 +2115,11 @@ internal static partial class NativeClubAndTransfers
                     else if (el.name == "layout-tile-interaction-button")
                     {
                         var tileText = NativeGameFlow.ReadButtonText(btn).Trim();
-                        if (livePlayerName is null &&
-                            (tileText.StartsWith("球员报告", StringComparison.OrdinalIgnoreCase) ||
-                             tileText.StartsWith("Player Report", StringComparison.OrdinalIgnoreCase)))
+                        if ((tileText.StartsWith("球员报告", StringComparison.OrdinalIgnoreCase) ||
+                             tileText.StartsWith("Player Report", StringComparison.OrdinalIgnoreCase)) &&
+                            ContractNegotiationRules.ExtractPlayerNameFromReportTile(tileText) is { Length: > 0 } reportName)
                         {
-                            livePlayerName = ContractNegotiationRules.ExtractPlayerNameFromReportTile(tileText);
+                            reports.Add(reportName);
                         }
                         else if (playingTime is null &&
                                  (tileText.StartsWith("出场时间", StringComparison.OrdinalIgnoreCase) ||
@@ -2224,16 +2192,17 @@ internal static partial class NativeClubAndTransfers
         var panelVisible = termsVisible || promisesVisible || contractControlsVisible || hasContractActionButton;
         var agentComment = panelVisible ? ContractNegotiationRules.ExtractAgentComment(rawAgentText, actions) : null;
 
-        var last = _lastContractProposal;
-        var effectiveLast = last;
-        if (!panelVisible && effectiveLast is not null && !ContractPlayerMatches(playerQuery, null, effectiveLast))
+        var livePlayerName = reports.Count == 1 ? reports.Single() : null;
+        var effectiveLast = _lastContractProposal;
+        if (effectiveLast is not null &&
+            (!ContractNegotiationRules.CanReuseProposal(panelVisible, livePlayerName, effectiveLast.PlayerName,
+                GameStateReader.PullGen, effectiveLast.Generation) ||
+             !panelVisible && !ContractNegotiationRules.MatchesQuery(playerQuery, effectiveLast.PlayerId, effectiveLast.PlayerName)))
             effectiveLast = null;
 
-        var playerMatches = panelVisible
-            ? ContractPlayerMatches(playerQuery, livePlayerName, effectiveLast)
-            : true;
-        var effectivePlayerName = livePlayerName ?? effectiveLast?.PlayerName ?? playerQuery ?? string.Empty;
-        var pendingMessageId = FindPendingOfferMessageIdOnMainThread(effectivePlayerName);
+        var effectivePlayerName = panelVisible ? livePlayerName ?? string.Empty : effectiveLast?.PlayerName ?? playerQuery ?? string.Empty;
+        var playerMatches = !panelVisible || ContractNegotiationRules.MatchesQuery(playerQuery, effectiveLast?.PlayerId, livePlayerName);
+        var pendingMessageId = panelVisible && livePlayerName == null ? null : FindPendingOfferMessageIdOnMainThread(effectivePlayerName);
 
         var decision = NegotiationStageMapper.Evaluate(new ContractNegotiationInputs
         {
@@ -2317,27 +2286,6 @@ internal static partial class NativeClubAndTransfers
         }
         catch { }
         return false;
-    }
-
-    public static async Task<GameActionApplyResult> ExecuteManageContractOfferAsync(ActionStep step, CancellationToken ct)
-    {
-        var op = step.Parameters.GetValueOrDefault("operation", string.Empty).Trim().ToLowerInvariant();
-        var ok = await MainThreadDispatcher.RunAsync(() =>
-        {
-            if (op is "submit_offer" or "finalize" or "set_promises")
-                return ClickButtonWithEvent("SpeakToAction");
-            if (op == "walk_away")
-                return ClickButtonWithEvent("EventFmxExitNegotiations") || ClickButtonWithEvent("EventFmxWithdrawContractNegotiationProcess");
-            return false;
-        }, ct);
-        await Task.Delay(450, ct);
-        RecordContractProposal(step, op, ok);
-        return new GameActionApplyResult
-        {
-            Submitted = ok,
-            ObservedStatus = ok ? VerificationStatus.Applied : VerificationStatus.Failed,
-            Message = ok ? $"Contract negotiation '{op}' executed." : $"Could not execute contract operation '{op}' in current state."
-        };
     }
 
     public static StaffResponsibilitiesSnapshot ReadStaffResponsibilitiesOnMainThread()

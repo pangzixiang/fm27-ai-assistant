@@ -28,6 +28,25 @@ public sealed record ContractPanelClassification
 /// </summary>
 public static class ContractNegotiationRules
 {
+    public static bool SamePlayer(string? left, string? right) =>
+        !string.IsNullOrWhiteSpace(left) && string.Equals(left.Trim(), right?.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    public static bool MatchesQuery(string? query, int? id, string? name) =>
+        string.IsNullOrWhiteSpace(query) || (int.TryParse(query.Trim(), out var requested)
+            ? requested > 0 && requested == id : SamePlayer(name, query));
+
+    // The live report is independent of the last command. A new, ambiguous or unreadable
+    // report must never acquire a previous negotiation's ID or submission state.
+    public static bool CanReuseProposal(bool panelVisible, string? reportName, string? previousName,
+        int generation, int previousGeneration) =>
+        generation == previousGeneration && (!panelVisible || SamePlayer(reportName, previousName));
+
+    public static bool MatchesTarget(ContractNegotiationSnapshot panel, int? id, string? name) =>
+        panel.IsActive && !panel.PlayerMismatch && panel.StaffId == null && panel.StaffName == null &&
+        !string.IsNullOrWhiteSpace(panel.PlayerName) &&
+        (id is null || id > 0 && panel.PlayerId == id) &&
+        (string.IsNullOrWhiteSpace(name) || SamePlayer(panel.PlayerName, name));
+
     private static readonly string[] ConfirmPromisesLabels =
     [
         "确定承诺", "确认承诺", "进入合同谈判", "进行合同谈判", "合同谈判", "建议承诺", "提供承诺",
