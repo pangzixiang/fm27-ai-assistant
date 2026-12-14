@@ -81,9 +81,17 @@ def report_receipts(db, admission):
 
 def agreed_transfer_refusal(tool, op, value):
     """A single verified renewal menu can report a transfer lock as Failed."""
+    # A receipt for an earlier turn has no matching proposal in this transcript.
+    timing = value.get("timing")
+    renewal = tool == "propose_contract_offer" and op == "start_renewal"
+    historical = (
+        tool == "check_proposal"
+        and value.get("proposalId")
+        and isinstance(timing, dict)
+        and timing.get("name") == "propose_contract_offer"
+    )
     if not (
-        tool == "propose_contract_offer"
-        and op == "start_renewal"
+        (renewal or historical)
         and value.get("status") == "Failed"
         and value.get("totalSteps") == 1
         and value.get("completedSteps") == 0
@@ -176,6 +184,37 @@ def missing(messages):
         op = op if isinstance(op, str) and TOOL.fullmatch(op) else ""
         data = value.get("data") or {}
         symptom = ""
+        # Keep a read-only identity mismatch separate from all write failures.
+        # Resolve only a shortened-name lookup followed by the verified full name.
+        if (
+            tool == "manage_shortlist_and_scouting"
+            and op == "get_scout_report"
+            and value.get("submitted") is False
+        ):
+            player, name = args.get("player_id"), args.get("player_name")
+            details = value.get("details")
+            if type(player) is int and player > 0 and isinstance(name, str) and name:
+                if status == "Failed" and value.get("message") == (
+                    "Could not verify this profile. Provide the permanent player_id and exact name."
+                ):
+                    pid = ("scout_read", player, name)
+                elif (
+                    status == "Applied"
+                    and value.get("ok") is True
+                    and isinstance(details, dict)
+                    and details.get("id") == player
+                    and details.get("name") == name
+                ):
+                    for key in list(problems):
+                        marker = key[3]
+                        if (
+                            key[:3] == (tool, op, "Failed")
+                            and isinstance(marker, tuple)
+                            and marker[:2] == ("scout_read", player)
+                            and marker[2] != name
+                            and marker[2] in name
+                        ):
+                            problems.pop(key)
         if agreed_transfer_refusal(tool, op, value):
             problems.pop((tool, op, "Unverified", pid), None)
             continue
@@ -213,7 +252,7 @@ def missing(messages):
             info = (
                 value.get("summary") or value.get("message") or value.get("error") or ""
             )
-            if pid:
+            if pid and not isinstance(pid, tuple):
                 info = f"proposalId={pid} {info}"
             if args.get("request_id"):
                 info = f"request_id={args['request_id']} {info}"

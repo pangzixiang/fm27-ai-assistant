@@ -74,6 +74,12 @@ class Reports(unittest.TestCase):
         )
         self.call("check_proposal", {}, failed)
         self.assertFalse(missing(self.messages))
+        self.messages.clear()
+        previous = {**failed, "timing": {"name": "propose_contract_offer"}}
+        self.call("check_proposal", {"proposal_id": "p"}, previous)
+        self.assertFalse(missing(self.messages))
+        self.call("check_proposal", {"proposal_id": "p"}, failed)
+        self.assertTrue(missing(self.messages))
         for bad in (
             {"completedSteps": 1},
             {"steps": []},
@@ -106,6 +112,45 @@ class Reports(unittest.TestCase):
             failed,
             "【工具故障】propose_contract_offer unexpected dialog",
         )
+        self.assertTrue(missing(self.messages))
+
+    def test_scout_abbreviation_only_clears_after_verified_read_of_same_player(self):
+        tool = "manage_shortlist_and_scouting"
+        args = {
+            "operation": "get_scout_report",
+            "player_id": 42,
+            "player_name": "Smith",
+        }
+        failed = {
+            "status": "Failed",
+            "submitted": False,
+            "message": "Could not verify this profile. Provide the permanent player_id and exact name.",
+        }
+        full = {**args, "player_name": "John Smith"}
+        ok = {
+            "ok": True,
+            "status": "Applied",
+            "submitted": False,
+            "details": {"id": 42, "name": "John Smith"},
+        }
+        self.call(tool, args, failed)
+        self.call(tool, full, {**ok, "details": {"id": 43, "name": "John Smith"}})
+        self.assertTrue(missing(self.messages))
+        self.call(tool, full, ok)
+        self.assertFalse(missing(self.messages))
+        for fields in (
+            {"operation": "scout_player"},
+            {"player_id": 41},
+            {"player_name": "John Smith"},
+            {"player_name": "Other"},
+        ):
+            self.messages.clear()
+            self.call(tool, {**args, **fields}, failed)
+            self.call(tool, full, ok)
+            self.assertTrue(missing(self.messages))
+        self.messages.clear()
+        self.call(tool, args, {**failed, "submitted": True})
+        self.call(tool, full, ok)
         self.assertTrue(missing(self.messages))
 
     def test_five_independent_problems_and_partial_reports(self):
