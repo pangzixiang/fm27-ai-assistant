@@ -844,6 +844,32 @@ class Reports(unittest.TestCase):
         self.call("report_issue", args, {"ok": True, "issueId": "012345abcd"})
         self.assertFalse(missing(self.messages))
 
+    def test_tactic_wizard_refusal_does_not_hide_a_failed_cancel(self):
+        def wizard(pid, status):
+            self.call(
+                "propose_setup_wizard",
+                {"target": "tactics", "request_id": pid},
+                {"proposalId": pid, "status": "Processing"},
+            )
+            self.call(
+                "check_proposal",
+                {"proposal_id": pid},
+                {
+                    "proposalId": pid,
+                    "status": status,
+                    "summary": "战术向导第 3 步（无球阵型）",
+                },
+            )
+
+        wizard("1111111111", "Rejected")
+        wizard("2222222222", "Applied")
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        wizard("3333333333", "Failed")
+        wizard("4444444444", "Applied")
+        faults = missing(self.messages, **self.round_opts)
+        self.assertEqual(list(faults), [("propose_setup_wizard", "", "Failed")])
+        self.assertIn("3333333333", next(iter(faults.values()))[1])
+
     def test_normal_rejections_waits_and_successful_recheck_do_not_create_tickets(self):
         for status in (
             "Busy",

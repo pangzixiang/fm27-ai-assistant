@@ -164,6 +164,14 @@ def verify_exit(client, job, filename, confirming=False):
         not status.get("busyTool") and not status.get("activeProposalId"),
         "游戏正在执行其他操作。",
     )
+    # A paused branch rejects respond_dialog even under supervised policy.
+    # Check before opening a modal and again before attempting to answer it.
+    if status.get("blockingIssueId") or status.get("gameplayPaused"):
+        raise Blocked(
+            "故障工单已暂停游戏操作，网页未确认退出。请在游戏机上检查弹窗。"
+            if confirming
+            else "故障工单已暂停游戏操作，网页未发送退出请求。请先处理工单或在游戏机上正常退出。"
+        )
     flow = client.read("get_game_flow_state")["data"]
     require(
         not any(

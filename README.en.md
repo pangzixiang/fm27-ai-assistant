@@ -4,6 +4,10 @@
 
 An MCP server for Football Manager 27 on Windows. Open the game from Steam and use your own agent session for game data and previews. After you confirm a change, the MCP submits it and reads back the result from FM27.
 
+## v2.3.15
+
+Use a tactical preset for `style` and set mentality separately. Choose in-possession and out-of-possession formations from their respective lists. If a choice is unavailable, the wizard reports `Rejected` only after verifying cancellation and checking the original tactic slots and formations.
+
 ## v2.3.14
 
 On FM27 `27.2.1.2536568` (Steam build `27314995`), the plugin loaded a single-player test career, saved it under a new name and verified the result in game and on disk. The career dashboard now identifies the Denuvo activation prompt.

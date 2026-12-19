@@ -2,6 +2,14 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.15 的战术向导
+
+用 `get_tactics(section="overview")` 核实空槽和当前战术。`propose_setup_wizard(target="tactics")` 的 `style` 使用向导预设，如「快速防反」。心态「积极进取」用 `propose_tactic_change(operation="set_mentality")` 单独调整。`ip_formation` 和 `oop_formation` 分别取对应阶段的完整名称。有球可选的阵型在无球阶段可能没有同名选项。
+
+向已有战术的存档添加战术时，若选项稳定可读且所需选项不可用，助教尝试取消自己打开的向导。阵型阶段还要读到「所有」列表。游戏确认退出向导，同档同日三个槽位、激活战术及两阶段阵型均未变化，才将该拒绝记为 `Rejected`，`submittedToGame=false`。前面步骤的选择只在向导草稿中。核对 `steps` 的原因、可选项和前后回读，再用 `get_tactics` 检查。若仍有授权，可以按可选项提出不同方案。成功后核实实际槽位和两个阵型，游戏显示的名称可能不同。
+
+`Processing` 先按原编号查 `check_proposal`。选项未加载、取消无法核实、部分执行或结果未知仍按故障流程处理。勿根据摘要、后续一次成功或已保存的事实重试原操作。
+
 ## 2.3.13 的职员隐藏属性
 
 先用职员搜索取得同一行的正编号和完整姓名，再传 `get_ige(mode="hidden_profile",target_type="staff",target_id=职员编号,target_name=全名)`。允许导航时按全名重新定位，按编号排除同名者。未给编号且全名匹配多名职员时终止。指定 `open_panel=false` 只检查现有面板。成功时核对 `data.targetId`、`targetTitle`、`activeTabs` 和 `fields`。

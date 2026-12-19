@@ -124,6 +124,38 @@ public static class TacticCreationRules
         return bestScore > 0 ? best : -1;
     }
 
+    // The recommended tab alone cannot prove a formation is unavailable.
+    public static bool IsUnavailableWizardOption(int stage, string wanted, IReadOnlyList<string> labels, bool switchedToAll)
+    {
+        if (string.IsNullOrWhiteSpace(wanted) || labels.Count < 2 || labels.Any(string.IsNullOrWhiteSpace) ||
+            MatchWizardOptionIndex(labels, wanted) >= 0) return false;
+        return stage switch
+        {
+            0 => labels.All(label => !FormationPattern.IsMatch(label)),
+            1 or 2 => switchedToAll && labels.Count > 3 && labels.All(FormationPattern.IsMatch),
+            _ => false
+        };
+    }
+
+    /// <summary>Only a known empty slot and unchanged, complete tactics can prove cancellation.</summary>
+    public static bool VerifyWizardCancellation(GameSnapshot before, GameSnapshot after)
+    {
+        var original = before.Tactic;
+        var current = after.Tactic;
+        return before.Save.IsLoaded && before.Save.SaveBranchKey == after.Save.SaveBranchKey &&
+            !string.IsNullOrWhiteSpace(before.CurrentDate) && before.CurrentDate == after.CurrentDate &&
+            before.CanApplyWrites && after.CanApplyWrites && !before.Match.IsDuringMatch && !after.Match.IsDuringMatch &&
+            original.TacticCount is 1 or 2 && original.TacticCount == current.TacticCount &&
+            original.TacticSlots.Count == 3 && original.TacticSlots.Count(s => s.Valid) == original.TacticCount &&
+            original.TacticSlots.Select(s => s.Slot).SequenceEqual(new[] { 1, 2, 3 }) &&
+            original.TacticSlots.All(s => s.AvailabilityKnown && s.Active == (s.Slot == original.ActiveSlot + 1)) &&
+            original.TacticSlots.Any(s => s.Active && s.Valid) && original.TacticSlots.SequenceEqual(current.TacticSlots) &&
+            original.ActiveSlot == current.ActiveSlot && !string.IsNullOrWhiteSpace(original.TacticName) &&
+            original.TacticName == current.TacticName &&
+            !string.IsNullOrWhiteSpace(original.InPossessionFormation) && original.InPossessionFormation == current.InPossessionFormation &&
+            !string.IsNullOrWhiteSpace(original.OutOfPossessionFormation) && original.OutOfPossessionFormation == current.OutOfPossessionFormation;
+    }
+
     /// <summary>Verifies that a new tactic really landed in a previously empty slot.</summary>
     public static bool VerifyNewTacticCreated(int beforeValidCount, int afterValidCount, bool wizardCompleted,
         bool hasTacticNow, bool runQuickPick, int namedStarters)

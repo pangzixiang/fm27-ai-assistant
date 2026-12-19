@@ -80,6 +80,32 @@ class TestGame(unittest.TestCase):
             )
         )
 
+    @patch("game.remote")
+    def test_fault_pause_stops_before_opening_or_confirming_exit(self, desktop):
+        self.job.request.update(
+            action="exit",
+            phase="queued",
+            fresh=True,
+            online=True,
+            instance="1-2",
+            revision=1,
+        )
+        self.job.c.execute.return_value.rowcount = 1
+        for key, value in (("blockingIssueId", "1234567890"), ("gameplayPaused", True)):
+            with self.subTest(key=key), patch.dict(self.status, {key: value}):
+                with self.assertRaisesRegex(Blocked, "工单.*未发送退出"):
+                    self.job.run()
+                with (
+                    patch.dict(self.flow, activeDialog=DIALOG),
+                    self.assertRaisesRegex(Blocked, "工单.*未确认退出"),
+                ):
+                    self.job.close(self.client)
+        desktop.assert_not_called()
+        self.job.c.execute.assert_not_called()
+        self.assertFalse(
+            any(n in ("set_autonomy_policy", "respond_dialog") for n, _ in self.calls)
+        )
+
     def test_busy_and_matches_block_before_desktop(self):
         for k in (
             "isProcessing",

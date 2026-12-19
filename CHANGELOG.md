@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.15] - 2026-12-20
+
+- 在空槽建战术时，若向导没有指定选项，先核实可选列表、向导取消结果和原战术。确认未创建才返回 `Rejected` 和该阶段的实际选项。无法核实时保留故障回执。
+- 助教站在请求退出及确认弹窗前检查分支故障暂停状态，避免打开网页无法确认的退出弹窗。
+
 ## [2.3.14] - 2026-12-19
 
 - 助教站区分未适配构建、等待 Denuvo 激活、尚未发出读档请求和已发出但无法核实。暂停续接时，重新打开页面仍可检查启动阻塞。

@@ -1360,9 +1360,10 @@ internal static partial class GameActionExecutor
 
         var chosenSummary = new List<string>();
         var beforeSnap = await MainThreadDispatcher.RunAsync(GameStateReader.CaptureOnMainThread, cancellationToken);
-        var beforeSummary = beforeSnap.Tactic.ActiveSlot < 0
+        static string Describe(TacticSnapshot tactic) => tactic.ActiveSlot < 0
             ? "未初始化战术槽"
-            : $"{beforeSnap.Tactic.TacticName} ({beforeSnap.Tactic.InPossessionFormation}/{beforeSnap.Tactic.OutOfPossessionFormation}) 首发={beforeSnap.Tactic.Starters.Count(s => !string.IsNullOrWhiteSpace(s.PlayerName))}";
+            : $"{tactic.TacticName} ({tactic.InPossessionFormation}/{tactic.OutOfPossessionFormation}) 首发={tactic.Starters.Count(s => !string.IsNullOrWhiteSpace(s.PlayerName))}";
+        var beforeSummary = Describe(beforeSnap.Tactic);
 
         var beforeValidCount = beforeSnap.Tactic.TacticSlots.Count > 0
             ? beforeSnap.Tactic.TacticSlots.Count(s => s.Valid)
@@ -1376,7 +1377,8 @@ internal static partial class GameActionExecutor
 
         // 1. Check if the Tactic Creator wizard is already open; if not, open it for the right context.
         var stage = await MainThreadDispatcher.RunAsync(ReadTacticCreatorStage, cancellationToken);
-        if (stage is null && creatingInEmptySlot)
+        var openingEmptySlot = stage is null && creatingInEmptySlot;
+        if (openingEmptySlot)
         {
             // A tactic already exists: navigate to tactics and open the wizard exclusively via the add-data menu.
             await MainThreadDispatcher.RunAsync(() => FindDropdownByBinding("add-data") is not null ||
@@ -1426,48 +1428,52 @@ internal static partial class GameActionExecutor
                 var wanted = s < picks.Length ? picks[s] : string.Empty;
                 if (s == 0 && wanted == "自定") wanted = "空白";
                 string? pickedLabel = null;
-                string? optionError = null;
+                string[] options = [];
                 var switchedToAllTab = false;
+                var stable = false;
                 for (var attempt = 0; attempt < 16 && pickedLabel is null; attempt++)
                 {
-                    pickedLabel = await MainThreadDispatcher.RunAsync(() => TrySelectTacticCreatorOption(wanted, out optionError), cancellationToken);
-                    if (pickedLabel is null)
+                    var previous = options;
+                    pickedLabel = await MainThreadDispatcher.RunAsync(() => TrySelectTacticCreatorOption(wanted, out options), cancellationToken);
+                    if (pickedLabel is not null) break;
+                    stable = options.Length > 0 && options.SequenceEqual(previous);
+                    if (s == 0 && stable) break;
+                    // Formation stages initially show only the three recommendations.
+                    if (s >= 1 && options.Length > 0 && !switchedToAllTab && !string.IsNullOrWhiteSpace(wanted))
                     {
-                        if (!string.IsNullOrWhiteSpace(optionError))
+                        switchedToAllTab = await MainThreadDispatcher.RunAsync(TrySwitchTacticCreatorToAllTab, cancellationToken);
+                        if (switchedToAllTab)
                         {
-                            // Stages 1 & 2 default to the "建议" (Recommended) tab with only 3 formations;
-                            // switch to the "所有" (All) tab once so any formation (e.g. 3-5-2) can be selected.
-                            if (s >= 1 && !switchedToAllTab && !string.IsNullOrWhiteSpace(wanted))
-                            {
-                                switchedToAllTab = await MainThreadDispatcher.RunAsync(TrySwitchTacticCreatorToAllTab, cancellationToken);
-                                if (switchedToAllTab)
-                                {
-                                    optionError = null;
-                                    await Task.Delay(350, cancellationToken);
-                                    continue;
-                                }
-                            }
-                            if (s == 0) break;
+                            options = [];
+                            stable = false;
+                            await Task.Delay(350, cancellationToken);
+                            continue;
                         }
-                        await Task.Delay(250, cancellationToken);
                     }
+                    await Task.Delay(250, cancellationToken);
                 }
 
                 if (pickedLabel is null)
                 {
-                    if (creatingInEmptySlot)
-                    {
-                        await MainThreadDispatcher.RunAsync(() => TryPressButtonByPluginEvent("EventFmxTacticCreatorCancel"), cancellationToken);
-                    }
+                    var cancelled = creatingInEmptySlot && await MainThreadDispatcher.RunAsync(() =>
+                        ReadTacticCreatorStage() == s && TryPressButtonByPluginEvent("EventFmxTacticCreatorCancel"), cancellationToken);
+                    var unavailable = stable && TacticCreationRules.IsUnavailableWizardOption(s, wanted, options, switchedToAllTab);
+                    var unchanged = cancelled && openingEmptySlot && stage == 0 && unavailable
+                        ? await ReadCancelledTacticAsync(beforeSnap, cancellationToken)
+                        : null;
+                    var reason = options.Length > 0
+                        ? $"战术向导第 {s + 1} 步（{new[] { "战术风格", "有球阵型", "无球阵型" }[s]}）：向导未找到与「{wanted}」匹配的选项；当前可选项：{string.Join(" · ", options)}" +
+                            (chosenSummary.Count > 0 ? $"。此前已选择：{string.Join(" → ", chosenSummary)}。" : "")
+                        : $"战术向导第 {s + 1} 步未能找到可选项（请确认处于 FM27 战术创建向导页面）。";
+                    // Earlier steps modify the wizard draft. Only a verified cancellation
+                    // proves that no tactic was committed, even after selecting a style.
                     return new GameActionApplyResult
                     {
-                        Submitted = chosenSummary.Count > 0,
-                        ObservedStatus = VerificationStatus.Failed,
-                        Message = !string.IsNullOrWhiteSpace(optionError)
-                            ? $"战术向导第 {s + 1} 步（{new[] { "战术风格", "有球阵型", "无球阵型" }[s]}）：{optionError}" +
-                                (chosenSummary.Count > 0 ? $"。此前已选择：{string.Join(" → ", chosenSummary)}。" : "")
-                            : $"战术向导第 {s + 1} 步未能找到可选项（请确认处于 FM27 战术创建向导页面）。",
-                        ReadbackBefore = beforeSummary
+                        Submitted = unchanged is null && chosenSummary.Count > 0,
+                        ObservedStatus = unchanged is not null ? VerificationStatus.Rejected : VerificationStatus.Failed,
+                        Message = unchanged is not null ? reason + " 已核实向导取消，未创建战术。请按本阶段可选项调整参数。" : reason,
+                        ReadbackBefore = beforeSummary,
+                        ReadbackAfter = unchanged is not null ? Describe(unchanged) : null
                     };
                 }
 
@@ -1605,18 +1611,35 @@ internal static partial class GameActionExecutor
         };
     }
 
-    private static int? ReadTacticCreatorStage()
+    private static async Task<TacticSnapshot?> ReadCancelledTacticAsync(GameSnapshot before, CancellationToken cancellationToken)
     {
-        var isCreating = false;
+        for (var attempt = 0; attempt < 6; attempt++)
+        {
+            await Task.Delay(250, cancellationToken);
+            var unchanged = await MainThreadDispatcher.RunAsync(() =>
+            {
+                // A missing stage may also mean the binding is still loading.
+                if (ReadTacticCreatorState().Creating is not false) return null;
+                var after = GameStateReader.CaptureViewOnMainThread(SnapshotView.Tactics, out _);
+                return TacticCreationRules.VerifyWizardCancellation(before, after) ? after.Tactic : null;
+            }, cancellationToken);
+            if (unchanged is not null) return unchanged;
+        }
+        return null;
+    }
+
+    private static int? ReadTacticCreatorStage() => ReadTacticCreatorState().Stage;
+
+    private static (bool? Creating, int? Stage) ReadTacticCreatorState()
+    {
+        bool? isCreating = null;
         int? stage = null;
         foreach (var (_, node) in BindingAccess.WalkTree(50000))
         {
             if (node.Name == "IsCreatingTactic" && node.Value is { IsNull: false } v1)
             {
-                if (string.Equals(BindingAccess.FormatTypedValue(v1), "True", StringComparison.OrdinalIgnoreCase))
-                {
-                    isCreating = true;
-                }
+                if (bool.TryParse(BindingAccess.FormatTypedValue(v1), out var active))
+                    isCreating = active || isCreating == true;
             }
             else if (node.Name == "TacticCreatorCurrentStage" && node.Value is { IsNull: false } v2)
             {
@@ -1627,7 +1650,7 @@ internal static partial class GameActionExecutor
             }
         }
 
-        return isCreating ? stage : null;
+        return (isCreating, isCreating == true ? stage : null);
     }
 
     private static bool TryOpenTacticCreatorWizard(bool preferAddMenu = false)
@@ -1735,9 +1758,9 @@ internal static partial class GameActionExecutor
         }
     }
 
-    private static string? TrySelectTacticCreatorOption(string wanted, out string? errorMessage)
+    private static string? TrySelectTacticCreatorOption(string wanted, out string[] unavailableOptions)
     {
-        errorMessage = null;
+        unavailableOptions = [];
 
         // Only the creator controls on the visible stage supply selectable options.
         var radioCandidates = new List<(SIRadioGroup Group, List<string> Labels)>();
@@ -1847,7 +1870,7 @@ internal static partial class GameActionExecutor
         var selected = MatchOptionIndex(available, wanted);
         if (selected < 0)
         {
-            errorMessage = $"向导未找到与「{wanted}」匹配的选项；当前可选项：{string.Join(" · ", available.Distinct())}";
+            unavailableOptions = available.Distinct().ToArray();
             return null;
         }
         options[selected].Select();
