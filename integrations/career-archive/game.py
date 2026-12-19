@@ -99,26 +99,25 @@ def observe_desktop(conn, *, user_request=False):
         instance = remote("status")
     except Blocked:
         instance = "offline"
-    observed = conn.execute(
-        """UPDATE game_control SET seen_at=now(),instance=%s,
-        revision=revision+CASE WHEN instance<>%s AND phase='idle' THEN 1 ELSE 0 END,
-        reason=CASE WHEN instance<>%s AND phase='idle' THEN '' ELSE reason END
-        WHERE singleton RETURNING instance,revision,phase,reason""",
-        (instance, instance, instance),
-    ).fetchone()
-    # A process can outlive the launch timeout. Recheck only on visible page
-    # refreshes and never overwrite a recent action receipt or a new command.
-    if (
-        user_request
-        and row["paused"]
-        and observed["phase"] == "idle"
-        and PROCESS.fullmatch(instance)
-    ):
+    # A process can outlive the launch timeout. Finish the probe before
+    # publishing seen_at so the first fresh response includes the diagnosis.
+    hint = None
+    if user_request and row["paused"] and PROCESS.fullmatch(instance):
         try:
             hint = startup_hint(instance)
         except Blocked:
-            return observed  # Process changed between the two observations.
-        if hint or observed["reason"] == ACTIVATION:
+            return  # The process changed. Leave the cached observation stale.
+
+    with conn.transaction():
+        observed = conn.execute(
+            """UPDATE game_control SET seen_at=now(),instance=%s,
+            revision=revision+CASE WHEN instance<>%s AND phase='idle' THEN 1 ELSE 0 END,
+            reason=CASE WHEN instance<>%s AND phase='idle' THEN '' ELSE reason END
+            WHERE singleton RETURNING instance,revision,phase,reason""",
+            (instance, instance, instance),
+        ).fetchone()
+        # Preserve recent action receipts and commands queued during the probe.
+        if hint is not None and (hint or observed["reason"] == ACTIVATION):
             conn.execute(
                 """UPDATE game_control SET reason=%s,changed_at=now()
                 WHERE singleton AND phase='idle' AND revision=%s AND instance=%s

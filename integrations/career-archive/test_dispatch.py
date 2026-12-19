@@ -335,6 +335,28 @@ class QueueTests(unittest.TestCase):
             self.w.game.observe_desktop(self.c, user_request=True)
         desktop.assert_called_once_with("status")
 
+    def test_idle_hint_is_ready_when_the_observation_becomes_fresh(self):
+        def reading(action, target=None):
+            if action == "status":
+                return "1-2"
+            self.assertIsNone(
+                self.c.execute("SELECT seen_at FROM game_control").fetchone()["seen_at"]
+            )
+            return "activation"
+
+        with patch("game.remote", side_effect=reading):
+            self.w.game.observe_desktop(self.c, user_request=True)
+        row = self.c.execute("SELECT seen_at,reason FROM game_control").fetchone()
+        self.assertIsNotNone(row["seen_at"])
+        self.assertEqual(row["reason"], self.w.game.ACTIVATION)
+
+    def test_idle_probe_does_not_publish_a_replaced_process(self):
+        with patch("game.remote", side_effect=["1-2", "changed"]):
+            self.w.game.observe_desktop(self.c, user_request=True)
+        row = self.c.execute("SELECT seen_at,instance FROM game_control").fetchone()
+        self.assertIsNone(row["seen_at"])
+        self.assertEqual(row["instance"], "off")
+
     def test_idle_hint_leaves_a_new_command_untouched(self):
         def reading(action, target=None):
             if action == "status":
