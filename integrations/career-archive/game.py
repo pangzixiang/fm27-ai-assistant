@@ -14,7 +14,7 @@ from collector import MCP
 from dispatch_proof import Blocked, current_file, ledger, require, stamp
 
 LOG = logging.getLogger("fm27.game")
-ACTIVATION = "FM27 等待官方联网验证，请在游戏机上完成验证。"
+ACTIVATION = "FM27 正在等待 Denuvo 激活，请在游戏机上按提示完成。"
 STATUS = """SELECT *,coalesce(seen_at>now()-interval '75 seconds',false) AS online,
             changed_at>now()-interval '24 seconds' AS fresh FROM game_control WHERE singleton"""
 PROCESS = re.compile(r"[1-9][0-9]{0,9}-[1-9][0-9]{0,18}")
@@ -377,7 +377,7 @@ class Game:
             time.sleep(2)
         if activating:
             raise Blocked(
-                "FM27 曾提示联网验证，等待游戏响应已超时。网页未发送读档请求，请在游戏机上检查。"
+                "FM27 曾提示 Denuvo 激活，等待游戏响应已超时。网页未发送读档请求，请在游戏机上检查。"
             )
         if not sent:
             raise Blocked(

@@ -6,7 +6,7 @@ An MCP server for Football Manager 27 on Windows. Open the game from Steam and u
 
 ## v2.3.14
 
-Adds support for Steam build `27314995`. If FM27 starts after a Steam update but the assistant cannot connect, check the startup log described below.
+The plugin passed file verification and loaded during startup on FM27 `27.2.1.2536568` (Steam build `27314995`). In-game save loading and writes still need live verification. The career dashboard now identifies the Denuvo activation prompt.
 
 ## v2.3.13
 
@@ -75,7 +75,7 @@ Download the full package and checksum from the [v2.1.7 release](https://github.
 3. Start FM27 from Steam and load a career. The interface plugin starts the MCP once the game interface is ready. The MCP exits when FM27 closes.
 4. Add a Streamable HTTP MCP in your chosen client at `http://127.0.0.1:5728/mcp`. Manage projects, models and conversations in the client.
 
-Startup diagnostics are in `%LOCALAPPDATA%\FM27AiAssistant\bootstrap.log` and `mcp.log`. The loader checks game file fingerprints for FM27 `27.1.1.2511875` (Steam Build `26797085`), `27.2.0.2531741` (Steam Build `27154886`), and Steam Build `27314995`. A new build starts the game and records that it is awaiting validation. With FM27 closed, `disable-mod.ps1` pauses the loader and `enable-mod.ps1` restores it.
+Startup diagnostics are in `%LOCALAPPDATA%\FM27AiAssistant\bootstrap.log` and `mcp.log`. The loader checks game file fingerprints for FM27 `27.1.1.2511875` (Steam Build `26797085`), `27.2.0.2531741` (Steam Build `27154886`), and `27.2.1.2536568` (Steam Build `27314995`). A new build starts the game and records that it is awaiting validation. With FM27 closed, `disable-mod.ps1` pauses the loader and `enable-mod.ps1` restores it.
 
 Both Skills are installed under `BepInEx\fm27-mcp\skills`. Import the folders into your chosen Agent project. Use `fm27-mcp-use` to connect, check the active save, preview actions and reconnect. [Usage Skill](skills/fm27-mcp-use/SKILL.md)
 

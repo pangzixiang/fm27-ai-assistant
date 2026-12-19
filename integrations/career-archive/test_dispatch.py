@@ -304,7 +304,7 @@ class QueueTests(unittest.TestCase):
             )
             row = self.c.execute("select * from game_control").fetchone()
             self.assertEqual(row["instance"], "1-2")
-            self.assertIn("联网验证", row["reason"])
+            self.assertIn("Denuvo 激活", row["reason"])
         self.c.execute("UPDATE game_control SET seen_at=NULL")
         with patch("game.remote", side_effect=["1-2", "unknown"]):
             self.w.game.observe_desktop(self.c, user_request=True)

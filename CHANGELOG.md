@@ -5,6 +5,7 @@ Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATC
 
 ## [2.3.14] - 2026-12-19
 
+- 助教站区分未适配构建、等待 Denuvo 激活、尚未发出读档请求和已发出但无法核实。暂停续接时，重新打开页面仍可检查启动阻塞。
 - 增加 Steam 构建 `27314995` 的兼容性校验。启动前仍逐项核对游戏程序、GameAssembly 和元数据的 SHA-256。
 
 ## [2.3.13] - 2026-12-14

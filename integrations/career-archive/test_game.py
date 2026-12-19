@@ -166,7 +166,7 @@ class TestGame(unittest.TestCase):
             self.assertIn("2033-05-29", self.job.start())
         remote.assert_called_once_with("startup", "1-2")
         self.assertTrue(
-            any("联网验证" in c.args[0] for c in self.job.message.call_args_list)
+            any("Denuvo 激活" in c.args[0] for c in self.job.message.call_args_list)
         )
         self.assertEqual(
             [
@@ -182,7 +182,7 @@ class TestGame(unittest.TestCase):
         self.client.read.side_effect = TimeoutError()
         with (
             patch("game.remote", return_value="activation"),
-            self.assertRaisesRegex(Blocked, "联网验证.*未发送读档"),
+            self.assertRaisesRegex(Blocked, "Denuvo 激活.*未发送读档"),
         ):
             self.job.start()
         self.client.read.assert_called_once_with("get_status")
