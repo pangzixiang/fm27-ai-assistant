@@ -107,6 +107,87 @@ class TestGame(unittest.TestCase):
         self.check()
         self.assertEqual(busy, [])
 
+    @patch("game.time.monotonic", side_effect=[0, 1, 2, 3, 15, 16])
+    def test_unsupported_steam_build_stops_before_load(self, clock):
+        self.client.read.side_effect = TimeoutError()
+        with (
+            patch(
+                "game.remote", side_effect=["unknown", "unsupported-27314995"]
+            ) as remote,
+            self.assertRaisesRegex(Blocked, "尚未适配构建 27314995"),
+        ):
+            self.job.start()
+        self.assertEqual(
+            [c.args for c in remote.call_args_list], [("startup", "1-2")] * 2
+        )
+        self.assertEqual(
+            [c.args for c in self.client.read.call_args_list], [("get_status",)] * 2
+        )
+
+    @patch("game.time.monotonic", side_effect=[0, 1, 2, 3, 4, 5, 15, 16, 17, 18])
+    def test_missing_or_older_diagnostics_do_not_block_a_supported_launch(self, clock):
+        self.client.read.side_effect = [
+            TimeoutError(),
+            TimeoutError(),
+            TimeoutError(),
+            self.status,
+            {"data": self.flow},
+            {"data": self.listing},
+        ]
+        with patch(
+            "game.remote", side_effect=[Blocked("old bridge"), "unknown"]
+        ) as remote:
+            self.assertIn("2033-05-29", self.job.start())
+        self.assertEqual(remote.call_count, 2)
+
+    def test_activation_during_boot_waits_for_a_confirmed_main_menu(self):
+        self.job.message = Mock()
+        self.client.read.side_effect = [
+            {"isLoaded": False, "activeScreen": ""},
+            TimeoutError(),
+            TimeoutError(),
+            {"isLoaded": False, "activeScreen": "MainMenu"},
+            {"data": dict(self.listing, isSaveLoaded=False)},
+            {},
+            {},
+            self.status,
+            {"data": self.flow},
+            {"data": self.listing},
+        ]
+        with patch("game.remote", return_value="activation") as remote:
+            self.assertIn("2033-05-29", self.job.start())
+        remote.assert_called_once_with("startup", "1-2")
+        self.assertTrue(
+            any("联网验证" in c.args[0] for c in self.job.message.call_args_list)
+        )
+        self.assertEqual(
+            [
+                c.args[1].get("operation")
+                for c in self.client.read.call_args_list
+                if c.args[0] == "manage_save_game"
+            ],
+            ["list", "load", "list"],
+        )
+
+    def test_activation_timeout_never_submits_a_load(self):
+        self.client.read.side_effect = TimeoutError()
+        with (
+            patch("game.remote", return_value="activation"),
+            patch("game.time.monotonic", side_effect=[0, 1, 2, 3, 196]),
+            self.assertRaisesRegex(Blocked, "联网验证.*未发送读档"),
+        ):
+            self.job.start()
+        self.client.read.assert_called_once_with("get_status")
+
+    def test_diagnostic_for_replaced_process_stops_wait(self):
+        self.client.read.side_effect = TimeoutError()
+        with (
+            patch("game.remote", return_value="changed"),
+            self.assertRaisesRegex(Blocked, "进程已变化"),
+        ):
+            self.job.start()
+        self.client.read.assert_called_once_with("get_status")
+
     def test_save_binding_can_settle_only_after_one_load(self):
         self.answers["get_status"] = {"activeScreen": "MainMenu", "isLoaded": False}
         self.listing.update(isSaveLoaded=False)
@@ -195,7 +276,8 @@ class TestGame(unittest.TestCase):
             self.job.start()
         self.assertNotIn("load", [a.get("operation") for _, a in self.calls if a])
 
-    def test_lost_load_reply_only_checks_existing_file(self):
+    @patch("game.remote")
+    def test_lost_load_reply_only_checks_existing_file(self, desktop):
         self.answers["get_status"] = {"activeScreen": "MainMenu", "isLoaded": False}
         self.listing.update(isSaveLoaded=False)
         rpc = self.client.read.side_effect
@@ -211,6 +293,7 @@ class TestGame(unittest.TestCase):
 
         self.client.read.side_effect = delayed
         self.assertIn("2033-05-29", self.job.start())
+        desktop.assert_not_called()
         self.assertEqual(
             sum(a and a.get("operation") == "load" or False for _, a in self.calls), 1
         )
@@ -240,6 +323,8 @@ class TestDesktop(unittest.TestCase):
             ("shell",),
             ("shutdown",),
             ("power-check",),
+            ("startup",),
+            ("startup", "off"),
             ("exit",),
             ("exit", "off"),
             ("exit", "1-2\nstart"),
@@ -260,6 +345,22 @@ class TestDesktop(unittest.TestCase):
             self.readline.return_value = reply
             with self.assertRaises(Blocked):
                 game.remote("start")
+
+    def test_startup_returns_only_a_bounded_build_number_or_known_state(self):
+        self.readline.return_value = b"unsupported-27314995\n"
+        self.assertEqual("unsupported-27314995", game.remote("startup", "1-2"))
+        self.assertRegex(
+            self.conn.sendall.call_args.args[0], rb"^startup 1-2 \d{10}\n\Z"
+        )
+        for reply in [
+            b"unsupported-0\n",
+            b"unsupported-1a\n",
+            b"sent\n",
+            b"unsupported-12345678901\n",
+        ]:
+            self.readline.return_value = reply
+            with self.assertRaises(Blocked):
+                game.remote("startup", "1-2")
 
     def test_exit_names_one_specific_process(self):
         self.readline.return_value = b"sent\n"

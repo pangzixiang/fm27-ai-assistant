@@ -184,9 +184,9 @@ class PC:
         return match[1].strip()
 
     def game(self, action, expires, target=""):
-        if action == "exit" or action in SCREEN:
+        if action in ("exit", "startup") or action in SCREEN:
             if not PROCESS.fullmatch(target):
-                raise ValueError("Invalid exit target")
+                raise ValueError("Invalid game process")
         elif action not in ("status", "start", "power-check", "shutdown") or target:
             raise ValueError("Unsupported game request")
         if type(expires) is not int or not time.time() <= expires <= time.time() + 30:
@@ -215,6 +215,11 @@ class PC:
                 reply
             ):
                 raise RuntimeError("Invalid FM27 status")
+        elif action == "startup":
+            if not re.fullmatch(
+                r"unknown|changed|activation|unsupported-[1-9][0-9]{0,9}", reply
+            ):
+                raise RuntimeError("Invalid FM27 startup status")
         elif reply != ("ready" if action == "power-check" else "sent"):
             raise RuntimeError("Desktop changed or request rejected")
         return reply
@@ -227,19 +232,19 @@ HERMES = "/var/lib/server-maintain/hermes/fm27-windows.sock"
 def parse_request(path, data):
     # The socket path, not a caller field, determines the allowed actions.
     match = re.fullmatch(
-        r"(status|start|exit|power-check|shutdown|screen-[a-z0-9]{4,6})(?: ([0-9-]{3,30}))? ([1-9][0-9]{9})\n",
+        r"(status|start|startup|exit|power-check|shutdown|screen-[a-z0-9]{4,6})(?: ([0-9-]{3,30}))? ([1-9][0-9]{9})\n",
         data,
     )
     if not match:
         raise ValueError("Bad request")
     action, target, expires = match.groups()
     allowed = {
-        DASHBOARD: ("status", "start", "exit", *SCREEN),
+        DASHBOARD: ("status", "start", "startup", "exit", *SCREEN),
         HERMES: ("status", "start", "power-check", "shutdown"),
     }
     if action not in allowed.get(path, ()):
         raise ValueError("Not available on this socket")
-    targeted = action == "exit" or action in SCREEN
+    targeted = action in ("exit", "startup") or action in SCREEN
     if (targeted and not PROCESS.fullmatch(target or "")) or (not targeted and target):
         raise ValueError("Invalid target")
     if not time.time() <= int(expires) <= time.time() + 30:

@@ -15,6 +15,8 @@ class WindowsMCPTests(unittest.TestCase):
             (winpc.DASHBOARD, "shutdown"),
             (winpc.DASHBOARD, "power-check"),
             (winpc.HERMES, "exit 12-3"),
+            (winpc.HERMES, "startup 12-3"),
+            (winpc.DASHBOARD, "startup"),
             ("", "start"),
             (winpc.HERMES, "ps"),
             (winpc.HERMES, "status 1-2"),
@@ -49,6 +51,27 @@ class WindowsMCPTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.pc.game("shutdown", 1799999999)
         self.pc.ps.assert_called_once()
+
+    def test_startup_requires_a_process_and_only_returns_diagnostic_codes(self):
+        args = winpc.parse_request(winpc.DASHBOARD, "startup 12-34 1800000010\n")
+        self.pc.ps = Mock(return_value="unsupported-27314995")
+        with self.assertRaises(ValueError):
+            self.pc.game("startup", 1800000010, "12-3;exit")
+        self.pc.ps.assert_not_called()
+        self.assertEqual(self.pc.game(*args), "unsupported-27314995")
+        self.assertIn(
+            "-Action startup -Expires 1800000010 -Target 12-34;",
+            self.pc.ps.call_args.args[0],
+        )
+        for bad in [
+            "sent",
+            "unsupported-0",
+            "unsupported-latest",
+            "unsupported-12345678901",
+        ]:
+            self.pc.ps.return_value = bad
+            with self.assertRaises(RuntimeError):
+                self.pc.game(*args)
 
     def test_exit_target_validated_before_shell(self):
         self.pc.ps = Mock(return_value="sent")

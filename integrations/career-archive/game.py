@@ -23,7 +23,7 @@ NETWORK = (OSError, RuntimeError, KeyError, ValueError, TypeError, IndexError)
 
 def remote(action, target=None):
     """The local Windows-MCP client accepts bounded data only. No bearer token in Docker."""
-    if action == "exit" or re.fullmatch(
+    if action in ("exit", "startup") or re.fullmatch(
         r"screen-(?:status|black|wake|stop|auto(?:1|3|5|10))", action
     ):
         require(bool(PROCESS.fullmatch(target or "")), "游戏进程无效。")
@@ -33,7 +33,7 @@ def remote(action, target=None):
         line = action
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-            conn.settimeout(8 if action == "status" else 20)
+            conn.settimeout(8 if action in ("status", "startup") else 20)
             conn.connect(DESKTOP)
             conn.sendall(f"{line} {int(time.time()) + 18}\n".encode("ascii"))
             with conn.makefile("rb") as stream:
@@ -50,6 +50,13 @@ def remote(action, target=None):
             reply in ("off", "busy", "signedout") or PROCESS.fullmatch(reply),
             "无法确认游戏进程。",
         )
+    elif action == "startup":
+        require(
+            re.fullmatch(
+                r"unknown|changed|activation|unsupported-[1-9][0-9]{0,9}", reply
+            ),
+            "无法确认助教启动状态。",
+        )
     elif action.startswith("screen-"):
         require(
             bool(
@@ -63,6 +70,22 @@ def remote(action, target=None):
     else:
         require(reply == "sent", "游戏机状态已变化，未提交操作，请刷新核对。")
     return reply
+
+
+def check_startup(target):
+    """Stop on a confirmed build rejection, or flag a pending activation prompt."""
+    try:
+        result = remote("startup", target)
+    except Blocked:
+        return False  # Older helpers cannot explain a failed connection.
+    require(result != "changed", "游戏进程已变化，已停止等待。")
+    if result.startswith("unsupported-"):
+        build = result.removeprefix("unsupported-")
+        raise Blocked(
+            f"Steam 已启动 FM27，但助教尚未适配构建 {build}。"
+            "网页未发送读档请求，请更新助教后再启动。"
+        )
+    return result == "activation"
 
 
 def observe_desktop(conn, *, user_request=False):
@@ -249,6 +272,8 @@ class Game:
         target = None
         sent = False
         mismatches = 0
+        next_check = 0
+        activating = False
         deadline = time.monotonic() + 195
         while time.monotonic() < deadline:
             # Once the exact process is known, wait via MCP. Recheck Windows-MCP
@@ -265,6 +290,9 @@ class Game:
                 try:
                     client = MCP(self.url)
                     status = client.read("get_status")
+                    if activating:
+                        self.message("游戏已响应，等待主菜单…")
+                        activating = False
                     if status.get("isLoaded") and status.get("canApplyWrites"):
                         # FM can publish isLoaded before binding the club, date
                         # and file. Never issue a second load while they settle.
@@ -317,9 +345,25 @@ class Game:
                             },
                         )
                 except NETWORK:
-                    pass  # Steam, the companion and the game bindings become ready separately.
+                    # FM can stop responding after boot while showing the
+                    # activation dialog. Never diagnose/retry a submitted load.
+                    if not sent and not activating and time.monotonic() >= next_check:
+                        activating = check_startup(target)
+                        next_check = time.monotonic() + 10
+                        if activating:
+                            self.message(
+                                "FM27 等待官方联网验证，请在游戏机上完成验证。仍在等待主菜单…"
+                            )
             time.sleep(2)
-        raise Blocked("未能确认正式存档载入，请在游戏机上检查 Steam 或游戏窗口。")
+        if activating:
+            raise Blocked(
+                "FM27 曾提示联网验证，等待游戏响应已超时。网页未发送读档请求，请在游戏机上检查。"
+            )
+        if not sent:
+            raise Blocked(
+                "未能确认游戏就绪，网页未发送读档请求。请检查 Steam 和 FM27 窗口。"
+            )
+        raise Blocked("读档请求已发送，但尚未确认载入。请核对游戏进度，不要重复读档。")
 
     def close(self, client):
         confirmed = False

@@ -1,6 +1,6 @@
 # Windows-MCP runs in the interactive player session. No elevated desktop task.
 param(
-    [Parameter(Mandatory=$true)][ValidateSet('status','start','exit','power-check','shutdown')][string]$Action,
+    [Parameter(Mandatory=$true)][ValidateSet('status','start','startup','exit','power-check','shutdown')][string]$Action,
     [Parameter(Mandatory=$true)][long]$Expires,
     [string]$Target = ''
 )
@@ -14,7 +14,7 @@ function Assert-FreshGameRequest {
 }
 
 Assert-FreshGameRequest
-if ($Action -eq 'exit') {
+if ($Action -in 'exit','startup') {
     if ($Target -cnotmatch '\A[1-9][0-9]{0,9}-[1-9][0-9]{0,18}\z') { throw 'Invalid target' }
 } elseif ($Target) { throw 'Unexpected target' }
 $session = (Get-Process -Id $PID).SessionId
@@ -32,6 +32,35 @@ if ($games.Count -eq 0) {
     $instance = "$($games[0].Id)-$($games[0].StartTime.ToUniversalTime().Ticks)"
 }
 if ($Action -eq 'status') { Write-Output $instance; return }
+if ($Action -eq 'startup') {
+    # An earlier launch may have left a rejection in this single-line log.
+    if ($Target -cne $instance) { Write-Output 'changed'; return }
+    $log = Get-Item -LiteralPath "$env:LOCALAPPDATA\FM27AiAssistant\bootstrap.log" -ErrorAction SilentlyContinue
+    $started = $games[0].StartTime.ToUniversalTime()
+    if ($log -and $log.Length -le 1024 -and $log.LastWriteTimeUtc -ge $started) {
+        $line = [IO.File]::ReadAllText($log.FullName).TrimEnd()
+        if ($line -cmatch '\A(\S+) FM27 Steam build ([1-9][0-9]{0,9}) is awaiting compatibility verification\.\z') {
+            $at = [DateTimeOffset]::MinValue
+            if ([DateTimeOffset]::TryParseExact($Matches[1], 'O', [Globalization.CultureInfo]::InvariantCulture,
+                [Globalization.DateTimeStyles]::None, [ref]$at) -and
+                $at.UtcDateTime -ge $started -and $at -le [DateTimeOffset]::UtcNow -and !$games[0].HasExited) {
+                Write-Output "unsupported-$($Matches[2])"
+                return
+            }
+        }
+    }
+    # Identify the activation prompt by its window class. Never read or send codes.
+    if ($games[0].MainWindowHandle -ne [IntPtr]::Zero) {
+        Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+        $window = [Windows.Automation.AutomationElement]::FromHandle($games[0].MainWindowHandle)
+        if ($window.Current.ProcessId -eq $games[0].Id -and $window.Current.ClassName -ceq 'DenuvoWindowClass') {
+            Write-Output 'activation'
+            return
+        }
+    }
+    Write-Output 'unknown'
+    return
+}
 if ($Action -eq 'exit') {
     if ($Target -cne $instance) { Write-Output 'changed'; return }
     $game = $games[0]
