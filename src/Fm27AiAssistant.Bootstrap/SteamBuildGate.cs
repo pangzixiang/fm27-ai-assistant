@@ -21,6 +21,12 @@ internal static class SteamBuildGate
                 ["fm.exe"] = "0F9E23144B3F79D28641A21090781C80960F9921E078ECC466850778A00C4547",
                 ["GameAssembly.dll"] = "451A2B1DE7ECECEE94DB9031C1F607541C967D0876033F8BCAC907071C37A7CB",
                 ["fm_Data/il2cpp_data/Metadata/global-metadata.dat"] = "169A6769949FE20CCFD0DC82C22A665A5B9BD7F2BCE74B0B3801475992AF4068"
+            },
+            ["27314995"] = new Dictionary<string, string>
+            {
+                ["fm.exe"] = "D843C9ECF27056198A91BEBC6037CC63E7EFF6D0B3CCA77DFF23C81C93F2014F",
+                ["GameAssembly.dll"] = "D37ABAE9AC7AFB94024D56F8268D754CA5BE002DA306DC368C976D3C53109F02",
+                ["fm_Data/il2cpp_data/Metadata/global-metadata.dat"] = "E3AF42F015C7E189078E5F9918ABB00138D1B6A411150F945B721F0ADD30A78E"
             }
         };
 

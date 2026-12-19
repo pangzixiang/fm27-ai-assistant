@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.14] - 2026-12-19
+
+- 增加 Steam 构建 `27314995` 的兼容性校验。启动前仍逐项核对游戏程序、GameAssembly 和元数据的 SHA-256。
+
 ## [2.3.13] - 2026-12-14
 
 - 职员隐藏属性读取按完整姓名重新搜索，核对职员编号、存档和已绑定的记录。从搜索进入报告页时，交叉核对编辑器、当前资料页和搜索记录，区分同名职员。等待编辑器确认身份并加载隐藏属性，读取结束时再次核实目标。被动查询不导航。
