@@ -6,7 +6,7 @@ An MCP server for Football Manager 27 on Windows. Open the game from Steam and u
 
 ## v2.3.14
 
-The plugin passed file verification and loaded during startup on FM27 `27.2.1.2536568` (Steam build `27314995`). In-game save loading and writes still need live verification. The career dashboard now identifies the Denuvo activation prompt.
+On FM27 `27.2.1.2536568` (Steam build `27314995`), the plugin loaded a single-player test career, saved it under a new name and verified the result in game and on disk. The career dashboard now identifies the Denuvo activation prompt.
 
 ## v2.3.13
 
