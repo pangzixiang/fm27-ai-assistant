@@ -14,6 +14,7 @@ from collector import MCP
 from dispatch_proof import Blocked, current_file, ledger, require, stamp
 
 LOG = logging.getLogger("fm27.game")
+ACTIVATION = "FM27 等待官方联网验证，请在游戏机上完成验证。"
 STATUS = """SELECT *,coalesce(seen_at>now()-interval '75 seconds',false) AS online,
             changed_at>now()-interval '24 seconds' AS fresh FROM game_control WHERE singleton"""
 PROCESS = re.compile(r"[1-9][0-9]{0,9}-[1-9][0-9]{0,18}")
@@ -72,27 +73,25 @@ def remote(action, target=None):
     return reply
 
 
-def check_startup(target):
-    """Stop on a confirmed build rejection, or flag a pending activation prompt."""
+def startup_hint(target):
+    """Return only an observed startup problem for this specific instance."""
     try:
         result = remote("startup", target)
     except Blocked:
-        return False  # Older helpers cannot explain a failed connection.
+        return ""  # Older helpers cannot explain a failed connection.
     require(result != "changed", "游戏进程已变化，已停止等待。")
     if result.startswith("unsupported-"):
         build = result.removeprefix("unsupported-")
-        raise Blocked(
-            f"Steam 已启动 FM27，但助教尚未适配构建 {build}。"
-            "网页未发送读档请求，请更新助教后再启动。"
-        )
-    return result == "activation"
+        return f"Steam 已启动 FM27，但助教尚未适配构建 {build}。请更新助教后再启动。"
+    return ACTIVATION if result == "activation" else ""
 
 
 def observe_desktop(conn, *, user_request=False):
     # Only a visible page can request an idle refresh. Recheck the cache to
     # collapse simultaneous tabs. Game actions always use a live observation.
     if user_request:
-        row = conn.execute("""SELECT phase, seen_at>now()-interval '45 seconds' AS recent
+        row = conn.execute("""SELECT phase, seen_at>now()-interval '45 seconds' AS recent,
+            (SELECT NOT enabled FROM dispatch_control WHERE singleton) AS paused
             FROM game_control WHERE singleton""").fetchone()
         if row["phase"] != "idle" or row["recent"]:
             return
@@ -100,13 +99,33 @@ def observe_desktop(conn, *, user_request=False):
         instance = remote("status")
     except Blocked:
         instance = "offline"
-    return conn.execute(
+    observed = conn.execute(
         """UPDATE game_control SET seen_at=now(),instance=%s,
         revision=revision+CASE WHEN instance<>%s AND phase='idle' THEN 1 ELSE 0 END,
         reason=CASE WHEN instance<>%s AND phase='idle' THEN '' ELSE reason END
-        WHERE singleton RETURNING instance,revision""",
+        WHERE singleton RETURNING instance,revision,phase,reason""",
         (instance, instance, instance),
     ).fetchone()
+    # A process can outlive the launch timeout. Recheck only on visible page
+    # refreshes and never overwrite a recent action receipt or a new command.
+    if (
+        user_request
+        and row["paused"]
+        and observed["phase"] == "idle"
+        and PROCESS.fullmatch(instance)
+    ):
+        try:
+            hint = startup_hint(instance)
+        except Blocked:
+            return observed  # Process changed between the two observations.
+        if hint or observed["reason"] == ACTIVATION:
+            conn.execute(
+                """UPDATE game_control SET reason=%s,changed_at=now()
+                WHERE singleton AND phase='idle' AND revision=%s AND instance=%s
+                AND (reason IN ('',%s) OR changed_at<=now()-interval '2 minutes')""",
+                (hint, observed["revision"], instance, ACTIVATION),
+            )
+    return observed
 
 
 def check_idle():
@@ -348,12 +367,13 @@ class Game:
                     # FM can stop responding after boot while showing the
                     # activation dialog. Never diagnose/retry a submitted load.
                     if not sent and not activating and time.monotonic() >= next_check:
-                        activating = check_startup(target)
+                        hint = startup_hint(target)
                         next_check = time.monotonic() + 10
-                        if activating:
-                            self.message(
-                                "FM27 等待官方联网验证，请在游戏机上完成验证。仍在等待主菜单…"
-                            )
+                        if hint == ACTIVATION:
+                            activating = True
+                            self.message(ACTIVATION + "仍在等待主菜单…")
+                        elif hint:
+                            raise Blocked(hint + "网页未发送读档请求。") from None
             time.sleep(2)
         if activating:
             raise Blocked(

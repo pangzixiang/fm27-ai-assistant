@@ -58,7 +58,7 @@ class TestGame(unittest.TestCase):
 
         self.client.read.side_effect = rpc
         self.enterContext(patch.object(game, "MCP", return_value=self.client))
-        self.enterContext(patch.object(game.time, "sleep"))
+        self.sleep = self.enterContext(patch.object(game.time, "sleep"))
         self.idle = self.enterContext(patch.object(game, "check_idle"))
         self.job = game.Game(
             SimpleNamespace(conn=Mock(), url="local", filename="career.fm"),
@@ -107,8 +107,16 @@ class TestGame(unittest.TestCase):
         self.check()
         self.assertEqual(busy, [])
 
-    @patch("game.time.monotonic", side_effect=[0, 1, 2, 3, 15, 16])
-    def test_unsupported_steam_build_stops_before_load(self, clock):
+    def poll_every(self, seconds):
+        clock = self.enterContext(patch("game.time.monotonic", return_value=0))
+
+        def tick(_):
+            clock.return_value += seconds
+
+        self.sleep.side_effect = tick
+
+    def test_unsupported_steam_build_stops_before_load(self):
+        self.poll_every(15)
         self.client.read.side_effect = TimeoutError()
         with (
             patch(
@@ -124,8 +132,8 @@ class TestGame(unittest.TestCase):
             [c.args for c in self.client.read.call_args_list], [("get_status",)] * 2
         )
 
-    @patch("game.time.monotonic", side_effect=[0, 1, 2, 3, 4, 5, 15, 16, 17, 18])
-    def test_missing_or_older_diagnostics_do_not_block_a_supported_launch(self, clock):
+    def test_missing_or_older_diagnostics_do_not_block_a_supported_launch(self):
+        self.poll_every(6)
         self.client.read.side_effect = [
             TimeoutError(),
             TimeoutError(),
@@ -170,10 +178,10 @@ class TestGame(unittest.TestCase):
         )
 
     def test_activation_timeout_never_submits_a_load(self):
+        self.poll_every(196)
         self.client.read.side_effect = TimeoutError()
         with (
             patch("game.remote", return_value="activation"),
-            patch("game.time.monotonic", side_effect=[0, 1, 2, 3, 196]),
             self.assertRaisesRegex(Blocked, "联网验证.*未发送读档"),
         ):
             self.job.start()

@@ -293,18 +293,62 @@ class QueueTests(unittest.TestCase):
             self.send.assert_not_called()
 
     def test_only_web_demand_probes_and_coalesces(self):
-        with patch("game.remote", return_value="1-2") as desktop:
+        with patch("game.remote", side_effect=["1-2", "activation"]) as desktop:
             self.tick()
             desktop.assert_not_called()
             self.w.game.observe_desktop(self.c, user_request=True)
             self.w.game.observe_desktop(self.c, user_request=True)
-            desktop.assert_called_once_with("status")
             self.assertEqual(
-                self.c.execute("select instance from game_control").fetchone()[
-                    "instance"
-                ],
-                "1-2",
+                [c.args for c in desktop.call_args_list],
+                [("status",), ("startup", "1-2")],
             )
+            row = self.c.execute("select * from game_control").fetchone()
+            self.assertEqual(row["instance"], "1-2")
+            self.assertIn("联网验证", row["reason"])
+        self.c.execute("UPDATE game_control SET seen_at=NULL")
+        with patch("game.remote", side_effect=["1-2", "unknown"]):
+            self.w.game.observe_desktop(self.c, user_request=True)
+        after = self.c.execute("select * from game_control").fetchone()
+        self.assertEqual(after["reason"], "")
+        self.assertEqual(row["revision"], after["revision"])
+
+    def test_idle_hint_preserves_action_receipt_and_skips_automatic_play(self):
+        self.c.execute("UPDATE game_control SET instance='1-2',reason='receipt'")
+        with patch("game.remote", side_effect=["1-2", "activation"]):
+            self.w.game.observe_desktop(self.c, user_request=True)
+        self.assertEqual(
+            self.c.execute("select reason from game_control").fetchone()["reason"],
+            "receipt",
+        )
+        self.c.execute(
+            "UPDATE game_control SET seen_at=NULL,changed_at=now()-interval '3 minutes'"
+        )
+        with patch("game.remote", side_effect=["1-2", "unsupported-27314995"]):
+            self.w.game.observe_desktop(self.c, user_request=True)
+        self.assertIn(
+            "27314995",
+            self.c.execute("select reason from game_control").fetchone()["reason"],
+        )
+        self.enable()
+        self.c.execute("UPDATE game_control SET seen_at=NULL")
+        with patch("game.remote", return_value="1-2") as desktop:
+            self.w.game.observe_desktop(self.c, user_request=True)
+        desktop.assert_called_once_with("status")
+
+    def test_idle_hint_leaves_a_new_command_untouched(self):
+        def reading(action, target=None):
+            if action == "status":
+                return "1-2"
+            self.c.execute("""UPDATE game_control SET phase='queued',action='exit',
+                reason='pending',target=instance,revision=revision+1""")
+            return "activation"
+
+        with patch("game.remote", side_effect=reading):
+            self.w.game.observe_desktop(self.c, user_request=True)
+        self.assertEqual(
+            self.c.execute("select reason from game_control").fetchone()["reason"],
+            "pending",
+        )
 
     def test_unknown_desktop_action_is_only_followed_by_status(self):
         self.c.execute("""UPDATE game_control SET action='start',phase='queued',instance='off',
