@@ -89,7 +89,7 @@ Hermes 1.0.3 在 `mcp_servers.fm27` 下与 `url` 同级设置 `protocol: handsha
 | 工具 | 使用与核对 |
 | --- | --- |
 | `advance_game` | `until_date` 要求有效的 `YYYY-MM-DD` 日期。依据实际经过天数判断上限。单次继续可能跨日，核对 `daysElapsed`、`targetReached` 和 `stopReason`。 |
-| `respond_conversation` | `reply` 必须传当前选项的 `option_index`。建议同时传 `expected_conversation_key`，避免答错题。 |
+| `respond_conversation` | `reply` 必须传当前选项的 `option_index`。同时传最新的 `expected_conversation_key`，避免答错题。“结束聊天”若为可用回复，按该项 `index` 调用 `reply`。只有 `canEndTalk=true` 才使用 `end_talk`。 |
 | `get_active_conversation` | 读取题目、可选答复和 `conversationKey`。回复已返回下一题且状态未变时可以复用。 |
 | `respond_dialog` | 只按唯一按钮或可确定的动作响应。建议传 `expected_dialog_key`，过期后重新读取。 |
 | `get_inbox` | 根据需要读取列表、正文或提醒。读取正文可能选中邮件，后台传 `allow_navigation=false`。 |

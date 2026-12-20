@@ -49,6 +49,8 @@ def prompt(day, branch, notices=(), request=None):
         "报名确认 Unverified 先查 get_game_flow_state，比赛日再查 get_match_day_flow。仅在原授权内核对名单弹窗和编号后操作一次，禁止重复提交。"
         "用 allow_navigation=true 回读同赛事完整名单，与提交前后编号逐一比对。撤销按钮可能一直可用，不能仅凭勾选或按钮断言生效。"
         "比赛中按实际 get_live_match_state、get_game_flow_state 和赛后赛程核实参赛，禁止为验证而安排上场。"
+        "球员对话仅 canEndTalk=true 时用 end_talk。若“结束聊天”是可用回复，用 respond_conversation "
+        "传 action=reply、option_index=该项的 index、expected_conversation_key=最新的 conversationKey，核实 ConversationEnded 且 isActive=false。"
         "leave_match 成功后先读 get_game_flow_state。若唯一阻塞为 MustRespondMessage，先查 get_inbox 的 must_respond 列表，"
         "列表空则查 alerts 的 unreadMessageItems，再按 message_id 读 message 详情。空列表不能证明邮件无动作，勿用 advance_game 试探。"
         "核对编号、标题、mustRespond 与可用动作后按原授权回复。进入发布会先读 get_active_conversation，逐题核对最新 conversationKey 串行回答，结束再读流程。"

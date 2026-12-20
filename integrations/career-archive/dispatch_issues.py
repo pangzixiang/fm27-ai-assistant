@@ -613,6 +613,98 @@ def registration_receipt(trail, scope, branch):
     )
 
 
+def chat_close_receipt(trail, scope, branch):
+    """The only close action was a reply. Confirm it without retrying the write."""
+    if not scope or not branch or len(trail) < 3:
+        return None
+    tool, end, failure, message = trail[-2]
+    _, reply, final, _ = trail[-1]
+    if tool != "respond_conversation" or end.get("action") != "end_talk":
+        return None
+
+    ids = []
+
+    def receipt(args, value, success):
+        rid = scoped_request(scope, args)
+        if (
+            not rid
+            or value.get("requestId") != rid
+            or value.get("requestSaveBranchKey") != branch
+        ):
+            return False
+        ids.append(rid)
+        return all(
+            isinstance(layer, dict)
+            and layer.get("ok") is success
+            and layer.get("submitted") is success
+            and layer.get("status") == ("Applied" if success else "Failed")
+            and (
+                success
+                or layer.get("message")
+                == "Could not execute conversation action 'end_talk'."
+            )
+            for layer in (value, value.get("result"))
+        )
+
+    name, args, before, _ = trail[-3]
+    if name == "get_active_conversation" and before.get("ok") is True:
+        chat = before.get("data")
+    elif (
+        name == "respond_conversation"
+        and args.get("action") == "reply"
+        and receipt(args, before, True)
+        and before["result"].get("readbackAfter") != "ConversationEnded"
+    ):
+        chat = before.get("conversation")
+    else:
+        return None
+    index = reply.get("option_index")
+    if (
+        type(index) is not int
+        or not 0 <= index <= 100
+        or chat != failure.get("conversation")
+    ):
+        return None
+    for snapshot in (chat, failure.get("conversation")):
+        if not isinstance(snapshot, dict):
+            return None
+        options = snapshot.get("options")
+        if not (
+            snapshot.get("isActive") is True
+            and snapshot.get("conversationType") == "PlayerChat"
+            and snapshot.get("canEndTalk") is False
+            and isinstance(options, list)
+            and len(options) == 1
+            and isinstance(options[0], dict)
+            and options[0].get("text") == "结束聊天"
+            and options[0].get("isEnabled") is True
+            and type(options[0].get("index")) is int
+            and options[0]["index"] == index
+        ):
+            return None
+
+    key = chat.get("conversationKey")
+    ended = final.get("conversation")
+    if (
+        isinstance(key, str)
+        and key
+        and end.get("expected_conversation_key")
+        == reply.get("expected_conversation_key")
+        == key
+        and set(end) == {"action", "expected_conversation_key", "request_id"}
+        and set(reply) == {*end, "option_index"}
+        and receipt(end, failure, False)
+        and not failure["result"].get("readbackAfter")
+        and receipt(reply, final, True)
+        and final["result"].get("readbackAfter") == "ConversationEnded"
+        and isinstance(ended, dict)
+        and ended.get("isActive") is False
+        and ended.get("conversationType") == "None"
+        and ended.get("options") == []
+    ):
+        return (tool, "end_talk", "Failed", (end["request_id"], None)), message, ids
+
+
 def press_receipt(trail, final, scope, branch):
     """A step stopped before Continue. Prove the required press invitation was handled."""
     if not scope or not branch or len(trail) < 5:
@@ -827,7 +919,7 @@ def missing(messages, *, request=None, branch=None):
         else None
     )
     timeouts, uses, subjects = {}, Counter(), {}
-    # Only contiguous paired calls can confirm a registration or press invitation.
+    # Only contiguous paired calls can confirm how a failed action was resolved.
     trail, confirmed = deque(maxlen=24), []
     pending = deque()
     matchday = None
@@ -955,6 +1047,10 @@ def missing(messages, *, request=None, branch=None):
                 if proof:
                     confirmed.append(proof)
             trail.append((tool, args, value, row["id"]))
+            if tool == "respond_conversation" and args.get("action") == "reply":
+                proof = chat_close_receipt(trail, scope, branch)
+                if proof:
+                    confirmed.append(proof)
             if tool == "get_registration_and_numbers":
                 proof = registration_receipt(list(trail)[-7:], scope, branch)
                 if proof:

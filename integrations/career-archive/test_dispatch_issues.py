@@ -54,6 +54,156 @@ class Reports(unittest.TestCase):
             ]
         )
 
+    def chat_close(self, *, read=False):
+        self.messages.clear()
+        chat = {
+            "conversationKey": "chat",
+            "isActive": True,
+            "conversationType": "PlayerChat",
+            "options": [{"index": 2, "text": "结束聊天", "isEnabled": True}],
+            "canEndTalk": False,
+        }
+        ended = {"isActive": False, "conversationType": "None", "options": []}
+
+        def respond(rid, key, after, *, index=None):
+            success = index is not None
+            args = {
+                "request_id": rid,
+                "expected_conversation_key": key,
+                "action": "reply" if success else "end_talk",
+            }
+            if success:
+                args["option_index"] = index
+            result = {
+                "ok": success,
+                "submitted": success,
+                "status": "Applied" if success else "Failed",
+            }
+            if not success:
+                result["message"] = "Could not execute conversation action 'end_talk'."
+            nested = result.copy()
+            if after is ended:
+                nested["readbackAfter"] = "ConversationEnded"
+            self.call(
+                "respond_conversation",
+                args,
+                dict(
+                    **result,
+                    result=nested,
+                    requestSaveBranchKey="main",
+                    requestId="a" * 32 + "." + rid,
+                    conversation=after,
+                ),
+            )
+
+        if read:
+            self.call("get_active_conversation", {}, {"ok": True, "data": chat})
+        else:
+            respond("r07", "previous", chat, index=0)
+        respond("r08", "chat", chat)
+        respond("r09", "chat", ended, index=2)
+
+    def test_only_unsubmitted_end_talk_followed_by_the_closing_reply_is_settled(self):
+        for read in (True, False):
+            self.chat_close(read=read)
+            self.assertEqual(missing(self.messages, **self.round_opts), {})
+            self.assertTrue(missing(self.messages))
+            for partial in (
+                self.messages[2:],
+                self.messages[:-2],
+                self.messages[:4] + self.messages,
+            ):
+                self.assertTrue(missing(partial, **self.round_opts))
+        self.change_field(4, "request_id", "a" * 32 + ".r09")
+        self.assertEqual(missing(self.messages, **self.round_opts), {})
+        self.call(
+            "respond_conversation",
+            {"action": "end_talk", "request_id": "other"},
+            {"status": "Failed"},
+        )
+        errors = missing(self.messages, **self.round_opts)
+        self.assertEqual(errors[("respond_conversation", "end_talk", "Failed")][0], 7)
+
+    def test_chat_close_requires_matching_keys_options_and_outcomes(self):
+        for row, field, value in (
+            (1, "result.submitted", False),
+            (1, "result.readbackAfter", "ConversationEnded"),
+            (1, "conversation.conversationKey", "other"),
+            (1, "requestSaveBranchKey", "other"),
+            (2, "expected_conversation_key", "stale"),
+            (2, "option_index", 2),
+            (3, "requestSaveBranchKey", "other"),
+            (3, "requestId", "r08"),
+            (3, "submitted", True),
+            (3, "result.submitted", True),
+            (3, "result", None),
+            (3, "result.message", "different failure"),
+            (3, "result.readbackAfter", "ConversationEnded"),
+            (3, "message", "timeout"),
+            (4, "expected_conversation_key", "wrong"),
+            (4, "option_index", 0),
+            (4, "option_index", 2.0),
+            (4, "gesture", "friendly"),
+            (4, "action", "delegate"),
+            (5, "requestId", "a" * 32 + ".r08"),
+            (5, "status", "Rejected"),
+            (5, "result.ok", False),
+            (5, "submitted", False),
+            (5, "result.readbackAfter", ""),
+            (5, "conversation.isActive", True),
+            (5, "conversation", None),
+            (5, "conversation.conversationType", "PlayerChat"),
+            (5, "requestSaveBranchKey", "other"),
+        ):
+            with self.subTest(row=row, field=field, value=value):
+                self.chat_close()
+                self.change_field(row, field, value)
+                self.assertIn(
+                    ("respond_conversation", "end_talk", "Failed"),
+                    missing(self.messages, **self.round_opts),
+                )
+        for field, value in (
+            ("conversationType", "PressConference"),
+            ("canEndTalk", True),
+            ("isActive", False),
+            ("options.0.isEnabled", False),
+            ("options.0.text", "继续"),
+            ("options.0.index", 0),
+            ("options", []),
+            (
+                "options",
+                [{"index": 2, "text": "结束聊天", "isEnabled": True}, {"index": 3}],
+            ),
+        ):
+            with self.subTest(field=field):
+                self.chat_close(read=True)
+                self.change_field(1, "data." + field, value)
+                self.change_field(3, "conversation." + field, value)
+                self.assertTrue(missing(self.messages, **self.round_opts))
+
+    def test_chat_close_never_covers_explicit_faults_gaps_or_reused_requests(self):
+        self.chat_close()
+        self.messages[4]["content"] = "【工具故障】respond_conversation 对话有异常"
+        self.assertIn(
+            ("respond_conversation", "", "助教报告工具异常"),
+            missing(self.messages, **self.round_opts),
+        )
+        self.chat_close()
+        self.messages[2]["tool_calls"] = json.dumps(
+            json.loads(self.messages[2]["tool_calls"])
+            + json.loads(self.messages[4]["tool_calls"])
+        )
+        del self.messages[4]
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.chat_close()
+        self.messages.insert(4, {"id": 30, "role": "user", "content": "pause"})
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.chat_close()
+        self.call(
+            "advance_game", {"request_id": "a" * 32 + ".r09"}, {"status": "Applied"}
+        )
+        self.assertTrue(missing(self.messages, **self.round_opts))
+
     def press(
         self,
         *,
@@ -679,7 +829,7 @@ class Reports(unittest.TestCase):
             {"ok": True, "data": page},
         )
 
-    def change_registration(self, row, field, value):
+    def change_field(self, row, field, value):
         message = self.messages[row]
         if message["role"] == "tool":
             data = json.loads(json.loads(message["content"])["result"])
@@ -734,7 +884,7 @@ class Reports(unittest.TestCase):
         ):
             with self.subTest(field=field):
                 self.registration()
-                self.change_registration(row, field, value)
+                self.change_field(row, field, value)
                 self.assertTrue(missing(self.messages, **self.round_opts))
 
     def test_closed_registration_page_alone_is_not_confirmation(self):
@@ -755,7 +905,7 @@ class Reports(unittest.TestCase):
             (13, "data.isPageOpen", None),
         ):
             self.registration(closed=True)
-            self.change_registration(row, field, value)
+            self.change_field(row, field, value)
             self.assertTrue(missing(self.messages, **self.round_opts), field)
 
     def test_registration_never_masks_interleaving_duplicate_or_explicit_fault(self):
@@ -956,13 +1106,13 @@ class Reports(unittest.TestCase):
         ):
             with self.subTest(row=row, field=field):
                 self.matchday_registration(batch=False)
-                self.change_registration(row, field, value)
+                self.change_field(row, field, value)
                 self.assertTrue(missing(self.messages, **self.round_opts))
 
     def test_matchday_does_not_clear_ambiguous_or_explicit_issues(self):
         self.matchday_registration(batch=False)
         for row, idx in [(3, 0), (19, 2)]:
-            self.change_registration(row, f"data.players.{idx}.age", 23)
+            self.change_field(row, f"data.players.{idx}.age", 23)
         self.assertTrue(missing(self.messages, **self.round_opts))
         self.matchday_registration()
         self.messages[12:14] = reversed(self.messages[12:14])

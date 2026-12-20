@@ -107,6 +107,14 @@ class ProofTests(unittest.TestCase):
         self.assertIn("先核在途交易", text)
         self.assertIn("不能重复报价", text)
 
+    def test_close_player_chat_using_the_enabled_reply(self):
+        text = relay.prompt("2034-02-01", START["branch"])
+        self.assertIn("仅 canEndTalk=true 时用 end_talk", text)
+        self.assertIn("结束聊天", text)
+        self.assertIn("action=reply", text)
+        self.assertIn("option_index", text)
+        self.assertIn("ConversationEnded", text)
+
     def test_after_leaving_match_verify_required_message_before_advancing(self):
         text = relay.prompt(
             "2033-09-11", START["branch"], request="fm27-site-" + "a" * 32
