@@ -7,9 +7,13 @@ import sys
 import warnings
 from pathlib import Path
 
-WHEEL = "fmsave-0.18.5-py3-none-any.whl"
-SHA256 = "3a83c66c9ea5a88ad77f11aab34594df0f7436b87464a3edacb6c4e067b7d861"
-BUILD = "27.2.0+2531741"
+WHEEL = "fmsave-0.21.0-py3-none-any.whl"
+SHA256 = "6dde712eaaed32b2cfdc034beac23dffd46342e8e2c44fbb6e93afc4fdd8ca64"
+STEAM_BUILDS = {"27154886": "27.2.0+2531741", "27314995": "27.2.1+2536568"}
+
+
+class UnverifiedBuild(ValueError):
+    """A new game patch needs a verified save layout before reading any tables."""
 
 
 def terms(contract, day, owner):
@@ -235,8 +239,10 @@ def decode(path):
         warnings.simplefilter("ignore", fmsave.UnknownBuildWarning)
         warnings.simplefilter("error", fmsave.ReaderCheckWarning)
         with fmsave.open(path, strict=True) as save:
-            if save.info.game != "FM27" or save.info.build != BUILD:
-                raise ValueError("Unverified save layout")
+            if save.info.game != "FM27":
+                raise ValueError("Unexpected game")
+            if save.info.build not in STEAM_BUILDS.values():
+                raise UnverifiedBuild(save.info.build)
             day = save.info.game_date
             (manager,) = save.managed_clubs()
             uid = manager.club_uid
@@ -261,6 +267,18 @@ def decode(path):
             }
 
 
+def response(path):
+    """Keep private file names and parser exception text out of service diagnostics."""
+    import fmsave
+
+    try:
+        return decode(path)
+    except UnverifiedBuild as exc:
+        return {"error": "unverified_build", "build": str(exc)}
+    except (fmsave.ReaderCheckError, fmsave.ReaderCheckWarning):
+        return {"error": "reader_check"}
+
+
 if __name__ == "__main__":
     wheel = Path(__file__).with_name(WHEEL)
     if hashlib.sha256(wheel.read_bytes()).hexdigest() != SHA256:
@@ -268,6 +286,6 @@ if __name__ == "__main__":
     sys.path.insert(0, str(wheel))
     print(
         json.dumps(
-            decode(sys.argv[1]), default=dt.date.isoformat, separators=(",", ":")
+            response(sys.argv[1]), default=dt.date.isoformat, separators=(",", ":")
         )
     )

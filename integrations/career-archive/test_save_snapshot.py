@@ -1,9 +1,14 @@
 import datetime as dt
+import json
+import re
+import sys
 import unittest
+from pathlib import Path
 from types import SimpleNamespace as Row
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import save_snapshot as worker
+from windows import save_reader
 from windows.save_reader import formation, lineup, member, terms
 
 
@@ -16,6 +21,81 @@ class SaveTests(unittest.TestCase):
         self.contract = Row(
             club_uid=4, start=self.start, end=self.end, end_source="contract", chain=()
         )
+
+    def test_new_steam_build_requires_save_reader_review(self):
+        gate = (
+            Path(__file__).resolve().parents[2]
+            / "src/Fm27AiAssistant.Bootstrap/SteamBuildGate.cs"
+        )
+        builds = set(re.findall(r'\[\s*"([0-9]+)"\s*\]\s*=', gate.read_text()))
+        # The 27.1.1 plugin predates the archive reader. No verified save sample.
+        self.assertEqual(
+            builds - {"26797085"},
+            set(save_reader.STEAM_BUILDS),
+            "Verify a private save, update windows/save_reader.py and check Hermes depth delivery per README.md",
+        )
+
+    def test_reader_only_opens_verified_layouts_and_keeps_strict_checks(self):
+        class ReaderCheckError(Exception):
+            pass
+
+        lib = MagicMock()
+        lib.UnknownBuildWarning = type("UnknownBuildWarning", (Warning,), {})
+        lib.ReaderCheckWarning = type("ReaderCheckWarning", (Warning,), {})
+        lib.ReaderCheckError = ReaderCheckError
+        save = lib.open.return_value.__enter__.return_value
+        save.managed_clubs.side_effect = ReaderCheckError("private path")
+        with patch.dict(sys.modules, fmsave=lib):
+            save.info = Row(game="FM27", build="27.2.2+9999999", game_date=self.day)
+            self.assertEqual(
+                save_reader.response("copy"),
+                {"error": "unverified_build", "build": save.info.build},
+            )
+            lib.open.assert_called_once_with("copy", strict=True)
+            save.info.game = "FM26"
+            save.info.build = "27.2.1+2536568"
+            with self.assertRaises(ValueError):
+                save_reader.response("copy")
+            save.managed_clubs.assert_not_called()
+            save.info.game = "FM27"
+            for build in ("27.2.0+2531741", "27.2.1+2536568"):
+                save.info.build = build
+                self.assertEqual(
+                    save_reader.response("copy"), {"error": "reader_check"}
+                )
+            self.assertEqual(save.managed_clubs.call_count, 2)
+
+    @patch("save_snapshot.PC")
+    def test_incompatible_reader_or_save_never_replaces_cached_data(self, client):
+        db = Mock()
+        db.execute.return_value.fetchone.return_value = None
+        pc = client.return_value.__enter__.return_value
+        for data, error in (
+            ([], "Invalid reader response"),
+            ({}, "Invalid reader response"),
+            ({"error": "unverified_build", "build": "27.2.2+9999999"}, "27.2.2"),
+            ({"build": "27.2.2+9999999"}, "27.2.2"),
+            ({"error": "reader_check"}, "reader check"),
+            (
+                {"error": "unverified_build", "build": "private path"},
+                "Invalid save build",
+            ),
+            ({"error": "other", "build": "27.2.1+2536568"}, "Invalid reader response"),
+        ):
+            with self.subTest(data=data):
+                pc.call.return_value = [
+                    {"text": f"Response: 1/2/3\r\n{json.dumps(data)}\r\nStatus Code: 0"}
+                ]
+                with self.assertRaisesRegex(
+                    (worker.CompatibilityError, ValueError), error
+                ):
+                    worker.sync(db, "career.fm")
+                db.transaction.assert_not_called()
+        data = {"build": "27.2.1+2536568"}
+        pc.call.return_value = [
+            {"text": f"Response: 1/2/3\r\n{json.dumps(data)}\r\nStatus Code: 0"}
+        ]
+        self.assertEqual(worker.read_file(pc, "career.fm", ""), ("1/2/3", data))
 
     def test_current_contract_and_future_terms_are_separate(self):
         c = self.contract

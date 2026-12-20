@@ -241,11 +241,12 @@ def audit(ids, bench, slots, roster, out):
     }
 
 
-def handoff_xi(a, slots, people, out):
+def handoff_selection(a):
     """Use a complete same-token get_squad + get_tactics pair from the handoff."""
     if a.get("truncated"):
         return None
     by_slot = {}
+    positions = {}
     for row in a.get("roster", []):
         ix = row.get("slot")
         selection = row.get("selection")
@@ -254,11 +255,18 @@ def handoff_xi(a, slots, people, out):
         if type(ix) is not int or ix < 0 or ix in by_slot:
             return None
         if ix < 11:
-            if (
-                not selection
-                or selection.get("slot") != ix
-                or selection.get("family") != slots[ix][0]
+            if not selection or selection.get("slot") != ix:
+                return None
+            # GameStateReader combines IP and OOP only when they differ.
+            label = selection.get("position")
+            if not isinstance(label, str) or selection.get("family") != CENTRAL.get(
+                label, label
             ):
+                return None
+            ip, split, oop = label.partition(" / 无球:")
+            try:
+                positions[ix] = (family(ip), family(oop if split else ip))
+            except ValueError:
                 return None
         elif selection:
             return None
@@ -267,8 +275,7 @@ def handoff_xi(a, slots, people, out):
         return None
     if len(set(by_slot.values())) != len(by_slot):
         return None
-    selected = [by_slot[i] for i in sorted(by_slot)]
-    return audit(selected[:11], selected[11:], slots, people, out)
+    return [by_slot[i] for i in sorted(by_slot)], [positions[i] for i in range(11)]
 
 
 def report(
@@ -288,9 +295,21 @@ def report(
         if fresh
         else "上轮参考，仅保留当日名单交集，必须重新核对变动",
     }
-    if formation is None and len(plans) != 1:
-        return {**result, "plans": plans, "status": "按实机槽位指定 --shape"}
-    slots = shape(formation or plans[0])
+    handoff = handoff_selection(a) if formation is None else None
+    if formation is not None:
+        slots = shape(formation)
+    elif len(plans) == 1:
+        slots = shape(plans[0])
+    else:
+        # Never infer the active tactic from plan order, a name, or IP alone.
+        if (
+            not handoff
+            or (fresh and handoff[0][:11] != d["starters"])
+            or sum(shape(plan) == handoff[1] for plan in plans) != 1
+        ):
+            return {**result, "plans": plans, "status": "按实机槽位指定 --shape"}
+        slots = handoff[1]
+        result["note"] += "。交班首发双阶段站位匹配唯一存档阵型"
     result["shape"] = ",".join(map(key, slots))
     people = {p["id"]: p for p in d["players"]}
     if player is not None and player not in people:
@@ -334,9 +353,11 @@ def report(
     elif fresh and not formation and len(d["starters"]) == 11 and all(d["starters"]):
         result["savedXI"] = audit(d["starters"], d["bench"], slots, people, set(out))
     elif not formation:
-        current = handoff_xi(a, slots, people, set(out))
-        if current is not None:
-            result["handoffXI"] = current
+        if handoff and handoff[1] == slots:
+            selected = handoff[0]
+            result["handoffXI"] = audit(
+                selected[:11], selected[11:], slots, people, set(out)
+            )
             result["note"] += "。交班名单按存档站位试算，需核当前双阶段及变动"
         else:
             result["note"] += "。首发替补待核，按现场传 --shape --xi --bench"

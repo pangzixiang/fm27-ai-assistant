@@ -73,6 +73,10 @@ Remove-Item -LiteralPath ($file+'.b64')
         )
 
 
+class CompatibilityError(RuntimeError):
+    """Only validated, non-private diagnostics can be logged."""
+
+
 def read_file(pc, filename, previous):
     if (
         not re.fullmatch(r"[\w .-]+\.fm", filename)
@@ -130,7 +134,24 @@ try {{
     stamp, raw = payload.splitlines()
     if not re.fullmatch(r"\d+/\d+/\d+", stamp):
         raise ValueError("Invalid stamp")
-    return stamp, json.loads(raw)
+    data = json.loads(raw)
+    if not isinstance(data, dict) or not data:
+        raise ValueError("Invalid reader response")
+    if data.get("error") == "reader_check":
+        raise CompatibilityError("fmsave reader check failed")
+    build = data.get("build")
+    if not isinstance(build, str) or not re.fullmatch(
+        r"27\.\d{1,3}\.\d{1,3}\+\d{1,12}", build
+    ):
+        raise ValueError("Invalid save build")
+    if (
+        build not in save_reader.STEAM_BUILDS.values()
+        or data.get("error") == "unverified_build"
+    ):
+        raise CompatibilityError(f"Unverified FM27 save build {build}")
+    if "error" in data:
+        raise ValueError("Invalid reader response")
+    return stamp, data
 
 
 def branch_key(filename, created, club_id, club):
@@ -229,6 +250,10 @@ if __name__ == "__main__":
                 sync(db, os.environ["FM27_SAVE_NAME"])
         except OSError:
             print("Game PC unavailable. Preserved last snapshot.")
+        except CompatibilityError as exc:
+            sys.exit(
+                f"{exc}. Verify windows/save_reader.py and wheel. Preserved last snapshot."
+            )
         except (RuntimeError, ValueError, KeyError, psycopg.Error) as exc:
             sys.exit(
                 f"Save import failed ({type(exc).__name__}). Preserved last snapshot."

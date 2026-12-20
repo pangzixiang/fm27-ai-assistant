@@ -245,6 +245,43 @@ class PositionDepthTests(unittest.TestCase):
         self.a["roster"][13]["slot"] = 11
         self.assertNotIn("handoffXI", self.report())
 
+    def test_multiple_plans_need_both_phases_and_matching_handoff(self):
+        alternative = [dict(slot) for slot in self.save["plans"][0]["slots"]]
+        alternative[6]["oop"] = "MC"
+        self.save["plans"].append({"slots": alternative})
+        for ix, label in enumerate(SHAPE.split(",")):
+            if ix == 6:
+                label += " / 无球:MCR"
+            self.players[ix].update(
+                slot=ix,
+                selection={
+                    "slot": ix,
+                    "position": label,
+                    "family": coaching.CENTRAL.get(label, label),
+                },
+            )
+        self.players[6]["ratings"]["MC"] = 14
+        r = self.report()
+        self.assertEqual(r["shape"].split(",")[6], "DM/MC")
+        self.assertEqual(r["savedXI"]["lineup"][6]["fit"], 14)
+        self.assertEqual(self.report(formation=SHAPE)["squad18"]["rotation"], 11)
+        self.save["plans"].reverse()
+        self.assertEqual(r, self.report())
+        self.a["truncated"] = True
+        self.assertNotIn("shape", self.report())
+        self.a["truncated"] = False
+        self.save["starters"][:2] = [2, 1]
+        self.assertNotIn("shape", self.report())
+        self.save["day"] = "2033-07-04"
+        r = self.report()
+        self.assertNotIn("savedXI", r)
+        self.assertEqual(r["handoffXI"]["lineup"][6]["fit"], 14)
+        for label in ("DML / 无球:AMC", "DML / 无球:?", "DML / 无球:"):
+            self.players[6]["selection"].update(position=label, family=label)
+            self.assertNotIn("shape", self.report())
+        self.players[6]["selection"] = None
+        self.assertNotIn("shape", self.report())
+
     def test_delivery_and_read_only_skill(self):
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)

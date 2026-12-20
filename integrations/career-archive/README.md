@@ -77,11 +77,23 @@ Agent 每轮核实现场后读取自动生成的 `COACHING.md`。按需用生涯
 
 - 正式文件以 `FM27_SAVE_NAME` 指定。按保存时的游戏日选择生效合同，后续同俱乐部条款分开列，缺日期保留待核。合同保护页按球员编号套用同日或较新存档，显示来源。保留实际回读的历史记录、分析及原始凭据。在谈报价不计成交，租期不替代合同。文件金额未换算，不展示为欧元。
 - 试排默认门槛 18/20，有球与无球位置不同取两项较低值。先填首套，再通过增广路调整兼任分配，最多填满 22 个不同人。可切换门槛、纳入其他梯队。排除外租，未核伤停、注册、场上职责与整体实力。存档首发与替补仅代表保存时选择。多个一队阵型时按槽位试算，无法确定的站位不生成深度。
-- 验证范围为 FM27 27.2.0+2531741。固定 [fmsave 0.18.5](https://pypi.org/project/fmsave/0.18.5/) 及 wheel 哈希。该版本只通过部分结构和实档抽查，见[字段与构建说明](https://rhiever.github.io/fmsave/guides/trust.html)。换构建先用受保护副本核对球员编号、首发槽位、位置、合同、租借及赛程，再更新 `windows/save_reader.py`。不直接信任库中未验证的字段。
+- 已核对 FM27 27.2.0+2531741 和 27.2.1+2536568。固定 [fmsave 0.21.0](https://pypi.org/project/fmsave/0.21.0/) 及 wheel 哈希。该版本只通过部分结构和实档抽查，见[字段与构建说明](https://rhiever.github.io/fmsave/guides/trust.html)。换构建先用受保护副本核对球员编号、首发槽位、位置、合同、租借及赛程，再更新 `windows/save_reader.py`。不直接信任库中未验证的字段。
+
+### 游戏更新验收
+
+每次 Steam 更新（含热修复）都检查以下路径。游戏插件识别 Steam Build，独立的存档读取器按保存文件内的 FM27 版本解析。
+
+1. 核实 Steam Build、FM27 MCP 的游戏版本、插件版本及更新后实际写出的单机存档版本。保留旧读取器和有效快照。加载旧存档后，磁盘上仍可能是旧格式。验证写入使用测试副本，正式档等玩家或原助教正常交班。
+2. 用 Windows-MCP 在私有临时副本严格解析，和同分支、同日的 MCP 回读核球员编号、合同、外租、首发与替补、双阶段站位、位置熟练度、属性、赛程及可用报价。解析器须能读完所有表，例如 [27.2.1 的球场和赛程布局修复](https://github.com/rhiever/fmsave/releases/tag/v0.18.6)。核 wheel 来源和 SHA-256，复测旧档。只登记已实测的版本，保留严格校验。
+3. 同步检查 `SteamBuildGate.cs` 与 `windows/save_reader.py` 的 `STEAM_BUILDS`。在本目录运行 `python3 -B -m unittest test_save_snapshot test_position_depth`。CI 和打包都检查新增构建是否遗漏读取器。早于读取器的 Steam 26797085 没有已核实的存档样本，仍仅支持插件。
+4. 按下文先部署游戏机的独立摘要目录，再更新 Orange Pi 读取服务文件。检查 `fm27-career-save.service` 在新档稳定后成功入库，未变化时跳过。遇到 `Unverified FM27 save build` 核版本，遇到 `fmsave reader check failed` 用副本查字段和布局。失败时保留上次有效快照，不手改日期。
+5. 确认新档已交班，在归档机按下文载入网页环境，运行 `python3 verify.py --steam-build 27314995`（换成当前 Steam Build），核对网页版本、分支和日期。核实 Hermes 的 `COACHING.md`、`COACHING.json` 中 `snapshot.depth.savedDay` 和正式保存日一致，在实际容器里运行下节查询，核两档覆盖、首发与替补。多阵型无法唯一匹配时，按实机传 `--shape`。记录下一次自动保存、定时同步和查询结果，区分工具可用与原助教实际采用。
 
 ### 在 Hermes 里复核深度
 
 导入服务用同分支、同球队的存档和执教回读生成项目 `COACHING.md` 的「位置深度与选人」及 `COACHING.json` 的 `snapshot.depth`。在册与剔除已知伤停、资格受限及未核名单后的深度分列。存档落后交班日 1 至 7 天时只参考一线队名单交集，不沿用旧首发、替补或梯队。此时如同次采集的交班日阵容和战术完整、首发槽位及位置一致，会按存档站位试算交班名单，跨日后用当场名单重算。回档后、文件不符、日期超限时用游戏回读。报名、赛前身体状态和实际战术以当轮回读为准。
+
+存档中有多套阵型时，优先按同次采集的交班名单和战术回读，逐槽核对 11 人有球和无球位置。同日还要求首发编号逐槽匹配存档。仅自动使用唯一匹配的站位，缺人、截断或矛盾时仍需明确指定。
 
 用 [位置深度与选人](../../skills/fm27-career-project/references/position-depth.md) 的 `review.py --topic depth` 查缺口。`--shape` 比较实际有球和无球站位，`--xi` 和 `--bench` 复核拟定名单，`--position` 和 `--player` 查兼任、训练和人选，`--out` 试算伤停、外租或出售。18 和 15 是两档比较线。引援前先核替代与提拔，调整训练和战术后按期复查。
 
@@ -89,7 +101,7 @@ Agent 每轮核实现场后读取自动生成的 `COACHING.md`。按需用生涯
 
 ### 部署存档读取
 
-1. 沿用[游戏控制的 Windows-MCP 凭据](#部署游戏控制)和游戏机已有的 Python 3.14。WSL 在本目录用虚拟环境执行 `python -m pip download --only-binary=:all: --no-deps -d wheels fmsave==0.18.5` 和 `python save_snapshot.py --install wheels/fmsave-0.18.5-py3-none-any.whl`。该命令只在游戏机的用户本地目录 FM27-SaveReader 下写入校验过的脚本和 wheel，不改 Python 环境。改读取脚本后需重新部署对应摘要目录。
+1. 沿用[游戏控制的 Windows-MCP 凭据](#部署游戏控制)和游戏机已有的 Python 3.14。WSL 在本目录用虚拟环境执行 `python -m pip download --only-binary=:all: --no-deps -d wheels fmsave==0.21.0` 和 `python save_snapshot.py --install wheels/fmsave-0.21.0-py3-none-any.whl`。该命令只在游戏机的用户本地目录 FM27-SaveReader 下写入校验过的脚本和 wheel，不改 Python 环境。改读取脚本后需重新部署对应摘要目录。
 2. Orange Pi 的归档目录放入 `save_snapshot.py`、`windows/save_reader.py`、`windows/winpc.py`。安装 psycopg、dnspython，核对 LAN_DNS、dispatch.env 和 database.env。将 `fm27-career-save.service` 与 `fm27-career-save.timer` 安装到 /etc/systemd/system，执行 `systemctl daemon-reload`，先用 `systemctl start fm27-career-save.service` 单次验证，再 `systemctl enable --now fm27-career-save.timer`。独立更新网页镜像，无需修改游戏插件或派发、采集容器。
 3. 每次完成约一分钟后检查文件，减少连续交班时漏读中间存档的情况。默认 games 目录正式档至少稳定 45 秒，创建时间、最后写入时间、大小有变化时才复制和解码。Windows 共享只读打开，不阻止游戏替换文件。低优先级读取私有临时副本，结束后清理。导入前后核对文件戳，按游戏插件的默认目录规则重算生涯分支。仅当球队及分支匹配时在同一事务更新 `save_snapshot` 和 `save_file`。游戏机离线、正在保存、换档、版本不支持或读取失败时保留上次有效日期，分支不匹配时网页隐藏快照。
 4. 检查 `journalctl -u fm27-career-save.service`、`python3 verify.py` 和浏览器回归。停用执行 `systemctl disable --now fm27-career-save.timer`，等单次读取结束。网页可独立回退，历史游戏记录与原始存档不受影响。

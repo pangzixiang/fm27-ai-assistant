@@ -11,6 +11,10 @@ from urllib.request import Request, urlopen
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--port", type=int, default=9157)
 parser.add_argument(
+    "--steam-build",
+    help="After a game update, require a matching save layout and handoff date",
+)
+parser.add_argument(
     "--fixtures",
     action="store_true",
     help="Private JSON for the browser check, never log it",
@@ -74,6 +78,20 @@ pages = {
     ]
 }
 offline = pages["save"]["save"]
+if options.steam_build:
+    from windows.save_reader import STEAM_BUILDS
+
+    expected = STEAM_BUILDS.get(options.steam_build)
+    if not expected:
+        sys.exit("Steam build has no verified save reader")
+    if not offline or offline.get("build") != expected:
+        sys.exit(f"Awaiting a verified FM27 {expected} save snapshot")
+    if offline.get("day") != pages["save"]["board"]["day"]:
+        sys.exit("Save snapshot and handoff date differ")
+    if not offline.get("players") or not any(
+        p.get("first") for p in offline["players"]
+    ):
+        sys.exit("Missing first-team roster")
 if offline:
     assert offline["branch"] == pages["save"]["board"]["branch"]
     assert len({p["id"] for p in offline["players"]}) == len(offline["players"])
