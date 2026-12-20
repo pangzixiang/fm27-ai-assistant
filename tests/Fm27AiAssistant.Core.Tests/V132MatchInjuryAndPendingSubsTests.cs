@@ -244,6 +244,7 @@ public sealed class V132MatchInjuryAndPendingSubsTests
                         SlotIndex = 6, Condition = 74, Severity = "Major", MustSubOff = true, Source = "commentary"
                     }
                 ],
+                UsedSubstituteIds = [2000015300],
                 PendingSubstitutions =
                 [
                     new LiveMatchPendingSubstitutionSnapshot
@@ -277,6 +278,7 @@ public sealed class V132MatchInjuryAndPendingSubsTests
         Assert.True(injuredPlayers[0].GetProperty("mustSubOff").GetBoolean());
         Assert.Equal("Major", injuredPlayers[0].GetProperty("severity").GetString());
 
+        Assert.Equal(2000015300, data.GetProperty("usedSubstituteIds")[0].GetInt32());
         var pendingSubs = data.GetProperty("pendingSubstitutions");
         Assert.Equal(1, pendingSubs.GetArrayLength());
         Assert.Equal(1, pendingSubs[0].GetProperty("slotIndex").GetInt32());

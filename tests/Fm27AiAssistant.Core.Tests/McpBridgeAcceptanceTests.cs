@@ -754,6 +754,8 @@ public sealed class McpBridgeAcceptanceTests
                 var lineupKey = trigger.GetProperty("liveState").GetProperty("lineupKey").GetString();
                 var repeat = await writer.ToolAsync("wait_for_match_event", new { timeout_seconds = 1, lineup_key = lineupKey, since_seq = 4 });
                 Assert.True(repeat.GetProperty("liveState").GetProperty("lineupUnchanged").GetBoolean());
+                foreach (var state in new[] { live.GetProperty("data"), trigger.GetProperty("liveState"), repeat.GetProperty("liveState") })
+                    Assert.Equal(2000015300, state.GetProperty("usedSubstituteIds")[0].GetInt32());
                 var page = await observer.ToolAsync("wait_for_match_event", new { timeout_seconds = 0, history_mode = "incremental", limit = 2 });
                 Assert.Equal(2, page.GetProperty("cursorSeq").GetInt32());
                 Assert.True(page.GetProperty("hasMore").GetBoolean());
@@ -1214,6 +1216,7 @@ public sealed class McpBridgeAcceptanceTests
             Match = new()
             {
                 MatchId = "fixture-match", IsDuringMatch = true, Period = "FirstHalf", Minute = 31,
+                UsedSubstituteIds = [2000015300],
                 AvailableTeamTweaks = [new MatchTweakOption { TweakId = "EaseOffPressing", DisplayName = "Ease Off Pressing" }]
             }
         };

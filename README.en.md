@@ -4,6 +4,10 @@
 
 An MCP server for Football Manager 27 on Windows. Open the game from Steam and use your own agent session for game data and previews. After you confirm a change, the MCP submits it and reads back the result from FM27.
 
+## v2.3.17
+
+Pick an unused substitute from the live `bench`. A substitute who comes off stays off the list through extra time. Check `usedSubstituteIds` for players who have already come on.
+
 ## v2.3.16
 
 Player tweaks now follow the player's ID after a substitution. Submit the live slot and player ID. Match `targetPlayerId` against the live lineup when checking an active or pending tweak. The original team sheet index `targetPlayerIndex` may exceed 10.

@@ -15,13 +15,13 @@ internal static class NativeMatchSubstitution
             !snapshot.Match.IsDuringMatch || (snapshot.Match.CanMakeSubstitution ?? (snapshot.Match.SubsRemaining is > 0)) == false ||
             !snapshot.Match.HasLiveLineupReadback ||
             MatchInjuryRules.SubstitutionTargetName(snapshot.Match, slot, leaving) is not { } leavingName ||
-            !snapshot.Match.Bench.Any(p => p.PlayerId == entering && !p.IsInjured && !p.IsIneligible && !p.IsSuspended))
+            MatchBench.EligibleIncoming(snapshot.Match, entering) is not { } incoming)
         {
             return Failure("FM27 当前未确认换人次数、场上球员或可登场的替补。");
         }
 
         var missing = !snapshot.Match.KickoffLineup.Any(p => p.PlayerId == leaving);
-        var enteringName = snapshot.Match.Bench.First(p => p.PlayerId == entering).Name;
+        var enteringName = incoming.Name;
         var tableResult = await TryTacticsTableAsync(snapshot, leavingName, enteringName, missing ? slot : null, token);
         if (tableResult is not null) return tableResult;
         if (missing) return Failure("请在场内战术表的伤员行选择游戏提供的可用替补。");

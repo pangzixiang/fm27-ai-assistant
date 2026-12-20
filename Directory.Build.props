@@ -1,9 +1,9 @@
 <Project>
   <PropertyGroup>
-    <Version>2.3.16</Version>
-    <AssemblyVersion>2.3.16.0</AssemblyVersion>
-    <FileVersion>2.3.16.0</FileVersion>
-    <InformationalVersion>2.3.16</InformationalVersion>
+    <Version>2.3.17</Version>
+    <AssemblyVersion>2.3.17.0</AssemblyVersion>
+    <FileVersion>2.3.17.0</FileVersion>
+    <InformationalVersion>2.3.17</InformationalVersion>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

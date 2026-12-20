@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.17] - 2026-12-21
+
+- 修复替补被换下后重新出现在换人候选名单的问题。单笔和批量换人都会在提交前检查本场出场记录和待生效名单。比赛状态与事件等待回执增加 `usedSubstituteIds`。
+
 ## [2.3.16] - 2026-12-20
 
 - 修复替补上场后个人临场微调回读错误导致同类批量操作提前停止的问题。按比赛名单编号匹配永久球员 ID，提交前、待生效、已生效及取消时均核对目标。保留原始 `targetPlayerIndex`，可确认时返回 `targetPlayerId`。

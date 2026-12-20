@@ -6,6 +6,10 @@
 
 个人生涯网页可以在关闭游戏后查看赛季战绩、逐场复盘和 AI 决策。[生涯档案与部署说明](integrations/career-archive/README.md)
 
+## v2.3.17
+
+换人从实时 `bench` 选人。替补出场后再被换下，加时也不会重新出现在候选名单里。可以用 [`usedSubstituteIds`](docs/MCP-2.3.0.md#2317-的临场换人) 核对本场已出场的替补。
+
 ## v2.3.16
 
 替补上场后，个人临场微调按球员 ID 核对。提交用当前场上槽位，回读用 [`targetPlayerId`](docs/MCP-2.3.0.md#2316-的个人临场微调) 对照实时阵容。原始名单编号 `targetPlayerIndex` 可以大于 10。

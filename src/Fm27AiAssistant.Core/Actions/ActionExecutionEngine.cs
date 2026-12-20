@@ -459,8 +459,7 @@ public sealed class ActionExecutionEngine
                     !int.TryParse(step.Parameters.GetValueOrDefault("offPlayerId"), out var offId) ||
                     offId <= 0 || offId == step.TargetPlayerId ||
                     MatchInjuryRules.SubstitutionTargetName(live.Match, substitutionSlot, offId) is null ||
-                    live.Match.KickoffLineup.Any(p => p.PlayerId == step.TargetPlayerId) ||
-                    !live.Match.Bench.Any(p => p.PlayerId == step.TargetPlayerId && !p.IsInjured && !p.IsSuspended && !p.IsIneligible))
+                    MatchBench.EligibleIncoming(live.Match, step.TargetPlayerId.Value) is null)
                 {
                     return "FM27 未核对剩余换人次数、下场槽位或可登场的替补。";
                 }

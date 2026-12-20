@@ -19,6 +19,7 @@ internal static class GameStateReader
 {
     private static string _lastKnownDate = string.Empty;
     private static string _lastSaveBranchKey = string.Empty;
+    private static readonly MatchBench SubstituteHistory = new();
     private static int _pullGen;
     internal static int PullGen => _pullGen;
     internal static bool IsEnglishGame => SafeLanguage().StartsWith("en", StringComparison.OrdinalIgnoreCase);
@@ -153,7 +154,9 @@ internal static class GameStateReader
     // Called every quarter second. Outside a match only an armed kickoff needs save identity.
     internal static GameSnapshot? ReadMatchWatcherState(bool trackKickoff)
     {
-        var duringMatch = IsTrue("game.IsDuringMatch");
+        var matchFlag = BindingAccess.TryReadString("game.IsDuringMatch");
+        var duringMatch = string.Equals(matchFlag, "True", StringComparison.OrdinalIgnoreCase);
+        if (string.Equals(matchFlag, "False", StringComparison.OrdinalIgnoreCase)) SubstituteHistory.Reset();
         if (!duringMatch && !trackKickoff) return null;
 
         var bound = false;
@@ -1090,6 +1093,7 @@ internal static class GameStateReader
         if (string.Equals(_lastSaveBranchKey, save.SaveBranchKey, StringComparison.Ordinal)) return;
         _lastSaveBranchKey = save.SaveBranchKey;
         _pullGen++;
+        SubstituteHistory.Reset();
         MatchFieldPaths.Clear();
         SquadRowPaths.Clear();
         RecruitmentNames.Clear();
@@ -2024,8 +2028,8 @@ internal static class GameStateReader
             stoppages = TryParseInt(BindingAccess.TryReadOrBindString($"{humanTactic}.StoppagesRemaining", ref newlyBound));
         }
 
-        var appliedSubstitutes = new HashSet<int>();
-        var bench = tactic.Bench.Where(slot => slot.PlayerId is > 0)
+        var matchId = BuildMatchId(homeTeam, awayTeam, _lastKnownDate);
+        var originalBench = tactic.Bench.Where(slot => slot.PlayerId is > 0)
             .Select(slot => squad.FirstOrDefault(player => player.PlayerId == slot.PlayerId)
                 ?? new PlayerSnapshot { PlayerId = slot.PlayerId!.Value, Name = slot.PlayerName ?? string.Empty })
             .ToList();
@@ -2065,17 +2069,6 @@ internal static class GameStateReader
         if (liveStarters is not null)
         {
             kickoffLineup = liveStarters;
-            bench.RemoveAll(substitute => liveStarters.Any(active => active.PlayerId == substitute.PlayerId));
-            if (nativeRemaining == 0 && stoppages == 0)
-            {
-                foreach (var path in matchPlayers.Values.SelectMany(rows => rows.Values))
-                {
-                    if (BindingAccess.TryReadOrBindString($"{path}.MatchWasSubbedOn", ref newlyBound) == "True" &&
-                        GameMatchPlayback.ReadHumanMatchPlayerId(path, ref newlyBound) is { } id &&
-                        squad.Any(player => player.PlayerId == id))
-                        appliedSubstitutes.Add(id);
-                }
-            }
         }
         else
         {
@@ -2106,10 +2099,7 @@ internal static class GameStateReader
                 }
 
                 if (fallbackStarters.Count > 0)
-                {
                     kickoffLineup = fallbackStarters;
-                    bench.RemoveAll(substitute => fallbackStarters.Any(active => active.PlayerId == substitute.PlayerId));
-                }
             }
         }
 
@@ -2130,8 +2120,16 @@ internal static class GameStateReader
         }
 
         var sentOff = new List<string>();
+        var confirmedSubstitutes = new HashSet<int>();
         foreach (var path in matchPlayers.Values.SelectMany(rows => rows.Values))
         {
+            // Read the entire strip, including players who have already left the pitch.
+            var subbedOn = BindingAccess.TryReadOrBindString($"{path}.MatchWasSubbedOn", ref newlyBound) == "True";
+            if ((subbedOn || BindingAccess.TryReadOrBindString($"{path}.MatchWasSubbedOff", ref newlyBound) == "True") &&
+                GameMatchPlayback.ReadHumanMatchPlayerId(path, ref newlyBound) is { } usedId &&
+                (subbedOn ? squad.Any(p => p.PlayerId == usedId) : originalBench.Any(p => p.PlayerId == usedId)))
+                confirmedSubstitutes.Add(usedId);
+
             if (BindingAccess.TryReadOrBindString($"{path}.RedCardedInMatch", ref newlyBound) != "True") continue;
             var name = GameMatchPlayback.ReadHumanMatchPlayerId(path, ref newlyBound) is { } sentOffId
                 ? squad.FirstOrDefault(player => player.PlayerId == sentOffId)?.Name ?? $"Player#{sentOffId}"
@@ -2216,14 +2214,16 @@ internal static class GameStateReader
             });
         }
 
+        var (bench, usedSubstituteIds) = SubstituteHistory.Read(matchId, originalBench, kickoffLineup,
+            liveStarters is not null, pendingSubstitutions, confirmedSubstitutes);
         var (subsRemaining, subsUsed) = MatchSubstitutionCounts.Read(nativeRemaining, allowed, stoppages,
-            liveStarters is null ? null : appliedSubstitutes.Count);
+            liveStarters is null ? null : usedSubstituteIds.Count);
         var extras = NativeLiveMatchStatsReader.ReadOnMainThread(minute, humanIsHome, tactic, humanTactic,
             matchTacticCandidates, ref newlyBound);
         return new MatchSnapshot
         {
             IsDuringMatch = true,
-            MatchId = BuildMatchId(homeTeam, awayTeam, _lastKnownDate),
+            MatchId = matchId,
             Period = string.IsNullOrWhiteSpace(period) ? fields.GetValueOrDefault("MatchStatePeriod", string.Empty) : period,
             Minute = minute,
             MatchTimeText = fields.GetValueOrDefault("MatchTime", $"{minute}'"),
@@ -2253,6 +2253,7 @@ internal static class GameStateReader
             InjuryHints = injuryHints,
             InjuredPlayers = injuredPlayers,
             PendingSubstitutions = pendingSubstitutions,
+            UsedSubstituteIds = usedSubstituteIds,
             KickoffLineup = kickoffLineup,
             Bench = bench,
             AvailableTeamTweaks = availableTweaks,

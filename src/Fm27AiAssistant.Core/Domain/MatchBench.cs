@@ -1,0 +1,57 @@
+using Fm27AiAssistant.Core.Models;
+
+namespace Fm27AiAssistant.Core.Domain;
+
+/// <summary>Tracks appearances on the Unity main thread while the original team sheet stays unchanged.</summary>
+public sealed class MatchBench
+{
+    private string _matchId = string.Empty;
+    private readonly HashSet<int> _used = new();
+
+    public void Reset()
+    {
+        _matchId = string.Empty;
+        _used.Clear();
+    }
+
+    public (List<PlayerSnapshot> Bench, List<int> Used) Read(
+        string matchId, IReadOnlyList<PlayerSnapshot> originalBench, IReadOnlyList<PlayerSnapshot> lineup,
+        bool hasBindingLineup, IReadOnlyList<LiveMatchPendingSubstitutionSnapshot> pending,
+        IEnumerable<int> confirmed)
+    {
+        // A missing match header during a panel transition cannot establish a new fixture.
+        if (matchId.Length > 0 && matchId != _matchId)
+        {
+            Reset();
+            _matchId = matchId;
+        }
+
+        var active = lineup.Select(player => player.PlayerId).ToHashSet();
+        var staged = pending.Select(change => change.IncomingPlayerId).ToHashSet();
+        var appearances = matchId.Length > 0 ? _used : new HashSet<int>(_used);
+        foreach (var id in confirmed)
+            if (id > 0) appearances.Add(id);
+
+        // Only the native starter rows distinguish an appearance from a draft. A visible name
+        // or a pending change can hide a candidate temporarily, but cannot consume a substitute.
+        if (hasBindingLineup)
+            foreach (var player in originalBench)
+                if (active.Contains(player.PlayerId) && !staged.Contains(player.PlayerId))
+                    appearances.Add(player.PlayerId);
+
+        var bench = originalBench.Where(p => !appearances.Contains(p.PlayerId) &&
+            !active.Contains(p.PlayerId) && !staged.Contains(p.PlayerId)).ToList();
+        return (bench, appearances.OrderBy(id => id).ToList());
+    }
+
+    public static PlayerSnapshot? EligibleIncoming(MatchSnapshot match, int id)
+    {
+        if (id <= 0 || match.UsedSubstituteIds.Contains(id) ||
+            match.KickoffLineup.Any(p => p.PlayerId == id) ||
+            match.PendingSubstitutions.Any(p => p.IncomingPlayerId == id))
+            return null;
+
+        return match.Bench.FirstOrDefault(p => p.PlayerId == id &&
+            !p.IsInjured && !p.IsSuspended && !p.IsIneligible && !p.HasRedCard);
+    }
+}

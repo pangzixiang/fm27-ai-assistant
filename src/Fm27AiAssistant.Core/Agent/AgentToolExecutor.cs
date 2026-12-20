@@ -25,7 +25,7 @@ internal sealed partial class AgentToolExecutor
     {
         "stats", "liveStats", "mentality", "availableMentalities", "mentalityDropdownEnabled",
         "activeTacticSlot", "tacticSlots", "opponentLineup",
-        "injuredPlayers", "pendingSubstitutions", "injuryHints", "sentOff",
+        "injuredPlayers", "pendingSubstitutions", "usedSubstituteIds", "injuryHints", "sentOff",
         // liveStats internals, so a trim never drops one side or one statistic of the live readback.
         "home", "away", "source", "capturedMinute", "possession", "shots", "shotsOnTarget", "expectedGoals",
         "corners", "fouls", "offsides", "yellowCards", "redCards", "passesCompleted", "passesAttempted",
@@ -644,7 +644,7 @@ internal sealed partial class AgentToolExecutor
                 visibleBench = s.Match.VisibleBench.Select(r => new { r.SlotLabel, r.ShirtNumber, r.Name, r.Rating, r.ConditionText }).ToList(),
                 s.Match.UnparsedLineupRows, s.Match.SentOff, s.Match.InjuryHints,
                 injuredPlayers = s.Match.InjuredPlayers,
-                pendingSubstitutions = s.Match.PendingSubstitutions,
+                pendingSubstitutions = s.Match.PendingSubstitutions, s.Match.UsedSubstituteIds,
                 playerFields = "id,name,position,condition,yellow,red,injured,rating,slot",
                 lineup = s.Match.KickoffLineup.Select(MatchPlayer).ToList(), bench = s.Match.Bench.Select(MatchPlayer).ToList(),
                 tweakFields = "id,name,conflicting ids",

@@ -299,6 +299,34 @@ public sealed class V133BatchProposalsTests
         Assert.Equal(4, gateway.CaptureSnapshotCalls);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PreviouslyStagedOrPlayedSubstituteCannotBeSubmittedEvenWithStaleBench(bool played)
+    {
+        const string tool = "propose_match_substitution";
+        var args = JsonSerializer.SerializeToElement(new { slot_index = 6, off_player_id = 106, on_player_id = 206, rationale = "Tired" });
+        var live = DuringMatchSnapshot();
+        var gateway = new BatchGateway { Snapshot = live };
+        var staged = await GameToolCatalog.ExecuteAsync(gateway, tool, args, default);
+        gateway.Snapshot = live with
+        {
+            Match = live.Match with
+            {
+                UsedSubstituteIds = played ? [206] : [],
+                PendingSubstitutions = played ? [] : [new LiveMatchPendingSubstitutionSnapshot { SlotIndex = 7, IncomingPlayerId = 206 }]
+            }
+        };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => GameToolCatalog.ExecuteAsync(gateway, tool, args, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => GameToolCatalog.ExecuteAsync(gateway, "propose_batch",
+            BatchJson("Sub", "Late change", (tool, args.GetRawText())), default));
+        var result = await new ActionExecutionEngine(gateway).ConfirmAndApplyAsync(Assert.IsType<ActionProposal>(staged.Proposal));
+        Assert.Equal(VerificationStatus.Rejected, result.OverallStatus);
+        Assert.Empty(result.StepOutcomes);
+        Assert.Empty(gateway.ExecutedSteps);
+    }
+
     [Fact]
     public async Task LiveMatchBatchRejectsTwoSubstitutionsForTheSameSlotOrTheSameSubstitute()
     {

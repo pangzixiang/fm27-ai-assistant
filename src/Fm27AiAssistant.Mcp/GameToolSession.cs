@@ -970,7 +970,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
                 m.HasLiveLineupReadback,
                 m.InjuryHints,
                 injuredPlayers = m.InjuredPlayers,
-                pendingSubstitutions = m.PendingSubstitutions,
+                pendingSubstitutions = m.PendingSubstitutions, m.UsedSubstituteIds,
                 lineupKey, lineupUnchanged = unchanged,
                 playerFields = "id,name,position,condition,yellow,red,injured,rating,slot",
                 lineup = unchanged ? null : m.KickoffLineup.Select(FormatCompactMatchPlayer).ToList(),

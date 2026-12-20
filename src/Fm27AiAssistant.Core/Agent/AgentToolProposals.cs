@@ -46,8 +46,12 @@ internal sealed partial class AgentToolExecutor
             var onId = args.GetProperty("on_player_id").GetInt32();
             var leaving = MatchInjuryRules.SubstitutionTargetName(live.Match, slot, offId)
                 ?? throw new InvalidOperationException("The outgoing player no longer occupies the selected live slot.");
-            var entering = live.Match.Bench.FirstOrDefault(p => p.PlayerId == onId)
-                ?? throw new InvalidOperationException("The incoming player is no longer on the bench.");
+            if (live.Match.UsedSubstituteIds.Contains(onId))
+                throw new InvalidOperationException(_english
+                    ? $"Substitute #{onId} has already played in this match. Choose an unused player from the live bench."
+                    : $"替补 #{onId} 本场已经出场，请从最新的 bench 选择未出场的球员。");
+            var entering = MatchBench.EligibleIncoming(live.Match, onId)
+                ?? throw new InvalidOperationException("The incoming player is unavailable. Check the live bench and pending substitutions.");
             var reason = Required(args, "rationale");
             var title = _english ? $"Substitute {entering.Name} for {leaving}" : $"用{entering.Name}换下{leaving}";
             return new ActionProposal

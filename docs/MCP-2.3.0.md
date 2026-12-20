@@ -2,6 +2,12 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.17 的临场换人
+
+`get_live_match_state` 和 `wait_for_match_event.liveState` 的 `usedSubstituteIds` 列出本场已确认出场的替补，包括仍在场上和后来被换下的球员。后者不能二次上场。换下仍在场上的替补时，照常用该球员在 `lineup` 中的球员 ID 和实时槽位。加时增加换人名额时，已出场记录仍有效。
+
+从最新的 `bench` 选择换入者。先检查球员资格、伤病、`canMakeSubstitution` 和剩余次数。`pendingSubstitutions` 里的换入者暂时不可重复选择，撤销后重新读取。只有原生出场标记或比赛绑定阵容能确认替补已出场。仅看赛前名单、可见底栏或体能数值无法确认。名单未变化时，事件等待仍返回已出场记录。
+
 ## 2.3.16 的个人临场微调
 
 `propose_match_tweak(scope="player")` 继续使用实时阵容同一行的 `slot_index`（0–10）和 `player_id`。在 `get_live_match_state` 或 `wait_for_match_event` 的 `activePlayerTweaks`、`pendingPlayerTweaks` 中，`targetPlayerIndex` 保留游戏的原始比赛名单编号。替补第 2 席的球员可以从名单编号 12 换到场上槽位 9。按 `targetPlayerId` 和 `tweakId` 核对该球员，禁止把名单编号直接填入场上槽位。

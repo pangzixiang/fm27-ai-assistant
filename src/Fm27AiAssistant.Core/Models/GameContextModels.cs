@@ -425,6 +425,8 @@ public sealed record MatchSnapshot
     public List<LiveMatchInjuredPlayerSnapshot> InjuredPlayers { get; init; } = new();
     /// <summary>Unconfirmed/pending substitutions staged on starter slots in the in-match tactics overlay.</summary>
     public List<LiveMatchPendingSubstitutionSnapshot> PendingSubstitutions { get; init; } = new();
+    /// <summary>Confirmed substitute appearances, including players subsequently taken off.</summary>
+    public List<int> UsedSubstituteIds { get; init; } = new();
     public List<PlayerSnapshot> KickoffLineup { get; init; } = new();
     public List<PlayerSnapshot> Bench { get; init; } = new();
     public List<MatchTweakOption> AvailableTeamTweaks { get; init; } = new();
