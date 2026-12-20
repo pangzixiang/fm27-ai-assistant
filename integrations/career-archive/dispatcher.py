@@ -32,6 +32,7 @@ from dispatch_proof import (
     observe,
     receipts,
     require,
+    require_depth,
     verify_round,
 )
 
@@ -413,6 +414,7 @@ class Dispatcher:
                 not edit or edit["status"] != "conflict",
                 "执教目标同步有冲突，请在目标页核实。",
             )
+            require_depth(c, job, self.filename)
             if job["phase"] != "waiting" or not job["reason"].startswith(
                 ("等待网关回执", "等待 Hermes 恢复 FM27 游戏工具")
             ):

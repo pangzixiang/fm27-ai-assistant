@@ -219,6 +219,24 @@ class SaveTests(unittest.TestCase):
             worker.read_file(pc, "career.fm", "")
 
     @patch("save_snapshot.PC")
+    def test_watch_unchanged_does_not_copy_and_change_rechecks_before_use(self, client):
+        pc = client.return_value
+        pc.ps.return_value = "unchanged"
+        self.assertIsNone(worker.read_file(pc, "career.fm", "1/2/3", watch=True))
+        pc.call.assert_not_called()
+        self.assertIn("WaitForChanged", pc.ps.call_args.args[0])
+        pc.ps.return_value = "changed"
+        pc.call.return_value = [{"text": "Response: skip\r\nStatus Code: 0"}]
+        self.assertIsNone(worker.read_file(pc, "career.fm", "1/2/3", watch=True))
+        cmd = pc.call.call_args.args[1]["command"]
+        self.assertIn("Start-Sleep -Milliseconds 1500", cmd)
+        self.assertEqual(cmd.count("$stamp -ne (Get-SaveStamp)"), 2)
+        pc.ps.return_value = "unexpected"
+        with self.assertRaises(RuntimeError):
+            worker.read_file(pc, "career.fm", "1/2/3", watch=True)
+        pc.call.assert_called_once()
+
+    @patch("save_snapshot.PC")
     def test_use_cache_if_unchanged(self, client):
         db = Mock()
         key = {"stamp": "1/2/3", "file": "career.fm", "revision": worker.REVISION}

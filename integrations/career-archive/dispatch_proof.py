@@ -1,6 +1,7 @@
 """Read only the bound round's FM27 tool receipts. Never use the final reply as a trigger."""
 
 import datetime as dt
+import hashlib
 import json
 import re
 import sqlite3
@@ -150,6 +151,66 @@ def current_file(data, filename):
         "游戏当前文件与正式存档不一致，已拦截切档。",
     )
     return stamp(files[0])
+
+
+def matches_file(source, filename, receipt):
+    """Compare all seven digits of the .NET UTC timestamp, including the last tick."""
+    if not isinstance(source, dict) or source.get("file") != filename:
+        return False
+    stamp = re.fullmatch(r"[0-9]+/([0-9]+)/([0-9]+)", str(source.get("stamp")))
+    if not stamp:
+        return False
+    ticks, size = stamp.groups()
+    match = re.fullmatch(
+        r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,7}))?(?:Z|\+00:00)/([1-9]\d*)",
+        receipt,
+    )
+    if not match or match[3] != size:
+        return False
+    seconds = dt.datetime.fromisoformat(match[1]) - dt.datetime.min
+    fraction = (match[2] or "").ljust(7, "0")
+    return int(ticks) == (seconds.days * 86400 + seconds.seconds) * 10_000_000 + int(
+        fraction
+    )
+
+
+def brief_file(name):
+    path = PROJECT / name
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 8_000_000:
+        raise Waiting("等待 Hermes 发布本次存档的执教简报。")
+    return path.read_bytes()
+
+
+def require_depth(conn, job, filename):
+    """Only gate a new admission. Never delay reconciliation of an existing request."""
+    if job["club"] == "Unemployed":
+        return  # There is no managed roster to project.
+    row = conn.execute(
+        "SELECT value::json AS source FROM meta WHERE name='save_file'"
+    ).fetchone()
+    if not row or not matches_file(row["source"], filename, job["save_stamp"]):
+        raise Waiting("等待本次正式存档的深度数据。读取完成后自动续接。")
+    try:
+        obj = json.loads(brief_file("COACHING.json"))
+        a = obj["snapshot"]
+        depth = a.get("depth")
+        day = job["day"].isoformat()
+        if (
+            obj.get("generatedBy") == "fm27-career-archive"
+            and (a["branch"], a["club"], a["day"]) == (job["branch"], job["club"], day)
+            and depth
+            and depth.get("savedDay") == day
+            and depth.get("source") == row["source"]
+            and not depth.get("truncated", True)
+            and any(p.get("first") and p.get("ratings") for p in depth["players"])
+            and a.get("depthBrief")
+            and a.get("briefSha256")
+            == hashlib.sha256(brief_file("COACHING.md")).hexdigest()
+        ):
+            return
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass  # A missing or partially published brief can be rebuilt without game writes.
+    raise Waiting("存档已读取，等待 Hermes 同步本次阵容和深度简报。")
 
 
 def observe(url, prefix, filename):

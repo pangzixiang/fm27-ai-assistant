@@ -14,9 +14,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Check Steam builds, save reader and squad depth
+      - name: Check Steam builds, save reader, squad depth and dispatch evidence
         working-directory: integrations/career-archive
-        run: python3 -B -m unittest test_save_snapshot test_position_depth
+        run: python3 -B -m unittest test_save_snapshot test_position_depth test_dispatch.ProofTests
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4

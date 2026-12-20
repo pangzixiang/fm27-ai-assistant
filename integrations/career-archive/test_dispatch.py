@@ -1,5 +1,6 @@
 """Exercise receipt validation, and optionally the real SQL in a rolled-back private schema."""
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -19,7 +20,7 @@ START = {
     "day": date(2032, 6, 27),
     "club": "格拉纳达",
     "branch": ROOT + "a" * 12,
-    "save_stamp": "previous/100",
+    "save_stamp": "2026-01-01T00:00:00.1234567+00:00/100",
     "last_match": "||",
 }
 END = {
@@ -73,7 +74,28 @@ def evidence(end=END):
     ]
 
 
+SOURCE = {
+    "file": FILE,
+    "stamp": f"5/{(date(2026, 1, 1) - date.min).days * 864000000000 + 1234567}/100",
+    "revision": "v1",
+}
+
+
 class ProofTests(unittest.TestCase):
+    def test_file_proof_checks_the_seventh_tick_and_size(self):
+        stamp = START["save_stamp"]
+        self.assertTrue(proof.matches_file(SOURCE, FILE, stamp))
+        self.assertTrue(proof.matches_file(SOURCE, FILE, stamp.replace("+00:00", "Z")))
+        for altered in ("1234568", "123456", "12345670"):
+            self.assertFalse(
+                proof.matches_file(SOURCE, FILE, stamp.replace("1234567", altered))
+            )
+        self.assertFalse(
+            proof.matches_file(SOURCE, FILE, stamp.replace("/100", "/101"))
+        )
+        self.assertFalse(proof.matches_file(SOURCE, "other.fm", stamp))
+        self.assertFalse(proof.matches_file(SOURCE, FILE, stamp.replace("+00:00", "")))
+
     def test_calendar_budget_across_new_year(self):
         self.assertIn("2032-01-05", relay.prompt("2031-12-29", START["branch"]))
 
@@ -168,7 +190,7 @@ class ProofTests(unittest.TestCase):
             {"club": START["club"]},
             {"day": date(2032, 5, 30)},
             {"day": START["day"]},
-            {"save_stamp": "previous/100"},
+            {"save_stamp": START["save_stamp"]},
             {"save_stamp": "changed/200"},
         ):
             end = {**END, **edit}
@@ -265,6 +287,10 @@ class QueueTests(unittest.TestCase):
             INSERT INTO session_admissions VALUES (4,'terminal','completed','old','previous',1,'chat');
             CREATE TABLE messages(id INTEGER PRIMARY KEY,session_id DEFAULT 'chat',role,tool_name,tool_call_id,tool_calls,content,active DEFAULT 1,platform_message_id,display_kind);
         """)
+        self.enterContext(patch.object(proof, "PROJECT", self.folder))
+        self.c.execute("CREATE TABLE meta(name text PRIMARY KEY, value text NOT NULL)")
+        self.c.execute("INSERT INTO meta VALUES('save_file',%s)", (json.dumps(SOURCE),))
+        self.publish_depth()
         self.job = worker.enqueue(self.c, 4, START, "test")
         self.live = self.enterContext(
             patch.object(worker, "observe", return_value=(START, {}))
@@ -275,6 +301,75 @@ class QueueTests(unittest.TestCase):
         self.send = self.enterContext(
             patch.object(worker, "send", return_value="accepted")
         )
+
+    def publish_depth(self, **changes):
+        day = START["day"].isoformat()
+        brief = "已核实的当日阵容"
+        snapshot = {
+            "club": START["club"],
+            "branch": START["branch"],
+            "day": day,
+            "depth": {
+                "savedDay": day,
+                "players": [{"first": True, "ratings": {"GK": 20}}],
+                "source": SOURCE,
+                "truncated": False,
+                **changes,
+            },
+            "depthBrief": brief,
+            "briefSha256": hashlib.sha256(brief.encode()).hexdigest(),
+        }
+        (self.folder / "COACHING.json").write_text(
+            json.dumps({"generatedBy": "fm27-career-archive", "snapshot": snapshot})
+        )
+        (self.folder / "COACHING.md").write_text(brief)
+
+    def test_wait_for_exact_save_and_both_published_files_before_sending(self):
+        self.enable()
+        self.c.execute(
+            "UPDATE meta SET value=%s WHERE name='save_file'",
+            (json.dumps({**SOURCE, "stamp": "5/2/100"}),),
+        )
+        first = self.tick()
+        self.assertEqual(first["phase"], "waiting")
+        self.assertIn("深度数据", first["reason"])
+        self.assertEqual(first, self.tick())
+        self.c.execute(
+            "UPDATE meta SET value=%s WHERE name='save_file'", (json.dumps(SOURCE),)
+        )
+        for changes in (
+            {"source": {**SOURCE, "revision": "older"}},
+            {"savedDay": "2032-06-26"},
+            {"truncated": True},
+            {"players": []},
+        ):
+            self.publish_depth(**changes)
+            self.assertIn("深度简报", self.tick()["reason"])
+        self.publish_depth()
+        (self.folder / "COACHING.md").write_text("old")
+        self.assertEqual(self.tick()["phase"], "waiting")
+        (self.folder / "COACHING.json").unlink()
+        self.assertEqual(self.tick()["phase"], "waiting")
+        self.enable(False)
+        self.publish_depth()
+        self.tick()
+        self.send.assert_not_called()
+        self.enable()
+        self.assertEqual(self.tick()["phase"], "sending")
+        self.send.assert_called_once()
+        self.assertEqual(self.send.call_args.args[0]["request_id"], first["request_id"])
+        self.c.execute("DELETE FROM meta")
+        self.admit()
+        self.assertEqual(self.tick()["phase"], "running")
+        self.send.assert_called_once()
+
+    def test_tick_rechecks_live_save_while_waiting_for_depth(self):
+        self.enable()
+        self.c.execute("DELETE FROM meta")
+        self.assertEqual(self.tick()["phase"], "waiting")
+        self.live.return_value = ({**START, "save_stamp": "other/123"}, {})
+        self.assertEqual(self.tick()["phase"], "blocked")
+        self.send.assert_not_called()
 
     def tick(self):
         self.w.Dispatcher(self.c).tick()

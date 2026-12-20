@@ -2,6 +2,7 @@
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import logging
 import runpy
@@ -23,8 +24,17 @@ from archive import connect, encode, ingest, initialize, key, read_history
 
 def depth_delivery(db, state, snapshot, brief):
     """Publish only to the scoped Hermes brief, never replace game receipts."""
-    saved = value(db, "save_snapshot")
-    if not saved or not snapshot or snapshot.get("club") == "Unemployed":
+    if not snapshot or snapshot.get("club") == "Unemployed":
+        return snapshot, brief
+    # A save can commit during this import. Read the pair in one statement.
+    pair = {
+        name: json.loads(raw)
+        for name, raw in db.execute(
+            "SELECT name,value FROM meta WHERE name IN ('save_snapshot','save_file')"
+        )
+    }
+    saved, source = pair.get("save_snapshot"), pair.get("save_file")
+    if not saved:
         return snapshot, brief
     # One source also powers the read-only elective simulations in review.py.
     script = Path(__file__).with_name("position_depth.py")
@@ -34,7 +44,7 @@ def depth_delivery(db, state, snapshot, brief):
             / "skills/fm27-career-project/scripts/position_depth.py"
         )
     module = runpy.run_path(str(script))
-    data = module["project"](snapshot, state, saved, value(db, "save_file"))
+    data = module["project"](snapshot, state, saved, source)
     if (
         data
         and db.execute(
@@ -48,7 +58,13 @@ def depth_delivery(db, state, snapshot, brief):
     delivery["depthBrief"] = note
     section = "\n\n## 位置深度与选人\n\n" + note + "\n"
     head, marker, rest = brief.partition("## 训练与轮换")
-    return delivery, head.rstrip() + section + "\n" + marker + rest
+    brief = head.rstrip() + section + "\n" + marker + rest
+    if data and data["savedDay"] == snapshot["day"]:
+        # The dispatcher reads the actual two published files, even if one
+        # replacement was skipped because STATE changed or a file is user-owned.
+        data["source"] = source
+        delivery["briefSha256"] = hashlib.sha256(brief.encode()).hexdigest()
+    return delivery, brief
 
 
 def stamp(timestamp):

@@ -1,5 +1,6 @@
 """No live MCP, game writes or actual career files in these tests."""
 
+import hashlib
 import json
 import runpy
 import sqlite3
@@ -7,11 +8,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import coaching
+import dispatch_proof as proof
 import import_hermes
 import relay
 
@@ -282,25 +285,81 @@ class PositionDepthTests(unittest.TestCase):
         self.players[6]["selection"] = None
         self.assertNotIn("shape", self.report())
 
-    def test_delivery_and_read_only_skill(self):
+    def delivery_db(self):
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         db.execute("CREATE TABLE meta(name TEXT PRIMARY KEY,value TEXT)")
         db.execute("CREATE TABLE packets(branch TEXT,club TEXT,kind TEXT,at TEXT)")
         for name, value in [("save_snapshot", self.save), ("save_file", self.stamp)]:
             import_hermes.save(db, name, value)
+        return db
+
+    def test_dispatch_waits_for_both_handoff_and_save(self):
+        db = self.delivery_db()
+        job = {
+            "day": date.fromisoformat(DAY),
+            "branch": "active",
+            "club": "A",
+            "save_stamp": "0001-01-01T00:00:00.0000002Z/125",
+        }
+        conn = Mock()
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(proof, "PROJECT", root))
+        state = root / "STATE.json"
+        md = root / "COACHING.md"
+
+        def publish(stamp):
+            import_hermes.save(db, "save_file", stamp)
+            conn.execute.return_value.fetchone.return_value = {"source": stamp}
+            a, brief = import_hermes.depth_delivery(
+                db, self.state, self.a, coaching.HEADER
+            )
+            coaching.publish(root, self.state, brief, snapshot=a)
+
+        # The save arrived first. A stale STATE prevents publication.
+        state.write_text(json.dumps({**self.state, "game_date": "2033-07-04"}))
+        publish(self.stamp)
+        with self.assertRaises(proof.Waiting):
+            proof.require_depth(conn, job, "main.fm")
+
+        # The handoff arrived first. Even a same-day, same-size older save must wait.
+        state.write_text(json.dumps(self.state))
+        publish({**self.stamp, "stamp": "1/1/125"})
+        with self.assertRaises(proof.Waiting):
+            proof.require_depth(conn, job, "main.fm")
+        conn.execute.return_value.fetchone.return_value = {"source": self.stamp}
+        with self.assertRaises(proof.Waiting):
+            proof.require_depth(conn, job, "main.fm")
+
+        md.write_text("自定义简报")
+        publish(self.stamp)
+        with self.assertRaises(proof.Waiting):
+            proof.require_depth(conn, job, "main.fm")
+        self.assertEqual(md.read_text(), "自定义简报")
+        md.unlink()
+        publish(self.stamp)
+        proof.require_depth(conn, job, "main.fm")
+
+    def test_delivery_and_read_only_skill(self):
+        db = self.delivery_db()
         a, brief = import_hermes.depth_delivery(
             db, self.state, self.a, "标题\n## 训练与轮换"
         )
+        self.assertEqual(a["depth"]["source"], self.stamp)
+        self.assertEqual(a["briefSha256"], hashlib.sha256(brief.encode()).hexdigest())
+        older = {**self.save, "day": "2033-07-04"}
+        import_hermes.save(db, "save_snapshot", older)
+        lagged, _ = import_hermes.depth_delivery(db, self.state, self.a, "标题")
+        self.assertNotIn("source", lagged["depth"])
+        self.assertNotIn("briefSha256", lagged)
+        import_hermes.save(db, "save_snapshot", self.save)
         self.assertNotIn("depth", self.a)
         self.assertIn("位置深度与选人", brief)
         self.assertIn("positionDepth", review["select"](a, None, None))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "STATE.json").write_text(json.dumps(self.state))
-            (root / "COACHING.json").write_text(
-                json.dumps({"generatedBy": "fm27-career-archive", "snapshot": a})
-            )
+            coaching.publish(root, self.state, brief, snapshot=a)
             before = {p: p.read_bytes() for p in root.iterdir()}
             cmd = [
                 sys.executable,

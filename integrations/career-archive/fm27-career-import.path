@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh the FM27 brief after a save import or handoff
+RequiresMountsFor=/var/lib/server-maintain/hermes
+
+[Path]
+PathChanged=/run/fm27-career-save/synced
+PathChanged=/var/lib/server-maintain/hermes/workspace/fm/STATE.json
+Unit=fm27-career-import.service
+
+[Install]
+WantedBy=multi-user.target

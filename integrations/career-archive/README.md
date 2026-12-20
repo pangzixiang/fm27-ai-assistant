@@ -85,9 +85,9 @@ Agent 每轮核实现场后读取自动生成的 `COACHING.md`。按需用生涯
 
 1. 核实 Steam Build、FM27 MCP 的游戏版本、插件版本及更新后实际写出的单机存档版本。保留旧读取器和有效快照。加载旧存档后，磁盘上仍可能是旧格式。验证写入使用测试副本，正式档等玩家或原助教正常交班。
 2. 用 Windows-MCP 在私有临时副本严格解析，和同分支、同日的 MCP 回读核球员编号、合同、外租、首发与替补、双阶段站位、位置熟练度、属性、赛程及可用报价。解析器须能读完所有表，例如 [27.2.1 的球场和赛程布局修复](https://github.com/rhiever/fmsave/releases/tag/v0.18.6)。核 wheel 来源和 SHA-256，复测旧档。只登记已实测的版本，保留严格校验。
-3. 同步检查 `SteamBuildGate.cs` 与 `windows/save_reader.py` 的 `STEAM_BUILDS`。在本目录运行 `python3 -B -m unittest test_save_snapshot test_position_depth`。CI 和打包都检查新增构建是否遗漏读取器。早于读取器的 Steam 26797085 没有已核实的存档样本，仍仅支持插件。
+3. 同步检查 `SteamBuildGate.cs` 与 `windows/save_reader.py` 的 `STEAM_BUILDS`。在本目录运行 `python3 -B -m unittest test_save_snapshot test_position_depth test_dispatch.ProofTests`。CI 和打包都检查新增构建是否遗漏读取器。早于读取器的 Steam 26797085 没有已核实的存档样本，仍仅支持插件。
 4. 按下文先部署游戏机的独立摘要目录，再更新 Orange Pi 读取服务文件。检查 `fm27-career-save.service` 在新档稳定后成功入库，未变化时跳过。遇到 `Unverified FM27 save build` 核版本，遇到 `fmsave reader check failed` 用副本查字段和布局。失败时保留上次有效快照，不手改日期。
-5. 确认新档已交班，在归档机按下文载入网页环境，运行 `python3 verify.py --steam-build 27314995`（换成当前 Steam Build），核对网页版本、分支和日期。核实 Hermes 的 `COACHING.md`、`COACHING.json` 中 `snapshot.depth.savedDay` 和正式保存日一致，在实际容器里运行下节查询，核两档覆盖、首发与替补。多阵型无法唯一匹配时，按实机传 `--shape`。记录下一次自动保存、定时同步和查询结果，区分工具可用与原助教实际采用。
+5. 确认新档已交班，在归档机按下文载入网页环境，运行 `python3 verify.py --steam-build 27314995`（换成当前 Steam Build），核对网页版本、分支和日期。核实 Hermes 的 `COACHING.md`、`COACHING.json` 中 `snapshot.depth.savedDay` 和正式保存日一致，在实际容器里运行下节查询，核两档覆盖、首发与替补。多阵型无法唯一匹配时，按实机传 `--shape`。记录下一次自动保存、监听触发、简报送达和查询结果，区分工具可用与原助教实际采用。
 
 ### 在 Hermes 里复核深度
 
@@ -102,9 +102,9 @@ Agent 每轮核实现场后读取自动生成的 `COACHING.md`。按需用生涯
 ### 部署存档读取
 
 1. 沿用[游戏控制的 Windows-MCP 凭据](#部署游戏控制)和游戏机已有的 Python 3.14。WSL 在本目录用虚拟环境执行 `python -m pip download --only-binary=:all: --no-deps -d wheels fmsave==0.21.0` 和 `python save_snapshot.py --install wheels/fmsave-0.21.0-py3-none-any.whl`。该命令只在游戏机的用户本地目录 FM27-SaveReader 下写入校验过的脚本和 wheel，不改 Python 环境。改读取脚本后需重新部署对应摘要目录。
-2. Orange Pi 的归档目录放入 `save_snapshot.py`、`windows/save_reader.py`、`windows/winpc.py`。安装 psycopg、dnspython，核对 LAN_DNS、dispatch.env 和 database.env。将 `fm27-career-save.service` 与 `fm27-career-save.timer` 安装到 /etc/systemd/system，执行 `systemctl daemon-reload`，先用 `systemctl start fm27-career-save.service` 单次验证，再 `systemctl enable --now fm27-career-save.timer`。独立更新网页镜像，无需修改游戏插件或派发、采集容器。
-3. 每次完成约一分钟后检查文件，减少连续交班时漏读中间存档的情况。默认 games 目录正式档至少稳定 45 秒，创建时间、最后写入时间、大小有变化时才复制和解码。Windows 共享只读打开，不阻止游戏替换文件。低优先级读取私有临时副本，结束后清理。导入前后核对文件戳，按游戏插件的默认目录规则重算生涯分支。仅当球队及分支匹配时在同一事务更新 `save_snapshot` 和 `save_file`。游戏机离线、正在保存、换档、版本不支持或读取失败时保留上次有效日期，分支不匹配时网页隐藏快照。
-4. 检查 `journalctl -u fm27-career-save.service`、`python3 verify.py` 和浏览器回归。停用执行 `systemctl disable --now fm27-career-save.timer`，等单次读取结束。网页可独立回退，历史游戏记录与原始存档不受影响。
+2. Orange Pi 的归档目录放入 `save_snapshot.py`、`windows/save_reader.py`、`windows/winpc.py`。安装 psycopg、dnspython，核对 LAN_DNS、dispatch.env 和 database.env。将 `fm27-career-save.service`、`fm27-career-save.timer`、`fm27-career-import.path` 和原有导入服务与定时器安装到 /etc/systemd/system。更新导入器与派发器时按[自动续接](#自动续接)在两轮之间操作。先等旧版单次读取结束，再执行 `systemctl daemon-reload`、`systemctl enable --now fm27-career-import.path fm27-career-import.timer fm27-career-save.timer` 和 `systemctl start fm27-career-save.service`。
+3. 读取服务用 `--watch` 常驻 Orange Pi。通过 Windows-MCP 在 Shawn 上监听正式存档的创建、替换和写入，每次等待最多约 40 秒后重新连接。文件变化会提前唤醒，每两秒在游戏机上复核一次文件戳以防漏收事件。两次相隔 1.5 秒的创建时间、最后写入时间和大小相同才读取。共享只读复制，低优先级解析私有副本，复制和解析结束时都重查文件戳。若中途再保存，丢弃旧结果，继续读最新稳定文件。未变化跳过。按创建时间重算分支，球队和分支吻合才在同一事务更新 `save_snapshot` 和 `save_file`。离线或失败时保留上次快照，原一分钟定时器负责重启监听。
+4. 成功提交后写入 `/run/fm27-career-save/synced`。该信号和项目 `STATE.json` 的变化各自触发导入，适应先存档后交班及先交班后解析两种顺序。保留原 15 秒导入定时器兜底。查看 `journalctl -u fm27-career-save.service -u fm27-career-import.service`，核对游戏实际保存时间、入库、简报和下一轮派发的顺序。需要停用时先暂停自动续接，执行 `systemctl disable --now fm27-career-save.timer fm27-career-import.path` 和 `systemctl stop fm27-career-save.service`。原始存档、既有业务记录和定时导入保留。
 
 ## Orange Pi 部署
 
@@ -219,6 +219,10 @@ python3 -m pip download --only-binary=:all: --platform manylinux2014_aarch64 --p
 网页端 `POST ./dispatch` 只接受当前动作、版本号与专用 CSRF 令牌，需通过原有本人认证。服务器不接受任意提示词、会话或存档路径。`dispatch_control` 保存开关和心跳。`dispatch_jobs` 限制只有一个开放任务，每个来源回合只允许一个后继。`dispatch_events` 保留操作和状态变化。分发服务持有 PostgreSQL 会话锁，先提交任务号，再经本机 Unix 套接字提交给原会话。网关超时先查同一请求号。重启后对账，已接收的回合不会重新提交。
 
 后台读取本轮 Hermes 工具回执、项目 STATE.json 和实机。需有游戏日或比赛进展、原档保存成功和相符的文件时间与大小。任职变化时允许同一文件内球队和分支一起改变。载入、另存、结果未知或缺少可靠回执时停止。游戏或网络短暂离线时自动重查。工程仅对现有正式生涯启用，切换会话或档案前必须暂停、确认无在途任务并独立核对数据。同轮插话由原会话处理，普通消息不改变开关。两轮之间聊天时后台等原会话空闲，核实没有额外游戏写入，再沿用任务编号和存档。网页暂停或明确停止指令优先。
+
+在职时，保存和交班核实后可先排队。每次向 Hermes 发新任务前，派发器核对这次正式文件及其深度数据。数据库的文件名、大小和写入时间（保留 100 纳秒精度）须与实机回执一致。`COACHING.json` 的分支、球队、日期与任务相符，`depth.source` 匹配数据库中的文件戳和读取器版本，`savedDay` 等于交班日，交班名单未截断且有一线队位置数据。`COACHING.md` 的摘要须与本次生成的简报相符。上轮参考和同一天旧存档均不能放行。无业时没有执教名单，仍核实原有存档和任务条件。
+
+等待期间网页显示正在读取存档或等待 Hermes 同步简报。保留任务号，按原循环复查玩家开关、回执和实机，不超时跳过或再次保存。若持续等待，先查[读取服务与导入日志](#部署存档读取)，再核对最新正式档、同日阵容采集、简报是否为自动生成及两份文件的写入结果。已准入回合仍按原回执对账，下一次保存进行中不会让当前回合被重发。
 
 保存回执通过本轮 `tool_call_id` 与调用配对。指定 `request_id` 时需核对返回的编号和分支。直接保存没有请求日志字段，需核对 `submitted=true`、`Applied` 和已结束保存的 `flowState`。两种方式都要对照本轮保存后列出的当前文件与实机的分支、游戏日、文件时间和大小。较晚的保存失败会使先前的保存证据失效。点“重新核对”只复核原任务，已接收的任务不会再次发送。
 

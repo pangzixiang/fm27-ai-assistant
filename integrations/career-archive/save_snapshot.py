@@ -1,4 +1,4 @@
-"""Import the most recent stable formal save. No FM plugin or game process required."""
+"""Watch the formal save on Shawn and import only a verified, stable copy."""
 
 import base64
 import datetime as dt
@@ -77,7 +77,7 @@ class CompatibilityError(RuntimeError):
     """Only validated, non-private diagnostics can be logged."""
 
 
-def read_file(pc, filename, previous):
+def read_file(pc, filename, previous, *, watch=False):
     if (
         not re.fullmatch(r"[\w .-]+\.fm", filename)
         or filename.startswith(".")
@@ -87,20 +87,56 @@ def read_file(pc, filename, previous):
     name = base64.b64encode(filename.encode()).decode()
     # Never prevent an autosave or rename. Parse a private copy, then recheck
     # both file times and size before accepting anything from it.
-    cmd = (
+    source = (
         ROOT
         + rf"""
 $name = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{name}'))
 $dir = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Sports Interactive\Football Manager 27\games'
 $path = Join-Path $dir $name
 function Get-SaveStamp {{
+    if (![IO.File]::Exists($path)) {{ return 'writing' }}
     $f = Get-Item -LiteralPath $path
-    if (($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $f.Length -le 0) {{ throw 'Invalid save' }}
-    if (([DateTime]::UtcNow - $f.LastWriteTimeUtc).TotalSeconds -lt 45) {{ return 'writing' }}
+    if ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) {{ throw 'Invalid save' }}
+    if ($f.Length -le 0) {{ return 'writing' }}
     "$($f.CreationTimeUtc.Ticks)/$($f.LastWriteTimeUtc.Ticks)/$($f.Length)"
 }}
+"""
+    )
+    if watch and previous:
+        # Wait on Shawn so no game API polling is needed. Also check the stamp
+        # between waits in case of a rename race or a lost directory event.
+        result = pc.ps(
+            source
+            + rf"""
+$watcher = [IO.FileSystemWatcher]::new($dir, $name)
+try {{
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ((Get-SaveStamp) -eq '{previous}') {{
+        if ($clock.Elapsed.TotalSeconds -ge 40) {{ 'unchanged'; exit 0 }}
+        $null = $watcher.WaitForChanged([IO.WatcherChangeTypes]'Created,Changed,Renamed', 2000)
+    }}
+    'changed'
+}} finally {{ $watcher.Dispose() }}""",
+            50,
+        )
+        if result == "unchanged":
+            return None
+        if result != "changed":
+            raise RuntimeError("Invalid save watch response")
+    cmd = (
+        source
+        + rf"""
 $stamp = Get-SaveStamp
-if ($stamp -eq 'writing' -or $stamp -eq '{previous}') {{ 'skip'; exit 0 }}
+if ($stamp -eq '{previous}') {{ 'skip'; exit 0 }}
+# A change event may be the start of a write. Require consecutive identical
+# observations before copying, then verify again after both copy and decode.
+for ($i = 0; $i -lt 6; $i++) {{
+    Start-Sleep -Milliseconds 1500
+    $observed = Get-SaveStamp
+    if ($stamp -ne 'writing' -and $observed -eq $stamp) {{ break }}
+    $stamp = $observed
+}}
+if ($i -eq 6 -or $stamp -eq '{previous}') {{ 'skip'; exit 0 }}
 $script = Join-Path $base 'save_reader.py'
 if ((Get-FileHash -LiteralPath $script).Hash -ne '{REVISION}') {{ throw 'Unexpected reader' }}
 [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal'
@@ -111,9 +147,10 @@ try {{
         $dst = [IO.File]::Open($tmp,'CreateNew','Write','None')
         try {{ $src.CopyTo($dst) }} finally {{ $dst.Dispose() }}
     }} finally {{ $src.Dispose() }}
-    if ($stamp -ne (Get-SaveStamp)) {{ throw 'Save changed' }}
+    if ($stamp -ne (Get-SaveStamp)) {{ 'skip'; exit 0 }}
     $row = & $python -I -B -S $script $tmp
-    if ($LASTEXITCODE -ne 0 -or $stamp -ne (Get-SaveStamp)) {{ throw 'Save unavailable' }}
+    if ($stamp -ne (Get-SaveStamp)) {{ 'skip'; exit 0 }}
+    if ($LASTEXITCODE -ne 0) {{ throw 'Save unavailable' }}
     $stamp
     $row
 }} finally {{
@@ -202,7 +239,7 @@ def localize(db, data):
             player["name"] = names[player["id"]]
 
 
-def sync(db, filename):
+def sync(db, filename, *, watch=False):
     old = db.execute("SELECT value::json FROM meta WHERE name='save_file'").fetchone()
     key = old[0] if old else {}
     previous = (
@@ -211,9 +248,9 @@ def sync(db, filename):
         else ""
     )
     with PC() as pc:
-        result = read_file(pc, filename, previous)
+        result = read_file(pc, filename, previous, watch=watch)
     if not result:
-        return
+        return False
     stamp, data = result
     with db.transaction():
         (board,) = db.execute(
@@ -235,19 +272,29 @@ def sync(db, filename):
         len(data["players"]),
         len(data["offers"]),
         len(data["fixtures"]),
+        flush=True,
     )
+    return True
 
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--install":
         with PC() as pc:
             install(pc, Path(sys.argv[2]))
-    elif len(sys.argv) == 1:
+    elif sys.argv[1:] in ([], ["--watch"]):
         import psycopg
 
         try:
             with psycopg.connect(autocommit=True) as db:
-                sync(db, os.environ["FM27_SAVE_NAME"])
+                watch = sys.argv[1:] == ["--watch"]
+                while True:
+                    changed = sync(db, os.environ["FM27_SAVE_NAME"], watch=watch)
+                    if not watch:
+                        break
+                    if changed:
+                        (Path(os.environ["RUNTIME_DIRECTORY"]) / "synced").write_text(
+                            "ready"
+                        )
         except OSError:
             print("Game PC unavailable. Preserved last snapshot.")
         except CompatibilityError as exc:
@@ -259,4 +306,4 @@ if __name__ == "__main__":
                 f"Save import failed ({type(exc).__name__}). Preserved last snapshot."
             )
     else:
-        sys.exit("Usage: save_snapshot.py [--install WHEEL]")
+        sys.exit("Usage: save_snapshot.py [--watch | --install WHEEL]")
