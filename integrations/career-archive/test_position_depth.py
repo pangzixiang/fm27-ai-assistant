@@ -167,6 +167,40 @@ class PositionDepthTests(unittest.TestCase):
         self.assertIn("上轮参考", r["note"])
         self.assertEqual(r["squad18"]["gaps"], {"GK": 1})
 
+    def test_handoff_time_checks_the_precision_recorded(self):
+        # The handoff may truncate or round .1234567 to six decimal places.
+        self.stamp["stamp"] = "1/1234567/125"
+        for when, expected in (
+            ("00Z", True),
+            ("00.1234567Z", True),
+            ("00.123456+00:00", True),
+            ("00.123457+00:00", True),
+            ("00.1234566Z", False),
+            ("00.1234568Z", False),
+            ("00.1234570Z", False),
+            ("00.123455Z", False),
+            ("00.123458Z", False),
+            ("00.000000Z", False),
+            ("00.12345678Z", False),
+            ("00.123457", False),
+            ("01Z", False),
+        ):
+            with self.subTest(when=when):
+                self.state["last_confirmed_save"]["saved_at_utc"] = (
+                    "0001-01-01T00:00:" + when
+                )
+                self.assertEqual(self.project() is not None, expected)
+        self.stamp["stamp"] = "1/1234564/125"
+        self.state["last_confirmed_save"]["saved_at_utc"] = (
+            "0001-01-01T00:00:00.123457Z"
+        )
+        self.assertIsNone(self.project())
+        self.stamp["stamp"] = "1/9999995/125"
+        self.state["last_confirmed_save"]["saved_at_utc"] = (
+            "0001-01-01T00:00:01.000000Z"
+        )
+        self.assertIsNotNone(self.project())
+
     def test_changed_starter_uses_the_final_slot_player_and_side(self):
         xi = self.save["starters"].copy()
         self.players[7]["ratings"] = {"WBL": 15}
@@ -340,6 +374,31 @@ class PositionDepthTests(unittest.TestCase):
         publish(self.stamp)
         proof.require_depth(conn, job, "main.fm")
 
+    def test_rounded_handoff_keeps_exact_dispatch_proof(self):
+        self.stamp["stamp"] = "1/1234567/125"
+        self.state["last_confirmed_save"]["saved_at_utc"] = (
+            "0001-01-01T00:00:00.123457Z"
+        )
+        db = self.delivery_db()
+        a, brief = import_hermes.depth_delivery(db, self.state, self.a, coaching.HEADER)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(proof, "PROJECT", root))
+        (root / "STATE.json").write_text(json.dumps(self.state))
+        coaching.publish(root, self.state, brief, snapshot=a)
+        conn = Mock()
+        conn.execute.return_value.fetchone.return_value = {"source": self.stamp}
+        job = {
+            "day": date.fromisoformat(DAY),
+            "branch": "active",
+            "club": "A",
+            "save_stamp": "0001-01-01T00:00:00.1234567Z/125",
+        }
+        proof.require_depth(conn, job, "main.fm")
+        for other in ("1234566", "1234568", "123457"):
+            altered = job["save_stamp"].replace("1234567", other)
+            with self.assertRaises(proof.Waiting):
+                proof.require_depth(conn, dict(job, save_stamp=altered), "main.fm")
+
     def test_delivery_and_read_only_skill(self):
         db = self.delivery_db()
         a, brief = import_hermes.depth_delivery(
@@ -403,6 +462,8 @@ class PositionDepthTests(unittest.TestCase):
     def test_instructions_reach_new_context(self):
         text = relay.prompt(DAY, "active")
         for part in (
+            "last_confirmed_save.saved_at_utc",
+            "lastModifiedUtc",
             "position-depth.md",
             "--topic depth",
             "双阶段熟练度",

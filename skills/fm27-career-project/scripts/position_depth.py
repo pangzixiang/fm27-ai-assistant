@@ -1,5 +1,6 @@
 """Read-only squad planning. Shared between the archive publisher and Hermes."""
 
+import re
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 
@@ -59,6 +60,34 @@ def level(person, slot):
     return 0
 
 
+def matches_handoff_time(when, ticks):
+    """Compare a handoff time without rounding the file identity used for dispatch."""
+    match = re.fullmatch(
+        r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:[.,](\d{1,7}))?(?:Z|[+-]\d\d:?\d\d)",
+        str(when),
+    )
+    if not match:
+        return False
+    try:
+        recorded = datetime.fromisoformat(when)
+        micros, last_tick = divmod(int(ticks), 10)
+        actual = datetime.min.replace(tzinfo=UTC) + timedelta(microseconds=micros)
+    except (ValueError, OverflowError):
+        return False
+    fraction = match[1] or ""
+    if not fraction:
+        return recorded == actual.replace(microsecond=0)
+    if len(fraction) == 7:
+        # fromisoformat truncates the seventh digit of the .NET timestamp.
+        return recorded == actual and int(fraction[-1]) == last_tick
+    # Older handoffs used both truncation and rounding to microseconds.
+    return recorded == actual or (
+        len(fraction) == 6
+        and last_tick >= 5
+        and recorded - actual == timedelta(microseconds=1)
+    )
+
+
 def confirmed(state, stamp):
     """Cross-check the saved file against any precise evidence at handoff."""
     proof = state.get("last_confirmed_save")
@@ -70,18 +99,7 @@ def confirmed(state, stamp):
     if proof.get("size_bytes") and str(proof["size_bytes"]) != size:
         return False
     when = proof.get("saved_at_utc")
-    if when:
-        recorded = datetime.fromisoformat(when)
-        actual = datetime(1, 1, 1, tzinfo=UTC) + timedelta(
-            microseconds=int(modified) // 10
-        )
-        if recorded.tzinfo is None or recorded.replace(microsecond=0) != actual.replace(
-            microsecond=0
-        ):
-            return False
-        if recorded.microsecond and recorded.microsecond != actual.microsecond:
-            return False
-    return True
+    return not when or matches_handoff_time(when, modified)
 
 
 def project(snapshot, state, saved, stamp):
