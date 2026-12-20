@@ -2426,7 +2426,8 @@ internal static class GameStateReader
 
     internal static (List<MatchTweakOption> Available, List<string> Active, List<PendingTweakOperation> Pending) ReadMatchTweaks(
         string? matchTacticPath, ref bool newlyBound,
-        out List<PendingTweakOperation> activePlayers, out List<PendingTweakOperation> pendingPlayers)
+        out List<PendingTweakOperation> activePlayers, out List<PendingTweakOperation> pendingPlayers,
+        IReadOnlyDictionary<int, int>? selection = null)
     {
         var available = new List<MatchTweakOption>();
         var active = new List<string>();
@@ -2586,6 +2587,13 @@ internal static class GameStateReader
                     catch { }
                 }
             }
+        }
+
+        if (activePlayers.Count > 0 || pendingPlayers.Count > 0)
+        {
+            selection ??= ReadSelectionIds(ref newlyBound);
+            activePlayers = activePlayers.ConvertAll(row => PlayerTweakState.Identify(row, selection));
+            pendingPlayers = pendingPlayers.ConvertAll(row => PlayerTweakState.Identify(row, selection));
         }
 
         return (available, active.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), pending);
@@ -2953,6 +2961,11 @@ internal static class GameStateReader
     {
         newlyBound = false;
         var (players, _) = ReadSquadAndIndividualTraining(ref newlyBound, allowScreenFallback: false, lineupOnly: true);
+        return new PreMatchSelection(ReadSelectionIds(ref newlyBound), players);
+    }
+
+    internal static IReadOnlyDictionary<int, int> ReadSelectionIds(ref bool newlyBound)
+    {
         var slots = new Dictionary<int, int>();
         for (var i = 0; i < PreMatchSelection.SlotCount; i++)
         {
@@ -2960,7 +2973,7 @@ internal static class GameStateReader
             if (TryParseInt(BindingAccess.TryReadOrBindString(path, ref newlyBound)) is int id && id > 0)
                 slots[i] = id;
         }
-        return new PreMatchSelection(slots, players);
+        return slots;
     }
 
     internal static string BindLineupSlot(int slot, ref bool newlyBound)

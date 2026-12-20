@@ -625,8 +625,14 @@ internal static partial class GameActionExecutor
             }
 
             var dummy = false;
-            GameStateReader.ReadMatchTweaks(path, ref dummy, out var beforeActive, out var beforePending);
-            var beforeSummary = FormatPlayerTweakSummary(slotIndex, beforeActive, beforePending);
+            var selection = GameStateReader.ReadSelectionIds(ref dummy);
+            var index = PlayerTweakState.SelectionIndex(selection, playerId);
+            GameStateReader.ReadMatchTweaks(path, ref dummy, out var beforeActive, out var beforePending, selection);
+            var beforeSummary = FormatPlayerTweakSummary(slotIndex, playerId, index, beforeActive, beforePending);
+            if (!index.HasValue || PlayerTweakState.Read(tweakId, playerId, beforeActive, beforePending) is not { } state)
+                return (false, path, beforeSummary, "比赛名单无法唯一核对个人微调目标，未发送。");
+            if (turnOff != state.IsOn)
+                return (false, path, beforeSummary, "个人微调状态已变化，未重复发送。");
 
             var events = BindingAccess.Events;
             if (events is null)
@@ -654,7 +660,7 @@ internal static partial class GameActionExecutor
                 TurnOff = turnOff
             };
             events.SendEvent(evt.TryCast<SI.Core.EventBase>());
-            Plugin.Log?.LogInfo($"[Fm27AiAssistant] Sent player ToggleTacticalTweakEvent {enumId} slot={slotIndex} player={starter.PlayerId} target=live PersonReference TurnOff={turnOff}");
+            Plugin.Log?.LogInfo($"[Fm27AiAssistant] Sent player ToggleTacticalTweakEvent {enumId} slot={slotIndex} selection={index} player={starter.PlayerId} target=live PersonReference TurnOff={turnOff}");
             return (true, path, beforeSummary, (string?)null);
         }, cancellationToken);
 
@@ -733,13 +739,13 @@ internal static partial class GameActionExecutor
     }
 
     private static string FormatPlayerTweakSummary(
-        int slotIndex,
+        int slotIndex, int playerId, int? index,
         List<PendingTweakOperation> activePlayers,
         List<PendingTweakOperation> pendingPlayers)
     {
-        var active = activePlayers.Where(p => p.TargetPlayerIndex == slotIndex).Select(p => p.TweakId);
-        var pending = pendingPlayers.Where(p => p.TargetPlayerIndex == slotIndex).Select(p => $"{p.Operation}:{p.TweakId}");
-        return $"Slot{slotIndex} Active=[{string.Join(",", active)}] Pending=[{string.Join(",", pending)}]";
+        var active = activePlayers.Where(p => p.TargetPlayerId == playerId).Select(p => p.TweakId);
+        var pending = pendingPlayers.Where(p => p.TargetPlayerId == playerId).Select(p => $"{p.Operation}:{p.TweakId}");
+        return $"Slot{slotIndex} Player#{playerId} Selection={index} Active=[{string.Join(",", active)}] Pending=[{string.Join(",", pending)}]";
     }
 
     private static GameActionApplyResult EvaluatePlayerTweakReadback(
@@ -752,13 +758,14 @@ internal static partial class GameActionExecutor
         bool submitted)
     {
         var dummy = false;
-        GameStateReader.ReadMatchTweaks(matchTacticPath, ref dummy, out var activePlayers, out var pendingPlayers);
-        var afterSummary = FormatPlayerTweakSummary(slotIndex, activePlayers, pendingPlayers);
-        if (FindPlayerTweakTarget(slotIndex, playerId, out _) is null ||
+        var selection = GameStateReader.ReadSelectionIds(ref dummy);
+        var index = PlayerTweakState.SelectionIndex(selection, playerId);
+        GameStateReader.ReadMatchTweaks(matchTacticPath, ref dummy, out var activePlayers, out var pendingPlayers, selection);
+        var afterSummary = FormatPlayerTweakSummary(slotIndex, playerId, index, activePlayers, pendingPlayers);
+        if (!index.HasValue || FindPlayerTweakTarget(slotIndex, playerId, out _) is null ||
             BindingAccess.TryGetValue($"{matchTacticPath}.TacticActiveTweaks") is null ||
             BindingAccess.TryGetValue($"{matchTacticPath}.TacticPendingTweakOps") is null ||
-            activePlayers.Concat(pendingPlayers).Any(p => p.TargetPlayerIndex is not (>= 0 and <= 10) &&
-                string.Equals(p.TweakId, tweakId, StringComparison.OrdinalIgnoreCase)))
+            PlayerTweakState.Read(tweakId, playerId, activePlayers, pendingPlayers) is not { } state)
         {
             return new GameActionApplyResult
             {
@@ -770,18 +777,7 @@ internal static partial class GameActionExecutor
             };
         }
 
-        var isActive = activePlayers.Any(p =>
-            p.TargetPlayerIndex == slotIndex &&
-            string.Equals(p.TweakId, tweakId, StringComparison.OrdinalIgnoreCase));
-        var isPendingApply = pendingPlayers.Any(p =>
-            p.TargetPlayerIndex == slotIndex &&
-            string.Equals(p.TweakId, tweakId, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(p.Operation, "Apply", StringComparison.OrdinalIgnoreCase));
-        var isPendingRemove = pendingPlayers.Any(p =>
-            p.TargetPlayerIndex == slotIndex &&
-            string.Equals(p.TweakId, tweakId, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(p.Operation, "Remove", StringComparison.OrdinalIgnoreCase));
-
+        var (isActive, isPendingApply, isPendingRemove) = state;
         if (!turnOff)
         {
             if (isActive)

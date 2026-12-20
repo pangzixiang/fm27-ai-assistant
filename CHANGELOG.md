@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.16] - 2026-12-20
+
+- 修复替补上场后个人临场微调回读错误导致同类批量操作提前停止的问题。按比赛名单编号匹配永久球员 ID，提交前、待生效、已生效及取消时均核对目标。保留原始 `targetPlayerIndex`，可确认时返回 `targetPlayerId`。
+
 ## [2.3.15] - 2026-12-20
 
 - 在空槽建战术时，若向导没有指定选项，先核实可选列表、向导取消结果和原战术。确认未创建才返回 `Rejected` 和该阶段的实际选项。无法核实时保留故障回执。

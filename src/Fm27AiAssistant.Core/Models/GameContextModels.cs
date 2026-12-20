@@ -284,6 +284,8 @@ public sealed record PendingTweakOperation
     public string TweakId { get; init; } = string.Empty;
     public string Operation { get; init; } = string.Empty; // Apply / Remove
     public int? TargetPlayerIndex { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? TargetPlayerId { get; init; }
 }
 
 public sealed record MatchEventEntry

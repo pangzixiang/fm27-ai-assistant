@@ -551,15 +551,10 @@ public sealed class ActionExecutionEngine
                     return $"当前比赛未提供个人微调项 {tweakId}。";
                 }
 
-                var pending = match.PendingPlayerTweaks.LastOrDefault(t => t.TargetPlayerIndex == slot &&
-                    string.Equals(t.TweakId, tweakId, StringComparison.OrdinalIgnoreCase));
-                var active = match.ActivePlayerTweaks.Any(t => t.TargetPlayerIndex == slot &&
-                    string.Equals(t.TweakId, tweakId, StringComparison.OrdinalIgnoreCase));
-                var isOn = pending is not null
-                    ? string.Equals(pending.Operation, "Apply", StringComparison.OrdinalIgnoreCase)
-                    : active;
+                if (PlayerTweakState.Read(tweakId, player.PlayerId, match.ActivePlayerTweaks, match.PendingPlayerTweaks) is not { } state)
+                    return "无法核对同类个人微调的目标球员，请刷新比赛阵容后再操作。";
                 var turnOff = string.Equals(step.Parameters.GetValueOrDefault("turnOff"), "true", StringComparison.OrdinalIgnoreCase);
-                if (turnOff != isOn)
+                if (turnOff != state.IsOn)
                 {
                     return turnOff
                         ? $"个人微调 {tweakId} 已停用或正在取消。"

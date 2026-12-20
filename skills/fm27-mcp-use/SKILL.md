@@ -73,6 +73,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 - **实况与临场调整**：
   - `get_live_match_state` 返回 `stats`/`liveStats`、阵容（`lineupSource`/`visibleStarters`/`injuredPlayers`/`pendingSubstitutions`）、`mentality`/`availableMentalities`/`mentalityDropdownEnabled`、`activeTacticSlot`/`tacticSlots`。
   - 换人用 `propose_match_substitution`（看 `canMakeSubstitution`/`subsRemaining`/`substitutionStoppagesRemaining`）；球队/个人临场微调用 `propose_match_tweak(scope="team"|"player", tweak_id=..., slot_index=..., player_id=...)`。
+  - 个人微调传当前场上同一行的 `slot_index`（0–10）和 `player_id`。按 `targetPlayerId` 和 `tweakId` 核对待生效和已生效列表。换上场的球员仍保留原始名单编号 `targetPlayerIndex`，可能大于 10。批量回执逐项核对 `submittedToGame`，遇到 `Unverified` 停止新写入，查原提案，禁止重发。
   - 重置微调与处理助教建议卡：`control_match_flow(action="reset_tweaks", scope="team"|"individual"|"all")` 与 `control_match_flow(action="dugout_advice", dugout_action="apply"|"dismiss"|"dismiss_all", card_index=...)`。
   - 比赛中支持 `propose_tactic_change(operation="set_mentality" | "switch_slot")`：底栏下拉不可见时会自动打开比赛内战术浮层（绝不切到 Portal 战术页）、应用、确认并关闭。
   - 遇到「有受伤的球员」弹窗先 `respond_dialog`，再看 `injuredPlayers(mustSubOff=true)` 换人；草稿错乱用 `control_match_flow(action="close_panel", confirm_changes=false)` 清空。

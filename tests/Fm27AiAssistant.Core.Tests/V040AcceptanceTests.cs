@@ -183,7 +183,10 @@ public sealed class V040AcceptanceTests : IDisposable
         var engine = new ActionExecutionEngine(gateway);
         Assert.Equal(VerificationStatus.Applied, (await engine.ConfirmAndApplyAsync(proposal)).OverallStatus);
 
-        var pending = new PendingTweakOperation { TweakId = "KeepItSimple", Operation = "Apply", TargetPlayerIndex = 9 };
+        // The current slot is 9, but the player entered from the original bench index 12.
+        var pending = PlayerTweakState.Identify(
+            new PendingTweakOperation { TweakId = "KeepItSimple", Operation = "Apply", TargetPlayerIndex = 12 },
+            new Dictionary<int, int> { [9] = 999999, [12] = player.PlayerId });
         gateway.Snapshot = live with { Match = live.Match with { PendingPlayerTweaks = new() { pending } } };
         var duplicate = await engine.ConfirmAndApplyAsync(proposal);
         Assert.Equal(VerificationStatus.Rejected, duplicate.OverallStatus);

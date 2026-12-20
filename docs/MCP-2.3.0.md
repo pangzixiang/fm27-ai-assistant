@@ -2,6 +2,12 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.16 的个人临场微调
+
+`propose_match_tweak(scope="player")` 继续使用实时阵容同一行的 `slot_index`（0–10）和 `player_id`。在 `get_live_match_state` 或 `wait_for_match_event` 的 `activePlayerTweaks`、`pendingPlayerTweaks` 中，`targetPlayerIndex` 保留游戏的原始比赛名单编号。替补第 2 席的球员可以从名单编号 12 换到场上槽位 9。按 `targetPlayerId` 和 `tweakId` 核对该球员，禁止把名单编号直接填入场上槽位。
+
+检查 `Apply`、`Remove` 和 `Active`，比赛恢复后再核对同一名球员。目标缺失或身份不唯一时保留未核实状态。批量提案查看每个 `steps` 的 `submittedToGame` 和状态，遇到 `Unverified` 停止新写入，按原提案编号查回执。后续未执行的项目不能算作已提交。
+
 ## 2.3.15 的战术向导
 
 用 `get_tactics(section="overview")` 核实空槽和当前战术。`propose_setup_wizard(target="tactics")` 的 `style` 使用向导预设，如「快速防反」。心态「积极进取」用 `propose_tactic_change(operation="set_mentality")` 单独调整。`ip_formation` 和 `oop_formation` 分别取对应阶段的完整名称。有球可选的阵型在无球阶段可能没有同名选项。
