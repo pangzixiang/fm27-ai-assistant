@@ -690,7 +690,8 @@ class Reports(unittest.TestCase):
         item = data
         for key in parts[:-1]:
             item = item[int(key) if key.isdigit() else key]
-        item[parts[-1]] = value
+        key = parts[-1]
+        item[int(key) if key.isdigit() else key] = value
         if message["role"] == "tool":
             message["content"] = json.dumps({"result": json.dumps(data)})
         else:
@@ -773,6 +774,223 @@ class Reports(unittest.TestCase):
             "【工具故障】propose_registration_and_numbers 名单异常",
         )
         self.assertTrue(missing(self.messages, **self.round_opts))
+
+    def matchday_registration(self, *, batch=True):
+        self.registration()
+        # Start from the daily fixture's exact proposal and request identifiers.
+        rows = self.messages
+        self.messages = []
+        league = "意大利足球甲级联赛"
+        player = {
+            "playerId": 23,
+            "age": 28,
+            "name": "W",
+            "isRegistered": False,
+            "isEligible": True,
+        }
+        page = {
+            "competitionName": league,
+            "isPageOpen": True,
+            "hasUnconfirmedChanges": True,
+            "isWindowOpen": True,
+            "canConfirm": True,
+            "additionalRules": ["在2031-1-1时年龄未超过21岁的球员无需注册即可参赛。"],
+            "players": [
+                player,
+                {"playerId": 8, "isRegistered": False},
+                {"playerId": 1, "isRegistered": True},
+            ],
+        }
+
+        def read(tool, data, **args):
+            self.call(tool, args, {"ok": True, "data": data})
+
+        read("get_player_detail", {"id": 23}, player_id=23)
+        read(
+            "get_registration_and_numbers",
+            page,
+            section="registration",
+            allow_navigation=True,
+        )
+        for i in range(0, 12, 2):
+            fn = json.loads(rows[i]["tool_calls"])[0]["function"]
+            args = json.loads(fn["arguments"])
+            data = json.loads(json.loads(rows[i + 1]["content"])["result"])
+            if i in (0, 4):
+                args["expected_competition"] = league
+                if i == 0:
+                    args["player_ids"] = "23"
+            elif i in (2, 6):
+                step = data["steps"][0]
+                if i == 2:
+                    step.update(
+                        readbackBefore=f"draft {league} [1]",
+                        readbackAfter=step["readbackAfter"].replace("League", league),
+                    )
+                else:
+                    step["readbackBefore"] = f"draft {league} [1,23]"
+            else:
+                flow = data["data"] if i == 8 else data["flowState"]
+                flow.update(
+                    isDuringMatch=False,
+                    mustRespondCount=0,
+                    activeScreen="Registration",
+                    nextMatchOpponent="B",
+                )
+                if i == 10:
+                    flow.update(stage="MatchDay", blockers=[{"kind": "MatchDay"}])
+            self.call(fn["name"].removeprefix(PREFIX), args, data)
+            if i == 8:
+                read(
+                    "get_match_day_flow",
+                    {
+                        "isMatchDay": True,
+                        "isDuringMatch": False,
+                        "phase": "PreMatchLineup",
+                        "activeDialog": flow["activeDialog"],
+                    },
+                )
+        player["isRegistered"] = True
+        page["players"].reverse()
+        read(
+            "get_registration_and_numbers",
+            page,
+            section="registration",
+            allow_navigation=True,
+        )
+        match_id = "B_vs_A_2032-07-01"
+        lineup = [
+            [100 + i, "P", "MC", 88, False, False, False, 7, i] for i in range(11)
+        ]
+        lineup[9][:2] = [23, "W"]
+        read(
+            "get_live_match_state",
+            {
+                "matchId": match_id,
+                "isDuringMatch": True,
+                "minute": 53,
+                "homeTeam": "B",
+                "awayTeam": "A",
+                "hasLiveLineupReadback": True,
+                "hasBindingLineupReadback": True,
+                "playerFields": "id,name,position,condition,yellow,red,injured,rating,slot",
+                "lineup": lineup,
+            },
+        )
+        read(
+            "get_game_flow_state",
+            {
+                "matchId": match_id,
+                "isLoaded": True,
+                "isDuringMatch": True,
+                "saveBranchKey": "main",
+                "currentDate": "2032-07-01",
+                "clubName": "A",
+            },
+        )
+        read(
+            "get_schedule_and_standings",
+            {
+                "lastMatchAvailable": True,
+                "lastMatch": {
+                    "matchId": match_id,
+                    "matchDate": "2032-07-01",
+                    "opponentName": "B",
+                    "dataHubSummary": {"Competition": "意甲联赛"},
+                },
+            },
+            include_last_match=True,
+        )
+        if batch:
+            for i in (12, 0):
+                first, second = self.messages[i], self.messages.pop(i + 2)
+                first["tool_calls"] = json.dumps(
+                    json.loads(first["tool_calls"]) + json.loads(second["tool_calls"])
+                )
+
+    def test_revert_enabled_requires_an_actual_same_league_appearance(self):
+        for batch in (True, False):
+            self.matchday_registration(batch=batch)
+            self.assertFalse(missing(self.messages, **self.round_opts))
+            for n in range(1, 7):
+                self.assertTrue(missing(self.messages[:-n], **self.round_opts))
+            self.assertTrue(
+                missing(self.messages, **dict(self.round_opts, branch="other"))
+            )
+        for row, field, value in (
+            (3, "data.hasUnconfirmedChanges", False),
+            (3, "data.players.0.isRegistered", True),
+            (3, "data.additionalRules", []),
+            (3, "data.players.0.isEligible", False),
+            (4, "player_ids", "23,8"),
+            (7, "steps.0.readbackBefore", "draft 意大利足球甲级联赛 [1,8]"),
+            (8, "expected_competition", "Other"),
+            (11, "requestId", "wrong"),
+            (13, "data.activeDialog.dialogKey", "not-the-same"),
+            (15, "data.phase", "InMatch"),
+            (15, "data.activeDialog.body", "请确认"),
+            (16, "action", "secondary"),
+            (17, "flowState.mustRespondCount", 1),
+            (17, "flowState.blockers.0.kind", "Dialog"),
+            (18, "allow_navigation", False),
+            (19, "data.players.1.isRegistered", True),
+            (19, "data.players.1.playerId", 9),
+            (19, "data.players.2.statusTag", "U21Exempt"),
+            (
+                19,
+                "data.additionalRules",
+                ["在2030-1-1时年龄未超过21岁的球员无需注册即可参赛。"],
+            ),
+            (21, "data.minute", 0),
+            (21, "data.hasBindingLineupReadback", False),
+            (21, "data.hasLiveLineupReadback", False),
+            (21, "data.lineup.9.0", 101),
+            (21, "data.lineup.9.1", "another"),
+            (21, "data.lineup.9.8", 14),
+            (23, "data.saveBranchKey", "other"),
+            (23, "data.matchId", "other"),
+            (23, "data.clubName", "B"),
+            (25, "data.lastMatch.opponentName", "C"),
+            (25, "data.lastMatch.matchDate", "2032-07-02"),
+            (25, "data.lastMatch.dataHubSummary.Competition", "意大利杯"),
+        ):
+            with self.subTest(row=row, field=field):
+                self.matchday_registration(batch=False)
+                self.change_registration(row, field, value)
+                self.assertTrue(missing(self.messages, **self.round_opts))
+
+    def test_matchday_does_not_clear_ambiguous_or_explicit_issues(self):
+        self.matchday_registration(batch=False)
+        for row, idx in [(3, 0), (19, 2)]:
+            self.change_registration(row, f"data.players.{idx}.age", 23)
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.matchday_registration()
+        self.messages[12:14] = reversed(self.messages[12:14])
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.matchday_registration()
+        self.call("respond_dialog", {"request_id": "yes"}, {"status": "Applied"})
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.matchday_registration()
+        self.call(
+            "get_status",
+            {},
+            {"ok": True},
+            "【工具故障】propose_registration_and_numbers 参赛名单异常",
+        )
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        for tool, args in [
+            ("manage_save_game", {"operation": "load"}),
+            (
+                "propose_registration_and_numbers",
+                {"section": "registration", "operation": "unregister"},
+            ),
+        ]:
+            self.matchday_registration(batch=False)
+            self.call(tool, args, {"status": "Applied"})
+            self.messages = (
+                self.messages[:20] + self.messages[-2:] + self.messages[20:-2]
+            )
+            self.assertTrue(missing(self.messages, **self.round_opts))
 
     def test_five_independent_problems_and_partial_reports(self):
         self.call(

@@ -4,6 +4,8 @@ import hashlib
 import json
 import re
 from collections import Counter, deque
+from dataclasses import dataclass
+from datetime import date
 
 from collector import MCP
 from dispatch_proof import Blocked, unpack, user_message
@@ -233,7 +235,7 @@ def registration_step(start, check, scope, branch, status):
         return steps[0]
 
 
-def registration_dialog(observation, answer, scope, branch):
+def registration_dialog(observation, answer, scope, branch, *, stage="Daily"):
     """Match the specific list dialog, not just a generic confirmation title."""
     tool, args, seen, _ = observation
     action, chosen, result, _ = answer
@@ -289,12 +291,255 @@ def registration_dialog(observation, answer, scope, branch):
         and isinstance(before.get("clubName"), str)
         and before.get("clubName")
         and before["clubName"] == after.get("clubName")
-        and after.get("stage") == "Daily"
+        and after.get("stage") == stage
         and not after.get("activeDialog")
         and after.get("mustRespondCount") == 0
         and after.get("canContinue") is True
     ):
         return ids
+
+
+def registration_roster(page):
+    """A full player-id map, including the unselected players."""
+    players = page.get("players")
+    if not isinstance(players, list) or not players:
+        return None
+    roster = {}
+    for p in players:
+        if (
+            not isinstance(p, dict)
+            or type(p.get("playerId")) is not int
+            or p["playerId"] <= 0
+            or p["playerId"] in roster
+            or type(p.get("isRegistered")) is not bool
+        ):
+            return None
+        roster[p["playerId"]] = p
+    return roster
+
+
+def selection(roster):
+    return ",".join(str(i) for i in sorted(roster) if roster[i]["isRegistered"])
+
+
+@dataclass
+class MatchdayRegistration:
+    """A candidate only. A checked draft and an enabled Revert button are ambiguous."""
+
+    proof: tuple
+    branch: str
+    day: str
+    club: str
+    opponent: str
+    player: int
+    name: str
+    match_id: str = ""
+    branch_verified: bool = False
+
+    def observe(self, tool, args, reply):
+        data = reply.get("data")
+        if reply.get("ok") is not True or not isinstance(data, dict):
+            return False
+        if tool == "get_live_match_state" and not self.match_id:
+            lineup = data.get("lineup")
+            teams = (data.get("homeTeam"), data.get("awayTeam"))
+            if (
+                data.get("isDuringMatch") is True
+                and data.get("hasLiveLineupReadback") is True
+                and data.get("hasBindingLineupReadback") is True
+                and type(data.get("minute")) is int
+                and data["minute"] > 0
+                and teams in ((self.club, self.opponent), (self.opponent, self.club))
+                and data.get("matchId") == f"{teams[0]}_vs_{teams[1]}_{self.day}"
+                and data.get("playerFields")
+                == "id,name,position,condition,yellow,red,injured,rating,slot"
+                and isinstance(lineup, list)
+                and len(lineup) == 11
+                and all(
+                    isinstance(p, list)
+                    and len(p) == 9
+                    and type(p[0]) is int
+                    and p[0] > 0
+                    and type(p[8]) is int
+                    for p in lineup
+                )
+                and {p[8] for p in lineup} == set(range(11))
+                and len({p[0] for p in lineup}) == 11
+                and any(p[:2] == [self.player, self.name] for p in lineup)
+            ):
+                self.match_id = data["matchId"]
+        elif tool == "get_game_flow_state" and self.match_id:
+            if data.get("isDuringMatch") is True:
+                self.branch_verified = (
+                    data.get("matchId") == self.match_id
+                    and data.get("isLoaded") is True
+                    and data.get("saveBranchKey") == self.branch
+                    and data.get("currentDate") == self.day
+                    and data.get("clubName") == self.club
+                )
+        elif tool == "get_schedule_and_standings" and self.branch_verified:
+            match = data.get("lastMatch")
+            return (
+                args.get("include_last_match") is True
+                and data.get("lastMatchAvailable") is True
+                and isinstance(match, dict)
+                and match.get("matchId") == self.match_id
+                and match.get("matchDate") == self.day
+                and match.get("opponentName") == self.opponent
+                and isinstance(match.get("dataHubSummary"), dict)
+                and match["dataHubSummary"].get("Competition") == "意甲联赛"
+            )
+        return False
+
+
+def outside_age_exemption(initial, final, day, age):
+    """Without a birthday, allow for every birthday since the displayed cutoff."""
+    if type(age) is not int or not 0 < age < 100:
+        return False
+    rules = []
+    for page in (initial, final):
+        lines = page.get("additionalRules")
+        if not isinstance(lines, list):
+            return False
+        dates = [
+            m.groups()
+            for line in lines
+            if isinstance(line, str)
+            and (
+                m := re.fullmatch(
+                    r"在(\d{4})-(\d{1,2})-(\d{1,2})时年龄未超过21岁的球员无需注册即可参赛。",
+                    line,
+                )
+            )
+        ]
+        if len(dates) != 1:
+            return False
+        rules.append(dates[0])
+    if rules[0] != rules[1]:
+        return False
+    try:
+        cutoff = date(*map(int, rules[0]))
+        today = date.fromisoformat(day)
+    except ValueError:
+        return False
+    birthdays = (
+        today.year
+        - cutoff.year
+        + int((today.month, today.day) > (cutoff.month, cutoff.day))
+    )
+    return cutoff <= today and age - birthdays > 21
+
+
+def matchday_registration(trail, scope, branch):
+    """Match one senior addition, with Revert enabled even before the edit."""
+    if len(trail) < 9:
+        return None
+    initial, edit, applied, start, check, seen, match, answer, read = list(trail)[-9:]
+    if seen[0] != "get_game_flow_state" or match[0] != "get_match_day_flow":
+        return None
+    prior = registration_step(edit, applied, scope, branch, "Applied")
+    step = registration_step(start, check, scope, branch, "Unverified")
+    ids = registration_dialog(seen, answer, scope, branch, stage="MatchDay")
+    if not (prior and step and ids):
+        return None
+    before, after = seen[2]["data"], answer[2]["flowState"]
+    lineups = match[2].get("data")
+    opponent = before.get("nextMatchOpponent")
+    if not (
+        match[2].get("ok") is True
+        and isinstance(lineups, dict)
+        and lineups.get("isMatchDay") is True
+        and lineups.get("isDuringMatch") is False
+        and lineups.get("phase") == "PreMatchLineup"
+        and lineups.get("activeDialog") == before["activeDialog"]
+        and isinstance(opponent, str)
+        and opponent
+        and opponent != before["clubName"]
+        and after.get("nextMatchOpponent") == opponent
+        and all(
+            flow.get("activeScreen") == "Registration"
+            and flow.get("isDuringMatch") is False
+            and flow.get("mustRespondCount") == 0
+            for flow in (before, after)
+        )
+        and isinstance(after.get("blockers"), list)
+        and len(after["blockers"]) == 1
+        and isinstance(after["blockers"][0], dict)
+        and after["blockers"][0].get("kind") == "MatchDay"
+    ):
+        return None
+    # This exact full/short competition pair and U21 exemption have live evidence.
+    competition = "意大利足球甲级联赛"
+    rosters = []
+    for tool, args, result, _ in (initial, read):
+        page = result.get("data")
+        if not (
+            tool == "get_registration_and_numbers"
+            and args.get("section") == "registration"
+            and args.get("allow_navigation") is True
+            and result.get("ok") is True
+            and isinstance(page, dict)
+            and page.get("competitionName") == competition
+            and page.get("isPageOpen") is True
+            and page.get("hasUnconfirmedChanges") is True
+            and page.get("isWindowOpen") is True
+            and page.get("canConfirm") is True
+        ):
+            return None
+        rosters.append(registration_roster(page))
+    old, new = rosters
+    if not old or not new or old.keys() != new.keys():
+        return None
+    changed = [i for i in old if old[i]["isRegistered"] != new[i]["isRegistered"]]
+    if len(changed) != 1:
+        return None
+    player = changed[0]
+    p = new[player]
+    draft = f"draft {competition} [{selection(new)}]"
+    count = sum(r["isRegistered"] for r in new.values())
+    if not (
+        edit[1].get("operation") == "register"
+        and edit[1].get("player_ids") == str(player)
+        and start[1].get("operation") == "confirm"
+        and edit[1].get("expected_competition")
+        == start[1].get("expected_competition")
+        == competition
+        and edit[2]["proposalId"] != start[2]["proposalId"]
+        and not step.get("readbackAfter")
+        and step.get("readbackBefore") == draft
+        and prior.get("readbackBefore") == f"draft {competition} [{selection(old)}]"
+        and re.match(
+            re.escape(draft)
+            + rf", allRulesMet=(?:True|False), canConfirm=True, selected={count}/{len(new)},",
+            str(prior.get("readbackAfter")),
+        )
+        and p["isRegistered"]
+        and old[player].get("isEligible") is True
+        and isinstance(p.get("name"), str)
+        and p["name"]
+        and p["name"] == old[player].get("name")
+        and p.get("age") == old[player].get("age")
+        and all(r.get("statusTag") != "U21Exempt" for r in (p, old[player]))
+        and outside_age_exemption(
+            initial[2]["data"], read[2]["data"], before["currentDate"], p.get("age")
+        )
+    ):
+        return None
+    ids.extend((edit[2]["requestId"], start[2]["requestId"]))
+    proof = (
+        (REGISTRATION, "confirm", "Unverified", start[2]["proposalId"]),
+        check[3],
+        ids,
+    )
+    return MatchdayRegistration(
+        proof,
+        branch,
+        before["currentDate"],
+        before["clubName"],
+        opponent,
+        player,
+        p["name"],
+    )
 
 
 def registration_receipt(trail, scope, branch):
@@ -327,21 +572,12 @@ def registration_receipt(trail, scope, branch):
         return None
     ids.append(start[2]["requestId"])
     if page.get("isPageOpen") is True:
-        players = page.get("players")
-        if page.get("competitionName") != match[1] or not isinstance(players, list):
-            return None
-        roster = {}
-        for p in players:
-            if (
-                not isinstance(p, dict)
-                or type(p.get("playerId")) is not int
-                or p["playerId"] <= 0
-                or p["playerId"] in roster
-                or type(p.get("isRegistered")) is not bool
-            ):
-                return None
-            roster[p["playerId"]] = p["isRegistered"]
-        if ",".join(str(i) for i in sorted(roster) if roster[i]) != match[2]:
+        roster = registration_roster(page)
+        if (
+            not roster
+            or page.get("competitionName") != match[1]
+            or selection(roster) != match[2]
+        ):
             return None
     else:
         # FM27 can dismiss the page on acceptance. Require the preceding
@@ -555,6 +791,32 @@ def press_lookup(reads, mid, subject, action):
     )
 
 
+def registration_read_pair(items, calls, trail):
+    """Only two observed pairs, with both reads returning in submission order."""
+    if (
+        len(items) != 2
+        or not all(
+            isinstance(i, dict)
+            and i.get("id") is not None
+            and i["id"] not in calls
+            and isinstance(i.get("function"), dict)
+            for i in items
+        )
+        or items[0]["id"] == items[1]["id"]
+    ):
+        return False
+    pair = tuple(i["function"].get("name") for i in items)
+    if pair == (PREFIX + "get_player_detail", PREFIX + "get_registration_and_numbers"):
+        return True
+    return (
+        pair == (PREFIX + "get_game_flow_state", PREFIX + "get_match_day_flow")
+        and len(trail) >= 2
+        and trail[-2][0] == REGISTRATION
+        and trail[-2][1].get("operation") == "confirm"
+        and trail[-1][0] == "check_proposal"
+    )
+
+
 def missing(messages, *, request=None, branch=None):
     """Return distinct symptoms backed by a matched FM tool call in this turn."""
     calls, problems, reports, proposals = {}, {}, [], {}
@@ -567,13 +829,14 @@ def missing(messages, *, request=None, branch=None):
     timeouts, uses, subjects = {}, Counter(), {}
     # Only contiguous paired calls can confirm a registration or press invitation.
     trail, confirmed = deque(maxlen=24), []
-    pending = None
+    pending = deque()
+    matchday = None
     for row in messages:
         raw = row["content"] or ""
         if row["role"] == "assistant":
-            if pending is not None:
+            if pending:
                 trail.clear()
-            pending = None
+            pending.clear()
             # Only the visible assistant body, never user messages, reasoning or quoted tool output.
             if raw:
                 notes.append(raw[:2000])
@@ -585,6 +848,7 @@ def missing(messages, *, request=None, branch=None):
             if not isinstance(items, list):
                 trail.clear()
                 continue
+            read_pair = registration_read_pair(items, calls, trail)
             for item in items:
                 if not isinstance(item, dict) or item.get("id") is None:
                     continue
@@ -621,23 +885,31 @@ def missing(messages, *, request=None, branch=None):
                             for other in items[1:]
                         )
                     )
-                    if (len(items) == 1 or final_read) and item["id"] not in calls:
-                        pending = item["id"]
+                    ordered = len(items) == 1 or final_read or read_pair
+                    if ordered and item["id"] not in calls:
+                        pending.append(item["id"])
+                    if (
+                        tool == REGISTRATION and args.get("section") != "shirt_numbers"
+                    ) or (
+                        tool == "manage_save_game"
+                        and args.get("operation") not in ("list", "save")
+                    ):
+                        matchday = None
                     calls[item["id"]] = (tool, args)
                     if tool != "check_proposal" and (
                         rid := scoped_request(scope, args)
                     ):
                         uses[rid] += 1
-            if pending is None:
+            if not pending:
                 trail.clear()
             continue
         if row["role"] != "tool":
             trail.clear()
-            pending = None
+            pending.clear()
             continue
-        serial = pending is not None and pending == row["tool_call_id"]
-        pending = None
+        serial = bool(pending) and pending.popleft() == row["tool_call_id"]
         if not serial:
+            pending.clear()
             trail.clear()
         pair = calls.get(row["tool_call_id"])
         if not pair or row["tool_name"] != PREFIX + pair[0]:
@@ -656,7 +928,11 @@ def missing(messages, *, request=None, branch=None):
         if not isinstance(value, dict):
             trail.clear()
             continue
+        if matchday and matchday.observe(tool, args, value):
+            confirmed.append(matchday.proof)
+            matchday = None
         if tool not in (
+            "get_match_day_flow",
             "advance_game",
             "get_inbox",
             "get_active_conversation",
@@ -683,6 +959,8 @@ def missing(messages, *, request=None, branch=None):
                 proof = registration_receipt(list(trail)[-7:], scope, branch)
                 if proof:
                     confirmed.append(proof)
+                elif args.get("section") == "registration":
+                    matchday = matchday_registration(trail, scope, branch)
         if tool == "report_issue":
             if value.get("ok") is True and TICKET.fullmatch(str(value.get("issueId"))):
                 reports.append(
