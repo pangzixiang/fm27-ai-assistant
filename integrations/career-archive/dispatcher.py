@@ -24,9 +24,10 @@ from dispatch_issues import (
     round_messages,
 )
 from dispatch_proof import (
+    INTERRUPTED,
     Blocked,
     Waiting,
-    continued_turn,
+    continued_turns,
     idle,
     latest,
     ledger,
@@ -243,35 +244,31 @@ class Dispatcher:
             )
 
     def continued_evidence(self, job, row):
-        # Only the site's guarded recheck can opt in. A normal failure still stops,
-        # even if the player has already finished the match in the meantime.
-        action = self.conn.execute(
-            "SELECT kind FROM dispatch_events WHERE job=%s AND "
-            "kind IN ('recheck','pause','resume','blocked') ORDER BY id DESC LIMIT 1",
-            (job["id"],),
-        ).fetchone()
         require(
-            row["outcome"] == "failed"
-            and job["phase"] in ("blocked", "waiting")
+            row["outcome"] in INTERRUPTED
             and row["admission_id"] == job["admission_id"]
-            and row["generation"] == job["generation"]
-            and action
-            and action["kind"] == "recheck",
-            "Hermes 回合未正常完成，未重发。若已在原会话发送“继续”并完成保存，可核实后恢复。",
+            and row["generation"] == job["generation"],
+            "原回合状态或编号不符，未重发游戏操作。",
         )
         with ledger() as db:
-            follow, boundaries = continued_turn(db, self.chat, row)
-            before = list(round_messages(db, row))
-            after = list(round_messages(db, follow))
-            require(
-                not report_receipts(db, follow)
-                and not missing(after, request=job["request_id"], branch=job["branch"]),
-                "继续回合有故障回执，请先核实工单。",
+            turns = continued_turns(db, self.chat, row)
+            segments, evidence = [], []
+            for part, boundaries in turns:
+                messages = list(round_messages(db, part))
+                if part["seq"] != row["seq"]:
+                    require(
+                        not report_receipts(db, part)
+                        and not missing(
+                            messages, request=job["request_id"], branch=job["branch"]
+                        ),
+                        "继续回合有故障回执，请先核实工单。",
+                    )
+                segments.append(messages)
+                evidence.extend(receipts(db, row, boundaries, continued_by=part))
+            verify_continued_writes(
+                segments, job["request_id"], job["branch"], self.filename
             )
-            verify_continued_writes(before, after, job["request_id"], job["branch"])
-            evidence = list(receipts(db, row, boundaries))
-            evidence.extend(receipts(db, row, continued_by=follow))
-            return follow["seq"], evidence
+            return turns[-1][0]["seq"], evidence
 
     def finish(self, job, row, fault=""):
         recovered = row["outcome"] != "completed"
@@ -282,8 +279,9 @@ class Dispatcher:
         if recovered:
             # A player may have spoken or started another action during the live RPCs.
             with ledger() as db:
-                latest_seq, _ = idle(db, self.chat, cursor)
-                require(latest_seq == cursor, "核对期间原会话有更新，未恢复续接。")
+                if latest(db, self.chat)["seq"] != cursor:
+                    raise Waiting("核对期间收到新消息，等待原会话收尾后复核。")
+                idle(db, self.chat, cursor)
             require(
                 not live.get("blocking_issue")
                 and not live.get("active_proposal")
@@ -322,8 +320,9 @@ class Dispatcher:
         with self.conn.transaction():
             mode = control(self.conn)
             if recovered:
-                require(mode["enabled"], "重新核对期间已暂停，未恢复续接。")
-                note = f"已核实原回合 {row['seq']} 和玩家继续回合 {cursor} 的操作与正式存档。"
+                if not mode["enabled"]:
+                    raise Waiting("核对期间已暂停，未发放新任务。")
+                note = f"已核实原回合 {row['seq']} 至玩家继续回合 {cursor} 的操作与最新正式存档。"
             if decision == "done":
                 stop(self.conn, job, "done", reason or "本次目标已完成。", row)
                 return
@@ -397,6 +396,21 @@ class Dispatcher:
                     job = current(c)
             require(row["status"] != "unknown", "Hermes 回合结果未知，已停止重发。")
             if row["status"] == "terminal":
+                if row["outcome"] in INTERRUPTED:
+                    # Keep auto-dispatch armed while waiting for a player continuation.
+                    # Never submit on the player's behalf or switch a paused queue on.
+                    if not mode["enabled"]:
+                        raise Waiting("自动续接已暂停。恢复后将核对原会话进度。")
+                    with ledger() as db:
+                        newest = latest(db, self.chat)
+                        if (
+                            newest["seq"] != row["seq"]
+                            and newest["status"] == "started"
+                        ):
+                            reports = report_receipts(db, newest)
+                            if reports:
+                                self.pause_issues(job, row, reports)
+                                return
                 fault = self.reconcile_issues(job, row)
                 try:
                     self.finish(job, row, fault)

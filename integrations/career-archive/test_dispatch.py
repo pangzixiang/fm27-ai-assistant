@@ -143,7 +143,7 @@ class ProofTests(unittest.TestCase):
         before, after, _ = interrupted_match(request)
 
         def verify(first, last):
-            proof.verify_continued_writes(first, last, request, START["branch"])
+            proof.verify_continued_writes((first, last), request, START["branch"], FILE)
 
         verify(before, after)
         for i in range(len(before)):
@@ -784,7 +784,26 @@ class QueueTests(unittest.TestCase):
             else:
                 self.assertIn("save", dict(proof.receipts(self.db, row)))
 
-    def failed_and_continued(self, decision="continue"):
+    def write_receipts(self, rows):
+        self.db.executemany(
+            "INSERT INTO messages(role,tool_calls,tool_name,tool_call_id,content) VALUES (?,?,?,?,?)",
+            [
+                tuple(
+                    m.get(k)
+                    for k in (
+                        "role",
+                        "tool_calls",
+                        "tool_name",
+                        "tool_call_id",
+                        "content",
+                    )
+                )
+                for m in rows
+            ],
+        )
+        self.db.commit()
+
+    def interrupt(self, outcome="failed", decision="continue"):
         self.enable()
         self.admit()
         self.assertEqual(self.tick()["phase"], "running")
@@ -794,59 +813,50 @@ class QueueTests(unittest.TestCase):
             ALTER TABLE session_admissions ADD COLUMN intent DEFAULT 'queue';
             ALTER TABLE session_admissions ADD COLUMN payload_json;
             ALTER TABLE session_admissions ADD COLUMN transcript_mark;
-            UPDATE session_admissions SET status='terminal',outcome='failed' WHERE seq=5;
             INSERT INTO messages(role,platform_message_id) VALUES ('user','admit');
         """)
+        self.db.execute(
+            "UPDATE session_admissions SET status='terminal',outcome=? WHERE seq=5",
+            (outcome,),
+        )
+        self.write_receipts(before)
+        self.live.return_value = (end, {"dispatch": decision})
+        return after
 
-        def write(rows):
-            self.db.executemany(
-                "INSERT INTO messages(role,tool_calls,tool_name,tool_call_id,content) VALUES (?,?,?,?,?)",
-                [
-                    tuple(
-                        m.get(k)
-                        for k in (
-                            "role",
-                            "tool_calls",
-                            "tool_name",
-                            "tool_call_id",
-                            "content",
-                        )
-                    )
-                    for m in rows
-                ],
-            )
-
-        write(before)
+    def follow(self, rows=(), text="继续", outcome="completed"):
+        seq = self.db.execute("SELECT max(seq)+1 FROM session_admissions").fetchone()[0]
+        aid = "follow" if seq == 6 else f"follow-{seq}"
         self.db.execute(
             """INSERT INTO session_admissions
             (seq,status,outcome,admission_id,request_id,generation,target_session_id,payload_json,transcript_mark)
-            VALUES(6,'terminal','completed','follow','player',3,'chat',?,(SELECT max(id) FROM messages))""",
-            (json.dumps({"text": "继续"}),),
+            VALUES(?,?,?,?,?,?,'chat',?,(SELECT max(id) FROM messages))""",
+            (
+                seq,
+                "terminal" if outcome else "started",
+                outcome,
+                aid,
+                f"player-{seq}",
+                seq - 3,
+                json.dumps({"text": text}),
+            ),
         )
         self.db.execute(
-            "INSERT INTO messages(role,platform_message_id,content) VALUES ('user','follow','继续')"
+            "INSERT INTO messages(role,platform_message_id,content) VALUES ('user',?,?)",
+            (aid, text),
         )
-        write(after)
-        self.db.commit()
-        self.live.return_value = (end, {"dispatch": decision})
-        # Even if the player finished before the dispatcher noticed, do not auto-enable.
-        self.assertEqual(self.tick()["phase"], "blocked")
-        self.assertFalse(self.w.control(self.c)["enabled"])
+        self.write_receipts(rows)
+
+    def failed_and_continued(self, decision="continue"):
+        self.follow(self.interrupt(decision=decision))
 
     def recheck(self):
         self.w.event(self.c, self.job, "recheck", "test")
         self.enable()
         return self.tick()
 
-    def test_recheck_player_completion_retains_the_failed_admission_and_advances_once(
-        self,
-    ):
+    def test_player_completion_retains_the_failed_admission_and_advances_once(self):
         self.failed_and_continued()
-        self.enable()
-        self.assertEqual(
-            self.tick()["phase"], "blocked"
-        )  # enabling alone is not a recheck
-        new = self.recheck()
+        new = self.tick()
         self.assertEqual((new["phase"], new["source_seq"]), ("queued", 6))
         old = self.c.execute(
             "SELECT * FROM dispatch_jobs WHERE id=%s", (self.job["id"],)
@@ -866,6 +876,171 @@ class QueueTests(unittest.TestCase):
         # The reader still has the old save. The next turn must wait for depth.
         self.assertEqual(self.tick()["phase"], "waiting")
         self.assertEqual(self.tick()["id"], new["id"])
+        self.send.assert_not_called()
+
+    def test_interruption_waits_for_player_and_automatic_completion_without_a_click(
+        self,
+    ):
+        after = self.interrupt("interrupted")
+        self.assertEqual(self.tick()["phase"], "waiting")
+        self.assertTrue(self.w.control(self.c)["enabled"])
+        self.assertIn("继续", self.tick()["reason"])
+        self.follow(outcome=None)
+        self.assertIn("正在继续", self.tick()["reason"])
+        self.live.assert_not_called()
+        self.send.assert_not_called()
+        self.write_receipts(after)
+        self.assertEqual(
+            self.tick()["phase"], "waiting"
+        )  # save exists, turn still running
+        self.db.execute(
+            "UPDATE session_admissions SET status='terminal',outcome='completed' WHERE seq=6"
+        )
+        self.db.commit()
+        new = self.tick()
+        self.assertEqual((new["phase"], new["source_seq"]), ("queued", 6))
+        self.assertTrue(self.w.control(self.c)["enabled"])
+        self.assertEqual(self.tick()["id"], new["id"])
+        self.send.assert_not_called()
+
+    def test_two_interruptions_and_a_failed_retry_then_continue_working(self):
+        after = self.interrupt("failed")
+        self.assertEqual(self.tick()["phase"], "waiting")
+        self.follow(outcome="failed")
+        self.assertEqual(self.tick()["phase"], "waiting")
+        self.follow(after[:2], outcome="interrupted")
+        self.assertEqual(self.tick()["phase"], "waiting")
+        self.follow(after[2:], text="请继续工作。")
+        new = self.tick()
+        self.assertEqual((new["phase"], new["source_seq"]), ("queued", 8))
+        self.send.assert_not_called()
+
+    def later_match(self, with_save=True):
+        scope = self.job["request_id"][-32:]
+        live, _ = self.live.return_value
+        later = {**live, "day": date(2032, 7, 5), "save_stamp": "later/201"}
+        self.live.return_value = (later, {"dispatch": "continue"})
+        _, (_, save), (_, listing) = evidence(later)
+        listing["data"]["saves"][0].update(lastModifiedUtc="later", sizeBytes=201)
+        turns = []
+
+        def pair(name, args, value):
+            key = f"second{len(turns)}"
+            fn = {"name": "mcp__fm27__" + name, "arguments": args}
+            turns.extend(
+                [
+                    {
+                        "role": "assistant",
+                        "tool_calls": json.dumps([{"id": key, "function": fn}]),
+                    },
+                    {
+                        "role": "tool",
+                        "tool_call_id": key,
+                        "tool_name": fn["name"],
+                        "content": json.dumps({"result": {"ok": True, **value}}),
+                    },
+                ]
+            )
+
+        pair(
+            "get_status",
+            {},
+            {**status(live), "policyRevision": 3, "requestScope": scope},
+        )
+        pair(
+            "advance_game",
+            {"request_id": "r3"},
+            {
+                "status": "Applied",
+                "submitted": True,
+                "requestId": scope + ".r3",
+                "requestSaveBranchKey": later["branch"],
+            },
+        )
+        if with_save:
+            pair(
+                "manage_save_game",
+                {"operation": "save", "request_id": "r4"},
+                {**save, "submitted": True, "requestId": scope + ".r4"},
+            )
+            pair("manage_save_game", {"operation": "list"}, listing)
+            pair("story_moment", {"operation": "record"}, {"moment": {"title": "夺冠"}})
+        return turns
+
+    def test_two_player_turns_use_only_latest_verified_save(self):
+        self.follow(self.interrupt("interrupted"))
+        self.follow(outcome=None)
+        self.assertEqual(self.tick()["phase"], "waiting")
+        self.live.assert_not_called()
+        self.write_receipts(self.later_match())
+        self.db.execute(
+            "UPDATE session_admissions SET status='terminal',outcome='completed' WHERE seq=7"
+        )
+        self.db.commit()
+        new = self.tick()
+        self.assertEqual(
+            (new["source_seq"], new["day"], new["save_stamp"]),
+            (7, date(2032, 7, 5), "later/201"),
+        )
+        self.assertEqual(
+            self.tick()["phase"], "waiting"
+        )  # depth still belongs to the old save
+        self.assertEqual(
+            self.c.execute("SELECT count(*) AS n FROM dispatch_jobs").fetchone()["n"], 2
+        )
+        self.send.assert_not_called()
+
+    def test_older_save_never_covers_more_writes(self):
+        self.failed_and_continued()
+        old = self.live.return_value
+        self.follow(self.later_match(with_save=False))
+        self.live.return_value = old
+        self.assertEqual(self.tick()["phase"], "blocked")
+        self.assertFalse(self.w.control(self.c)["enabled"])
+        self.send.assert_not_called()
+
+    def test_interrupt_between_save_and_list_can_be_completed_without_resaving(self):
+        after = self.interrupt()
+        self.follow(after[:-2], outcome="interrupted")
+        self.assertEqual(self.tick()["phase"], "waiting")
+        self.follow(after[-2:])
+        new = self.tick()
+        self.assertEqual((new["phase"], new["source_seq"]), ("queued", 7))
+        self.send.assert_not_called()
+
+    def test_site_pause_remains_off_after_user_continue(self):
+        after = self.interrupt("interrupted")
+        self.assertEqual(self.tick()["phase"], "waiting")
+        self.enable(False)
+        self.follow(after)
+        self.assertEqual(self.tick()["phase"], "waiting")
+        self.assertFalse(self.w.control(self.c)["enabled"])
+        self.live.assert_not_called()
+        self.send.assert_not_called()
+        self.enable()
+        self.assertEqual(self.tick()["source_seq"], 6)
+
+    def test_recheck_previously_blocked_interruption_while_player_is_still_running(
+        self,
+    ):
+        after = self.interrupt("interrupted")
+        self.w.stop(self.c, self.w.current(self.c), "blocked", "old version")
+        self.follow(outcome=None)
+        self.assertEqual(self.tick()["phase"], "blocked")
+        self.assertEqual(self.recheck()["phase"], "waiting")
+        self.write_receipts(after)
+        self.db.execute(
+            "UPDATE session_admissions SET status='terminal',outcome='completed' WHERE seq=6"
+        )
+        self.db.commit()
+        self.assertEqual(self.tick()["source_seq"], 6)
+        self.send.assert_not_called()
+
+    def test_another_instruction_is_not_automatic_permission(self):
+        after = self.interrupt()
+        self.follow(after, text="继续之前先暂停")
+        self.assertEqual(self.tick()["phase"], "blocked")
+        self.assertFalse(self.w.control(self.c)["enabled"])
         self.send.assert_not_called()
 
     def test_recheck_observes_website_pause_or_new_chat_during_live_read(self):
@@ -888,12 +1063,17 @@ class QueueTests(unittest.TestCase):
             self.db.commit()
             return live
 
-        for race in (pause, chat):
-            self.live.side_effect = race
-            self.assertEqual(self.recheck()["phase"], "blocked")
-            self.assertFalse(self.w.control(self.c)["enabled"])
-            self.assertEqual(self.w.current(self.c)["id"], self.job["id"])
-            self.send.assert_not_called()
+        self.live.side_effect = pause
+        self.assertEqual(self.tick()["phase"], "waiting")
+        self.assertFalse(self.w.control(self.c)["enabled"])
+        self.assertEqual(self.tick()["id"], self.job["id"])
+        self.enable()
+        self.live.side_effect = chat
+        self.assertEqual(self.tick()["phase"], "waiting")
+        self.assertEqual(self.tick()["phase"], "blocked")
+        self.assertFalse(self.w.control(self.c)["enabled"])
+        self.assertEqual(self.w.current(self.c)["id"], self.job["id"])
+        self.send.assert_not_called()
 
     def test_recheck_respects_completed_players_pause(self):
         self.failed_and_continued("pause")
@@ -910,8 +1090,8 @@ class QueueTests(unittest.TestCase):
         for sql in (
             "UPDATE session_admissions SET principal_id='other' WHERE seq=6",
             "UPDATE session_admissions SET generation=5 WHERE seq=6",
-            "UPDATE session_admissions SET outcome='failed' WHERE seq=6",
-            "UPDATE session_admissions SET status='started' WHERE seq=6",
+            "UPDATE session_admissions SET outcome='cancelled' WHERE seq=6",
+            "UPDATE session_admissions SET status='unknown' WHERE seq=6",
             "UPDATE session_admissions SET request_id='fm27-site-other' WHERE seq=6",
             "UPDATE session_admissions SET payload_json='{}' WHERE seq=6",
             "UPDATE session_admissions SET transcript_mark=1 WHERE seq=6",
