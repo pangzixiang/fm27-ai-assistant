@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from collector import MCP
-from dispatch_proof import Blocked, unpack, user_message
+from dispatch_proof import Blocked, scoped_request, unpack, user_message
 
 PREFIX = "mcp__fm27__"
 TICKET = re.compile(r"[a-f0-9]{10}")
@@ -118,16 +118,6 @@ def agreed_transfer_refusal(tool, op, value):
             "Check the transfer page for the destination and move date."
         )
     )
-
-
-def scoped_request(scope, args):
-    short = args.get("request_id")
-    if not scope or not isinstance(short, str):
-        return None
-    if re.fullmatch(r"[a-f0-9]{32}\.[A-Za-z0-9_.-]{1,63}", short):
-        return short if short.startswith(scope + ".") else None
-    if re.fullmatch(r"[A-Za-z0-9_.-]{1,63}", short):
-        return f"{scope}.{short}"
 
 
 def confirms_timeout(branch, tool, query, value, scope):

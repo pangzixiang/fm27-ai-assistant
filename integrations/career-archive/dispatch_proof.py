@@ -254,6 +254,8 @@ def observe(url, prefix, filename):
         "save_stamp": current_file(detail, filename),
         "last_match": match_key(snap),
         "blocking_issue": start.get("blockingIssueId"),
+        "active_proposal": start.get("activeProposalId"),
+        "gameplay_paused": start.get("gameplayPaused"),
     }, snap
 
 
@@ -273,8 +275,184 @@ def user_message(db, row):
     return message
 
 
-def receipts(db, row, boundaries=None):
-    message = user_message(db, row)
+def scoped_request(scope, args):
+    short = args.get("request_id")
+    if not scope or not isinstance(short, str):
+        return None
+    if re.fullmatch(r"[a-f0-9]{32}\.[A-Za-z0-9_.-]{1,63}", short):
+        return short if short.startswith(scope + ".") else None
+    if re.fullmatch(r"[A-Za-z0-9_.-]{1,63}", short):
+        return f"{scope}.{short}"
+
+
+def continued_calls(messages, seen):
+    """Keep both sides of each FM call in one admission, even across the interruption."""
+    calls = {}
+    error = "中断前后有缺失、重复或无法配对的游戏回执。"
+    for m in messages:
+        if m["role"] == "assistant":
+            for item in json.loads(m["tool_calls"] or "[]"):
+                fn = item["function"]
+                if not fn["name"].startswith("mcp__fm27__"):
+                    continue
+                key = item["id"]
+                require(key and key not in seen, error)
+                seen.add(key)
+                args = fn["arguments"]
+                calls[key] = (
+                    fn["name"],
+                    json.loads(args) if isinstance(args, str) else args,
+                )
+            continue
+        call = calls.pop(m["tool_call_id"], None)
+        require(call and call[0] == m["tool_name"], error)
+        name = call[0].removeprefix("mcp__fm27__")
+        # Hermes can compact old read-only output. Save, status and flow are
+        # independently read from the ledger by receipts() and verify_round().
+        if name != "get_status" and name.startswith(
+            ("get_", "list_", "search_", "wait_for_")
+        ):
+            continue
+        result = unpack(m["content"])
+        require(result.get("ok") is True, error)
+        yield name, call[1], result
+    require(not calls, error)
+
+
+def verify_continued_writes(before, after, request, branch):
+    """Prove continuity across the break without retrying any action."""
+    error = "中断前后的游戏操作无法完整核实，已停止续接。"
+    require(re.fullmatch("fm27-site-[a-f0-9]{32}", request), error)
+    scope = request[-32:]
+    seen, requests, proposals = set(), set(), {}
+    authorized = saved = listed = False
+    revision = pending = None
+    for continued, messages in ((False, before), (True, after)):
+        for name, args, result in continued_calls(messages, seen):
+            if name == "set_autonomy_policy":
+                require(
+                    not continued
+                    and revision is None
+                    and args.get("request_scope") == result.get("requestScope") == scope
+                    and result.get("policyRevision") is not None,
+                    error,
+                )
+                revision = result["policyRevision"]
+                continue
+            if name == "get_status":
+                if revision is not None:
+                    require(
+                        result.get("requestScope") == scope
+                        and result.get("policyRevision") == revision,
+                        error,
+                    )
+                    authorized = True
+                continue
+            require(authorized, error)
+            if name == "manage_save_game" and args.get("operation") == "list":
+                listed = saved
+                continue
+            require(
+                not saved
+                and (result.get("requestSaveBranchKey") or result.get("saveBranchKey"))
+                == branch,
+                error,
+            )
+            rid, pid = result.get("requestId"), result.get("proposalId")
+            if name == "check_proposal":
+                require(
+                    pid
+                    and args.get("proposal_id") == pid
+                    and rid == proposals.get(pid)
+                    and rid in requests,
+                    error,
+                )
+            else:
+                require(
+                    not pending
+                    and rid
+                    and rid == scoped_request(scope, args)
+                    and rid not in requests,
+                    error,
+                )
+                requests.add(rid)
+                if name.startswith("propose_"):
+                    require(pid and pid not in proposals, error)
+                    proposals[pid] = rid
+                else:
+                    require(
+                        result.get("submitted") is True
+                        and result.get("status") == "Applied",
+                        error,
+                    )
+                    if name == "manage_save_game":
+                        require(continued and args.get("operation") == "save", error)
+                        saved = True
+                    continue
+            require(not pending or pending == pid, error)
+            require(
+                result.get("status") in ("Processing", "Applied", "PendingInGame"),
+                error,
+            )
+            pending = pid if result["status"] == "Processing" else None
+        if not continued:
+            require(authorized, error)
+    require(saved and listed and not pending, error)
+
+
+def continued_turn(db, chat, failed):
+    """Bind one explicit player continuation to a failed dispatch, never a new chat."""
+    rows = db.execute(
+        "SELECT * FROM session_admissions WHERE target_session_id=? AND seq>=? ORDER BY seq LIMIT 3",
+        (chat, failed["seq"]),
+    ).fetchall()
+    error = (
+        "原回合中断。仅可核实原会话紧接着发送“继续”并完成保存的一轮，不会重发游戏操作。"
+    )
+    require(len(rows) == 2, error)
+    first, last = rows
+    require(
+        all(
+            first[k] == failed[k]
+            for k in ("admission_id", "request_id", "generation", "seq")
+        )
+        and first["status"] == last["status"] == "terminal"
+        and first["outcome"] == "failed"
+        and last["outcome"] == "completed"
+        and first["principal_id"] == last["principal_id"]
+        and first["intent"] == last["intent"] == "queue"
+        and last["generation"] == first["generation"] + 1
+        and last["admission_id"] != first["admission_id"]
+        and not (last["request_id"] or "").startswith("fm27-site-")
+        and json.loads(last["payload_json"]) == {"text": "继续"},
+        error,
+    )
+    start, follow = user_message(db, first), user_message(db, last)
+    messages = db.execute(
+        "SELECT id,platform_message_id,content,display_kind FROM messages "
+        "WHERE session_id=? AND active=1 AND role='user' AND id>=? ORDER BY id LIMIT 3",
+        (start["session_id"], start["id"]),
+    ).fetchall()
+    require(
+        follow["session_id"] == start["session_id"]
+        and len(messages) == 2
+        and messages[0]["platform_message_id"] == first["admission_id"]
+        and messages[1]["platform_message_id"] == last["admission_id"]
+        and messages[1]["id"] == follow["id"]
+        and messages[1]["content"] == "继续"
+        and not messages[1]["display_kind"]
+        and start["id"] < last["transcript_mark"] < follow["id"],
+        error,
+    )
+    cursor, _ = idle(db, chat, last["seq"])
+    require(cursor == last["seq"], error)
+    return last, {start["session_id"]: follow["id"]}
+
+
+def receipts(db, row, boundaries=None, *, continued_by=None):
+    # A verified continuation has its own message boundary but keeps the original
+    # request scope. Pair calls independently so a result cannot cross that boundary.
+    message = user_message(db, continued_by if continued_by is not None else row)
     end = (boundaries or {}).get(message["session_id"], 2**63 - 1)
     require(end > message["id"], "会话回执顺序异常。")
     saves = {}

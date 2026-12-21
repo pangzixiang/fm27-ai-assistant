@@ -26,6 +26,7 @@ from dispatch_issues import (
 from dispatch_proof import (
     Blocked,
     Waiting,
+    continued_turn,
     idle,
     latest,
     ledger,
@@ -33,6 +34,7 @@ from dispatch_proof import (
     receipts,
     require,
     require_depth,
+    verify_continued_writes,
     verify_round,
 )
 
@@ -240,11 +242,56 @@ class Dispatcher:
                 job, row, [("issue_pending", "无法核对本轮工单回执，请在原会话复核。")]
             )
 
-    def finish(self, job, row, fault=""):
+    def continued_evidence(self, job, row):
+        # Only the site's guarded recheck can opt in. A normal failure still stops,
+        # even if the player has already finished the match in the meantime.
+        action = self.conn.execute(
+            "SELECT kind FROM dispatch_events WHERE job=%s AND "
+            "kind IN ('recheck','pause','resume','blocked') ORDER BY id DESC LIMIT 1",
+            (job["id"],),
+        ).fetchone()
         require(
-            row["outcome"] == "completed", "Hermes 回合未正常完成，已停下避免重复操作。"
+            row["outcome"] == "failed"
+            and job["phase"] in ("blocked", "waiting")
+            and row["admission_id"] == job["admission_id"]
+            and row["generation"] == job["generation"]
+            and action
+            and action["kind"] == "recheck",
+            "Hermes 回合未正常完成，未重发。若已在原会话发送“继续”并完成保存，可核实后恢复。",
         )
+        with ledger() as db:
+            follow, boundaries = continued_turn(db, self.chat, row)
+            before = list(round_messages(db, row))
+            after = list(round_messages(db, follow))
+            require(
+                not report_receipts(db, follow)
+                and not missing(after, request=job["request_id"], branch=job["branch"]),
+                "继续回合有故障回执，请先核实工单。",
+            )
+            verify_continued_writes(before, after, job["request_id"], job["branch"])
+            evidence = list(receipts(db, row, boundaries))
+            evidence.extend(receipts(db, row, continued_by=follow))
+            return follow["seq"], evidence
+
+    def finish(self, job, row, fault=""):
+        recovered = row["outcome"] != "completed"
+        if recovered:
+            require(not fault, "原回合有故障回执，请先核实工单。")
+            cursor, evidence = self.continued_evidence(job, row)
         live, snap = self.live()
+        if recovered:
+            # A player may have spoken or started another action during the live RPCs.
+            with ledger() as db:
+                latest_seq, _ = idle(db, self.chat, cursor)
+                require(latest_seq == cursor, "核对期间原会话有更新，未恢复续接。")
+            require(
+                not live.get("blocking_issue")
+                and not live.get("active_proposal")
+                and not live.get("gameplay_paused")
+                and live["branch"] == job["branch"]
+                and live["club"] == job["club"],
+                "原存档仍有待处理操作、故障或任职变化，未恢复续接。",
+            )
         decision = snap.get("dispatch")
         if isinstance(decision, dict):
             decision = decision.get("decision")
@@ -257,23 +304,26 @@ class Dispatcher:
         )
         # A stop without progress is legitimate (approval, user boundary, etc.).
         # Never manufacture a runnable successor without save evidence.
-        with ledger() as db:
-            cursor, boundaries = idle(db, self.chat, row["seq"])
-            try:
-                changed = verify_round(
-                    job, live, receipts(db, row, boundaries), self.filename
-                )
-            except Blocked as exc:
-                if decision in ("pause", "done") and reason:
-                    raise Blocked(f"{reason} {exc}") from exc
-                raise
+        try:
+            if not recovered:
+                with ledger() as db:
+                    cursor, boundaries = idle(db, self.chat, row["seq"])
+                    evidence = list(receipts(db, row, boundaries))
+            changed = verify_round(job, live, evidence, self.filename)
+        except Blocked as exc:
+            if decision in ("pause", "done") and reason:
+                raise Blocked(f"{reason} {exc}") from exc
+            raise
         note = (
             "任职已变化，已核对同一正式存档。"
             if changed
             else "已核对本轮进度和正式存档。"
         )
         with self.conn.transaction():
-            control(self.conn)
+            mode = control(self.conn)
+            if recovered:
+                require(mode["enabled"], "重新核对期间已暂停，未恢复续接。")
+                note = f"已核实原回合 {row['seq']} 和玩家继续回合 {cursor} 的操作与正式存档。"
             if decision == "done":
                 stop(self.conn, job, "done", reason or "本次目标已完成。", row)
                 return

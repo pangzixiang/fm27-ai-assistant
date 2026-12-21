@@ -81,7 +81,124 @@ SOURCE = {
 }
 
 
+def interrupted_match(request):
+    scope = request[-32:]
+    end = {**START, "day": END["day"], "save_stamp": END["save_stamp"]}
+    _, (_, save), (_, listing) = evidence(end)
+    policy = {"policyRevision": 3, "requestScope": scope}
+    proposal = {
+        "requestId": scope + ".r1",
+        "proposalId": "p",
+        "saveBranchKey": START["branch"],
+    }
+    before, after = [], []
+
+    def pair(rows, tool, args, value):
+        name = "mcp__fm27__" + tool
+        key = f"c{len(before) + len(after)}"
+        fn = {"name": name, "arguments": json.dumps(args)}
+        rows.append(
+            {
+                "role": "assistant",
+                "tool_calls": json.dumps([{"id": key, "function": fn}]),
+            }
+        )
+        rows.append(
+            {
+                "role": "tool",
+                "tool_call_id": key,
+                "tool_name": name,
+                "content": json.dumps({"result": {"ok": True, **value}}),
+            }
+        )
+
+    pair(before, "get_status", {}, status(START))
+    pair(before, "set_autonomy_policy", {"request_scope": scope}, policy)
+    pair(before, "get_status", {}, {**status(START), **policy})
+    pair(
+        before,
+        "propose_match_tweak",
+        {"request_id": "r1"},
+        {**proposal, "status": "Processing"},
+    )
+    pair(
+        after,
+        "check_proposal",
+        {"proposal_id": "p"},
+        {**proposal, "status": "PendingInGame"},
+    )
+    pair(
+        after,
+        "manage_save_game",
+        {"operation": "save", "request_id": "r2"},
+        {**save, "submitted": True, "requestId": scope + ".r2"},
+    )
+    pair(after, "manage_save_game", {"operation": "list"}, listing)
+    return before, after, end
+
+
 class ProofTests(unittest.TestCase):
+    def test_continuation_requires_all_pairs_and_preserves_request_identity(self):
+        request = "fm27-site-" + "a" * 32
+        before, after, _ = interrupted_match(request)
+
+        def verify(first, last):
+            proof.verify_continued_writes(first, last, request, START["branch"])
+
+        verify(before, after)
+        for i in range(len(before)):
+            with self.subTest(before=i), self.assertRaises(proof.Blocked):
+                verify(before[:i] + before[i + 1 :], after)
+        for i in range(len(after)):
+            with self.subTest(after=i), self.assertRaises(proof.Blocked):
+                verify(before, after[:i] + after[i + 1 :])
+        for index, changes in (
+            (1, {"proposalId": "different"}),
+            (1, {"status": "Processing"}),
+            (1, {"status": "Failed"}),
+            (1, {"requestId": "a" * 32 + ".r3"}),
+            (1, {"saveBranchKey": "wrong"}),
+            (3, {"requestId": "b" * 32 + ".r2"}),
+            (3, {"requestSaveBranchKey": "wrong"}),
+            (3, {"submitted": False}),
+            (3, {"status": "Unverified"}),
+        ):
+            revised = [dict(m) for m in after]
+            v = json.loads(revised[index]["content"])
+            v["result"].update(changes)
+            revised[index]["content"] = json.dumps(v)
+            with self.subTest(change=changes), self.assertRaises(proof.Blocked):
+                verify(before, revised)
+        for first, last in (
+            (before[:-1], before[-1:] + after),
+            (before, after[2:]),
+            (before, after + after[-2:]),
+            (
+                before,
+                [
+                    *after[:1],
+                    {**after[1], "tool_name": "mcp__fm27__get_status"},
+                    *after[2:],
+                ],
+            ),
+            (before, json.loads(json.dumps(after).replace("r2", "r1"))),
+            (
+                before[:5]
+                + [
+                    {
+                        **before[5],
+                        "content": before[5]["content"].replace(
+                            '"policyRevision": 3', '"policyRevision": 4'
+                        ),
+                    }
+                ]
+                + before[6:],
+                after,
+            ),
+        ):
+            with self.assertRaises(proof.Blocked):
+                verify(first, last)
+
     def test_file_proof_checks_the_seventh_tick_and_size(self):
         stamp = START["save_stamp"]
         self.assertTrue(proof.matches_file(SOURCE, FILE, stamp))
@@ -666,6 +783,166 @@ class QueueTests(unittest.TestCase):
                     list(proof.receipts(self.db, row))
             else:
                 self.assertIn("save", dict(proof.receipts(self.db, row)))
+
+    def failed_and_continued(self, decision="continue"):
+        self.enable()
+        self.admit()
+        self.assertEqual(self.tick()["phase"], "running")
+        before, after, end = interrupted_match(self.job["request_id"])
+        self.db.executescript("""
+            ALTER TABLE session_admissions ADD COLUMN principal_id DEFAULT 'local';
+            ALTER TABLE session_admissions ADD COLUMN intent DEFAULT 'queue';
+            ALTER TABLE session_admissions ADD COLUMN payload_json;
+            ALTER TABLE session_admissions ADD COLUMN transcript_mark;
+            UPDATE session_admissions SET status='terminal',outcome='failed' WHERE seq=5;
+            INSERT INTO messages(role,platform_message_id) VALUES ('user','admit');
+        """)
+
+        def write(rows):
+            self.db.executemany(
+                "INSERT INTO messages(role,tool_calls,tool_name,tool_call_id,content) VALUES (?,?,?,?,?)",
+                [
+                    tuple(
+                        m.get(k)
+                        for k in (
+                            "role",
+                            "tool_calls",
+                            "tool_name",
+                            "tool_call_id",
+                            "content",
+                        )
+                    )
+                    for m in rows
+                ],
+            )
+
+        write(before)
+        self.db.execute(
+            """INSERT INTO session_admissions
+            (seq,status,outcome,admission_id,request_id,generation,target_session_id,payload_json,transcript_mark)
+            VALUES(6,'terminal','completed','follow','player',3,'chat',?,(SELECT max(id) FROM messages))""",
+            (json.dumps({"text": "继续"}),),
+        )
+        self.db.execute(
+            "INSERT INTO messages(role,platform_message_id,content) VALUES ('user','follow','继续')"
+        )
+        write(after)
+        self.db.commit()
+        self.live.return_value = (end, {"dispatch": decision})
+        # Even if the player finished before the dispatcher noticed, do not auto-enable.
+        self.assertEqual(self.tick()["phase"], "blocked")
+        self.assertFalse(self.w.control(self.c)["enabled"])
+
+    def recheck(self):
+        self.w.event(self.c, self.job, "recheck", "test")
+        self.enable()
+        return self.tick()
+
+    def test_recheck_player_completion_retains_the_failed_admission_and_advances_once(
+        self,
+    ):
+        self.failed_and_continued()
+        self.enable()
+        self.assertEqual(
+            self.tick()["phase"], "blocked"
+        )  # enabling alone is not a recheck
+        new = self.recheck()
+        self.assertEqual((new["phase"], new["source_seq"]), ("queued", 6))
+        old = self.c.execute(
+            "SELECT * FROM dispatch_jobs WHERE id=%s", (self.job["id"],)
+        ).fetchone()
+        self.assertEqual(
+            (old["phase"], old["admission_id"], old["generation"]),
+            ("finished", "admit", 2),
+        )
+        self.assertEqual(
+            self.db.execute(
+                "SELECT outcome FROM session_admissions WHERE seq=5"
+            ).fetchone()[0],
+            "failed",
+        )
+        self.assertIn("5", old["reason"])
+        self.assertIn("6", old["reason"])
+        # The reader still has the old save. The next turn must wait for depth.
+        self.assertEqual(self.tick()["phase"], "waiting")
+        self.assertEqual(self.tick()["id"], new["id"])
+        self.send.assert_not_called()
+
+    def test_recheck_observes_website_pause_or_new_chat_during_live_read(self):
+        self.failed_and_continued()
+        live = self.live.return_value
+
+        def pause(*args):
+            self.enable(False)
+            return live
+
+        def chat(*args):
+            self.db.execute(
+                """INSERT INTO session_admissions
+                (seq,status,outcome,admission_id,request_id,generation,target_session_id)
+                VALUES(7,'terminal','completed','new-chat','extra',4,'chat')"""
+            )
+            self.db.execute(
+                "INSERT INTO messages(role,platform_message_id) VALUES ('user','new-chat')"
+            )
+            self.db.commit()
+            return live
+
+        for race in (pause, chat):
+            self.live.side_effect = race
+            self.assertEqual(self.recheck()["phase"], "blocked")
+            self.assertFalse(self.w.control(self.c)["enabled"])
+            self.assertEqual(self.w.current(self.c)["id"], self.job["id"])
+            self.send.assert_not_called()
+
+    def test_recheck_respects_completed_players_pause(self):
+        self.failed_and_continued("pause")
+        self.assertEqual(self.recheck()["phase"], "queued")
+        self.assertFalse(self.w.control(self.c)["enabled"])
+        self.assertEqual(self.tick()["phase"], "queued")
+        self.send.assert_not_called()
+
+    def test_recheck_rejects_unrelated_admissions_and_changed_save(self):
+        self.failed_and_continued()
+        original = sqlite3.connect(":memory:")
+        self.addCleanup(original.close)
+        self.db.backup(original)
+        for sql in (
+            "UPDATE session_admissions SET principal_id='other' WHERE seq=6",
+            "UPDATE session_admissions SET generation=5 WHERE seq=6",
+            "UPDATE session_admissions SET outcome='failed' WHERE seq=6",
+            "UPDATE session_admissions SET status='started' WHERE seq=6",
+            "UPDATE session_admissions SET request_id='fm27-site-other' WHERE seq=6",
+            "UPDATE session_admissions SET payload_json='{}' WHERE seq=6",
+            "UPDATE session_admissions SET transcript_mark=1 WHERE seq=6",
+            "UPDATE messages SET session_id='other' WHERE platform_message_id='follow'",
+            "UPDATE messages SET content='你好' WHERE platform_message_id='follow'",
+            "INSERT INTO messages(role,platform_message_id) VALUES ('user','extra')",
+            "INSERT INTO session_admissions(seq,target_session_id) VALUES(7,'chat')",
+            "DELETE FROM messages WHERE role='tool' AND tool_name LIKE '%save_game'",
+        ):
+            with self.subTest(sql=sql):
+                self.db.execute(sql)
+                self.db.commit()
+                self.assertEqual(self.recheck()["phase"], "blocked")
+                self.assertFalse(self.w.control(self.c)["enabled"])
+                self.assertEqual(self.w.current(self.c)["id"], self.job["id"])
+                self.send.assert_not_called()
+                # Restore the fixture for the next independent rejection.
+                original.backup(self.db)
+        live, snap = self.live.return_value
+        for change in (
+            {"save_stamp": "current/201"},
+            {"blocking_issue": "ticket"},
+            {"active_proposal": "pending"},
+            {"gameplay_paused": True},
+            {"branch": "another"},
+            {"club": "other"},
+        ):
+            with self.subTest(change=change):
+                self.live.return_value = ({**live, **change}, snap)
+                self.assertEqual(self.recheck()["phase"], "blocked")
+                self.send.assert_not_called()
 
     def test_recheck_direct_save_advances_once_without_resubmission(self):
         self.admit()
