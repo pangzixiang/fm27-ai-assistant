@@ -4,6 +4,10 @@
 
 An MCP server for Football Manager 27 on Windows. Open the game from Steam and use your own agent session for game data and previews. After you confirm a change, the MCP submits it and reads back the result from FM27.
 
+## v2.3.24
+
+[Player contract talks](docs/MCP-2.3.0.md#2324-的球员合同年限) show the lengths available for the current player. If the requested duration is unavailable, the assistant leaves the draft untouched and reports the available options.
+
 ## v2.3.23
 
 [Individual match tweaks](docs/MCP-2.3.0.md#2323-的替补席空位与个人微调) now use the match roster to identify substitutes. Empty bench seats no longer shift pending or active instructions to the wrong player in the readback.

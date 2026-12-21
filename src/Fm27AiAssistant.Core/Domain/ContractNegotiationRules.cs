@@ -351,18 +351,45 @@ public static class ContractNegotiationRules
         return null;
     }
 
+    private static int? LengthYears(string? label)
+    {
+        // Never use the calendar years inside the parentheses as the duration.
+        var match = Regex.Match(label?.Trim() ?? "",
+            @"^([0-9]+)\s*(?:年|years?)(?:\s*[（(][^()（）]+[）)])?$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        return match.Success && int.TryParse(match.Groups[1].Value, out var years) && years > 0 ? years : null;
+    }
+
+    // Proving absence requires a complete, unambiguous list including the current selection.
+    public static int[] AvailableLengthYears(int? selected, IReadOnlyList<string> choices)
+    {
+        if (selected is null or < 0 || selected >= choices.Count) return [];
+        var years = new List<int>(choices.Count);
+        foreach (var label in choices)
+        {
+            if (LengthYears(label) is not { } value || years.Contains(value)) return [];
+            years.Add(value);
+        }
+        return years.ToArray();
+    }
+
+    public static bool ConfirmsUnavailableLength(ContractNegotiationSnapshot before,
+        ContractNegotiationSnapshot current, int requested) =>
+        requested > 0 && before.Stage is "Terms" or "ReadyToFinalize" && before.Stage == current.Stage &&
+        MatchesTarget(before, current.PlayerId, current.PlayerName) &&
+        MatchesTarget(current, before.PlayerId, before.PlayerName) &&
+        !string.IsNullOrWhiteSpace(before.WageText) && before.WageText == current.WageText &&
+        !string.IsNullOrWhiteSpace(before.ContractLength) && before.ContractLength == current.ContractLength &&
+        before.AvailableLengthYears.Length > 0 && !before.AvailableLengthYears.Contains(requested) &&
+        before.AvailableLengthYears.SequenceEqual(current.AvailableLengthYears);
+
     public static int MatchContractLengthChoiceIndex(IReadOnlyList<string> choices, int lengthYears)
     {
         if (lengthYears <= 0) return -1;
         var index = -1;
         for (var i = 0; i < choices.Count; i++)
         {
-            // The dates in parentheses also contain years. Only the leading duration counts.
-            var match = Regex.Match(choices[i]?.Trim() ?? "",
-                @"^([0-9]+)\s*(?:年|years?)(?:\s*[（(][^()（）]+[）)])?$",
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-            if (!match.Success || !int.TryParse(match.Groups[1].Value, out var years) || years != lengthYears)
-                continue;
+            if (LengthYears(choices[i]) != lengthYears) continue;
             if (index >= 0) return -1;
             index = i;
         }

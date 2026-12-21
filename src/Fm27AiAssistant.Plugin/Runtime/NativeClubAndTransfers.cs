@@ -2307,6 +2307,9 @@ internal static partial class NativeClubAndTransfers
             PlayingTime = panelVisible ? playingTime : null,
             WageText = (panelVisible ? wageText : null) ?? (!panelVisible ? effectiveLast?.WageText : null),
             ContractLength = (panelVisible ? contractLength : null) ?? (!panelVisible ? effectiveLast?.ContractLength : null),
+            AvailableLengthYears = panelVisible && playerMatches && livePlayerId > 0 && dialogNote is null &&
+                decision.Stage is ContractNegotiationStage.Terms or ContractNegotiationStage.ReadyToFinalize
+                ? NativeFormAndPersonHelper.ReadAvailableLengthYears(elements) : [],
             AgentComment = agentComment ?? (!panelVisible ? effectiveLast?.AgentComment : null),
             Clauses = clauses,
             AvailableActions = panelVisible ? actions : new List<string>(),

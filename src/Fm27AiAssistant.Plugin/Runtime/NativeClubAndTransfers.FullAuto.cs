@@ -1404,10 +1404,12 @@ internal static partial class NativeClubAndTransfers
         playerId ??= preState.Any.PlayerId;
         step = step with { TargetPlayerId = playerId };
 
-        bool StillSamePlayer() =>
+        ContractNegotiationSnapshot? CurrentPlayerPanel() =>
             NativeGameFlow.ReadActiveDialogOnMainThread() is not { IsOpen: true } &&
             ReadContractNegotiationOnMainThread(null) is { } latest && IsNegotiationPanelOpen(latest) &&
-            ContractNegotiationRules.MatchesTarget(latest, playerId, activePlayer);
+            ContractNegotiationRules.MatchesTarget(latest, playerId, activePlayer) ? latest : null;
+
+        bool StillSamePlayer() => CurrentPlayerPanel() != null;
 
         if (op == "walk_away")
         {
@@ -1607,9 +1609,27 @@ internal static partial class NativeClubAndTransfers
 
             if (wage.HasValue || lengthYears.HasValue)
             {
-                var prepared = await MainThreadDispatcher.RunAsync(() => StillSamePlayer() &&
-                    NativeFormAndPersonHelper.CheckContractTerms(wage, lengthYears, edit: true), ct);
-                if (!prepared)
+                var prepared = await MainThreadDispatcher.RunAsync(() =>
+                {
+                    var current = CurrentPlayerPanel();
+                    if (current is null) return VerificationStatus.Unverified;
+                    if (lengthYears is { } years && preState.Any.AvailableLengthYears.Length > 0 &&
+                        !preState.Any.AvailableLengthYears.Contains(years))
+                        return ContractNegotiationRules.ConfirmsUnavailableLength(preState.Any, current, years)
+                            ? VerificationStatus.Rejected : VerificationStatus.Unverified;
+                    return NativeFormAndPersonHelper.CheckContractTerms(wage, lengthYears, edit: true)
+                        ? VerificationStatus.Applied : VerificationStatus.Unverified;
+                }, ct);
+                if (prepared == VerificationStatus.Rejected)
+                    return new GameActionApplyResult
+                    {
+                        Submitted = false, ObservedStatus = VerificationStatus.Rejected,
+                        ReadbackAfter = preState.Any.Stage,
+                        Message = $"Contract length {lengthYears} is unavailable for '{activePlayer}'. " +
+                            $"Available length_years: [{string.Join(", ", preState.Any.AvailableLengthYears)}]. " +
+                            "Draft unchanged. Offer not submitted. Review contract_negotiation before choosing another term."
+                    };
+                if (prepared != VerificationStatus.Applied)
                     return new GameActionApplyResult
                     {
                         Submitted = false, ObservedStatus = VerificationStatus.Unverified,
@@ -1894,6 +1914,8 @@ internal static partial class NativeClubAndTransfers
         var parts = new List<string>();
         if (!string.IsNullOrWhiteSpace(snap.WageText)) parts.Add($"wage={snap.WageText}");
         if (!string.IsNullOrWhiteSpace(snap.ContractLength)) parts.Add($"length={snap.ContractLength}");
+        if (snap.AvailableLengthYears.Length > 0)
+            parts.Add($"availableLengthYears=[{string.Join(", ", snap.AvailableLengthYears)}]");
         if (!string.IsNullOrWhiteSpace(snap.PlayingTime)) parts.Add($"playingTime={snap.PlayingTime}");
         if (!string.IsNullOrWhiteSpace(snap.AgentComment)) parts.Add($"agent='{snap.AgentComment}'");
         return parts.Count > 0 ? $"; {string.Join(", ", parts)}" : string.Empty;

@@ -245,12 +245,16 @@ public sealed class ActionExecutionEngine
             {
                 VerificationStatus.PartialStopped =>
                     $"已应用 {outcomes.Count(o => o.Status is VerificationStatus.Applied or VerificationStatus.PendingInGame)}/{proposal.Steps.Count} 项后在「{step.Title}」停止余项，已回读当前实际状态：{applyResult.Message}",
+                VerificationStatus.Unverified when !applyResult.Submitted &&
+                    step.Kind == AssistantActionKind.ManageContractOffer &&
+                    step.Parameters.GetValueOrDefault("operation") == "submit_offer" =>
+                    $"「{step.Title}」未核实，未提交报价。{applyResult.Message}",
                 VerificationStatus.Unverified =>
                     $"「{step.Title}」已提交但暂无法确认生效状态（{applyResult.Message}），已停止后续操作并在重试前优先回读。",
                 VerificationStatus.Stale =>
                     $"「{step.Title}」的游戏状态已变化（{applyResult.Message}），请重新生成提案。",
                 VerificationStatus.Rejected when step.Kind is AssistantActionKind.InitializeTacticAndLineup
-                    or AssistantActionKind.ManagePlayerTransferStatus =>
+                    or AssistantActionKind.ManagePlayerTransferStatus or AssistantActionKind.ManageContractOffer =>
                     $"「{step.Title}」已拒绝。{applyResult.Message}",
                 _ =>
                     $"应用「{step.Title}」失败：{applyResult.Message}"

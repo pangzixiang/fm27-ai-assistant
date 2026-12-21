@@ -234,6 +234,62 @@ public sealed class V223ContractNegotiationTests
     }
 
     [Fact]
+    public void UnavailableLengthCannotChangeEitherTermAndAnotherPlayerCanOfferThreeYears()
+    {
+        string[] labels = ["4 年 (2034年9月 - 2038年6月)", "5 年 (2034年9月 - 2039年6月)"];
+        var panel = new ContractNegotiationSnapshot
+        {
+            IsActive = true, PlayerId = 42, PlayerName = "Player", Stage = "ReadyToFinalize",
+            ContractLength = labels[0], WageText = "€15,000/周",
+            AvailableLengthYears = ContractNegotiationRules.AvailableLengthYears(0, labels)
+        };
+        Assert.Equal(new[] { 4, 5 }, panel.AvailableLengthYears);
+        Assert.True(ContractNegotiationRules.ConfirmsUnavailableLength(panel, panel, 3));
+        Assert.Null(ContractNegotiationRules.PlanTermEdits(9000, 3, 15000, 0, labels));
+        Assert.False(ContractNegotiationRules.ConfirmsUnavailableLength(panel, panel, 4));
+        Assert.True(ContractNegotiationRules.PlanTermEdits(12000, 4, 15000, 0, labels)
+            is { ChangeWage: true, SelectLength: null });
+        string[] shorter = ["3 Years (2034 - 2037)", "4 years"];
+        var other = panel with { PlayerId = 43, AvailableLengthYears = ContractNegotiationRules.AvailableLengthYears(1, shorter) };
+        Assert.False(ContractNegotiationRules.ConfirmsUnavailableLength(other, other, 3));
+        Assert.True(ContractNegotiationRules.PlanTermEdits(9000, 3, 15000, 1, shorter)
+            is { ChangeWage: true, SelectLength: 0 });
+    }
+
+    [Fact]
+    public void IncompleteOrAmbiguousListsDoNotProveAnotherLengthIsUnavailable()
+    {
+        Assert.Empty(ContractNegotiationRules.AvailableLengthYears(null, ["4 年"]));
+        Assert.Empty(ContractNegotiationRules.AvailableLengthYears(-1, ["4 年"]));
+        Assert.Empty(ContractNegotiationRules.AvailableLengthYears(1, ["4 年"]));
+        Assert.Empty(ContractNegotiationRules.AvailableLengthYears(0, []));
+        foreach (var broken in new[] { "", "4 years", "3 年可选", "0 年", "2037", "2+1 年" })
+            Assert.Empty(ContractNegotiationRules.AvailableLengthYears(0, ["4 年", broken]));
+    }
+
+    [Fact]
+    public void UnavailableLengthRequiresTheSameLivePlayerDraftAndChoicesTwice()
+    {
+        var panel = new ContractNegotiationSnapshot
+        {
+            IsActive = true, PlayerName = "Player", PlayerId = 42, Stage = "Terms",
+            WageText = "€15,000/周", ContractLength = "4 年", AvailableLengthYears = [4, 5]
+        };
+        Assert.True(ContractNegotiationRules.ConfirmsUnavailableLength(panel, panel, 3));
+        foreach (var changed in new[]
+        {
+            panel with { PlayerId = null }, panel with { PlayerId = 1 }, panel with { PlayerName = "Another" },
+            panel with { PlayerMismatch = true }, panel with { StaffId = 42 }, panel with { IsActive = false },
+            panel with { Stage = "ReadyToFinalize" }, panel with { ContractLength = "5 年" },
+            panel with { WageText = "€9,000/周" }, panel with { AvailableLengthYears = [] },
+            panel with { AvailableLengthYears = [4] }, panel with { AvailableLengthYears = [3, 4] }
+        })
+            Assert.False(ContractNegotiationRules.ConfirmsUnavailableLength(panel, changed, 3));
+        var stale = panel with { Stage = "Submitted" };
+        Assert.False(ContractNegotiationRules.ConfirmsUnavailableLength(stale, stale, 3));
+    }
+
+    [Fact]
     public void AgentCanReturnPreviousTermsDespiteAnEnabledConfirmButton()
     {
         string[] choices = ["4 年 (2034年6月 - 2038年6月)", "5 年 (2034年6月 - 2039年6月)"];

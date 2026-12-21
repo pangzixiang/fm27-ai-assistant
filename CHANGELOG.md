@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.24] - 2026-12-21
+
+- 球员谈判面板与条款回执列出当前可选年限。对同一草稿两次读到完整一致的年限且确无所选项时，在改薪前返回 `Rejected`，保留原报价。
+- 修正报价未发送却提示已提交的汇总。不能核实身份或条款时仍停止并要求核对。
+
 ## [2.3.23] - 2026-12-21
 
 - 修复替补席中间留空时个人微调误认相邻球员、批量提案提前中断的问题。按入选顺序核对比赛名单编号与永久球员 ID，保留原始排阵槽位。

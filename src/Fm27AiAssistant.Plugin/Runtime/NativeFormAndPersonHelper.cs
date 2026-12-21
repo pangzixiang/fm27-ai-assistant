@@ -91,20 +91,20 @@ internal static class NativeFormAndPersonHelper
 
     // Player and staff contracts share these two native fields. Never infer a wage from a
     // nearby fee, or the length from a different dropdown with year-like choices.
-    internal static bool CheckContractTerms(long? wage, int? years, bool edit)
+    private static (FMCombobox? Pay, SIDropdown? Duration, List<string> Labels)? ReadContractFields(
+        IEnumerable<VisualElement> elements, bool needPay, bool needLength)
     {
-        if (!wage.HasValue && !years.HasValue) return true;
         FMCombobox? pay = null;
         SIDropdown? duration = null;
         var panels = 0;
-        foreach (var el in NativeUiTableHelper.AllElements())
+        foreach (var el in elements)
         {
             if (el.name == "ContractNegotiationTool" && NativeUiTableHelper.IsShown(el)) panels++;
-            if (wage.HasValue && el.TryCast<FMCombobox>() is { m_numericInput: not null } box &&
+            if (needPay && el.TryCast<FMCombobox>() is { m_numericInput: not null } box &&
                 NativeUiTableHelper.IsShown(box) && NativeUiTableHelper.HasAncestorNamed(box, "wage-term") &&
                 NativeUiTableHelper.HasAncestorNamed(box, "ContractNegotiationTool", 60))
             {
-                if (pay != null) return false;
+                if (pay != null) return null;
                 pay = box;
             }
             if (el.TryCast<SIDropdown>() is not { } dd || !NativeUiTableHelper.IsShown(dd) ||
@@ -112,20 +112,36 @@ internal static class NativeFormAndPersonHelper
             switch (dd.SelectionValueBinding?.Path?.ToLowerInvariant())
             {
                 case "negotiation.negotiationdisplaymode" when dd.SelectedIndex != 0:
-                    return false;
-                case "negotiation.enddate" when years.HasValue:
-                    if (duration != null) return false;
+                    return null;
+                case "negotiation.enddate" when needLength:
+                    if (duration != null) return null;
                     duration = dd;
                     break;
             }
         }
 
-        if (panels != 1) return false;
+        if (panels != 1) return null;
         var labels = new List<string>();
         if (duration?.m_choices is { Count: > 0 } choices)
             for (var i = 0; i < choices.Count; i++)
                 labels.Add(GameActionExecutor.ExtractChoiceText(choices[i]).Trim());
+        return (pay, duration, labels);
+    }
 
+    internal static int[] ReadAvailableLengthYears(IEnumerable<VisualElement> elements)
+    {
+        var fields = ReadContractFields(elements, needPay: true, needLength: true);
+        if (fields is not { } draft || draft.Pay?.enabledInHierarchy != true ||
+            draft.Duration?.enabledInHierarchy != true) return [];
+        return ContractNegotiationRules.AvailableLengthYears(draft.Duration.SelectedIndex, draft.Labels);
+    }
+
+    internal static bool CheckContractTerms(long? wage, int? years, bool edit)
+    {
+        if (!wage.HasValue && !years.HasValue) return true;
+        if (ReadContractFields(NativeUiTableHelper.AllElements(), wage.HasValue, years.HasValue)
+            is not { } fields) return false;
+        var (pay, duration, labels) = fields;
         var plan = ContractNegotiationRules.PlanTermEdits(wage, years,
             pay?.m_numericInput?.value, duration?.SelectedIndex, labels);
         if (plan is not { } changes) return false;

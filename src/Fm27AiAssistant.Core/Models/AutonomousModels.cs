@@ -427,6 +427,7 @@ public sealed record ContractNegotiationSnapshot
     public string? PlayingTime { get; init; }
     public string? WageText { get; init; }
     public string? ContractLength { get; init; }
+    public int[] AvailableLengthYears { get; init; } = [];
     public string? AgentPatience { get; init; }
     public string? AgentComment { get; init; }
     public List<string> Promises { get; init; } = new();

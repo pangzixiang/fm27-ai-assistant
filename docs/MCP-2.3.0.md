@@ -2,6 +2,12 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.24 的球员合同年限
+
+用 `get_transfers_and_contracts(section="contract_negotiation", allow_navigation=false)` 核对当前球员的编号、姓名、`wageText` 和 `contractLength`。谈判中的 `availableLengthYears` 来自当前报价的到期日下拉框，按原顺序列出整年选项。空列表表示读不到可靠的完整选项。每次切换球员或收到还价后重新读取。
+
+例如，面板仅提供 4、5 年，请求 `submit_offer(wage=9000, length_years=3)` 时，两次读到同一球员、阶段、草稿和完整选项后，返回 `Rejected` 和 `submittedToGame=false`。工资与年限保持原值。先按授权决定是否另拟方案或退出。助教不会自动改选 4 年或确认协议。身份、控件、选项或提交结果无法核实时，核对原提案和面板，勿重发。
+
 ## 2.3.23 的替补席空位与个人微调
 
 `targetPlayerIndex` 是比赛名单里的连续编号。前 11 人为原始首发，随后按替补席顺序排列入选球员，跳过空位。例如，只有第 20 号槽为空时，替补席第 21、22 号槽的球员分别对应微调编号 20、21。换上场后仍沿用这个编号。
