@@ -54,20 +54,23 @@ public static class TransferOfferRules
             .ThenByDescending(o => o.AvailableActions.Count > 0)
             .ToList();
 
+    private static readonly string[] WorkPermitLabels =
+        ["工作证", "工作许可", "等待工作许可", "等待工作证", "Work Permit", "Awaiting Work Permit"];
+
     private static readonly HashSet<string> StatusSubtitles = new(StringComparer.OrdinalIgnoreCase)
     {
         "合同", "合同被拒", "合同谈判", "已提供合同", "开出报价", "报价被拒", "已接受", "等待回应", "等待回复",
-        "转会中", "体检", "即将完成", "等待工作许可", "已拒绝", "已撤回", "已取消",
+        "转会中", "体检", "即将完成", "已拒绝", "已撤回", "已取消",
         "Contract", "Contract Offered", "Contract Rejected", "Contract Talks", "Offer Made",
         "Offer Accepted", "Offer Rejected", "Accepted", "Rejected", "Withdrawn", "Cancelled",
-        "Awaiting Reply", "Awaiting Response", "Medical", "Work Permit", "In Progress"
+        "Awaiting Reply", "Awaiting Response", "Medical", "In Progress"
     };
 
     private static readonly HashSet<string> OutgoingSubtitles = new(StringComparer.OrdinalIgnoreCase)
     {
-        "合同", "合同被拒", "合同谈判", "已提供合同", "开出报价", "报价被拒", "体检", "即将完成", "等待工作许可",
+        "合同", "合同被拒", "合同谈判", "已提供合同", "开出报价", "报价被拒", "体检", "即将完成",
         "Contract", "Contract Offered", "Contract Rejected", "Contract Talks", "Offer Made",
-        "Offer Rejected", "Medical", "Work Permit"
+        "Offer Rejected", "Medical"
     };
 
     private static readonly string[] ClauseOrNonClubMarkers =
@@ -81,12 +84,27 @@ public static class TransferOfferRules
     {
         if (string.IsNullOrWhiteSpace(text)) return true;
         var trimmed = text.Trim();
-        return StatusSubtitles.Contains(trimmed) ||
+        return StatusSubtitles.Contains(trimmed) || WorkPermitLabels.Contains(trimmed, StringComparer.OrdinalIgnoreCase) ||
                trimmed.EndsWith("份报价", StringComparison.Ordinal) ||
                trimmed.EndsWith("份合同", StringComparison.Ordinal) ||
                trimmed.EndsWith(" Offers", StringComparison.OrdinalIgnoreCase) ||
                trimmed.EndsWith(" Offer", StringComparison.OrdinalIgnoreCase);
     }
+
+    // The subtitle can be the first element in the UI tree. Read the two visible
+    // lines of a single card in screen order, including unfamiliar localizations.
+    public static (string Name, string Subtitle)? ReadPlayerCard(IEnumerable<(string Text, float Top)> labels)
+    {
+        var lines = labels.Where(l => !string.IsNullOrWhiteSpace(l.Text) && float.IsFinite(l.Top))
+            .OrderBy(l => l.Top).DistinctBy(l => l.Text.Trim(), StringComparer.OrdinalIgnoreCase).ToList();
+        if (lines.Count != 2 || lines[0].Top >= lines[1].Top ||
+            IsTransferActivityStatusSubtitle(lines[0].Text)) return null;
+        return (lines[0].Text.Trim(), lines[1].Text.Trim());
+    }
+
+    public static bool MatchesIndexedPlayer(string? name, string? expected) =>
+        !IsTransferActivityStatusSubtitle(name) &&
+        string.Equals(name?.Trim(), expected?.Trim(), StringComparison.OrdinalIgnoreCase);
 
     public sealed record TransferActivityRowClassification(
         string Direction,
@@ -138,17 +156,30 @@ public static class TransferOfferRules
                                  (feeLinkText?.Contains("合同被拒", StringComparison.OrdinalIgnoreCase) ?? false) ||
                                  (feeLinkText?.Contains("Contract Rejected", StringComparison.OrdinalIgnoreCase) ?? false);
 
+        var feeSummary = !string.IsNullOrWhiteSpace(feeLinkText)
+            ? feeLinkText.Trim()
+            : ExtractFeeAndWageSummary(texts);
+        // A player can have multiple offers. A row-specific status takes
+        // precedence over the subtitle shared by all the player's bids.
+        static bool StartsWithAmount(string text) => text.Length > 0 &&
+            (char.IsDigit(text[0]) || char.GetUnicodeCategory(text[0]) == System.Globalization.UnicodeCategory.CurrencySymbol);
+        var permit = WorkPermitLabels.FirstOrDefault(label =>
+            feeSummary.Equals(label, StringComparison.OrdinalIgnoreCase) ||
+            (feeSummary.StartsWith(label + " ", StringComparison.OrdinalIgnoreCase) &&
+             StartsWithAmount(feeSummary[label.Length..].TrimStart())));
+        if (permit is not null)
+            feeSummary = feeSummary[permit.Length..].TrimStart();
+        else if (!hasAcceptOrNegotiate && !hasContractText &&
+                 (string.IsNullOrWhiteSpace(feeLinkText) || StartsWithAmount(feeSummary)))
+            permit = WorkPermitLabels.FirstOrDefault(label => label.Equals(subtitle, StringComparison.OrdinalIgnoreCase));
+
         // Outgoing player movement can still have an incoming bid. The response
         // buttons on this offer take precedence over the shared player header.
         var isOutgoing = !hasAcceptOrNegotiate &&
                          (hasOutgoingHeaderBadge || OutgoingSubtitles.Contains(subtitle) ||
-                          hasFreeTransferText || hasContractText || onlyCancelReject);
+                          hasFreeTransferText || hasContractText || permit is not null || onlyCancelReject);
 
         var direction = isOutgoing ? "Outgoing" : "Incoming";
-
-        var feeSummary = !string.IsNullOrWhiteSpace(feeLinkText)
-            ? feeLinkText.Trim()
-            : ExtractFeeAndWageSummary(texts);
 
         var club = ExtractCounterpartyClub(clubCell ?? texts, feeSummary, playerName, hasFreeTransferText);
 
@@ -167,6 +198,10 @@ public static class TransferOfferRules
             if (isContractRejected)
             {
                 status = string.IsNullOrWhiteSpace(feeSummary) ? "ContractRejected" : $"ContractRejected ({feeSummary})";
+            }
+            else if (permit is not null)
+            {
+                status = $"WorkPermit ({permit})";
             }
             else if (hasContractText)
             {

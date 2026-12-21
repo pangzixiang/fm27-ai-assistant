@@ -4,6 +4,10 @@
 
 An MCP server for Football Manager 27 on Windows. Open the game from Steam and use your own agent session for game data and previews. After you confirm a change, the MCP submits it and reads back the result from FM27.
 
+## v2.3.22
+
+[Transfer offers](docs/MCP-2.3.0.md#2322-的球员姓名与工作证进度) separate player names, work permit status and fees. Indexed responses verify the full player name and the selected card before clicking.
+
 ## v2.3.21
 
 [Transfer actions](docs/MCP-2.3.0.md#2321-的转会回读) report a disabled option on the verified player's menu as rejected without submission. Offer rows use the club column and their own response buttons to identify the bidder and actionable offers.

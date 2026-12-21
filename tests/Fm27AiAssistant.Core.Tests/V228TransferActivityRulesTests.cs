@@ -17,6 +17,68 @@ public sealed class V228TransferActivityRulesTests
         Assert.False(TransferOfferRules.IsTransferActivityStatusSubtitle("达乌达·古因多"));
     }
 
+    [Theory]
+    [InlineData("工作证")]
+    [InlineData("工作许可")]
+    [InlineData("等待工作许可")]
+    [InlineData("Work Permit")]
+    [InlineData("Awaiting Work Permit")]
+    public void PermitIsAStageAndTheFeeContainsOnlyTerms(string stage)
+    {
+        const string name = "路易斯·曼萨内特";
+        const string terms = "€3.1万 (€3.7万) 每月 工资: 60% (70%)";
+        Assert.True(TransferOfferRules.IsTransferActivityStatusSubtitle(stage));
+        var card = TransferOfferRules.ReadPlayerCard([(stage, 299.25f), (name, 273f)]);
+        Assert.Equal((name, stage), card!.Value);
+        var row = TransferOfferRules.ClassifyTransferActivityRow(stage, ["租借", stage, terms],
+            $"{stage} {terms}", [], false, name, ["查尔顿竞技", "租借"]);
+        Assert.Equal("Outgoing", row.Direction);
+        Assert.Equal("查尔顿竞技", row.CounterpartyClub);
+        Assert.Equal(terms, row.FeeSummary);
+        var amountOnly = TransferOfferRules.ClassifyTransferActivityRow(stage, ["租借", stage], terms, [], false);
+        Assert.Equal(row.Status, amountOnly.Status);
+        Assert.StartsWith("WorkPermit", row.Status);
+        Assert.False(row.MustRespond);
+        Assert.Empty(row.AvailableActions);
+    }
+
+    [Fact]
+    public void CardReadsTheUpperLineEvenForAnUnseenSubtitleAndRefusesMissingNames()
+    {
+        var card = TransferOfferRules.ReadPlayerCard([("等待审核", 30f), ("Player", 10f), ("Player", 10f)]);
+        Assert.Equal(("Player", "等待审核"), card!.Value);
+        Assert.Null(TransferOfferRules.ReadPlayerCard([("等待审核", 30f)]));
+        Assert.Null(TransferOfferRules.ReadPlayerCard([("工作证", 30f)]));
+        Assert.Null(TransferOfferRules.ReadPlayerCard([("合同", 10f), ("工作证", 30f)]));
+        Assert.Null(TransferOfferRules.ReadPlayerCard([("First", 10f), ("Second", 10f), ("工作证", 30f)]));
+        Assert.Null(TransferOfferRules.ReadPlayerCard([("A", 10f), ("B", 10f)]));
+    }
+
+    [Fact]
+    public void OfferIndexNeedsTheFullNameOnThatCard()
+    {
+        Assert.True(TransferOfferRules.MatchesIndexedPlayer("路易斯·曼萨内特", "路易斯·曼萨内特"));
+        Assert.False(TransferOfferRules.MatchesIndexedPlayer("路易斯·曼萨内特", "曼萨内特"));
+        Assert.False(TransferOfferRules.MatchesIndexedPlayer("路易斯·曼萨内特", "工作证"));
+        Assert.False(TransferOfferRules.MatchesIndexedPlayer("工作证", "工作证"));
+        Assert.False(TransferOfferRules.MatchesIndexedPlayer("Player", null));
+        Assert.False(TransferOfferRules.MatchesIndexedPlayer(null, null));
+    }
+
+    [Fact]
+    public void AnotherBidForTheSamePlayerKeepsItsOwnStatus()
+    {
+        var other = TransferOfferRules.ClassifyTransferActivityRow("工作证", ["租借", "开出报价"],
+            "开出报价 €82.5万 (€150万)", ["accept", "reject", "stall"], true);
+        Assert.Equal("Incoming", other.Direction);
+        Assert.True(other.MustRespond);
+        Assert.DoesNotContain("WorkPermit", other.Status);
+        Assert.Contains("reject", other.AvailableActions);
+        var loan = TransferOfferRules.ClassifyTransferActivityRow("工作证", ["工作证", "€5万"], null, ["reject"], false);
+        Assert.StartsWith("WorkPermit", loan.Status);
+        Assert.Equal(new[] { "withdraw" }, loan.AvailableActions);
+    }
+
     [Fact]
     public void OutgoingPendingContractOfferIsClassifiedOutgoingNotMustRespondAndExtractsClubAndFees()
     {

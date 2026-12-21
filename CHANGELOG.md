@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.22] - 2026-12-21
+
+- 按转会活动中同一张球员卡的上下两行区分姓名和副标题。工作证阶段显示为 `WorkPermit`，费用字段保留金额与工资比例。
+- 回复 `ta:p…:r…` 时比对当前序号、完整姓名与实际选中项。姓名缺失、错行或选中项变化时停止操作，先刷新报价。
+
 ## [2.3.21] - 2026-12-21
 
 - 核对球员编号和菜单项。挂牌、撤牌、挂牌外租和向俱乐部推荐遇到明确置灰时，返回 `Rejected` 和菜单证据。保留菜单缺失和调用失败的故障记录。

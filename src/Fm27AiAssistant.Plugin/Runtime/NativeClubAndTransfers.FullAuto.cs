@@ -325,12 +325,13 @@ internal static partial class NativeClubAndTransfers
                 var selected = await MainThreadDispatcher.RunAsync(() =>
                 {
                     var items = FindTransferActivityPlayerRadiosOnMainThread();
-                    if (pIdx >= items.Count) return ((string Name, string Summary)?)null;
+                    if (pIdx >= items.Count) return (string?)null;
                     var item = items[pIdx];
-                    try { item.RadioButton.OnClickedOrSubmitted(); } catch { }
-                    return (item.PlayerName, item.Summary);
+                    if (string.IsNullOrEmpty(item.PlayerName)) return null;
+                    try { item.RadioButton.OnClickedOrSubmitted(); } catch { return null; }
+                    return item.PlayerName;
                 }, ct);
-                if (selected is null) break;
+                if (selected is null) continue;
 
                 // Wait briefly for FM27's virtualized right-hand table and button bindings to finish updating.
                 List<TransferOfferEntry> playerRows = new();
@@ -338,7 +339,7 @@ internal static partial class NativeClubAndTransfers
                 {
                     await Task.Delay(150, ct);
                     playerRows = await MainThreadDispatcher.RunAsync(() =>
-                        ReadTransferActivityRightPaneRowsOnMainThread(pIdx, selected.Value.Name, selected.Value.Summary), ct);
+                        ReadTransferActivityRightPaneRowsOnMainThread(pIdx, selected), ct);
                     if (playerRows.Any(r => r.AvailableActions.Count > 0) ||
                         (wait >= 1 && playerRows.Count > 0 && !string.IsNullOrWhiteSpace(playerRows[0].FeeText)))
                         break;
@@ -349,7 +350,7 @@ internal static partial class NativeClubAndTransfers
         else
         {
             allOffers.AddRange(await MainThreadDispatcher.RunAsync(() =>
-                ReadTransferActivityRightPaneRowsOnMainThread(-1, null, null), ct));
+                ReadTransferActivityRightPaneRowsOnMainThread(-1, null), ct));
         }
 
         var ordered = TransferOfferRules.OrderOffersForDisplay(allOffers);
@@ -380,16 +381,9 @@ internal static partial class NativeClubAndTransfers
                 var bound = rb.worldBound;
                 if (bound.x > maxLeftX || bound.y < 120f) continue;
 
-                var texts = CollectPlayerRadioTexts(rb);
-                if (texts.Count == 0) continue;
-
-                var cleaned = texts.Select(CleanLeadingSymbols).Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
-                var name = cleaned.FirstOrDefault(t => !IsTransferActivityStatusSubtitle(t)) ?? cleaned.FirstOrDefault() ?? string.Empty;
-                if (string.IsNullOrWhiteSpace(name) || IsTransferActivityTabLabel(name))
-                    continue;
-
-                var summary = string.Join(" · ", cleaned.Where(t => !string.Equals(t, name, StringComparison.OrdinalIgnoreCase)));
-                items.Add((bound.y, name, summary, rb));
+                var card = ReadTransferPlayerCard(rb);
+                if (card is null) continue;
+                items.Add((bound.y, card.Value.Name, card.Value.Subtitle, rb));
             }
         }
         catch { }
@@ -400,30 +394,35 @@ internal static partial class NativeClubAndTransfers
             .ToList();
     }
 
-    private static List<string> CollectPlayerRadioTexts(VisualElement rb)
+    private static (string Name, string Subtitle)? ReadTransferPlayerCard(VisualElement radio)
     {
-        var texts = CollectReadableTexts(rb, maxCount: 6);
-        if (texts.Any(t => !IsTransferActivityStatusSubtitle(CleanLeadingSymbols(t))))
-            return texts;
-
-        // If the radio circle sits beside the label inside a row card, walk up 1-4 ancestors
-        // while staying inside a single card (height <= 160 and only 1 SIRadioButton inside).
-        var cur = rb.parent;
-        for (var depth = 0; depth < 4 && cur is not null; depth++, cur = cur.parent)
+        // FM27 may place the name outside the radio, alongside its subtitle.
+        // Never cross into a card belonging to a different player.
+        var root = radio;
+        var hasLabels = false;
+        for (var depth = 0; depth <= 4 && root is not null; depth++, root = root.parent)
         {
-            var b = cur.worldBound;
-            if (b.height > 160f) break;
-            if (CountRadioButtonsUnder(cur, 2) > 1) break;
-            var candidate = CollectReadableTexts(cur, maxCount: 6);
-            if (candidate.Count > texts.Count) texts = candidate;
-            if (texts.Any(t => !IsTransferActivityStatusSubtitle(CleanLeadingSymbols(t))))
-                return texts;
+            if (depth > 0 && (root.worldBound.height > 160f || CountRadioButtonsUnder(root, 2) != 1)) break;
+            var labels = new List<(string Text, float Top)>();
+            var pending = new Stack<VisualElement>();
+            pending.Push(root);
+            while (pending.Count > 0)
+            {
+                var node = pending.Pop();
+                if (node.TryCast<TextElement>() is { } label && NativeUiTableHelper.IsShown(label))
+                {
+                    var text = CleanLeadingSymbols(NativeUiTableHelper.ReadPlainText(label));
+                    if (IsTransferActivityTabLabel(text)) return null;
+                    if (text.Any(char.IsLetter)) labels.Add((text, label.worldBound.y));
+                }
+                for (var i = 0; i < node.childCount; i++) pending.Push(node[i]);
+            }
+            hasLabels |= labels.Count > 0;
+            if (TransferOfferRules.ReadPlayerCard(labels) is { } card) return card;
         }
-        return texts;
+        // Keep an incomplete card's slot, so later ta:p indices cannot shift.
+        return hasLabels ? (string.Empty, string.Empty) : null;
     }
-
-    private static bool IsTransferActivityStatusSubtitle(string text) =>
-        TransferOfferRules.IsTransferActivityStatusSubtitle(text);
 
     private static int CountRadioButtonsUnder(VisualElement root, int stopAt)
     {
@@ -460,15 +459,16 @@ internal static partial class NativeClubAndTransfers
             return (false, null, 0);
 
         TransferActivityPlayerItem? target = null;
-        if (!string.IsNullOrWhiteSpace(expectedPlayer))
+        if (playerIndex is { } index)
+        {
+            if (index < 0 || index >= items.Count ||
+                !TransferOfferRules.MatchesIndexedPlayer(items[index].PlayerName, expectedPlayer))
+                return (false, null, items.Count);
+            target = items[index];
+        }
+        else if (!string.IsNullOrWhiteSpace(expectedPlayer))
         {
             target = items.FirstOrDefault(i => TransferOfferRules.MatchesPlayerName(i.PlayerName, expectedPlayer));
-            if (target is null)
-                return (false, null, items.Count);
-        }
-        else if (playerIndex.HasValue && playerIndex.Value >= 0 && playerIndex.Value < items.Count)
-        {
-            target = items[playerIndex.Value];
         }
 
         if (target is null)
@@ -515,7 +515,7 @@ internal static partial class NativeClubAndTransfers
     }
 
     private static List<TransferOfferEntry> ReadVisibleTransferOfferUiOnMainThread() =>
-        ReadTransferActivityRightPaneRowsOnMainThread(-1, null, null)
+        ReadTransferActivityRightPaneRowsOnMainThread(-1, null)
             .Where(TransferOfferRules.IsActionable)
             .ToList();
 
@@ -538,14 +538,27 @@ internal static partial class NativeClubAndTransfers
         return false;
     }
 
+    private static TransferActivityPlayerItem? SelectedTransferPlayer(int? index = null, string? expected = null)
+    {
+        var selected = FindTransferActivityPlayerRadiosOnMainThread().Where(p => p.RadioButton.value).Take(2).ToList();
+        if (selected.Count != 1 || string.IsNullOrWhiteSpace(selected[0].PlayerName)) return null;
+        var player = selected[0];
+        if (index.HasValue && (index != player.Index ||
+            !TransferOfferRules.MatchesIndexedPlayer(player.PlayerName, expected))) return null;
+        return player;
+    }
+
     private static List<TransferOfferEntry> ReadTransferActivityRightPaneRowsOnMainThread(
-        int playerIndex, string? playerNameOverride, string? leftSubtitle)
+        int playerIndex, string? playerNameOverride)
     {
         var results = new List<TransferOfferEntry>();
         try
         {
             var hasOutgoingBadge = HasOutgoingTransferHeaderBadgeOnMainThread();
             var rows = CollectTransferOfferUiRowsOnMainThread();
+            if (rows.Count == 0) return results;
+            var selected = SelectedTransferPlayer(playerIndex >= 0 ? playerIndex : null, playerNameOverride);
+            if (selected is null) return results;
             for (var rowIdx = 0; rowIdx < rows.Count; rowIdx++)
             {
                 var row = rows[rowIdx];
@@ -553,12 +566,10 @@ internal static partial class NativeClubAndTransfers
                 var isLoan = summary.Contains("租", StringComparison.OrdinalIgnoreCase) ||
                              summary.Contains("Loan", StringComparison.OrdinalIgnoreCase);
                 var enabledActions = row.EnabledButtons.Keys.ToList();
-                var playerName = !string.IsNullOrWhiteSpace(playerNameOverride)
-                    ? playerNameOverride
-                    : row.Texts.FirstOrDefault(t => !TransferOfferRules.IsTransferActivityStatusSubtitle(t)) ?? "Pending Transfer/Loan Offer";
+                var playerName = selected.PlayerName;
 
                 var classified = TransferOfferRules.ClassifyTransferActivityRow(
-                    leftSubtitle,
+                    selected.Summary,
                     row.Texts,
                     row.FeeText,
                     enabledActions,
@@ -717,8 +728,11 @@ internal static partial class NativeClubAndTransfers
 
     private enum OfferClick { NotReady, Stale, Clicked }
 
-    private static OfferClick TryClickTransferOfferActionRowOnMainThread(string op, int? targetRowIndex)
+    private static OfferClick TryClickTransferOfferActionRowOnMainThread(
+        string op, int? targetRowIndex, int? playerIndex, string? expectedPlayer)
     {
+        if (playerIndex.HasValue && SelectedTransferPlayer(playerIndex, expectedPlayer) is null)
+            return OfferClick.Stale;
         var rows = CollectTransferOfferUiRowsOnMainThread();
         var key = op == "withdraw" ? "reject" : op;
         for (var index = 0; index < rows.Count; index++)

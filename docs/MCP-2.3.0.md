@@ -2,6 +2,12 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.22 的球员姓名与工作证进度
+
+`get_transfers_and_contracts(section="offers")` 从同一张球员卡的姓名行取 `playerName`，按选中的卡片读取对应报价。工作证阶段的 `status` 显示 `WorkPermit (工作证)` 或相应的界面文字，`feeText` 保留金额、周期和工资比例。这个阶段不代表工作证已获批或交易已完成。没有可用操作时检查后续邮件和转会活动。
+
+对 `ta:p…:r…` 调用 `propose_transfer_action(section="respond_offer", ...)`，传入最新的 `offer_id` 和该行完整的 `playerName` 作为 `expected_player`。姓名缺失、行号变化或选中项不符时不会提交，收到 `Stale` 后重读报价。一个球员可能有多个买家，仍须核对对方俱乐部和金额。
+
 ## 2.3.21 的转会回读
 
 `propose_transfer_action(section="player_status", ...)` 的 `transfer_list`、`unlist`、`loan_list`、`offer_to_clubs` 会在球员本人菜单上查找指定动作。明确置灰且没有尝试调用时，回执为 `Rejected`、`submittedToGame=false`，步骤的 `readbackBefore` 包含菜单路径和动作。先核对球员状态、已有报价和邮件。置灰本身无法证明已挂牌、已成交或转会窗关闭。查不到菜单或调用结果不明时检查原回执和游戏现场，勿重复提交。

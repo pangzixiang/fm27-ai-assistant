@@ -1868,12 +1868,21 @@ internal static partial class NativeClubAndTransfers
             }
         }
 
+        if (targetPlayerIdx.HasValue && !onTransferPage)
+            return Fail("Could not open Transfer Activity to verify the indexed player's name.");
+
         // 2. If targeting a specific player on Transfer Activity, select their left-hand radio entry first.
         string? matchedPlayerName = null;
         if (onTransferPage && (!string.IsNullOrWhiteSpace(expectedPlayer) || targetPlayerIdx.HasValue))
         {
             var selection = await MainThreadDispatcher.RunAsync(() =>
                 SelectTransferActivityPlayerOnMainThread(expectedPlayer, targetPlayerIdx), ct);
+            if (!selection.Selected && targetPlayerIdx.HasValue)
+                return new GameActionApplyResult
+                {
+                    ObservedStatus = VerificationStatus.Stale,
+                    Message = $"Could not verify the player at {requestedId}. Refresh offers and supply the same row's full playerName as expected_player."
+                };
             if (!selection.Selected && !string.IsNullOrWhiteSpace(expectedPlayer) && selection.AvailableCount > 0)
             {
                 return new GameActionApplyResult
@@ -1895,7 +1904,7 @@ internal static partial class NativeClubAndTransfers
         {
             if (attempt > 0 || !string.IsNullOrWhiteSpace(matchedPlayerName))
                 await Task.Delay(180, ct);
-            var click = await MainThreadDispatcher.RunAsync(() => TryClickTransferOfferActionRowOnMainThread(op, targetRowIdx), ct);
+            var click = await MainThreadDispatcher.RunAsync(() => TryClickTransferOfferActionRowOnMainThread(op, targetRowIdx, targetPlayerIdx, expectedPlayer), ct);
             if (click == OfferClick.Stale)
                 return new GameActionApplyResult
                 {
