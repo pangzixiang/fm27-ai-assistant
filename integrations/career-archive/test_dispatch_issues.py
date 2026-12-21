@@ -929,6 +929,41 @@ class Reports(unittest.TestCase):
             )
         self.assertFalse(missing(self.messages))
 
+    def test_unavailable_contract_length_does_not_depend_on_a_later_offer(self):
+        tool = "propose_contract_offer"
+
+        def trial(years, status, submitted):
+            pid = str(years) * 10
+            self.call(
+                tool,
+                {"operation": "submit_offer", "player_id": 42, "length_years": years},
+                {"status": "Processing", "proposalId": pid},
+            )
+            self.call(
+                "check_proposal",
+                {"proposal_id": pid},
+                {
+                    "proposalId": pid,
+                    "status": status,
+                    "steps": [{"status": status, "submittedToGame": submitted}],
+                },
+            )
+
+        trial(3, "Rejected", False)
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        trial(4, "Applied", True)
+        self.assertFalse(missing(self.messages, **self.round_opts))
+
+        # A different proposal for the same player cannot settle an uncertain write.
+        for submitted in (False, True):
+            self.messages.clear()
+            trial(3, "Unverified", submitted)
+            trial(4, "Applied", True)
+            self.assertEqual(
+                list(missing(self.messages, **self.round_opts)),
+                [(tool, "submit_offer", "Unverified")],
+            )
+
     def test_renewal_transfer_lock_requires_an_explicit_unsubmitted_verified_step(self):
         args = {"operation": "start_renewal"}
         reason = (
