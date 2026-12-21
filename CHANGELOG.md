@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.23] - 2026-12-21
+
+- 修复替补席中间留空时个人微调误认相邻球员、批量提案提前中断的问题。按入选顺序核对比赛名单编号与永久球员 ID，保留原始排阵槽位。
+- 首发不全、编号重复或有姓名却缺少 ID 时停止核验，避免误判已生效或重复提交。
+
 ## [2.3.22] - 2026-12-21
 
 - 按转会活动中同一张球员卡的上下两行区分姓名和副标题。工作证阶段显示为 `WorkPermit`，费用字段保留金额与工资比例。

@@ -75,7 +75,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
   - `get_live_match_state` 返回 `stats`/`liveStats`、阵容（`lineupSource`/`visibleStarters`/`injuredPlayers`/`pendingSubstitutions`）、`mentality`/`availableMentalities`/`mentalityDropdownEnabled`、`activeTacticSlot`/`tacticSlots`。
   - 换人用 `propose_match_substitution`（看 `canMakeSubstitution`/`subsRemaining`/`substitutionStoppagesRemaining`）；球队/个人临场微调用 `propose_match_tweak(scope="team"|"player", tweak_id=..., slot_index=..., player_id=...)`。
   - 换入者只从最新的 `bench` 选择，排除本场已出场的 `usedSubstituteIds` 和待生效的 `pendingSubstitutions`。替补再次被换下后，加时也不能重新上场。换下在场替补仍用实时槽位和 ID。
-  - 个人微调传当前场上同一行的 `slot_index`（0–10）和 `player_id`。按 `targetPlayerId` 和 `tweakId` 核对待生效和已生效列表。换上场的球员仍保留原始名单编号 `targetPlayerIndex`，可能大于 10。批量回执逐项核对 `submittedToGame`，遇到 `Unverified` 停止新写入，查原提案，禁止重发。
+  - 个人微调传当前场上同一行的 `slot_index`（0–10）和 `player_id`。按 `targetPlayerId` 和 `tweakId` 核对待生效和已生效列表。比赛名单编号 `targetPlayerIndex` 跳过空替补席，换上场后保持不变。请用球员 ID 核对，勿按替补席槽号查人。批量回执逐项核对 `submittedToGame`，遇到 `Unverified` 停止新写入，查原提案，禁止重发。
   - 重置微调与处理助教建议卡：`control_match_flow(action="reset_tweaks", scope="team"|"individual"|"all")` 与 `control_match_flow(action="dugout_advice", dugout_action="apply"|"dismiss"|"dismiss_all", card_index=...)`。
   - 比赛中支持 `propose_tactic_change(operation="set_mentality" | "switch_slot")`：底栏下拉不可见时会自动打开比赛内战术浮层（绝不切到 Portal 战术页）、应用、确认并关闭。
   - 强制伤退先读 `get_match_day_flow` 和 `get_live_match_state`。不足十一人时核对 `injuredPlayers` 中 `mustSubOff=true` 的球员 ID 和 `source=tactics-table` 的 `slotIndex`，别把压缩后同一行的队友换下。换人 `PendingInGame` 时先查面板，若 `InMatchTactics` 仍打开，核对草稿后用 `control_match_flow(action="close_panel", confirm_changes=true)` 确认，勿先 `resume`。仅在明确要丢弃整份调整时使用 `confirm_changes=false`。

@@ -283,7 +283,7 @@ public sealed record PendingTweakOperation
 {
     public string TweakId { get; init; } = string.Empty;
     public string Operation { get; init; } = string.Empty; // Apply / Remove
-    public int? TargetPlayerIndex { get; init; }
+    public int? TargetPlayerIndex { get; init; } // Native match roster index, excluding empty bench seats.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public int? TargetPlayerId { get; init; }
 }

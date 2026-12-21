@@ -64,6 +64,77 @@ public class PlayerTweakStateTests
     }
 
     [Fact]
+    public void MatchRosterSkipsTheEmptyBenchSeatForBothSubstitutes()
+    {
+        // Everton away: S10 was empty. Fiorini and Jankovic came on at ST and AMCR.
+        const int fiorini = 2002117723, jankovic = 2002093718;
+        var selection = Enumerable.Range(0, 20).ToDictionary(i => i, i => i + 100);
+        selection[22] = jankovic;
+        selection[21] = fiorini;
+        var roster = PlayerTweakState.MatchRoster(selection);
+
+        Assert.Equal(21, PlayerTweakState.SelectionIndex(roster, jankovic));
+        Assert.Equal(20, PlayerTweakState.SelectionIndex(roster, fiorini));
+        Assert.Equal(108, roster[8]);
+        Assert.Equal(110, roster[10]);
+        Assert.False(roster.ContainsKey(22));
+        Assert.Equal(jankovic, selection[22]);
+        Assert.False(selection.ContainsKey(20));
+
+        var pending = new[] { PlayerTweakState.Identify(Tweak(21, "Apply"), roster) };
+        Assert.Equal(21, pending[0].TargetPlayerIndex);
+        Assert.Equal(jankovic, pending[0].TargetPlayerId);
+        Assert.True(PlayerTweakState.Read("EaseOff", jankovic, [], pending)!.Value.IsOn);
+        Assert.False(PlayerTweakState.Read("EaseOff", fiorini, [], pending)!.Value.IsOn);
+
+        var active = new[] { PlayerTweakState.Identify(Tweak(21), roster), PlayerTweakState.Identify(Tweak(20), roster) };
+        var remove = new[] { PlayerTweakState.Identify(Tweak(20, "Remove"), roster) };
+        Assert.Equal(fiorini, remove[0].TargetPlayerId);
+        Assert.True(PlayerTweakState.Read("EaseOff", jankovic, active, remove)!.Value.IsOn);
+        Assert.False(PlayerTweakState.Read("EaseOff", fiorini, active, remove)!.Value.IsOn);
+    }
+
+    [Fact]
+    public void MultipleEmptySeatsDoNotShiftStartersOrReorderTheBench()
+    {
+        var selection = Enumerable.Range(0, 11).ToDictionary(i => i, i => i + 100);
+        selection[25] = 125;
+        selection[12] = 112;
+        selection[17] = 117;
+        var roster = PlayerTweakState.MatchRoster(selection);
+        Assert.Equal(110, roster[10]);
+        Assert.Equal(112, roster[11]);
+        Assert.Equal(117, roster[12]);
+        Assert.Equal(125, roster[13]);
+        Assert.Null(PlayerTweakState.Identify(Tweak(14), roster).TargetPlayerId);
+    }
+
+    [Fact]
+    public void FullSelectionIncludingLastSubstituteKeepsAllIndices()
+    {
+        var selection = Enumerable.Range(0, PreMatchSelection.SlotCount).ToDictionary(i => i, i => i + 100);
+        var roster = PlayerTweakState.MatchRoster(selection);
+        Assert.All(selection, p => Assert.Equal(p.Value, roster[p.Key]));
+    }
+
+    [Theory]
+    [InlineData(12, 101)]
+    [InlineData(12, 0)]
+    [InlineData(12, -1)]
+    [InlineData(26, 150)]
+    [InlineData(-1, 150)]
+    [InlineData(5, null)]
+    public void InvalidOrPartialSelectionDoesNotIdentifyTargets(int slot, int? id)
+    {
+        var selection = Enumerable.Range(0, 11).ToDictionary(i => i, i => i + 100);
+        if (id.HasValue) selection[slot] = id.Value;
+        else selection.Remove(slot);
+        var roster = PlayerTweakState.MatchRoster(selection);
+        Assert.Empty(roster);
+        Assert.Null(PlayerTweakState.Identify(Tweak(1), roster).TargetPlayerId);
+    }
+
+    [Fact]
     public void RejectDuplicateOrMissingIdentity()
     {
         var duplicate = new Dictionary<int, int>(Sheet) { [11] = 112 };

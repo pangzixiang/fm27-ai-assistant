@@ -626,9 +626,9 @@ internal static partial class GameActionExecutor
             }
 
             var dummy = false;
-            var selection = GameStateReader.ReadSelectionIds(ref dummy);
-            var index = PlayerTweakState.SelectionIndex(selection, playerId);
-            GameStateReader.ReadMatchTweaks(path, ref dummy, out var beforeActive, out var beforePending, selection);
+            var roster = GameStateReader.ReadTweakRoster(ref dummy);
+            var index = PlayerTweakState.SelectionIndex(roster, playerId);
+            GameStateReader.ReadMatchTweaks(path, ref dummy, out var beforeActive, out var beforePending, roster);
             var beforeSummary = FormatPlayerTweakSummary(slotIndex, playerId, index, beforeActive, beforePending);
             if (!index.HasValue || PlayerTweakState.Read(tweakId, playerId, beforeActive, beforePending) is not { } state)
                 return (false, path, beforeSummary, "比赛名单无法唯一核对个人微调目标，未发送。");
@@ -661,7 +661,7 @@ internal static partial class GameActionExecutor
                 TurnOff = turnOff
             };
             events.SendEvent(evt.TryCast<SI.Core.EventBase>());
-            Plugin.Log?.LogInfo($"[Fm27AiAssistant] Sent player ToggleTacticalTweakEvent {enumId} slot={slotIndex} selection={index} player={starter.PlayerId} target=live PersonReference TurnOff={turnOff}");
+            Plugin.Log?.LogInfo($"[Fm27AiAssistant] Sent player ToggleTacticalTweakEvent {enumId} slot={slotIndex} roster={index} player={starter.PlayerId} target=live PersonReference TurnOff={turnOff}");
             return (true, path, beforeSummary, (string?)null);
         }, cancellationToken);
 
@@ -746,7 +746,7 @@ internal static partial class GameActionExecutor
     {
         var active = activePlayers.Where(p => p.TargetPlayerId == playerId).Select(p => p.TweakId);
         var pending = pendingPlayers.Where(p => p.TargetPlayerId == playerId).Select(p => $"{p.Operation}:{p.TweakId}");
-        return $"Slot{slotIndex} Player#{playerId} Selection={index} Active=[{string.Join(",", active)}] Pending=[{string.Join(",", pending)}]";
+        return $"Slot{slotIndex} Player#{playerId} RosterIndex={index} Active=[{string.Join(",", active)}] Pending=[{string.Join(",", pending)}]";
     }
 
     private static GameActionApplyResult EvaluatePlayerTweakReadback(
@@ -759,9 +759,9 @@ internal static partial class GameActionExecutor
         bool submitted)
     {
         var dummy = false;
-        var selection = GameStateReader.ReadSelectionIds(ref dummy);
-        var index = PlayerTweakState.SelectionIndex(selection, playerId);
-        GameStateReader.ReadMatchTweaks(matchTacticPath, ref dummy, out var activePlayers, out var pendingPlayers, selection);
+        var roster = GameStateReader.ReadTweakRoster(ref dummy);
+        var index = PlayerTweakState.SelectionIndex(roster, playerId);
+        GameStateReader.ReadMatchTweaks(matchTacticPath, ref dummy, out var activePlayers, out var pendingPlayers, roster);
         var afterSummary = FormatPlayerTweakSummary(slotIndex, playerId, index, activePlayers, pendingPlayers);
         if (!index.HasValue || FindPlayerTweakTarget(slotIndex, playerId, out _) is null ||
             BindingAccess.TryGetValue($"{matchTacticPath}.TacticActiveTweaks") is null ||

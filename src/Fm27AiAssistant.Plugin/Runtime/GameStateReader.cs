@@ -2428,7 +2428,7 @@ internal static class GameStateReader
     internal static (List<MatchTweakOption> Available, List<string> Active, List<PendingTweakOperation> Pending) ReadMatchTweaks(
         string? matchTacticPath, ref bool newlyBound,
         out List<PendingTweakOperation> activePlayers, out List<PendingTweakOperation> pendingPlayers,
-        IReadOnlyDictionary<int, int>? selection = null)
+        IReadOnlyDictionary<int, int>? tweakRoster = null)
     {
         var available = new List<MatchTweakOption>();
         var active = new List<string>();
@@ -2592,9 +2592,9 @@ internal static class GameStateReader
 
         if (activePlayers.Count > 0 || pendingPlayers.Count > 0)
         {
-            selection ??= ReadSelectionIds(ref newlyBound);
-            activePlayers = activePlayers.ConvertAll(row => PlayerTweakState.Identify(row, selection));
-            pendingPlayers = pendingPlayers.ConvertAll(row => PlayerTweakState.Identify(row, selection));
+            tweakRoster ??= ReadTweakRoster(ref newlyBound);
+            activePlayers = activePlayers.ConvertAll(row => PlayerTweakState.Identify(row, tweakRoster));
+            pendingPlayers = pendingPlayers.ConvertAll(row => PlayerTweakState.Identify(row, tweakRoster));
         }
 
         return (available, active.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), pending);
@@ -2965,7 +2965,25 @@ internal static class GameStateReader
         return new PreMatchSelection(ReadSelectionIds(ref newlyBound), players);
     }
 
-    internal static IReadOnlyDictionary<int, int> ReadSelectionIds(ref bool newlyBound)
+    internal static IReadOnlyDictionary<int, int> ReadTweakRoster(ref bool newlyBound)
+    {
+        var binding = false;
+        var selection = ReadSelectionIds(ref binding);
+        // A named substitute whose ID has not loaded is not a vacant seat.
+        var incomplete = false;
+        for (var i = 11; i < PreMatchSelection.SlotCount && !binding; i++)
+        {
+            if (selection.ContainsKey(i)) continue;
+            var namePath = BindLineupSlot(i, ref binding) + ".PlayerFromTeamSelectionIndex.Name";
+            if (string.IsNullOrWhiteSpace(BindingAccess.TryReadOrBindString(namePath, ref binding))) continue;
+            incomplete = true;
+            break;
+        }
+        newlyBound |= binding;
+        return binding || incomplete ? new Dictionary<int, int>() : PlayerTweakState.MatchRoster(selection);
+    }
+
+    private static IReadOnlyDictionary<int, int> ReadSelectionIds(ref bool newlyBound)
     {
         var slots = new Dictionary<int, int>();
         for (var i = 0; i < PreMatchSelection.SlotCount; i++)
