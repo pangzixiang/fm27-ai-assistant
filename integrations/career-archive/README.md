@@ -88,6 +88,19 @@ Agent 每轮核实现场后读取自动生成的 `COACHING.md`。按需用生涯
 3. 同步检查 `SteamBuildGate.cs` 与 `windows/save_reader.py` 的 `STEAM_BUILDS`。在本目录运行 `python3 -B -m unittest test_save_snapshot test_position_depth test_dispatch.ProofTests test_dispatch_issues`。CI 和打包都检查新增构建是否遗漏读取器。早于读取器的 Steam 26797085 没有已核实的存档样本，仍仅支持插件。
 4. 按下文先部署游戏机的独立摘要目录，再更新 Orange Pi 读取服务文件。检查 `fm27-career-save.service` 在新档稳定后成功入库，未变化时跳过。遇到 `Unverified FM27 save build` 核版本，遇到 `fmsave reader check failed` 用副本查字段和布局。失败时保留上次有效快照，不手改日期。
 5. 确认新档已交班，在归档机按下文载入网页环境，运行 `python3 verify.py --steam-build 27314995`（换成当前 Steam Build），核对网页版本、分支和日期。核实 Hermes 的 `COACHING.md`、`COACHING.json` 中 `snapshot.depth.savedDay` 和正式保存日一致，在实际容器里运行下节查询，核两档覆盖、首发与替补。多阵型无法唯一匹配时，按实机传 `--shape`。记录下一次自动保存、监听触发、简报送达和查询结果，区分工具可用与原助教实际采用。
+6. 对比更新前后的实际工单。按同一会话、准入编号、请求编号和代次匹配已完成轮次，从该轮 `get_status` 取实机版本，单独列出版本缺失的轮次。先区分 `dispatch_events` 的工单数和受影响轮数，再对同一批只读回执用新旧派发器分别运行 `round_messages`、`report_receipts` 和 `missing(messages, request=job["request_id"], branch=job["branch"])`。逐条核对有变化的工具、提案和消息编号。历史回放只比较判断，不调用补报、派发或游戏写入。
+
+在归档机本目录中，用 [replay_issues.py](replay_issues.py) 读已结清的连续轮次。例如在切换前后用同一脚本各跑一次，替换轮次范围与输出路径。输出留在私有目录。也可在隔离的候选镜像中挂载同一只读会话库和数据库套接字，禁用网络后执行。
+
+```sh
+umask 077
+docker compose exec -T dispatcher python -B - 99 170 < replay_issues.py > "$HOME/fm27-before.jsonl"
+# 切换后
+docker compose exec -T dispatcher python -B - 99 170 < replay_issues.py > "$HOME/fm27-after.jsonl"
+diff -u "$HOME/fm27-before.jsonl" "$HOME/fm27-after.jsonl"
+```
+
+每行对应一轮。页面实际工单事件数在 `issue_events`，本轮主动上报回执按类别计入 `reported`，当前判断需补报的消息编号、工具、操作和现象列在 `missing`。空版本列表表示当轮没有可核实的版本。原准入中断后由玩家接手的情形，`outcome` 保留原值，后续会话须另查。缺少轮次或准入不匹配会报错，先核实命令成功再比较。
 
 ### 在 Hermes 里复核深度
 
@@ -279,7 +292,9 @@ Hermes 遇到独立工具故障立即调用 `report_issue`，按编号同步项�
 - `end_talk` 内外两层都明确返回动作不可用、`Failed` 和 `submitted=false`。紧接的 `reply` 绑定同一对话编号和选项，已提交并返回 `Applied`、`ConversationEnded`，对话已关闭且选项为空。
 - 写入均属本轮同一存档分支，请求编号逐一匹配且唯一。派发器不代为回复，不更改原始回执、主动报障或其他未核实操作。
 
-报名确认可能先返回 `Unverified`，再由 FM27 弹出“提交这个阵容名单吗?”。派发器只核对同轮、同分支、唯一请求和提案的连续回执。确认必须使用同一个弹窗编号，主按钮已执行，弹窗关闭，当日球队未变且无必回。报名页仍打开时，须同一赛事、选中的球员编号与提交草稿完全一致，且没有待提交改动。若游戏已关闭页面，另须紧邻的上一次草稿操作已生效并回读同一赛事和全部编号、确认前直接查到该弹窗、必回数从 1 变 0、禁止导航的被动查询确认页面已关。仅有空页面或同名弹窗都不够。
+报名确认可能先返回 `Unverified`，再由 FM27 弹出“提交这个阵容名单吗?”。派发器只核对同轮、同分支、唯一请求和提案的连续回执。确认必须使用同一个弹窗编号，主按钮已执行，弹窗关闭，当日球队未变且无必回。报名页仍打开时，须同一赛事、选中的球员编号与提交草稿完全一致，且没有待提交改动。若游戏已关闭页面，确认回执的 `readbackAfter` 必须为空，另须紧邻的上一次草稿操作已生效并回读同一赛事和全部编号、确认前直接查到该弹窗、必回数从 1 变 0、禁止导航的被动查询确认页面已关。仅有空页面或同名弹窗都不够。
+
+确认回执的 `readbackAfter` 有时包含弹窗出现时的草稿。此时必须能从确认后的报名页原样还原该快照，包括同一赛事、按编号排序的全部已选球员、已选人数与总人数、`canConfirm=True`、`allRulesMet` 及逐行规则和顺序。游戏允许在 `allRulesMet=False` 时提交，保留此标记和原始 `Unverified`，不据此推断所有球员都有参赛资格。快照本身不能证明已提交，仍须核对弹窗和后续回读，比赛日还须满足下段条件。
 
 意甲比赛日另有一种已核实的情况。报名页的“撤销”按钮在编辑前和确认后都可用，`hasUnconfirmedChanges` 均为真。只限在同一赛事增加一名明确超出页面年龄豁免范围的球员。要求完整名单与编辑、确认草稿逐一相符，比赛日和游戏流程读到同一弹窗，原助教确认后只剩比赛日流程。可按顺序接收球员详情与初始名单、游戏流程与比赛日流程这两对查询。之后还须在同轮真实场上 11 人中查到该球员的编号与姓名，按同一场比赛核实分支、日期、球队、对手和赛后意甲记录。只有替补、分配号码、勾选或保存不够。期间重新报名或读档会中止本次核对。
 

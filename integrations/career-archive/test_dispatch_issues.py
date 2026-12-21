@@ -1204,6 +1204,59 @@ class Reports(unittest.TestCase):
                 self.change_field(row, field, value)
                 self.assertTrue(missing(self.messages, **self.round_opts))
 
+    def test_registration_pending_snapshot_must_equal_the_clean_final_page(self):
+        # The check can include the draft while FM waits for the list dialog.
+        rules = ["报名人数下限: 2/1 最少 (OK)", "所有球员:  (NOT MET)"]
+        snapshot = (
+            "draft League [1,23], allRulesMet=False, canConfirm=True, "
+            "selected=2/3, rules=[报名人数下限: 2/1 最少 (OK); 所有球员:  (NOT MET)]"
+        )
+
+        def pending():
+            self.registration()
+            self.change_field(7, "steps.0.readbackAfter", snapshot)
+            self.change_field(13, "data.allRulesMet", False)
+            self.change_field(13, "data.canConfirm", True)
+            self.change_field(13, "data.rules", rules)
+
+        pending()
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        self.assertTrue(missing(self.messages[:-2], **self.round_opts))
+        for bad in (
+            snapshot.replace("League", "Cup"),
+            snapshot.replace("[1,23]", "[1,8]"),
+            snapshot.replace("2/3", "1/3"),
+            snapshot.replace("2/3", "2/4"),
+            snapshot.replace("canConfirm=True", "canConfirm=False"),
+            snapshot.split(", rules")[0],
+            snapshot + " extra",
+            False,
+        ):
+            with self.subTest(snapshot=bad):
+                pending()
+                self.change_field(7, "steps.0.readbackAfter", bad)
+                self.assertTrue(missing(self.messages, **self.round_opts))
+        for row, field, value in (
+            (7, "steps.0.readbackBefore", "draft League [1,8]"),
+            (10, "expected_dialog_key", "different"),
+            (11, "flowState.mustRespondCount", 1),
+            (13, "data.hasUnconfirmedChanges", True),
+            (13, "data.players.0.isRegistered", False),
+            (13, "data.allRulesMet", True),
+            (13, "data.allRulesMet", "False"),
+            (13, "data.canConfirm", False),
+            (13, "data.rules", rules[::-1]),
+            (13, "data.rules", [None]),
+            (13, "data.rules", None),
+        ):
+            with self.subTest(field=field, value=value):
+                pending()
+                self.change_field(row, field, value)
+                self.assertTrue(missing(self.messages, **self.round_opts))
+        self.registration(closed=True)
+        self.change_field(7, "steps.0.readbackAfter", snapshot)
+        self.assertTrue(missing(self.messages, **self.round_opts))
+
     def test_closed_registration_page_alone_is_not_confirmation(self):
         self.registration(closed=True)
         self.assertFalse(missing(self.messages, **self.round_opts))
@@ -1374,6 +1427,20 @@ class Reports(unittest.TestCase):
                 first["tool_calls"] = json.dumps(
                     json.loads(first["tool_calls"]) + json.loads(second["tool_calls"])
                 )
+
+    def test_matchday_snapshot_still_requires_the_verified_appearance(self):
+        self.matchday_registration(batch=False)
+        self.change_field(
+            11,
+            "steps.0.readbackAfter",
+            "draft 意大利足球甲级联赛 [1,23], allRulesMet=True, canConfirm=True, selected=2/3, rules=[]",
+        )
+        self.change_field(19, "data.allRulesMet", True)
+        self.change_field(19, "data.rules", [])
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        self.assertTrue(missing(self.messages[:20], **self.round_opts))
+        self.change_field(19, "data.rules", ["different"])
+        self.assertTrue(missing(self.messages, **self.round_opts))
 
     def test_revert_enabled_requires_an_actual_same_league_appearance(self):
         for batch in (True, False):
@@ -1625,6 +1692,46 @@ class Reports(unittest.TestCase):
         self.assertEqual(
             list(missing(self.messages)), [("get_tactics", "", "助教报告工具异常")]
         )
+
+    def test_replay_uses_only_the_closed_admission_and_keeps_unknown_versions(self):
+        from dispatch_proof import Blocked
+        from replay_issues import replay
+
+        job = {
+            "id": 9,
+            "admission_id": "a",
+            "generation": 3,
+            "issues": 1,
+            "request_id": "r",
+            "branch": "main",
+        }
+        with sqlite3.connect(":memory:") as db:
+            db.row_factory = sqlite3.Row
+            db.executescript("""
+                CREATE TABLE session_admissions
+                    (target_session_id, admission_id, request_id, generation, seq, status, outcome);
+                INSERT INTO session_admissions VALUES ('chat','a','r',3,7,'terminal','interrupted');
+                CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id DEFAULT 'chat',
+                    role,display_kind,tool_name,tool_call_id,tool_calls,content,
+                    active DEFAULT 1,platform_message_id);
+                INSERT INTO messages(role,platform_message_id) VALUES ('user','a');
+                INSERT INTO messages(role,tool_name,content) VALUES ('tool','mcp__fm27__get_status','timeout');
+                INSERT INTO messages(role,platform_message_id) VALUES ('user','later');
+                INSERT INTO messages(role,tool_name,content) VALUES ('tool','mcp__fm27__get_status','{"gameVersion":"later"}');
+                PRAGMA query_only=1;
+            """)
+            with patch("dispatch_issues.MCP") as mcp:
+                result = replay(db, "chat", job)
+                mcp.assert_not_called()
+            self.assertEqual(result["outcome"], "interrupted")
+            self.assertEqual(result["tools"], 1)
+            self.assertEqual(result["versions"], [])
+            self.assertEqual(result["issue_events"], 1)
+            self.assertEqual(result["missing"], [])
+            with self.assertRaises(Blocked):
+                replay(db, "other", job)
+            with self.assertRaises(Blocked):
+                replay(db, "chat", dict(job, generation=4))
 
     def test_confine_to_active_admission_and_ignore_user_text(self):
         with sqlite3.connect(":memory:") as db:

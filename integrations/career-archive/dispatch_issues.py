@@ -316,6 +316,29 @@ def selection(roster):
     return ",".join(str(i) for i in sorted(roster) if roster[i]["isRegistered"])
 
 
+def registration_snapshot_matches(step, page, roster):
+    """Compare an optional in-dialog snapshot only after checking the draft IDs."""
+    after = step.get("readbackAfter")
+    if after in (None, ""):
+        return True
+    rules = page.get("rules")
+    met = page.get("allRulesMet")
+    if (
+        type(met) is not bool
+        or page.get("canConfirm") is not True
+        or not isinstance(rules, list)
+        or not all(isinstance(rule, str) for rule in rules)
+    ):
+        return False
+    # Mirror NativeClubAndTransfers. The game may allow confirmation with
+    # allRulesMet=False. The snapshot itself never proves submission.
+    count = sum(p["isRegistered"] for p in roster.values())
+    return after == (
+        f"{step['readbackBefore']}, allRulesMet={met}, canConfirm=True, "
+        f"selected={count}/{len(roster)}, rules=[{'; '.join(rules)}]"
+    )
+
+
 @dataclass
 class MatchdayRegistration:
     """A candidate only. A checked draft and an enabled Revert button are ambiguous."""
@@ -499,8 +522,8 @@ def matchday_registration(trail, scope, branch):
         == start[1].get("expected_competition")
         == competition
         and edit[2]["proposalId"] != start[2]["proposalId"]
-        and not step.get("readbackAfter")
         and step.get("readbackBefore") == draft
+        and registration_snapshot_matches(step, read[2]["data"], new)
         and prior.get("readbackBefore") == f"draft {competition} [{selection(old)}]"
         and re.match(
             re.escape(draft)
@@ -542,7 +565,7 @@ def registration_receipt(trail, scope, branch):
         return None
     start, check, seen, answer, read = list(trail)[-5:]
     step = registration_step(start, check, scope, branch, "Unverified")
-    if not step or start[1].get("operation") != "confirm" or step.get("readbackAfter"):
+    if not step or start[1].get("operation") != "confirm":
         return None
     draft = step.get("readbackBefore")
     match = re.fullmatch(
@@ -571,13 +594,15 @@ def registration_receipt(trail, scope, branch):
             not roster
             or page.get("competitionName") != match[1]
             or selection(roster) != match[2]
+            or not registration_snapshot_matches(step, page, roster)
         ):
             return None
     else:
         # FM27 can dismiss the page on acceptance. Require the preceding
         # applied draft, the exact same selection, and a cleared mandatory reply.
         if (
-            len(trail) != 7
+            step.get("readbackAfter") not in (None, "")
+            or len(trail) != 7
             or seen[0] != "get_game_flow_state"
             or seen[2]["data"].get("mustRespondCount") != 1
             or read[1].get("allow_navigation") is not False
