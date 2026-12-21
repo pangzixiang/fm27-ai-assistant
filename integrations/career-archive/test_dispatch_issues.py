@@ -1295,6 +1295,167 @@ class Reports(unittest.TestCase):
         )
         self.assertTrue(missing(self.messages, **self.round_opts))
 
+    def revised_registration(self, *, compact=False, repeat=True):
+        self.registration()
+        sample = self.messages
+        self.messages = []
+        old = "draft League [1]"
+        new = "draft League [1,23]"
+
+        def snapshot(draft, count):
+            return f"{draft}, allRulesMet=False, canConfirm=True, selected={count}/3, rules=[pending]"
+
+        def emit(index, **changes):
+            fn = json.loads(sample[index]["tool_calls"])[0]["function"]
+            args = json.loads(fn["arguments"])
+            data = json.loads(json.loads(sample[index + 1]["content"])["result"])
+            for key, value in changes.items():
+                args[key] = value
+            if index in (0, 4):
+                args["expected_competition"] = "League"
+            if index in (8, 10):
+                state = data["data"] if index == 8 else data["flowState"]
+                state.update(activeScreen="Registration", isDuringMatch=False)
+            self.call(fn["name"].removeprefix(PREFIX), args, data)
+
+        def read(added):
+            players = [
+                {
+                    "playerId": i,
+                    "name": str(i),
+                    "isEligible": True,
+                    "isRegistered": i == 1 or added and i == 23,
+                }
+                for i in (23, 8, 1)
+            ]
+            self.call(
+                "get_registration_and_numbers",
+                {"section": "registration", "allow_navigation": True},
+                {
+                    "ok": True,
+                    "data": {
+                        "competitionName": "League",
+                        "isPageOpen": True,
+                        "hasUnconfirmedChanges": not added,
+                        "isWindowOpen": True,
+                        "canConfirm": True,
+                        "allRulesMet": False,
+                        "rules": ["pending"],
+                        "players": players if added else players[::-1],
+                    },
+                },
+            )
+
+        def check():
+            emit(6)
+            self.change_field(-1, "steps.0.readbackBefore", old)
+            self.change_field(-1, "steps.0.readbackAfter", snapshot(old, 1))
+
+        read(False)  # 1
+        emit(4)
+        check()  # 5
+        emit(8)
+        emit(10)
+        read(False)  # 11
+        if repeat:
+            self.call("get_screen_snapshot", {"section": "all"}, {"ok": True})
+            check()  # 15
+            self.call("get_screen_snapshot", {"section": "text"}, {"ok": True})
+        if compact:
+            self.messages[5]["content"] = (
+                "[Duplicate tool output — same content as a more recent call] — full result: local"
+            )
+            if repeat:
+                self.messages[17]["content"] = (
+                    "[mcp__fm27__get_screen_snapshot] truncated"
+                )
+        emit(0, player_ids="23")
+        emit(2)
+        self.change_field(-1, "steps.0.readbackBefore", old)
+        self.change_field(-1, "steps.0.readbackAfter", snapshot(new, 2))
+        flow = json.loads(json.loads(self.messages[9]["content"])["result"])[
+            "flowState"
+        ]
+        flow.update(activeDialog=None, activeConversationType=None, matchId=None)
+        self.call("get_game_flow_state", {}, {"ok": True, "data": flow})
+        emit(4, request_id="final")
+        self.change_field(-1, "requestId", "a" * 32 + ".final")
+        self.change_field(-1, "proposalId", "3333333333")
+        emit(6, proposal_id="3333333333")
+        self.change_field(-1, "requestId", "a" * 32 + ".final")
+        self.change_field(-1, "proposalId", "3333333333")
+        self.change_field(-1, "timing.proposalId", "3333333333")
+        self.change_field(-1, "steps.0.readbackAfter", snapshot(new, 2))
+        emit(8)
+        emit(10, request_id="again")
+        self.change_field(-1, "requestId", "a" * 32 + ".again")
+        read(True)  # 33
+
+    def test_revised_registration_needs_both_dialogs_and_exact_final_addition(self):
+        for compact, repeat in ((False, False), (False, True), (True, True)):
+            self.revised_registration(compact=compact, repeat=repeat)
+            self.assertFalse(missing(self.messages, **self.round_opts))
+            self.assertTrue(missing(self.messages[:-2], **self.round_opts))
+        for row, field, value in (
+            (1, "data.players.2.isRegistered", True),
+            (3, "saveBranchKey", "other"),
+            (4, "proposal_id", "other"),
+            (5, "steps.0.submittedToGame", False),
+            (7, "data.activeDialog.dialogKey", "wrong"),
+            (8, "action", "secondary"),
+            (9, "flowState.mustRespondCount", 1),
+            (11, "data.hasUnconfirmedChanges", False),
+            (11, "data.rules", []),
+            (11, "data.players.2.isEligible", False),
+            (14, "proposal_id", "other"),
+            (15, "steps.0.readbackAfter", "unknown"),
+            (18, "player_ids", "8"),
+            (18, "operation", "unregister"),
+            (21, "steps.0.readbackBefore", "draft League [8]"),
+            (21, "steps.0.readbackAfter", "other"),
+            (23, "data.currentDate", "2032-07-02"),
+            (23, "data.activeDialog", {"isOpen": True}),
+            (24, "expected_competition", "Cup"),
+            (29, "data.currentDate", "2032-07-02"),
+            (31, "readbackAfter", "Open"),
+            (33, "data.players.1.playerId", 12),
+            (33, "data.players.0.name", "other"),
+            (33, "data.hasUnconfirmedChanges", True),
+        ):
+            with self.subTest(row=row, field=field):
+                self.revised_registration()
+                self.change_field(row, field, value)
+                self.assertTrue(missing(self.messages, **self.round_opts))
+
+    def test_revised_registration_preserves_other_faults_and_rejects_interleaving(self):
+        for tool, args in (
+            ("advance_game", {}),
+            ("respond_dialog", {"request_id": "yes"}),
+        ):
+            self.revised_registration(compact=True)
+            self.call(tool, args, {"status": "Applied"})
+            self.messages = (
+                self.messages[:14] + self.messages[-2:] + self.messages[14:-2]
+            )
+            self.assertTrue(missing(self.messages, **self.round_opts))
+        self.revised_registration()
+        self.call("respond_dialog", {"request_id": "yes"}, {"status": "Applied"})
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.revised_registration()
+        self.call(
+            "get_status",
+            {},
+            {"ok": True},
+            "【工具故障】propose_registration_and_numbers 名单异常",
+        )
+        self.assertIn(
+            ("propose_registration_and_numbers", "", "助教报告工具异常"),
+            missing(self.messages, **self.round_opts),
+        )
+        self.revised_registration()
+        self.messages[15]["content"] = "timeout"
+        self.assertTrue(missing(self.messages, **self.round_opts))
+
     def matchday_registration(self, *, batch=True):
         self.registration()
         # Start from the daily fixture's exact proposal and request identifiers.

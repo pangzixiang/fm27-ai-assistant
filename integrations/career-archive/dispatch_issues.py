@@ -447,6 +447,25 @@ def outside_age_exemption(initial, final, day, age):
     return cutoff <= today and age - birthdays > 21
 
 
+def full_registration_roster(entry, competition, *, pending):
+    """Require a full scroll of the open competition during its registration window."""
+    tool, args, result, _ = entry
+    page = result.get("data")
+    if (
+        tool == "get_registration_and_numbers"
+        and args.get("section") == "registration"
+        and args.get("allow_navigation") is True
+        and result.get("ok") is True
+        and isinstance(page, dict)
+        and page.get("competitionName") == competition
+        and page.get("isPageOpen") is True
+        and page.get("hasUnconfirmedChanges") is pending
+        and page.get("isWindowOpen") is True
+        and page.get("canConfirm") is True
+    ):
+        return registration_roster(page)
+
+
 def matchday_registration(trail, scope, branch):
     """Match one senior addition, with Revert enabled even before the edit."""
     if len(trail) < 9:
@@ -487,24 +506,8 @@ def matchday_registration(trail, scope, branch):
         return None
     # This exact full/short competition pair and U21 exemption have live evidence.
     competition = "意大利足球甲级联赛"
-    rosters = []
-    for tool, args, result, _ in (initial, read):
-        page = result.get("data")
-        if not (
-            tool == "get_registration_and_numbers"
-            and args.get("section") == "registration"
-            and args.get("allow_navigation") is True
-            and result.get("ok") is True
-            and isinstance(page, dict)
-            and page.get("competitionName") == competition
-            and page.get("isPageOpen") is True
-            and page.get("hasUnconfirmedChanges") is True
-            and page.get("isWindowOpen") is True
-            and page.get("canConfirm") is True
-        ):
-            return None
-        rosters.append(registration_roster(page))
-    old, new = rosters
+    old = full_registration_roster(initial, competition, pending=True)
+    new = full_registration_roster(read, competition, pending=True)
     if not old or not new or old.keys() != new.keys():
         return None
     changed = [i for i in old if old[i]["isRegistered"] != new[i]["isRegistered"]]
@@ -628,6 +631,121 @@ def registration_receipt(trail, scope, branch):
     return (
         (REGISTRATION, "confirm", "Unverified", start[2]["proposalId"]),
         check[3],
+        ids,
+    )
+
+
+def only_requested_additions(previous, current, requested):
+    if not isinstance(requested, str) or previous.keys() != current.keys():
+        return False
+    added = []
+    for pid, player in previous.items():
+        if player == current[pid]:
+            continue
+        if (
+            player["isRegistered"]
+            or player.get("isEligible") is not True
+            or not player.get("name")
+            or current[pid] != dict(player, isRegistered=True)
+        ):
+            return False
+        added.append(str(pid))
+    return bool(added) and sorted(requested.split(",")) == sorted(added)
+
+
+def revised_registration(trail, final_proof, scope, branch):
+    """An earlier pending list was explicitly extended and the entire new list verified."""
+    if len(trail) < 13:
+        return None
+    *prior, final, checked, seen, answer, read = trail
+    if seen[0] != "get_game_flow_state":
+        return None
+    flow = answer[2]["flowState"]
+    if prior[-1][0] == "get_game_flow_state":
+        status = prior.pop()[2]
+        # Direct flow reads serialize nulls that action receipts omit.
+        state = status.get("data")
+        if (
+            status.get("ok") is not True
+            or not isinstance(state, dict)
+            or any(state.get(k) != flow.get(k) for k in state.keys() | flow.keys())
+        ):
+            return None
+    *prior, edit, applied = prior
+    change = registration_step(edit, applied, scope, branch, "Applied")
+    if not change or edit[1].get("operation") != "register":
+        return None
+
+    # Only text inspection and re-reading this proposal can separate the
+    # pending page from the addition. Never follow cache paths in tool output.
+    repeats = []
+    while prior and prior[-1][0] in (
+        "get_screen_snapshot",
+        "check_proposal",
+        "duplicate_check",
+    ):
+        item = prior.pop()
+        if item[0] != "get_screen_snapshot":
+            repeats.append(item)
+    if len(prior) < 6:
+        return None
+    initial, start, first, dialog, accepted, pending = prior[-6:]
+    latest = repeats[0] if repeats else first
+    old = registration_step(start, latest, scope, branch, "Unverified")
+    ids = registration_dialog(dialog, accepted, scope, branch)
+    if not (
+        old
+        and ids
+        and old.get("readbackAfter")
+        and start[1].get("operation") == "confirm"
+        and dialog[0] == "get_game_flow_state"
+        and accepted[2].get("flowState") == flow
+        and all(
+            entry[2]["data"].get("activeScreen") == "Registration"
+            for entry in (dialog, seen)
+        )
+        and flow.get("activeScreen") == "Registration"
+        and flow.get("isDuringMatch") is False
+        and len({r[2]["proposalId"] for r in (start, edit, final)}) == 3
+    ):
+        return None
+    for check in [first, *repeats]:
+        if check[0] == "duplicate_check":
+            if (
+                check[1].get("proposal_id") != start[2]["proposalId"]
+                or "request_id" in check[1]
+            ):
+                return None
+        elif registration_step(start, check, scope, branch, "Unverified") != old:
+            return None
+
+    competition = read[2]["data"].get("competitionName")
+    if not competition or any(
+        action[1].get("expected_competition") != competition
+        for action in (start, edit, final)
+    ):
+        return None
+    before = full_registration_roster(initial, competition, pending=True)
+    previous = full_registration_roster(pending, competition, pending=True)
+    current = full_registration_roster(read, competition, pending=False)
+    # registration_receipt has already verified the last confirm against read.
+    if not (
+        previous
+        and current
+        and before == previous
+        and old.get("readbackBefore") == f"draft {competition} [{selection(previous)}]"
+        and registration_snapshot_matches(old, initial[2]["data"], previous)
+        and registration_snapshot_matches(old, pending[2]["data"], previous)
+        and change.get("readbackBefore") == old["readbackBefore"]
+        and change.get("readbackAfter")
+        and change["readbackAfter"] == checked[2]["steps"][0].get("readbackAfter")
+        and only_requested_additions(previous, current, edit[1].get("player_ids"))
+    ):
+        return None
+    ids.extend((start[2]["requestId"], edit[2]["requestId"], *final_proof[2]))
+    return (
+        (REGISTRATION, "confirm", "Unverified", start[2]["proposalId"]),
+        latest[3],
         ids,
     )
 
@@ -1321,7 +1439,24 @@ def missing(messages, *, request=None, branch=None):
         try:
             value = unpack(raw)
         except (ValueError, TypeError, IndexError, AttributeError):
-            trail.clear()
+            # A pruned duplicate is only a position in the serial trail. A
+            # later complete check of the same proposal must supply the proof.
+            if (
+                serial
+                and tool == "check_proposal"
+                and raw.startswith(
+                    "[Duplicate tool output — same content as a more recent call]"
+                )
+            ):
+                trail.append(("duplicate_check", args, {}, row["id"]))
+            elif (
+                serial
+                and tool == "get_screen_snapshot"
+                and raw.startswith("[mcp__fm27__get_screen_snapshot]")
+            ):
+                trail.append((tool, args, {}, row["id"]))
+            else:
+                trail.clear()
             continue  # e.g. large, truncated squad responses
         if not isinstance(value, dict):
             trail.clear()
@@ -1345,6 +1480,7 @@ def missing(messages, *, request=None, branch=None):
             "respond_inbox_message",
             "respond_dialog",
             "get_registration_and_numbers",
+            "get_screen_snapshot",
         ):
             trail.clear()
         elif serial:
@@ -1373,6 +1509,9 @@ def missing(messages, *, request=None, branch=None):
                 proof = registration_receipt(list(trail)[-7:], scope, branch)
                 if proof:
                     confirmed.append(proof)
+                    previous = revised_registration(trail, proof, scope, branch)
+                    if previous:
+                        confirmed.append(previous)
                 elif args.get("section") == "registration":
                     matchday = matchday_registration(trail, scope, branch)
         if tool == "report_issue":
