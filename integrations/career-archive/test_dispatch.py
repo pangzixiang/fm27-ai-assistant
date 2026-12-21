@@ -107,6 +107,13 @@ class ProofTests(unittest.TestCase):
         self.assertIn("先核在途交易", text)
         self.assertIn("不能重复报价", text)
 
+    def test_injury_prompt_checks_pending_draft_before_resuming(self):
+        text = relay.prompt("2034-04-16", START["branch"])
+        self.assertIn("mustSubOff 的 ID 和战术槽位", text)
+        self.assertIn("换人 PendingInGame 先查面板", text)
+        self.assertIn("close_panel 确认，勿先 resume", text)
+        self.assertIn("查原提案。结果不明禁止重发", text)
+
     def test_close_player_chat_using_the_enabled_reply(self):
         text = relay.prompt("2034-02-01", START["branch"])
         self.assertIn("仅 canEndTalk=true 时用 end_talk", text)

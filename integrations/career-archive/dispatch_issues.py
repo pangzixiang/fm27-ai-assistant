@@ -195,18 +195,17 @@ def inbox_target(args, value, scope, branch):
 REGISTRATION = "propose_registration_and_numbers"
 
 
-def registration_step(start, check, scope, branch, status):
-    """One submitted registration step, identified by both request and proposal."""
+def submitted_step(start, check, scope, branch, kind, status):
+    """One submitted step, identified by tool, request and proposal."""
     tool, args, result, _ = start
     name, query, reply, _ = check
     pid = result.get("proposalId")
     rid = scoped_request(scope, args)
     timing = reply.get("timing")
     steps = reply.get("steps")
-    applied = status == "Applied"
+    accepted = status in ("Applied", "PendingInGame")
     if (
-        tool == REGISTRATION
-        and args.get("section") == "registration"
+        tool == kind
         and rid
         and rid == result.get("requestId") == reply.get("requestId")
         and branch
@@ -219,13 +218,13 @@ def registration_step(start, check, scope, branch, status):
         and re.fullmatch(r"[a-f0-9]{10}", pid)
         and pid == query.get("proposal_id") == reply.get("proposalId")
         and isinstance(timing, dict)
-        and timing.get("name") == REGISTRATION
+        and timing.get("name") == kind
         and timing.get("proposalId") == pid
-        and reply.get("ok") is applied
+        and reply.get("ok") is accepted
         and reply.get("status") == status
         and result.get("totalSteps") == reply.get("totalSteps") == 1
-        and reply.get("completedSteps") == int(applied)
-        and reply.get("firstFailedStep") == (None if applied else 1)
+        and reply.get("completedSteps") == int(accepted)
+        and reply.get("firstFailedStep") == (None if accepted else 1)
         and isinstance(steps, list)
         and len(steps) == 1
         and isinstance(steps[0], dict)
@@ -233,6 +232,11 @@ def registration_step(start, check, scope, branch, status):
         and steps[0].get("submittedToGame") is True
     ):
         return steps[0]
+
+
+def registration_step(start, check, scope, branch, status):
+    if start[1].get("section") == "registration":
+        return submitted_step(start, check, scope, branch, REGISTRATION, status)
 
 
 def registration_dialog(observation, answer, scope, branch, *, stage="Daily"):
@@ -611,6 +615,293 @@ def registration_receipt(trail, scope, branch):
         check[3],
         ids,
     )
+
+
+SUBSTITUTION = "propose_match_substitution"
+
+
+def live_teams(receipt):
+    """Read complete compact rows only. Static selections and unchanged keys cannot prove a switch."""
+    tool, _, result, _ = receipt
+    if tool == "wait_for_match_event":
+        match = result.get("liveState")
+        if (
+            not isinstance(match, dict)
+            or match.get("hasBindingLineupReadback") is False
+            or any(
+                result.get(k) != match.get(k)
+                for k in ("matchId", "minute", "period", "isDuringMatch", "isPaused")
+            )
+        ):
+            return None
+    elif tool == "get_live_match_state":
+        match = result.get("data")
+        if (
+            not isinstance(match, dict)
+            or match.get("hasBindingLineupReadback") is not True
+        ):
+            return None
+    else:
+        return None
+    if not (
+        result.get("ok") is True
+        and match.get("isDuringMatch") is True
+        and match.get("hasLiveLineupReadback") is True
+        and match.get("pendingSubstitutions") == []
+        and match.get("playerFields")
+        == "id,name,position,condition,yellow,red,injured,rating,slot"
+        and type(match.get("minute")) is int
+    ):
+        return None
+    lineup, bench = match.get("lineup"), match.get("bench")
+    if not isinstance(lineup, list) or not isinstance(bench, list):
+        return None
+    rows = lineup + bench
+    if not all(
+        isinstance(p, list)
+        and len(p) == 9
+        and type(p[0]) is int
+        and p[0] > 0
+        and isinstance(p[1], str)
+        and p[1]
+        and type(p[8]) is int
+        and p[5] is False
+        for p in rows
+    ) or len({p[0] for p in rows}) != len(rows):
+        return None
+    if [p[8] for p in lineup] != list(range(len(lineup))):
+        return None
+    return match, [p[:2] for p in lineup], {p[0]: p[1] for p in bench}
+
+
+def forced_exit_lineups(before, vacant, after, target):
+    """Prove XI -> ten with one forced vacancy -> same XI with exactly one new player."""
+    initial, missing, final = map(live_teams, (before, vacant, after))
+    slot, off, on = target
+    if not initial or not missing or not final or vacant[0] != "get_live_match_state":
+        return None
+    start, xi, bench = initial
+    gap, ten, waiting = missing
+    end, restored, remaining = final
+    if not (
+        len(xi) == 11
+        and xi[slot][0] == off
+        and on in bench
+        and waiting == bench
+        and ten == xi[:slot] + xi[slot + 1 :]
+        and restored == xi[:slot] + [[on, bench[on]]] + xi[slot + 1 :]
+        and remaining == {pid: name for pid, name in bench.items() if pid != on}
+        and start["lineup"][slot][2]
+        and start["lineup"][slot][2] == end["lineup"][slot][2]
+        and gap.get("canMakeSubstitution") is True
+        and not gap.get("sentOff")
+    ):
+        return None
+    for state, source in ((start, "binding"), (gap, "tactics-table")):
+        injuries = state.get("injuredPlayers")
+        if not isinstance(injuries, list) or not any(
+            isinstance(p, dict)
+            and p.get("playerId") == off
+            and p.get("name") == xi[slot][1]
+            and p.get("slotIndex") == slot
+            and p.get("mustSubOff") is True
+            and p.get("source") == source
+            and p.get("position") == start["lineup"][slot][2]
+            for p in injuries
+        ):
+            return None
+    used = start.get("usedSubstituteIds")
+    if not (
+        isinstance(used, list)
+        and all(type(i) is int and i > 0 for i in used)
+        and len(set(used)) == len(used) == start.get("subsUsed")
+        and on not in used
+        and gap.get("usedSubstituteIds") == used
+        and end.get("usedSubstituteIds") == sorted([*used, on])
+        and start.get("isPaused") is True
+        and gap.get("isPaused") is True
+        and start["minute"] == gap["minute"] < end["minute"]
+        and start.get("period")
+        and all(
+            start.get(k) == gap.get(k) == end.get(k)
+            for k in ("matchId", "period", "homeTeam", "awayTeam")
+        )
+    ):
+        return None
+    for key, change in (
+        ("subsUsed", 1),
+        ("subsRemaining", -1),
+        ("nativeSubsRemaining", -1),
+        ("subsAllowed", 0),
+        ("substitutionStoppagesRemaining", -1),
+    ):
+        if not (
+            type(start.get(key)) is int
+            and start[key] == gap.get(key)
+            and end.get(key) == start[key] + change
+        ):
+            return None
+
+    return start, end
+
+
+def forced_exit_receipt(trail, scope, branch):
+    """A rejected injury draft may disappear when FM removes the starter.
+    Reconcile only after the same replacement is independently seen playing once.
+    """
+    if not scope or not branch or len(trail) < 12:
+        return None
+    # The original agent may have tried to resume while the tactics panel was still open.
+    entries = list(trail)[-13:]
+    panel = None
+    if len(entries) == 13 and entries[3][0] in (
+        "control_match_flow",
+        "get_match_day_flow",
+    ):
+        panel = entries.pop(3)
+    if len(entries) > 12:
+        entries = entries[-12:]
+    (
+        before,
+        first,
+        queued,
+        reject,
+        answer,
+        vacant,
+        flow,
+        lost,
+        second,
+        staged,
+        close,
+        after,
+    ) = entries
+    old = submitted_step(first, queued, scope, branch, SUBSTITUTION, "PendingInGame")
+    failed = submitted_step(first, lost, scope, branch, SUBSTITUTION, "Unverified")
+    new = submitted_step(second, staged, scope, branch, SUBSTITUTION, "PendingInGame")
+    if not old or not failed or not new:
+        return None
+    keys = ("slot_index", "off_player_id", "on_player_id")
+    slot, off, on = target = tuple(first[1].get(k) for k in keys)
+    if not (
+        all(type(v) is int for v in target)
+        and 0 <= slot < 11
+        and off != on
+        and all(type(second[1].get(k)) is int for k in keys)
+        and target == tuple(second[1].get(k) for k in keys)
+        and first[2]["proposalId"] != second[2]["proposalId"]
+        and old.get("stepId")
+        and old["stepId"] == failed.get("stepId")
+        and new.get("stepId")
+        and new["stepId"] != old["stepId"]
+        and old.get("readbackBefore")
+        == failed.get("readbackBefore")
+        == new.get("readbackBefore")
+        == f"#{off}"
+        and old.get("readbackAfter") == new.get("readbackAfter") == f"#{on}（待生效）"
+        and failed.get("readbackAfter") is None
+    ):
+        return None
+
+    lineups = forced_exit_lineups(before, vacant, after, target)
+    if not lineups:
+        return None
+    start, end = lineups
+    ids = [first[2]["requestId"], second[2]["requestId"]]
+
+    def action(entry, verb, status):
+        tool, args, value, _ = entry
+        dialog = verb == "primary"
+        rid = scoped_request(scope, args)
+        ids.append(rid)
+        return (
+            tool == ("respond_dialog" if dialog else "control_match_flow")
+            and args.get("action") == verb
+            and args.get("confirm_changes", True) is True
+            and rid
+            and rid == value.get("requestId")
+            and value.get("requestSaveBranchKey") == branch
+            and all(
+                isinstance(layer, dict)
+                and layer.get("submitted") is True
+                and layer.get("ok") is (status == "Applied")
+                and layer.get("status") == status
+                for layer in ([value] if dialog else [value, value.get("result")])
+            )
+        )
+
+    if not (
+        action(reject, "close_panel", "Rejected")
+        and action(answer, "primary", "Applied")
+        and action(close, "close_panel", "Applied")
+        and flow[0] == "get_match_day_flow"
+        and flow[2].get("ok") is True
+    ):
+        return None
+    answered = answer[2].get("flowState")
+    home, away = start.get("homeTeam"), start.get("awayTeam")
+    if not (
+        isinstance(answered, dict)
+        and answered.get("isLoaded") is True
+        and answered.get("isDuringMatch") is True
+        and not answered.get("activeDialog")
+        and answered.get("saveBranchKey") == branch
+        and answered.get("clubName") in (home, away)
+        and home
+        and away
+        and home != away
+        and answered.get("currentDate")
+        and answered.get("stage") == "MatchDay"
+        and start.get("matchId")
+        == answered.get("matchId")
+        == f"{home}_vs_{away}_{answered['currentDate']}"
+        and answer[2].get("readbackAfter") == "Closed"
+    ):
+        return None
+
+    blocked = reject[2].get("matchDayFlow")
+    closed = close[2].get("matchDayFlow")
+    panels = [blocked, flow[2].get("data")]
+    if panel:
+        if panel[0] == "get_match_day_flow" and panel[2].get("ok") is True:
+            panels.append(panel[2].get("data"))
+        elif action(panel, "resume", "Unverified"):
+            panels.append(panel[2].get("matchDayFlow"))
+        else:
+            return None
+    if not all(
+        isinstance(p, dict)
+        and p.get("isDuringMatch") is True
+        and p.get("phase") == start["period"]
+        and p.get("minute") == start["minute"]
+        and p.get("isPaused") is True
+        and p.get("score")
+        == f"{home} {start.get('homeScore')}-{start.get('awayScore')} {away}"
+        and p.get("isPanelOpen") is True
+        and p.get("panelKind") == "InMatchTactics"
+        and f"#{off}, slot {slot}," in str(p.get("injuryStopPlayer"))
+        for p in panels
+    ):
+        return None
+    dialog = blocked.get("activeDialog")
+    if not (
+        isinstance(dialog, dict)
+        and dialog.get("isOpen") is True
+        and dialog.get("title") == answer[1].get("expected_title") == "有受伤的球员"
+        and dialog.get("primaryLabel") == "确定"
+        and dialog.get("buttons") == ["确定"]
+        and dialog.get("dialogKey")
+        and dialog["dialogKey"] == answer[1].get("expected_dialog_key")
+        and not flow[2]["data"].get("activeDialog")
+        and isinstance(closed, dict)
+        and closed.get("isDuringMatch") is True
+        and closed.get("phase") == start["period"]
+        and closed.get("isPanelOpen") is False
+        and not closed.get("activeDialog")
+        and type(closed.get("minute")) is int
+        and start["minute"] <= closed["minute"] <= end["minute"]
+    ):
+        return None
+    return (SUBSTITUTION, "", "Unverified", first[2]["proposalId"]), lost[3], ids
 
 
 def chat_close_receipt(trail, scope, branch):
@@ -1024,6 +1315,10 @@ def missing(messages, *, request=None, branch=None):
             confirmed.append(matchday.proof)
             matchday = None
         if tool not in (
+            SUBSTITUTION,
+            "control_match_flow",
+            "get_live_match_state",
+            "wait_for_match_event",
             "get_match_day_flow",
             "advance_game",
             "get_inbox",
@@ -1047,6 +1342,14 @@ def missing(messages, *, request=None, branch=None):
                 if proof:
                     confirmed.append(proof)
             trail.append((tool, args, value, row["id"]))
+            if (
+                tool in ("get_live_match_state", "wait_for_match_event")
+                and len(trail) >= 2
+                and trail[-2][0] == "control_match_flow"
+            ):
+                proof = forced_exit_receipt(trail, scope, branch)
+                if proof:
+                    confirmed.append(proof)
             if tool == "respond_conversation" and args.get("action") == "reply":
                 proof = chat_close_receipt(trail, scope, branch)
                 if proof:

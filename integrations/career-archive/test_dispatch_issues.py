@@ -54,6 +54,299 @@ class Reports(unittest.TestCase):
             ]
         )
 
+    def forced_exit(self):
+        self.messages.clear()
+        tool = "propose_match_substitution"
+        first, second = "1" * 10, "2" * 10
+        fixture = "Home_vs_Away_2034-04-16"
+        player = "Player 109 (#109, slot 9, AML, Major, must sub off)"
+        dialog = {
+            "isOpen": True,
+            "title": "有受伤的球员",
+            "buttons": ["确定"],
+            "primaryLabel": "确定",
+            "dialogKey": "injury",
+        }
+        panel = {
+            "isDuringMatch": True,
+            "isPaused": True,
+            "phase": "FirstHalf",
+            "minute": 37,
+            "score": "Home 0-0 Away",
+            "isPanelOpen": True,
+            "panelKind": "InMatchTactics",
+            "injuryStopPlayer": player,
+        }
+        xi = list(range(100, 111))
+
+        def row(pid, slot):
+            return [
+                pid,
+                f"Player {pid}",
+                "AML",
+                90,
+                False,
+                False,
+                pid == 109,
+                None,
+                slot,
+            ]
+
+        def live(phase):
+            entered = int(phase == "after")
+            gap = phase == "vacant"
+            lineup = xi[:9] + ([117] if entered else [] if gap else [109]) + xi[10:]
+            injury = {
+                "playerId": 109,
+                "name": "Player 109",
+                "position": "AML",
+                "slotIndex": 9,
+                "source": "tactics-table" if gap else "binding",
+                "mustSubOff": True,
+            }
+            header = {
+                "isDuringMatch": True,
+                "isPaused": not entered,
+                "matchId": fixture,
+                "minute": 37 + entered * 3,
+                "period": "FirstHalf",
+            }
+            match = dict(
+                **header,
+                homeTeam="Home",
+                awayTeam="Away",
+                homeScore=0,
+                awayScore=0,
+                hasLiveLineupReadback=True,
+                canMakeSubstitution=True,
+                subsRemaining=5 - entered,
+                nativeSubsRemaining=5 - entered,
+                subsAllowed=5,
+                subsUsed=entered,
+                substitutionStoppagesRemaining=3 - entered,
+                usedSubstituteIds=[117] if entered else [],
+                pendingSubstitutions=[],
+                injuredPlayers=[] if entered else [injury],
+                playerFields="id,name,position,condition,yellow,red,injured,rating,slot",
+                lineup=[row(pid, i) for i, pid in enumerate(lineup)],
+                bench=[row(116, 16)] + ([] if entered else [row(117, 17)]),
+            )
+            if gap:
+                self.call(
+                    "get_live_match_state",
+                    {},
+                    {"ok": True, "data": dict(match, hasBindingLineupReadback=True)},
+                )
+            else:
+                self.call(
+                    "wait_for_match_event", {}, dict(ok=True, **header, liveState=match)
+                )
+
+        def req(key):
+            return "a" * 32 + "." + key
+
+        def check(pid, pending=True):
+            status = "PendingInGame" if pending else "Unverified"
+            step = {
+                "status": status,
+                "stepId": pid[:8],
+                "submittedToGame": True,
+                "readbackBefore": "#109",
+                "readbackAfter": "#117（待生效）" if pending else None,
+            }
+            self.call(
+                "check_proposal",
+                {"proposal_id": pid},
+                {
+                    "ok": pending,
+                    "status": status,
+                    "proposalId": pid,
+                    "requestId": req(pid),
+                    "saveBranchKey": "main",
+                    "timing": {"name": tool, "proposalId": pid},
+                    "totalSteps": 1,
+                    "completedSteps": int(pending),
+                    "firstFailedStep": None if pending else 1,
+                    "steps": [step],
+                },
+            )
+
+        def propose(pid):
+            self.call(
+                tool,
+                {
+                    "slot_index": 9,
+                    "off_player_id": 109,
+                    "on_player_id": 117,
+                    "request_id": pid,
+                },
+                {
+                    "ok": True,
+                    "status": "Processing",
+                    "proposalId": pid,
+                    "requestId": req(pid),
+                    "saveBranchKey": "main",
+                    "totalSteps": 1,
+                },
+            )
+            check(pid)
+
+        def action(verb, status, state):
+            result = {"ok": status == "Applied", "submitted": True, "status": status}
+            self.call(
+                "control_match_flow",
+                {"action": verb, "request_id": status},
+                dict(
+                    **result,
+                    result=result,
+                    requestId=req(status),
+                    requestSaveBranchKey="main",
+                    matchDayFlow=state,
+                ),
+            )
+
+        live("before")
+        propose(first)
+        action("resume", "Unverified", panel)
+        action("close_panel", "Rejected", dict(panel, activeDialog=dialog))
+        self.call(
+            "respond_dialog",
+            {
+                "action": "primary",
+                "expected_title": dialog["title"],
+                "expected_dialog_key": "injury",
+                "request_id": "ack",
+            },
+            {
+                "ok": True,
+                "submitted": True,
+                "status": "Applied",
+                "readbackAfter": "Closed",
+                "requestId": req("ack"),
+                "requestSaveBranchKey": "main",
+                "flowState": {
+                    "saveBranchKey": "main",
+                    "clubName": "Away",
+                    "currentDate": "2034-04-16",
+                    "stage": "MatchDay",
+                    "matchId": fixture,
+                    "isLoaded": True,
+                    "isDuringMatch": True,
+                },
+            },
+        )
+        live("vacant")
+        self.call("get_match_day_flow", {}, {"ok": True, "data": panel})
+        check(first, False)
+        propose(second)
+        action(
+            "close_panel",
+            "Applied",
+            dict(panel, isPanelOpen=False, isPaused=False, minute=39),
+        )
+        live("after")
+
+    def test_injury_draft_requires_the_actual_single_replacement(self):
+        self.forced_exit()
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        # No need to try resume with tactics open.
+        del self.messages[6:8]
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        self.forced_exit()
+        del self.messages[-2:]
+        self.call(
+            "manage_save_game", {"operation": "save"}, {"ok": True, "status": "Applied"}
+        )
+        self.assertIn(
+            ("propose_match_substitution", "", "Unverified"),
+            missing(self.messages, **self.round_opts),
+        )
+
+    def test_keep_uncertain_injury_substitutions(self):
+        for row, field, value in [
+            (1, "liveState.injuredPlayers.0.mustSubOff", False),
+            (1, "liveState.isPaused", False),
+            (3, "saveBranchKey", "elsewhere"),
+            (5, "timing.name", "propose_batch"),
+            (5, "steps.0.submittedToGame", False),
+            (7, "requestId", "foreign"),
+            (8, "confirm_changes", False),
+            (9, "result.status", "Applied"),
+            (9, "matchDayFlow.activeDialog.title", "确认战术调整"),
+            (10, "expected_dialog_key", "other"),
+            (11, "flowState.matchId", "different"),
+            (11, "flowState.currentDate", "2034-04-17"),
+            (11, "submitted", False),
+            (13, "data.hasBindingLineupReadback", False),
+            (13, "data.pendingSubstitutions", [{}]),
+            (13, "data.injuredPlayers.0.source", "commentary"),
+            (13, "data.injuredPlayers.0.slotIndex", 10),
+            (13, "data.subsRemaining", 4),
+            (13, "data.lineup.9.0", 109),
+            (13, "data.bench.1.0", 118),
+            (15, "data.isPanelOpen", False),
+            (17, "steps.0.stepId", "wrong"),
+            (17, "steps.0.readbackAfter", "#117"),
+            (18, "on_player_id", 116),
+            (18, "off_player_id", 110),
+            (18, "slot_index", 8),
+            (19, "requestId", "a" * 32 + ".other"),
+            (21, "steps.0.readbackAfter", "#116（待生效）"),
+            (22, "confirm_changes", False),
+            (23, "matchDayFlow.isPanelOpen", True),
+            (25, "liveState.usedSubstituteIds", []),
+            (25, "liveState.subsUsed", 2),
+            (25, "liveState.substitutionStoppagesRemaining", 1),
+            (25, "liveState.lineup.9.0", 109),
+            (25, "liveState.lineup.9.2", "ST"),
+            (25, "liveState.bench.0.0", 117),
+            (25, "liveState.lineup.2.0", 118),
+            (25, "liveState.minute", 37),
+            (25, "liveState.hasLiveLineupReadback", False),
+            (25, "liveState.matchId", "other"),
+        ]:
+            with self.subTest(row=row, field=field):
+                self.forced_exit()
+                self.change_field(row, field, value)
+                self.assertIn(
+                    ("propose_match_substitution", "", "Unverified"),
+                    missing(self.messages, **self.round_opts),
+                )
+
+    def test_injury_reconciliation_preserves_separate_faults_and_requires_serial_unique_actions(
+        self,
+    ):
+        self.forced_exit()
+        self.messages[-2]["content"] = "【工具故障】propose_match_substitution 操作异常"
+        self.assertIn(
+            ("propose_match_substitution", "", "助教报告工具异常"),
+            missing(self.messages, **self.round_opts),
+        )
+        self.forced_exit()
+        self.call(
+            "check_proposal",
+            {"proposal_id": "2" * 10},
+            {"proposalId": "2" * 10, "status": "Unverified"},
+        )
+        self.assertEqual(
+            next(iter(missing(self.messages, **self.round_opts).values()))[0], 27
+        )
+        self.forced_exit()
+        self.call(
+            "advance_game", {"request_id": "ack"}, {"ok": True, "status": "Applied"}
+        )
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.forced_exit()
+        self.messages.insert(18, {"id": 31, "role": "user", "content": "pause"})
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.forced_exit()
+        self.messages[12]["tool_calls"] = json.dumps(
+            json.loads(self.messages[12]["tool_calls"])
+            + json.loads(self.messages[14]["tool_calls"])
+        )
+        del self.messages[14]
+        self.assertTrue(missing(self.messages, **self.round_opts))
+
     def chat_close(self, *, read=False):
         self.messages.clear()
         chat = {

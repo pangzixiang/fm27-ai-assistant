@@ -8,6 +8,8 @@
 
 从最新的 `bench` 选择换入者。先检查球员资格、伤病、`canMakeSubstitution` 和剩余次数。`pendingSubstitutions` 里的换入者暂时不可重复选择，撤销后重新读取。只有原生出场标记或比赛绑定阵容能确认替补已出场。仅看赛前名单、可见底栏或体能数值无法确认。名单未变化时，事件等待仍返回已出场记录。
 
+发生强制伤退时，FM27 可能把后面的球员往前显示一行。在场内战术面板核对 `injuredPlayers` 中 `mustSubOff=true` 的球员，缺员时用 `source=tactics-table` 的 `slotIndex` 和伤员 ID。换人返回 `PendingInGame` 后先读 `get_match_day_flow`。若战术面板仍打开，核对草稿后调用 `control_match_flow(action="close_panel", confirm_changes=true)`，不要先恢复播放。遇到伤员弹窗，按编号和标题处理，再核对原提案、实时阵容、待生效名单和剩余次数。结果不明时禁止重发。助教站仅在[工单回执](../integrations/career-archive/README.md#工单回执)所列证据齐全时免除该次自动补报。
+
 ## 2.3.16 的个人临场微调
 
 `propose_match_tweak(scope="player")` 继续使用实时阵容同一行的 `slot_index`（0–10）和 `player_id`。在 `get_live_match_state` 或 `wait_for_match_event` 的 `activePlayerTweaks`、`pendingPlayerTweaks` 中，`targetPlayerIndex` 保留游戏的原始比赛名单编号。替补第 2 席的球员可以从名单编号 12 换到场上槽位 9。按 `targetPlayerId` 和 `tweakId` 核对该球员，禁止把名单编号直接填入场上槽位。
