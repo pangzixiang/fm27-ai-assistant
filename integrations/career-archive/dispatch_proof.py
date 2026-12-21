@@ -314,11 +314,96 @@ def continued_calls(messages, seen):
         if name != "get_status" and name.startswith(
             ("get_", "list_", "search_", "wait_for_")
         ):
+            if name in ("wait_for_state_change", "get_game_flow_state"):
+                try:
+                    read = unpack(m["content"])
+                except (ValueError, TypeError, IndexError, AttributeError):
+                    continue  # A compacted read cannot settle an outstanding advance.
+                if isinstance(read, dict) and read.get("ok") is True:
+                    yield name, call[1], read
             continue
         result = unpack(m["content"])
-        require(result.get("ok") is True, error)
+        require(
+            result.get("ok") is True
+            or (
+                name == "advance_game"
+                and "request_id" not in call[1]
+                and result.get("status") == "Rejected"
+            ),
+            error,
+        )
         yield name, call[1], result
     require(not calls, error)
+
+
+def continuation_flow(flow, branch):
+    """Native, unjournalled actions have to prove their own loaded save."""
+    require(
+        isinstance(flow, dict)
+        and flow.get("saveBranchKey") == branch
+        and flow.get("isLoaded") is True
+        and flow.get("isSaving") is False
+        and flow.get("isProcessing") is False
+        and flow.get("isDuringMatch") is False
+        and flow.get("clubName")
+        and flow.get("currentDate"),
+        "无法从游戏回执核实这次未编号操作的存档和状态。",
+    )
+    return flow["clubName"], dt.date.fromisoformat(flow["currentDate"])
+
+
+def direct_action(name, args, result, branch, waiting):
+    """A direct call still needs a paired native receipt, never a partial journal ID."""
+    error = "中断前后未编号的游戏操作缺少可靠回执。"
+    require(
+        name in ("advance_game", "respond_inbox_message", "manage_save_game")
+        and "request_id" not in args
+        and not any(
+            k in result for k in ("requestId", "requestSaveBranchKey", "proposalId")
+        )
+        and result.get("submitted") is True,
+        error,
+    )
+    flow = result.get("flowState")
+    club, day = continuation_flow(flow, branch)
+    status = result.get("status")
+    if waiting:
+        require(
+            name == "advance_game"
+            and waiting == ("messages", club, day)
+            and args.get("mode") == "until_match"
+            and args.get("mark_read_before_continue") is True
+            and result.get("targetReached") is True
+            and flow.get("stage") == "MatchDay"
+            and result.get("readbackBefore") == f"{day} (CanContinue)",
+            error,
+        )
+    if result.get("ok") is True and status == "Applied":
+        return None
+    require(
+        name == "advance_game" and waiting is None and flow.get("stage") == "Daily",
+        error,
+    )
+    if (
+        status == "PendingInGame"
+        and result.get("ok") is True
+        and result.get("flowStateNeedsRefresh") is True
+        and str(result.get("message")).startswith("Time budget reached.")
+    ):
+        return "advance", club, day
+    require(
+        status == "Rejected"
+        and result.get("ok") is False
+        and args.get("mode") == "until_match"
+        and result.get("daysElapsed") == 0
+        and result.get("targetReached") is False
+        and result.get("readbackBefore") == f"{day} (Messages)"
+        and str(result.get("message")).startswith(
+            f"Continue did not advance at {day} (Messages). FM27 holds Continue until these unread messages"
+        ),
+        error,
+    )
+    return "messages", club, day
 
 
 def verify_continued_writes(segments, request, branch, filename):
@@ -328,12 +413,36 @@ def verify_continued_writes(segments, request, branch, filename):
     scope = request[-32:]
     seen, requests, proposals = set(), set(), {}
     authorized = False
-    revision = pending = None
+    revision = pending = waiting = None
+    bound_club = last_day = None
     saved_at = None
     listed = False
     stamps = set()
+
+    def track(flow):
+        nonlocal bound_club, last_day
+        club = flow.get("clubName")
+        day = dt.date.fromisoformat(flow["currentDate"])
+        require(
+            club
+            and (bound_club is None or bound_club == club)
+            and flow.get("saveBranchKey") == branch
+            and (last_day is None or day >= last_day),
+            error,
+        )
+        bound_club, last_day = club, day
+
     for index, messages in enumerate(segments):
         for name, args, result in continued_calls(messages, seen):
+            if name in ("wait_for_state_change", "get_game_flow_state"):
+                if waiting and waiting[0] == "advance":
+                    flow = result.get("flowState") or result.get("data")
+                    club, day = continuation_flow(flow, branch)
+                    track(flow)
+                    require(club == waiting[1] and day >= waiting[2], error)
+                    if day > waiting[2]:
+                        waiting = None
+                continue
             # Chronicle entries are separate from the loaded game and its save file.
             if name == "story_moment" and args.get("operation") in ("record", "query"):
                 continue
@@ -353,6 +462,7 @@ def verify_continued_writes(segments, request, branch, filename):
                         and result.get("policyRevision") == revision,
                         error,
                     )
+                    track(result)
                     authorized = True
                 continue
             require(authorized, error)
@@ -368,8 +478,20 @@ def verify_continued_writes(segments, request, branch, filename):
                 # invalidate the earlier checkpoint even if the game date is unchanged.
                 require(listed and index > saved_at, error)
                 saved_at, listed = None, False
+            if (
+                name in ("advance_game", "respond_inbox_message", "manage_save_game")
+                and "request_id" not in args
+            ):
+                require(not pending, error)
+                waiting = direct_action(name, args, result, branch, waiting)
+                track(result["flowState"])
+                if name == "manage_save_game":
+                    require(args.get("operation") == "save", error)
+                    saved_at = index
+                continue
             require(
-                (result.get("requestSaveBranchKey") or result.get("saveBranchKey"))
+                not waiting
+                and (result.get("requestSaveBranchKey") or result.get("saveBranchKey"))
                 == branch,
                 error,
             )
@@ -402,6 +524,7 @@ def verify_continued_writes(segments, request, branch, filename):
                     )
                     if name == "manage_save_game":
                         flow = result.get("flowState") or {}
+                        track(flow)
                         require(
                             args.get("operation") == "save"
                             and result.get("requestSaveBranchKey")
@@ -420,7 +543,10 @@ def verify_continued_writes(segments, request, branch, filename):
                 error,
             )
             pending = pid if result["status"] == "Processing" else None
-    require(authorized and saved_at is not None and listed and not pending, error)
+    require(
+        authorized and saved_at is not None and listed and not pending and not waiting,
+        error,
+    )
 
 
 INTERRUPTED = ("failed", "interrupted")

@@ -251,6 +251,127 @@ class ProofTests(unittest.TestCase):
             with self.subTest(other=text):
                 self.assertFalse(proof.continuation_request(text))
 
+    def test_interrupted_native_actions_require_fresh_flow_and_cannot_lose_journal_ids(
+        self,
+    ):
+        request = "fm27-site-" + "a" * 32
+        before, after, end = interrupted_match(request)
+        opening = before[:6]  # original status, scoped policy and its readback
+        closing = after[2:]  # keyed save followed by list
+        flow = {
+            **status(START),
+            "isSaving": False,
+            "isProcessing": False,
+            "stage": "Daily",
+        }
+
+        def pair(n, name, args=None, **reply):
+            tool = "mcp__fm27__" + name
+            function = {"name": tool, "arguments": args or {}}
+            return [
+                {
+                    "role": "assistant",
+                    "tool_calls": json.dumps([{"id": n, "function": function}]),
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": n,
+                    "tool_name": tool,
+                    "content": json.dumps({"result": {"ok": True, **reply}}),
+                },
+            ]
+
+        def verify(old, new=(), save=None):
+            proof.verify_continued_writes(
+                (opening + list(old), list(new) + (closing if save is None else save)),
+                request,
+                START["branch"],
+                FILE,
+            )
+
+        native = {"status": "Applied", "submitted": True, "flowState": flow}
+        mail = pair("mail", "respond_inbox_message", **native)
+        advance = pair("move", "advance_game", **native)
+        verify(mail, advance)
+        direct = pair(
+            "save",
+            "manage_save_game",
+            {"operation": "save"},
+            **{**native, "flowState": {**flow, **status(end)}},
+        )
+        verify(mail, advance, direct + closing[2:])
+        for change in (
+            {"submitted": False},
+            {"requestId": None},
+            {"requestSaveBranchKey": START["branch"]},
+            {"flowState": {}},
+            {"flowState": {**flow, "saveBranchKey": "other"}},
+            {"flowState": {**flow, "isProcessing": True}},
+            {"flowState": {**flow, "isSaving": True}},
+        ):
+            with self.subTest(change=change), self.assertRaises(proof.Blocked):
+                verify(pair("move", "advance_game", **{**native, **change}))
+        with self.assertRaises(proof.Blocked):
+            verify(pair("move", "advance_game", {"request_id": "lost"}, **native))
+
+        pending = pair(
+            "timeout",
+            "advance_game",
+            status="PendingInGame",
+            submitted=True,
+            flowState=flow,
+            flowStateNeedsRefresh=True,
+            message="Time budget reached.",
+        )
+        fresh = pair(
+            "settle", "wait_for_state_change", flowState={**flow, **status(end)}
+        )
+        verify(pending, fresh)
+        with self.assertRaises(proof.Blocked):
+            verify(pending, fresh + mail)  # stale date after the independent read
+        for bad in (
+            [],
+            pair("stale", "wait_for_state_change", flowState=flow),
+            pair(
+                "wrong",
+                "get_game_flow_state",
+                data={**flow, **status(end), "clubName": "other"},
+            ),
+        ):
+            with self.assertRaises(proof.Blocked):
+                verify(pending, bad + mail)
+
+        day = flow["currentDate"]
+        unread = pair(
+            "inbox",
+            "advance_game",
+            {"mode": "until_match"},
+            ok=False,
+            status="Rejected",
+            submitted=True,
+            flowState=flow,
+            daysElapsed=0,
+            targetReached=False,
+            readbackBefore=f"{day} (Messages)",
+            message=f"Continue did not advance at {day} (Messages). FM27 holds Continue until these unread messages are read.",
+        )
+        args = {"mode": "until_match", "mark_read_before_continue": True}
+        applied = {
+            **native,
+            "targetReached": True,
+            "readbackBefore": f"{day} (CanContinue)",
+            "flowState": {**flow, "stage": "MatchDay"},
+        }
+        verify(unread, pair("match", "advance_game", args, **applied))
+        for bad in (
+            [],
+            advance,
+            pair("wrong", "advance_game", args, **{**applied, "targetReached": False}),
+            pair("wrong", "advance_game", args, **{**applied, "flowState": flow}),
+        ):
+            with self.assertRaises(proof.Blocked):
+                verify(unread, bad)
+
     def test_continuation_requires_all_pairs_and_preserves_request_identity(self):
         request = "fm27-site-" + "a" * 32
         before, after, _ = interrupted_match(request)
