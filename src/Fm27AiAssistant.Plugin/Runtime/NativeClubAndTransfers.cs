@@ -1818,7 +1818,6 @@ internal static partial class NativeClubAndTransfers
                 Message = $"Unsupported transfer offer operation '{op}'. Expected accept, reject, stall, negotiate, or withdraw."
             };
         }
-        var uiActionKey = op == "withdraw" ? "reject" : op;
 
         var requestedId = step.Parameters.GetValueOrDefault("offerId", string.Empty);
         var expectedPlayer = step.Parameters.GetValueOrDefault("expectedPlayer", string.Empty).Trim();
@@ -1896,9 +1895,16 @@ internal static partial class NativeClubAndTransfers
         {
             if (attempt > 0 || !string.IsNullOrWhiteSpace(matchedPlayerName))
                 await Task.Delay(180, ct);
-            ok = await MainThreadDispatcher.RunAsync(() => TryClickTransferOfferActionRowOnMainThread(uiActionKey, targetRowIdx), ct);
-            if (!ok && !targetRowIdx.HasValue)
-                ok = await MainThreadDispatcher.RunAsync(() => TryClickTransferOfferActionOnMainThread(uiActionKey), ct);
+            var click = await MainThreadDispatcher.RunAsync(() => TryClickTransferOfferActionRowOnMainThread(op, targetRowIdx), ct);
+            if (click == OfferClick.Stale)
+                return new GameActionApplyResult
+                {
+                    ObservedStatus = VerificationStatus.Stale,
+                    Message = $"The current offer row does not allow '{op}'. Refresh offers and check the player, club and actions."
+                };
+            ok = click == OfferClick.Clicked;
+            if (!ok && !targetRowIdx.HasValue && op is not ("reject" or "withdraw"))
+                ok = await MainThreadDispatcher.RunAsync(() => TryClickTransferOfferActionOnMainThread(op), ct);
             if (ok) break;
         }
 

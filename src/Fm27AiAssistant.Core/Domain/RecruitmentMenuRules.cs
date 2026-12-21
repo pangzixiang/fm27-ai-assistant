@@ -2,6 +2,14 @@ using System;
 
 namespace Fm27AiAssistant.Core.Domain;
 
+/// <summary>Menu evidence is copied on the UI thread before the native menu closes.</summary>
+public readonly record struct PersonMenuResult(bool Ok, string MatchedEntry)
+{
+    public (int PersonId, string Action, string Path)? Disabled { get; init; }
+    public bool HasFutureTransfer { get; init; }
+    public bool InvocationFailed { get; init; }
+}
+
 /// <summary>
 /// Pure, offline-testable rules for binding a recruitment context menu to a player record (v2.1.36).
 /// FM27 exposes several <c>PluginContextMenuBindings</c> containers that can all be bound to the same person:

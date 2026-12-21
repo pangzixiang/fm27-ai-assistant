@@ -275,7 +275,7 @@ internal static class NativeFormAndPersonHelper
         return false;
     }
 
-    public static async Task<(bool Ok, string MatchedEntry)> InvokePersonContextActionAsync(
+    public static async Task<PersonMenuResult> InvokePersonContextActionAsync(
         string[] candidateActionIds,
         string[] fallbackKeywords,
         CancellationToken ct,
@@ -296,11 +296,13 @@ internal static class NativeFormAndPersonHelper
                 await Task.Delay(250, ct);
             }
             if (menuCount == 0)
-                return (false, "No context menu was bound to the requested record.");
+                return new(false, "No context menu was bound to the requested record.");
         }
 
         string? lastDiagnostic = null;
         string? disabledDiagnostic = null;
+        (int PersonId, string Action, string Path)? disabled = null;
+        var futureTransfer = false;
         var maxMenus = Math.Min(menuCount, 6);
         for (var menuIndex = 0; menuIndex < maxMenus; menuIndex++)
         {
@@ -325,7 +327,7 @@ internal static class NativeFormAndPersonHelper
             }, ct);
             if (!opened)
             {
-                if (!personId.HasValue) return (false, "No context menu was bound to the requested record.");
+                if (!personId.HasValue) return new(false, "No context menu was bound to the requested record.");
                 continue;
             }
 
@@ -341,6 +343,7 @@ internal static class NativeFormAndPersonHelper
                 }
             }
 
+            var attempted = false;
             var (ok, matched, disabledMsg) = await MainThreadDispatcher.RunAsync(() =>
             {
                 var entries = NativeContextMenuHelper.ReadOpenMenuEntries();
@@ -359,11 +362,15 @@ internal static class NativeFormAndPersonHelper
                 }
                 if (hit is not null)
                 {
+                    attempted = true;
                     var invoked = NativeContextMenuHelper.TryInvokeEntry(hit.RawEntry, closeAfter: true);
                     return (invoked, $"{hit.Path} [{hit.Action}]", (string?)null);
                 }
 
                 var disabledHit = FindMatchingMenuEntry(entries, candidateActionIds, fallbackKeywords, matchEntry, enabledOnly: false);
+                if (personId is { } target && disabledHit is not null &&
+                    disabledHit.RawEntry.Kind == SI.UI.MenuDescription.EntryKind.Item)
+                    disabled ??= (target, disabledHit.Action, disabledHit.Path);
                 NativeContextMenuHelper.CloseMenu();
 
                 string? dMsg = null;
@@ -373,8 +380,11 @@ internal static class NativeFormAndPersonHelper
                 }
 
                 if (personId.HasValue && entries.Any(e => !e.IsFolder && e.Enabled && e.Action == "PlayerCancelFutureTransfer"))
+                {
+                    futureTransfer = true;
                     dMsg = (dMsg is null ? "" : dMsg + " ") +
                         "FM27 shows an agreed future transfer for this player. Check the transfer page for the destination and move date.";
+                }
 
                 var enabledItems = entries.Where(e => !e.IsFolder && e.Enabled).ToList();
                 var unique = new List<string>();
@@ -424,16 +434,23 @@ internal static class NativeFormAndPersonHelper
                             FMDialogHandler.Instance?.PressPrimaryButton(null);
                     }, ct);
                 }
-                return (true, matched);
+                return new(true, matched);
             }
 
+            // A handler can throw after starting the action. Do not try another menu
+            // or use an earlier disabled entry to explain an uncertain invocation.
+            if (attempted) return new(false, matched) { InvocationFailed = true };
             if (disabledMsg is not null) disabledDiagnostic ??= disabledMsg;
             if (!string.IsNullOrWhiteSpace(matched) &&
                 (lastDiagnostic is null || lastDiagnostic == "FM27 returned no enabled entries in the menu."))
                 lastDiagnostic = matched;
         }
 
-        return (false, disabledDiagnostic ?? lastDiagnostic ?? "FM27 returned no enabled entries in the menu.");
+        return new(false, disabledDiagnostic ?? lastDiagnostic ?? "FM27 returned no enabled entries in the menu.")
+        {
+            Disabled = disabled,
+            HasFutureTransfer = futureTransfer
+        };
     }
 
     private static NativeMenuEntry? FindMatchingMenuEntry(

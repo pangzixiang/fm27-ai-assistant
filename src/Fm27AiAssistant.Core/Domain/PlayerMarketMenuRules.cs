@@ -24,6 +24,11 @@ public static class PlayerMarketMenuRules
             dialog.Title.Contains("release", StringComparison.OrdinalIgnoreCase));
     }
 
+    public static bool IsDisabledFor(PersonMenuResult result, int playerId, string operation) =>
+        !result.Ok && !result.InvocationFailed && playerId > 0 &&
+        result.Disabled is { } entry && entry.PersonId == playerId &&
+        !string.IsNullOrWhiteSpace(entry.Path) && Matches(operation, entry.Action, entry.Path);
+
     public static bool Matches(string operation, string action, string path)
     {
         if (operation == "release_free") return action == "PersonReleaseClubFreeTransfer";

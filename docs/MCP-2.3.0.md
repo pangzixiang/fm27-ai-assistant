@@ -2,6 +2,12 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.21 的转会回读
+
+`propose_transfer_action(section="player_status", ...)` 的 `transfer_list`、`unlist`、`loan_list`、`offer_to_clubs` 会在球员本人菜单上查找指定动作。明确置灰且没有尝试调用时，回执为 `Rejected`、`submittedToGame=false`，步骤的 `readbackBefore` 包含菜单路径和动作。先核对球员状态、已有报价和邮件。置灰本身无法证明已挂牌、已成交或转会窗关闭。查不到菜单或调用结果不明时检查原回执和游戏现场，勿重复提交。
+
+`get_transfers_and_contracts(section="offers")` 优先从同一行的俱乐部列读对方名称。行内可接受、拖延或谈判时按来价处理，保留 `reject`。己方主动报价等待回复时仍可能提供 `withdraw`。这两个指令共用一个原生按钮。点击前若发现方向已变，返回 `Stale` 并要求重新读取报价。合同阶段的 `ContractOffered` 表示等待球员决定。报价操作前重读行号、球员和对方俱乐部。新报价用 `section="bid"` 并省略 `operation`。
+
 ## 2.3.20 的名单保护
 
 `propose_setup_wizard(target="tactics", quick_pick=false, ...)` 用于建战术，默认不触发快速挑选。建备选阵前读 `get_tactics(section="overview")`，记下空槽、已有战术、首发和替补。换阵可改变球员站位。建好后回读新槽、两阶段阵型及首发、替补各自的球员编号，再按比赛需要调整站位和角色。

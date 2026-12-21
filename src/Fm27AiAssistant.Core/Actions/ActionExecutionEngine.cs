@@ -249,7 +249,8 @@ public sealed class ActionExecutionEngine
                     $"「{step.Title}」已提交但暂无法确认生效状态（{applyResult.Message}），已停止后续操作并在重试前优先回读。",
                 VerificationStatus.Stale =>
                     $"「{step.Title}」的游戏状态已变化（{applyResult.Message}），请重新生成提案。",
-                VerificationStatus.Rejected when step.Kind == AssistantActionKind.InitializeTacticAndLineup =>
+                VerificationStatus.Rejected when step.Kind is AssistantActionKind.InitializeTacticAndLineup
+                    or AssistantActionKind.ManagePlayerTransferStatus =>
                     $"「{step.Title}」已拒绝。{applyResult.Message}",
                 _ =>
                     $"应用「{step.Title}」失败：{applyResult.Message}"

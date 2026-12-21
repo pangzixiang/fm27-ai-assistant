@@ -888,6 +888,30 @@ class Reports(unittest.TestCase):
         ((_, info),) = missing(self.messages).values()
         self.assertIn("request_id=r2 ", info)
 
+    def test_disabled_listing_does_not_mask_a_separate_failed_listing(self):
+        tool = "propose_transfer_action"
+        args = {
+            "section": "player_status",
+            "operation": "transfer_list",
+            "player_id": 42,
+        }
+        for pid, status in (("1111111111", "Rejected"), ("2222222222", "Failed")):
+            self.call(tool, args, {"status": "Processing", "proposalId": pid})
+            self.call(
+                "check_proposal",
+                {"proposal_id": pid},
+                {
+                    "proposalId": pid,
+                    "status": status,
+                    "steps": [{"status": status, "submittedToGame": False}],
+                },
+            )
+            if status == "Rejected":
+                self.assertFalse(missing(self.messages))
+        self.assertEqual(
+            list(missing(self.messages)), [(tool, "transfer_list", "Failed")]
+        )
+
     def test_failures_without_proposal_ids_still_keep_each_target(self):
         for n in (1, 2):
             self.call(

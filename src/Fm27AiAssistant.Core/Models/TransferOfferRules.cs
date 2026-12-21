@@ -96,22 +96,29 @@ public static class TransferOfferRules
         string FeeSummary,
         string CounterpartyClub);
 
+    // FM27 uses one CancelReject button for two opposite operations.
+    private static bool HasBidResponse(IEnumerable<string> actions) =>
+        actions.Any(a => a.Equals("accept", StringComparison.OrdinalIgnoreCase) ||
+                         a.Equals("negotiate", StringComparison.OrdinalIgnoreCase) ||
+                         a.Equals("stall", StringComparison.OrdinalIgnoreCase));
+
+    public static string SharedButtonOperation(IEnumerable<string> enabledActions) =>
+        HasBidResponse(enabledActions) ? "reject" : "withdraw";
+
     public static TransferActivityRowClassification ClassifyTransferActivityRow(
         string? leftSubtitle,
         IReadOnlyList<string> rowTexts,
         string? feeLinkText,
         IReadOnlyList<string> enabledActions,
         bool hasOutgoingHeaderBadge,
-        string? playerName = null)
+        string? playerName = null,
+        IReadOnlyList<string>? clubCell = null)
     {
         var subtitle = (leftSubtitle ?? string.Empty).Trim();
         var texts = rowTexts ?? Array.Empty<string>();
         var rawActions = enabledActions ?? Array.Empty<string>();
 
-        var hasAcceptOrNegotiate = rawActions.Any(a =>
-            string.Equals(a, "accept", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(a, "negotiate", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(a, "stall", StringComparison.OrdinalIgnoreCase));
+        var hasAcceptOrNegotiate = HasBidResponse(rawActions);
         var onlyCancelReject = rawActions.Count > 0 && !hasAcceptOrNegotiate &&
                                rawActions.All(a => string.Equals(a, "reject", StringComparison.OrdinalIgnoreCase) ||
                                                    string.Equals(a, "withdraw", StringComparison.OrdinalIgnoreCase));
@@ -131,11 +138,11 @@ public static class TransferOfferRules
                                  (feeLinkText?.Contains("合同被拒", StringComparison.OrdinalIgnoreCase) ?? false) ||
                                  (feeLinkText?.Contains("Contract Rejected", StringComparison.OrdinalIgnoreCase) ?? false);
 
-        var isOutgoing = hasOutgoingHeaderBadge ||
-                         (!string.IsNullOrEmpty(subtitle) && OutgoingSubtitles.Contains(subtitle)) ||
-                         hasFreeTransferText ||
-                         hasContractText ||
-                         onlyCancelReject;
+        // Outgoing player movement can still have an incoming bid. The response
+        // buttons on this offer take precedence over the shared player header.
+        var isOutgoing = !hasAcceptOrNegotiate &&
+                         (hasOutgoingHeaderBadge || OutgoingSubtitles.Contains(subtitle) ||
+                          hasFreeTransferText || hasContractText || onlyCancelReject);
 
         var direction = isOutgoing ? "Outgoing" : "Incoming";
 
@@ -143,7 +150,7 @@ public static class TransferOfferRules
             ? feeLinkText.Trim()
             : ExtractFeeAndWageSummary(texts);
 
-        var club = ExtractCounterpartyClub(texts, feeSummary, playerName, hasFreeTransferText);
+        var club = ExtractCounterpartyClub(clubCell ?? texts, feeSummary, playerName, hasFreeTransferText);
 
         var normalizedActions = isOutgoing
             ? rawActions.Select(a => string.Equals(a, "reject", StringComparison.OrdinalIgnoreCase) ? "withdraw" : a)
@@ -238,7 +245,7 @@ public static class TransferOfferRules
         foreach (var raw in texts)
         {
             var t = raw.Trim();
-            if (string.IsNullOrEmpty(t)) continue;
+            if (t is "" or "-" or "—" or "–" || t.Contains('%') || t.Contains('％')) continue;
             if (!string.IsNullOrEmpty(feeSummary) && feeSummary.Contains(t, StringComparison.OrdinalIgnoreCase)) continue;
             if (!string.IsNullOrEmpty(playerName) && string.Equals(t, playerName, StringComparison.OrdinalIgnoreCase)) continue;
             if (t.StartsWith("+", StringComparison.Ordinal) || t.Contains('€') || t.Contains('£') || t.Contains('$')) continue;

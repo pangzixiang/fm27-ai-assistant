@@ -7,6 +7,32 @@ namespace Fm27AiAssistant.Core.Tests;
 public class PlayerMarketMenuRulesTests
 {
     [Theory]
+    [InlineData("transfer_list", "转会>转会状态>列入转会名单")]
+    [InlineData("loan_list", "Transfer>Loan Status>Available for Loan")]
+    [InlineData("unlist", "Transfer>Transfer Status>Not Set")]
+    public void DisabledStatusRequiresExactPlayerChoiceAndNoAttempt(string operation, string path)
+    {
+        const string action = "PersonSetPlayersTransferStatus";
+        var result = new PersonMenuResult(false, "localized message") { Disabled = (42, action, path) };
+        Assert.True(PlayerMarketMenuRules.IsDisabledFor(result, 42, operation));
+        Assert.False(PlayerMarketMenuRules.IsDisabledFor(result, 43, operation));
+        Assert.False(PlayerMarketMenuRules.IsDisabledFor(result with { Ok = true }, 42, operation));
+        Assert.False(PlayerMarketMenuRules.IsDisabledFor(result with { InvocationFailed = true }, 42, operation));
+        Assert.False(PlayerMarketMenuRules.IsDisabledFor(result with { Disabled = (42, action, "转会>转会报价选项>接受所有转会报价") }, 42, operation));
+        Assert.False(PlayerMarketMenuRules.IsDisabledFor(result with { Disabled = (42, "Other", path) }, 42, operation));
+    }
+
+    [Fact]
+    public void MissingMenuOrFreeTextDoesNotProveTheActionIsDisabled()
+    {
+        var result = new PersonMenuResult(false, "Matching action is DISABLED");
+        Assert.False(PlayerMarketMenuRules.IsDisabledFor(result, 42, "transfer_list"));
+        var offer = result with { Disabled = (42, "PersonOfferToClubs", "转会>通过TransferRoom推荐给其他俱乐部") };
+        Assert.True(PlayerMarketMenuRules.IsDisabledFor(offer, 42, "offer_to_clubs"));
+        Assert.False(PlayerMarketMenuRules.IsDisabledFor(offer, 42, "transfer_list"));
+    }
+
+    [Theory]
     [InlineData("transfer_list", "转会>转会状态>列入转会名单", true)]
     [InlineData("transfer_list", "转会>转会报价选项>接受所有转会报价", false)]
     [InlineData("transfer_list", "转会>设定转会状态", false)]

@@ -563,7 +563,8 @@ internal static partial class NativeClubAndTransfers
                     row.FeeText,
                     enabledActions,
                     hasOutgoingBadge,
-                    playerName);
+                    playerName,
+                    ReadTransferClubCell(row.Container));
 
                 results.Add(new TransferOfferEntry
                 {
@@ -583,6 +584,28 @@ internal static partial class NativeClubAndTransfers
         }
         catch { }
         return results;
+    }
+
+    // UI traversal order is not column order. A clause or dash can precede
+    // the club, and recycled cells must be matched by their bound row.
+    private static List<string>? ReadTransferClubCell(VisualElement row)
+    {
+        if (NativeUiTableHelper.RowOf(row) is not { } bound ||
+            bound.Table.TryCast<StreamedTable>()?.m_columns is not { } columns) return null;
+        for (var i = 0; i < columns.Count; i++)
+        {
+            if (columns[i] is not { ColumnID: "offer-club-and-transfer-type" } column) continue;
+            if (column.Cells is not { } cells) return [];
+            for (var j = 0; j < cells.Count; j++)
+            {
+                if (cells[j] is not { } cell || !NativeUiTableHelper.IsShown(cell)) continue;
+                if (NativeUiTableHelper.RowOf(cell) is { } owner &&
+                    owner.Table.Pointer == bound.Table.Pointer && owner.Index == bound.Index)
+                    return CollectReadableTexts(cell, maxCount: 6);
+            }
+            return [];
+        }
+        return null;
     }
 
     private static List<TransferOfferUiRow> CollectTransferOfferUiRowsOnMainThread()
@@ -692,29 +715,23 @@ internal static partial class NativeClubAndTransfers
         return string.Empty;
     }
 
-    internal static bool TryClickTransferOfferActionRowOnMainThread(string op, int? targetRowIndex)
+    private enum OfferClick { NotReady, Stale, Clicked }
+
+    private static OfferClick TryClickTransferOfferActionRowOnMainThread(string op, int? targetRowIndex)
     {
         var rows = CollectTransferOfferUiRowsOnMainThread();
-        if (targetRowIndex.HasValue && targetRowIndex.Value >= 0 && targetRowIndex.Value < rows.Count)
+        var key = op == "withdraw" ? "reject" : op;
+        for (var index = 0; index < rows.Count; index++)
         {
-            var row = rows[targetRowIndex.Value];
-            if (row.EnabledButtons.TryGetValue(op, out var btn) && btn.enabledInHierarchy)
-            {
-                btn.SimulateButtonClick(false);
-                return true;
-            }
-            return false;
+            if (targetRowIndex.HasValue && index != targetRowIndex.Value) continue;
+            var buttons = rows[index].EnabledButtons;
+            if (!buttons.TryGetValue(key, out var btn) || !btn.enabledInHierarchy) continue;
+            if (key == "reject" && TransferOfferRules.SharedButtonOperation(buttons.Keys) != op)
+                return OfferClick.Stale;
+            btn.SimulateButtonClick(false);
+            return OfferClick.Clicked;
         }
-
-        foreach (var row in rows)
-        {
-            if (row.EnabledButtons.TryGetValue(op, out var btn) && btn.enabledInHierarchy)
-            {
-                btn.SimulateButtonClick(false);
-                return true;
-            }
-        }
-        return false;
+        return OfferClick.NotReady;
     }
 
     internal static string? ClassifyTransferOfferButton(string eventDesc, string label)
@@ -2220,7 +2237,7 @@ internal static partial class NativeClubAndTransfers
                 entry.Name.EndsWith(" " + label, StringComparison.OrdinalIgnoreCase) ||
                 entry.Name.Equals("转到" + label, StringComparison.OrdinalIgnoreCase) ||
                 entry.Name.Equals("移至" + label, StringComparison.OrdinalIgnoreCase));
-        Task<(bool Ok, string MatchedEntry)> Check() => NativeFormAndPersonHelper.InvokePersonContextActionAsync([], [], ct,
+        Task<PersonMenuResult> Check() => NativeFormAndPersonHelper.InvokePersonContextActionAsync([], [], ct,
             personId: player.PlayerId, matchEntry: Matches, readSelectedOnly: true);
         if (availability && (await Check()).Ok)
             return new GameActionApplyResult { ObservedStatus = VerificationStatus.Applied, Message = "Availability already selected." };

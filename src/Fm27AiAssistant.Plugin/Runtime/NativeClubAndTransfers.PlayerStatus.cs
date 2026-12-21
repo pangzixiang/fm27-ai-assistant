@@ -92,13 +92,22 @@ internal static partial class NativeClubAndTransfers
         if (!await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, status.Name, ct))
             return Fail($"Could not open the profile for {status.Name} ({playerId}).");
         bool Match(NativeMenuEntry entry) => PlayerMarketMenuRules.Matches(operation, entry.Action, entry.Path);
-        var (ok, detail) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync([], [], ct,
+        var menu = await NativeFormAndPersonHelper.InvokePersonContextActionAsync([], [], ct,
             matchEntry: Match, personId: playerId);
-        if (!ok && detail == "FM27 returned no enabled entries in the menu.")
-            (ok, detail) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync([], [], ct,
+        if (!menu.Ok && menu.MatchedEntry == "FM27 returned no enabled entries in the menu.")
+            menu = await NativeFormAndPersonHelper.InvokePersonContextActionAsync([], [], ct,
                 matchEntry: Match, personId: playerId, verifiedShortcut: true);
-        if (!ok && (status.HasFutureTransfer == true || detail.Contains("agreed future transfer", StringComparison.Ordinal)))
+        var (ok, detail) = menu;
+        if (menu.InvocationFailed)
+            return Fail($"Could not verify invocation of {detail} for {status.Name} ({playerId}). Check transfer activity before retrying.");
+        if (!ok && (status.HasFutureTransfer == true || menu.HasFutureTransfer))
             return RejectRecruitment($"FM27 did not enable {operation} for {status.Name} ({playerId}), who has an agreed future transfer. Check the transfer page for the destination and move date.");
+        if (PlayerMarketMenuRules.IsDisabledFor(menu, playerId, operation) && menu.Disabled is { } disabled)
+            return RejectRecruitment($"FM27 disabled {operation} for {status.Name} ({playerId}). " +
+                $"No action submitted. Check the player's transfer status and existing offers before making another request.") with
+            {
+                ReadbackBefore = $"{disabled.Path} [{disabled.Action}] enabled=false"
+            };
         if (!ok) return Fail($"FM27 did not enable {operation} for {status.Name} ({playerId}). {detail}");
         if (offer) return await SendPlayerOfferAsync(playerId, price, ct);
 

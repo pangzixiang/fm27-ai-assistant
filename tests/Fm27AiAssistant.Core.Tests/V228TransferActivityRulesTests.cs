@@ -85,6 +85,42 @@ public sealed class V228TransferActivityRulesTests
         Assert.Equal("莱切", result.CounterpartyClub);
     }
 
+    [Theory]
+    [InlineData("accept")]
+    [InlineData("negotiate")]
+    [InlineData("stall")]
+    public void RowResponseBeatsAnOutgoingPlayerHeaderAndOfferMadeSubtitle(string response)
+    {
+        var result = TransferOfferRules.ClassifyTransferActivityRow(
+            "开出报价", ["下次出售纯利润20%", "转会", "开出报价"], "开出报价 €3900万 (€5900万)",
+            [response, "reject"], true, clubCell: ["利物浦", "转会"]);
+        Assert.Equal("reject", TransferOfferRules.SharedButtonOperation([response, "reject"]));
+        Assert.Equal("利物浦", result.CounterpartyClub);
+        Assert.Equal("Incoming", result.Direction);
+        Assert.True(result.MustRespond);
+        Assert.Contains(response, result.AvailableActions);
+        Assert.Contains("reject", result.AvailableActions);
+        Assert.DoesNotContain("withdraw", result.AvailableActions);
+        Assert.DoesNotContain("awaiting reply", result.Status);
+    }
+
+    [Fact]
+    public void ClauseAndPlaceholdersAreNotClubsAndAnEmptyClubCellIsRespected()
+    {
+        string[] row = ["-", "下次出售纯利润20%", "拜耳04", "转会"];
+        var outgoing = TransferOfferRules.ClassifyTransferActivityRow(
+            "开出报价", row, "开出报价 €1500万", ["reject"], true);
+        Assert.Equal("withdraw", TransferOfferRules.SharedButtonOperation(["reject"]));
+        Assert.Equal("拜耳04", outgoing.CounterpartyClub);
+        Assert.Equal(new[] { "withdraw" }, outgoing.AvailableActions);
+        Assert.False(outgoing.MustRespond);
+        var pending = TransferOfferRules.ClassifyTransferActivityRow(
+            "合同", row, "合同 €3900万", [], true, clubCell: []);
+        Assert.Empty(pending.CounterpartyClub);
+        Assert.StartsWith("ContractOffered", pending.Status);
+        Assert.False(pending.MustRespond);
+    }
+
     [Fact]
     public void TransferActivityNoteExplainsOutgoingAsyncPendingSignings()
     {

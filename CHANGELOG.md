@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.21] - 2026-12-21
+
+- 核对球员编号和菜单项。挂牌、撤牌、挂牌外租和向俱乐部推荐遇到明确置灰时，返回 `Rejected` 和菜单证据。保留菜单缺失和调用失败的故障记录。
+- 转会活动按行读取俱乐部，过滤分成条款和占位符。可接受、拖延或谈判的来价保留回应动作，避免把拒绝解释成撤回。
+
 ## [2.3.20] - 2026-12-21
 
 - 战术向导的 `quick_pick` 默认值改为 `false`。已有首发或替补时，显式要求快速挑选会在操作前被拒绝。防止休赛期快速挑选清空整份名单。
