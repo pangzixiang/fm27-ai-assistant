@@ -2072,10 +2072,25 @@ internal static partial class NativeClubAndTransfers
     private static int? ReadContractPlayerId(HashSet<string> paths, string? reportName, ref bool bound)
     {
         if (paths.Count != 1 || string.IsNullOrWhiteSpace(reportName)) return null;
-        var path = paths.Single();
-        if (BindingAccess.TryGetValue(path)?.Get()?.TryCast<PersonReference>() is null) return null;
+        if (BindingAccess.TryGetValue(paths.Single())?.Get()?.TryCast<PersonReference>() is not { } player)
+            return null;
+
+        // Only the current button supplies the client. Give each reference its own stable node
+        // so a recycled panel cannot lose its bindings or return the previous player's fields.
+        var reference = player.CombinedIndexAndType;
+        var path = ContractNegotiationRules.ContractIdentityPath(GameStateReader.PullGen, reference);
+        var pinned = BindingAccess.TryGetValue(path);
+        if (pinned is null)
+        {
+            if (!BindingAccess.TrySetNode(path, TypedValue.Create(player))) return null;
+            bound = true;
+            pinned = BindingAccess.TryGetValue(path);
+        }
+        if (pinned?.Get()?.TryCast<PersonReference>()?.CombinedIndexAndType != reference) return null;
+
         var id = BindingAccess.TryReadOrBindString(path + ".UniqueId", ref bound);
         var name = BindingAccess.TryReadOrBindString(path + ".Name", ref bound);
+        bound |= string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(name);
         return ContractNegotiationRules.VerifiedPanelId(reportName, name, id);
     }
 

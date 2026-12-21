@@ -4,6 +4,10 @@
 
 An MCP server for Football Manager 27 on Windows. Open the game from Steam and use your own agent session for game data and previews. After you confirm a change, the MCP submits it and reads back the result from FM27.
 
+## v2.3.18
+
+Contract talks now retain the correct `playerId` when FM27 reuses the panel for another player. Check the player's ID and full name before confirming promises.
+
 ## v2.3.17
 
 Pick an unused substitute from the live `bench`. A substitute who comes off stays off the list through extra time. Check `usedSubstituteIds` for players who have already come on.

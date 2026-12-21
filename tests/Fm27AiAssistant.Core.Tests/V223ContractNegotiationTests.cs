@@ -44,6 +44,32 @@ public sealed class V223ContractNegotiationTests
     }
 
     [Fact]
+    public void RecycledContractPanelKeepsSeparateBindingsPerClientAndSave()
+    {
+        var first = ContractNegotiationRules.ContractIdentityPath(7, 31);
+        var second = ContractNegotiationRules.ContractIdentityPath(7, 32);
+        Assert.NotEqual(first, second);
+        Assert.Equal(second, ContractNegotiationRules.ContractIdentityPath(7, 32));
+        Assert.NotEqual(second, ContractNegotiationRules.ContractIdentityPath(8, 32));
+    }
+
+    [Fact]
+    public void SwitchingContractClientsNeedsFreshIdAndFullReportName()
+    {
+        const string current = "马尔科·奥雷利奥·索萨";
+        const string previous = "乔希·彭伯顿";
+        Assert.Null(ContractNegotiationRules.VerifiedPanelId(current, null, null));
+        Assert.Null(ContractNegotiationRules.VerifiedPanelId(current, current, ""));
+        Assert.Null(ContractNegotiationRules.VerifiedPanelId(current, previous, "2002091179"));
+        var id = ContractNegotiationRules.VerifiedPanelId(current, current, "2002116112");
+        Assert.Equal(2002116112, id);
+        var panel = new ContractNegotiationSnapshot { IsActive = true, PlayerName = current, PlayerId = id };
+        Assert.False(ContractNegotiationRules.MatchesTarget(panel, 2002091179, current));
+        Assert.False(ContractNegotiationRules.MatchesTarget(panel, id, previous));
+        Assert.True(ContractNegotiationRules.MatchesTarget(panel, id, current));
+    }
+
+    [Fact]
     public void InboxNegotiationUsesLiveIdAndCannotBorrowANamesakesSubmission()
     {
         const string name = "奥贝德·恩卡姆巴迪奥";

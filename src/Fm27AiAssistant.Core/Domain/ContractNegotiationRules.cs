@@ -45,6 +45,11 @@ public static class ContractNegotiationRules
         return match.Success ? match.Groups[1].Value + "._remap0" : null;
     }
 
+    // FM recycles the same contract remapper across talks. Its temporary children disappear
+    // on close, while our binding registrations last for the entire save generation.
+    public static string ContractIdentityPath(int generation, int combinedIndexAndType) =>
+        $"fm27ai.g{generation}.contract.client{combinedIndexAndType:X8}";
+
     public static int? VerifiedPanelId(string? reportName, string? clientName, string? clientId) =>
         SamePlayer(reportName, clientName) && int.TryParse(clientId, out var id) && id > 0 ? id : null;
 

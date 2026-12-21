@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.18] - 2026-12-21
+
+- 修复连续谈判时游戏复用合同面板，导致 `playerId` 缺失、无法确认承诺的问题。按当前存档和合同按钮指向的球员分别读取编号及姓名，核对报告全名后才允许操作。
+
 ## [2.3.17] - 2026-12-21
 
 - 修复替补被换下后重新出现在换人候选名单的问题。单笔和批量换人都会在提交前检查本场出场记录和待生效名单。比赛状态与事件等待回执增加 `usedSubstituteIds`。

@@ -2,6 +2,12 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.18 的合同面板
+
+连续谈判时，FM27 可能把同一面板位置分配给另一名球员。插件从当前合同按钮取得会谈对象，按存档和球员分别绑定编号和姓名。只有唯一对象的正数编号和报告全名核对通过后，打开的面板才返回 `playerId`。
+
+`start_renewal` 后用 `get_transfers_and_contracts(section="contract_negotiation", allow_navigation=false)` 核对当前阶段、编号和全名。若身份仍未确认，保留面板并重读。遇到目标不符时停止操作。已提交的报价无需重发。
+
 ## 2.3.17 的临场换人
 
 `get_live_match_state` 和 `wait_for_match_event.liveState` 的 `usedSubstituteIds` 列出本场已确认出场的替补，包括仍在场上和后来被换下的球员。后者不能二次上场。换下仍在场上的替补时，照常用该球员在 `lineup` 中的球员 ID 和实时槽位。加时增加换人名额时，已出场记录仍有效。
