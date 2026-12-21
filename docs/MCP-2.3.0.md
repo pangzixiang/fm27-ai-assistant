@@ -4,7 +4,7 @@
 
 ## 2.3.19 的推荐条款
 
-球员续约进入 `Terms` 且有“推荐条款”时，`propose_contract_offer(operation="submit_offer", player_id=编号, player_name=全名, wage=165000, length_years=5)` 可以显式核对当前周薪和年限。仅在当前合同的 `wage-term` 数值框和 `negotiation.enddate` 选项中匹配请求，忽略其他金额和日期中的年份。先核实两项，再修改不同值，点击前重读。仅在经纪人接受、阶段为 `ReadyToFinalize` 且条款符合授权时另行 `finalize`。
+球员续约进入 `Terms` 且有“推荐条款”时，`propose_contract_offer(operation="submit_offer", player_id=编号, player_name=全名, wage=165000, length_years=5)` 可以显式核对当前周薪和年限。仅在当前合同的 `wage-term` 数值框和 `negotiation.enddate` 选项中匹配请求，忽略其他金额和日期中的年份。先核实两项，再修改不同值，点击前重读。`submit_offer` 返回 `Applied` 只说明已向经纪人提出条款。即使进入 `ReadyToFinalize`，经纪人也可能重申原有条件。先复核回应中的周薪、年限和其他条款，完全符合授权时才另行 `finalize`。
 
 无面板时只能查到本进程最近操作的合同。切换球员或重启后，`stage=None`、`isActive=false` 或原合同尚未更新，均不足以判断旧报价已经失效。先查提交回执、收件箱和合同。没有明确结果时先等待或复查，避免重复报价。
 

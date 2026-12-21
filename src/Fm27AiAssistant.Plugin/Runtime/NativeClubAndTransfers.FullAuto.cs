@@ -1662,12 +1662,19 @@ internal static partial class NativeClubAndTransfers
 
             if (afterSubmit.Stage == "ReadyToFinalize")
             {
+                // The confirm button can also follow a counteroffer that restores earlier terms.
+                // Applied confirms Suggest Terms only. Check the agent's draft before advising a deal.
+                var matches = await MainThreadDispatcher.RunAsync(() => StillSamePlayer() &&
+                    NativeFormAndPersonHelper.CheckContractTerms(wage, lengthYears, edit: false), ct);
+                var review = matches
+                    ? "Review every returned term. Only finalize separately if the complete deal is authorized."
+                    : "The returned draft differs from the request or could not be verified. Do not finalize. Re-read contract_negotiation and review the agent's reply.";
                 return new GameActionApplyResult
                 {
                     Submitted = true,
                     ObservedStatus = VerificationStatus.Applied,
                     ReadbackAfter = "ReadyToFinalize",
-                    Message = $"Agent accepted the proposed terms for '{activePlayer}'{FormatContractDetailsSuffix(afterSubmit)}. Call propose_contract_offer(operation=\"finalize\") next to confirm and submit the offer."
+                    Message = $"Terms sent for '{activePlayer}'. FM27 returned a draft for review{FormatContractDetailsSuffix(afterSubmit)}. {review}"
                 };
             }
 

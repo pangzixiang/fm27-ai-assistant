@@ -234,6 +234,16 @@ public sealed class V223ContractNegotiationTests
     }
 
     [Fact]
+    public void AgentCanReturnPreviousTermsDespiteAnEnabledConfirmButton()
+    {
+        string[] choices = ["4 年 (2034年6月 - 2038年6月)", "5 年 (2034年6月 - 2039年6月)"];
+        var before = ContractNegotiationRules.PlanTermEdits(170000, 4, 170000, 0, choices);
+        Assert.True(before is { ChangeWage: false, SelectLength: null });
+        var after = ContractNegotiationRules.PlanTermEdits(170000, 4, 165000, 1, choices);
+        Assert.True(after is { ChangeWage: true, SelectLength: 0 });
+    }
+
+    [Fact]
     public void OnlyRequestedContractFieldsAreEdited()
     {
         var wage = ContractNegotiationRules.PlanTermEdits(165000, null, 155000, null, []);
