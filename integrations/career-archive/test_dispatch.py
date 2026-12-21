@@ -138,6 +138,119 @@ def interrupted_match(request):
 
 
 class ProofTests(unittest.TestCase):
+    def test_continuation_means_an_unambiguous_player_instruction(self):
+        for text in [
+            "继续",
+            "  继续！ ",
+            "请继续工作。",
+            "请你继续执教",
+            "接着来",
+            "接着干吧",
+            "往下跑",
+            "往下走",
+            "接着做",
+            "继续推进赛程",
+            "继续你刚才没做完的工作",
+            "继续上一轮",
+            "继续刚才的比赛",
+            "继续执行之前的任务",
+            "接着上次的任务",
+            "恢复自动执教",
+            "恢复自动续接",
+            "麻烦你接着踢",
+            "帮我把刚才的比赛踢完",
+            "把剩下的做完",
+            "接着把这场比赛打完",
+            "继续踢完这场比赛",
+            "续上",
+            "续上刚才的进度",
+            "刚才掉线了，请从断点接着跑",
+            "从刚才断的地方接着做",
+            "从刚才中断的地方继续",
+            "从中断处继续执行",
+            "从上次停下的位置继续",
+            "按原计划往下进行",
+            "让她接着带队",
+            "模型 API 中断了，接着干",
+            "自动接着踢吧",
+            "继续干下去",
+            "把刚才的工作接上",
+            "恢复工作",
+            "keep going",
+            "Resume",
+            "Please carry on!",
+            "continue where you left off",
+            "Pick up from where we left off",
+            "接着干活",
+            "继续踢下去",
+            "继续自动托管",
+            "恢复托管",
+            "接着模拟比赛",
+            "请接着之前的进度执行",
+            "继续往下做",
+            "断了，续接吧",
+            "继续刚刚中断的任务",
+            "接着往下踢",
+            "从上次停下的地方接着干活",
+            "照原计划执行下去",
+            "往下继续",
+            "把之前没做完的事情做完",
+            "接着上次的继续",
+            "按原计划执行",
+            "继续完成未完成的工作",
+            "再继续工作吧",
+            "重新续接",
+            "请恢复自动执教",
+            "继续上次未完成的任务",
+            "请你接着干",
+            "继续上一场比赛",
+            "keep it going",
+            "please pick up where you left off",
+        ]:
+            with self.subTest(command=text):
+                self.assertTrue(proof.continuation_request(text))
+        for text in [
+            "先别继续",
+            "不要再继续了",
+            "暂停自动执教",
+            "继续前先暂停",
+            "先暂停一下再继续",
+            "可以继续吗？",
+            "可以继续吗",
+            "继续？",
+            "继续了吗",
+            "现在继续了吗",
+            "为什么没有继续",
+            "怎么让它接着跑",
+            "等我让你继续",
+            "他说继续",
+            "上一段说的是“继续”",
+            "‘接着做’",
+            "把‘继续工作’写进去",
+            "如果赢了就继续",
+            "继续，但不要自动续接",
+            "接着来，先换个存档",
+            "接着踢到月底停止",
+            "换个档接着来",
+            "重开比赛",
+            "再来一遍",
+            "不打了",
+            "你好",
+            "好",
+            "准备好了",
+            "恢复出厂设置",
+            "resume?",
+            "should we keep going",
+            "do not continue",
+            "continue if approved",
+            "continue and quit",
+            "",
+            None,
+            0,
+        ]:
+            with self.subTest(other=text):
+                self.assertFalse(proof.continuation_request(text))
+
     def test_continuation_requires_all_pairs_and_preserves_request_identity(self):
         request = "fm27-site-" + "a" * 32
         before, after, _ = interrupted_match(request)
@@ -910,7 +1023,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.tick()["phase"], "waiting")
         self.follow(after[:2], outcome="interrupted")
         self.assertEqual(self.tick()["phase"], "waiting")
-        self.follow(after[2:], text="请继续工作。")
+        self.follow(after[2:], text="从刚才断的地方接着做")
         new = self.tick()
         self.assertEqual((new["phase"], new["source_seq"]), ("queued", 8))
         self.send.assert_not_called()
@@ -969,7 +1082,7 @@ class QueueTests(unittest.TestCase):
 
     def test_two_player_turns_use_only_latest_verified_save(self):
         self.follow(self.interrupt("interrupted"))
-        self.follow(outcome=None)
+        self.follow(text="接着来吧", outcome=None)
         self.assertEqual(self.tick()["phase"], "waiting")
         self.live.assert_not_called()
         self.write_receipts(self.later_match())

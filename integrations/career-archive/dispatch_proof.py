@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import unicodedata
 from contextlib import closing
 from itertools import pairwise
 from pathlib import Path
@@ -423,10 +424,48 @@ def verify_continued_writes(segments, request, branch, filename):
 
 
 INTERRUPTED = ("failed", "interrupted")
-CONTINUE_TEXT = re.compile(
-    r"(?:(?:请|麻烦你)?(?:继续|接着)(?:刚才的|你的)?(?:工作|执教|游戏|比赛|推进|跑|做)?(?:吧|一下)?|continue|resume)[。.!！]*",
-    re.IGNORECASE,
+# Interpret an entire player command. A mention inside a question, quotation,
+# negation or another instruction must not let a paused job through.
+_TASK = (
+    r"(?:你)?(?:刚才|刚刚|之前|上次|前面|原来|原先|上一个|上个|上一场|上一轮|这轮|本轮)?"
+    r"(?:尚未完成|还没做完|没做完|没干完|未完成|没完成|中断|被打断|断掉|断开|剩下|正在做|在做)?的?"
+    r"(?:工作|任务|操作|进度|比赛|对局|赛程|生涯|存档|游戏|事情|事|那场比赛|这场比赛|这场|那场|这局|那局|部分)?"
 )
+_ORIGIN = (
+    r"(?:从|回到)?(?:刚才|刚刚|上次|之前|原来|原先)?"
+    r"(?:中断|断掉|断开|停下|暂停|断线|断|停)?的?(?:地方|位置|进度|断点|那里|这里|那儿|这儿|处)"
+)
+_ACTION = r"(?:干活|干|做|来|办|弄|搞|走|跑|打|踢|玩|模拟|托管|带队|执教|工作|比赛|推进|推|执行|处理|进行|完成|管理|运行|打理|操作|续接)"
+_RESUME = r"(?:继续|接着|接下去|接续|续接|续上|接上|接回来|恢复|往下|向下)"
+_CONTINUE_ZH = re.compile(
+    # Optional context and polite forms, e.g. "刚才掉线了，请从断点接着跑".
+    r"(?:(?:刚才|刚刚|又)?(?:模型|模型api|api|网络|会话)?(?:中断|断开|断线|断|掉线|卡住|恢复)了[,。!]?)?"
+    r"(?:(?:好了|好|现在|可以了|那就),?)?(?:麻烦|请|帮我|给我|让)?(?:你|它|他|她|助教)?"
+    rf"(?:(?:{_ORIGIN}|(?:按|按照|照)(?:原|原来|之前|刚才|原定)?的?(?:计划|安排|节奏)),?)?"
+    r"(?:自动|再|重新)?(?:"
+    rf"{_RESUME}(?:自动|正常|直接)?(?:{_ORIGIN})?(?:往下|向下)?(?:{_ACTION}完?)?{_TASK}"
+    rf"|(?:接着|继续)?把{_TASK}(?:(?:接着|继续|往下)?{_ACTION}(?:完|下去|起来)|接上|续上|完成)"
+    rf"|{_ACTION}下去|(?:接着|往下|继续){_TASK}继续"
+    r"|(?:按|照|按照)原计划执行"
+    r")(?:一下|下|下去|起来)?(?:吧|啊|呀|啦|哦|哈)?"
+)
+_CONTINUE_EN = re.compile(
+    r"(?:please )?(?:continue|resume|carry on|go on|keep going|keep it going|keep playing|keep working|pick up)"
+    r"(?: (?:the |your )?(?:work|game|task|match|playing|working|(?:from )?where (?:we|you) left off))?"
+)
+
+
+def continuation_request(text):
+    if not isinstance(text, str) or not 0 < len(text) <= 160:
+        return False
+    value = (
+        " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+        .rstrip("。.!~…")
+        .strip()
+    )
+    return bool(
+        _CONTINUE_EN.fullmatch(value) or _CONTINUE_ZH.fullmatch(value.replace(" ", ""))
+    )
 
 
 def continued_turns(db, chat, original):
@@ -454,8 +493,7 @@ def continued_turns(db, chat, original):
             and first["intent"] == follow["intent"] == "queue"
             and follow["admission_id"] != previous["admission_id"]
             and not (follow["request_id"] or "").startswith("fm27-site-")
-            and isinstance(text, str)
-            and CONTINUE_TEXT.fullmatch(text.strip())
+            and continuation_request(text)
             and follow["status"] != "unknown",
             error,
         )
@@ -467,7 +505,7 @@ def continued_turns(db, chat, original):
             error,
         )
     if rows[-1]["outcome"] in INTERRUPTED:
-        raise Waiting("本轮中断，等待你在原会话发送“继续”。完成保存后将自动续接。")
+        raise Waiting("本轮中断，请在原会话让助教继续工作。完成保存后会自动续接。")
 
     cursor, _ = idle(db, chat, rows[-1]["seq"])
     require(cursor == rows[-1]["seq"], error)
