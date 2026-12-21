@@ -1204,7 +1204,7 @@ class Reports(unittest.TestCase):
                 self.change_field(row, field, value)
                 self.assertTrue(missing(self.messages, **self.round_opts))
 
-    def test_registration_pending_snapshot_must_equal_the_clean_final_page(self):
+    def test_registration_snapshot_preserves_draft_ids_counts_and_rules(self):
         # The check can include the draft while FM waits for the list dialog.
         rules = ["报名人数下限: 2/1 最少 (OK)", "所有球员:  (NOT MET)"]
         snapshot = (
@@ -1244,7 +1244,8 @@ class Reports(unittest.TestCase):
             (13, "data.players.0.isRegistered", False),
             (13, "data.allRulesMet", True),
             (13, "data.allRulesMet", "False"),
-            (13, "data.canConfirm", False),
+            (13, "data.canConfirm", None),
+            (13, "data.canConfirm", 0),
             (13, "data.rules", rules[::-1]),
             (13, "data.rules", [None]),
             (13, "data.rules", None),
@@ -1390,6 +1391,56 @@ class Reports(unittest.TestCase):
         emit(10, request_id="again")
         self.change_field(-1, "requestId", "a" * 32 + ".again")
         read(True)  # 33
+
+    def test_registration_final_controls_can_lock_after_submission(self):
+        # The same dialog and list can end with Confirm enabled (league) or
+        # disabled and no window flag (Champions League).
+        for button, window in (
+            (True, True),
+            (False, None),
+            (False, False),
+            (False, True),
+        ):
+            for revised in (False, True):
+                with self.subTest(button=button, window=window, revised=revised):
+                    if revised:
+                        self.revised_registration(compact=True)
+                    else:
+                        self.registration()
+                        self.change_field(
+                            7,
+                            "steps.0.readbackAfter",
+                            "draft League [1,23], allRulesMet=False, canConfirm=True, selected=2/3, rules=[pending]",
+                        )
+                        self.change_field(12, "allow_navigation", True)
+                        self.change_field(13, "data.allRulesMet", False)
+                        self.change_field(13, "data.rules", ["pending"])
+                    self.change_field(-1, "data.canConfirm", button)
+                    if window is not None or revised:
+                        self.change_field(-1, "data.isWindowOpen", window)
+                    self.assertFalse(missing(self.messages, **self.round_opts))
+                    self.change_field(-1, "data.hasUnconfirmedChanges", True)
+                    self.assertTrue(missing(self.messages, **self.round_opts))
+
+    def test_disabled_confirm_is_not_itself_a_registration_receipt(self):
+        for row, field, value in (
+            (1, "data.canConfirm", False),
+            (11, "data.isWindowOpen", False),
+            (27, "steps.0.submittedToGame", False),
+            (29, "data.activeDialog.body", "提交这个交易吗?"),
+            (30, "expected_dialog_key", "other"),
+            (31, "flowState.mustRespondCount", 1),
+            (33, "data.players.0.isRegistered", False),
+            (33, "data.rules", ["changed"]),
+            (33, "data.competitionName", "Cup"),
+            (33, "data.canConfirm", "False"),
+        ):
+            with self.subTest(row=row, field=field):
+                self.revised_registration()
+                self.change_field(33, "data.canConfirm", False)
+                self.change_field(33, "data.isWindowOpen", None)
+                self.change_field(row, field, value)
+                self.assertTrue(missing(self.messages, **self.round_opts))
 
     def test_revised_registration_needs_both_dialogs_and_exact_final_addition(self):
         for compact, repeat in ((False, False), (False, True), (True, True)):

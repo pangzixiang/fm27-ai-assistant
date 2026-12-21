@@ -317,7 +317,7 @@ def selection(roster):
 
 
 def registration_snapshot_matches(step, page, roster):
-    """Compare an optional in-dialog snapshot only after checking the draft IDs."""
+    """Check the submitted draft against the roster, not the post-dialog button state."""
     after = step.get("readbackAfter")
     if after in (None, ""):
         return True
@@ -325,13 +325,14 @@ def registration_snapshot_matches(step, page, roster):
     met = page.get("allRulesMet")
     if (
         type(met) is not bool
-        or page.get("canConfirm") is not True
+        or type(page.get("canConfirm")) is not bool
         or not isinstance(rules, list)
         or not all(isinstance(rule, str) for rule in rules)
     ):
         return False
-    # Mirror NativeClubAndTransfers. The game may allow confirmation with
-    # allRulesMet=False. The snapshot itself never proves submission.
+    # NativeClubAndTransfers records canConfirm=True while the dialog is
+    # pending. The final button says whether another submission is possible.
+    # The selected IDs, counts and rules must survive the dialog unchanged.
     count = sum(p["isRegistered"] for p in roster.values())
     return after == (
         f"{step['readbackBefore']}, allRulesMet={met}, canConfirm=True, "
@@ -448,7 +449,7 @@ def outside_age_exemption(initial, final, day, age):
 
 
 def full_registration_roster(entry, competition, *, pending):
-    """Require a full scroll of the open competition during its registration window."""
+    """Require a full scroll. Only a pending draft must still be editable."""
     tool, args, result, _ = entry
     page = result.get("data")
     if (
@@ -460,8 +461,10 @@ def full_registration_roster(entry, competition, *, pending):
         and page.get("competitionName") == competition
         and page.get("isPageOpen") is True
         and page.get("hasUnconfirmedChanges") is pending
-        and page.get("isWindowOpen") is True
-        and page.get("canConfirm") is True
+        and (
+            not pending
+            or (page.get("isWindowOpen") is True and page.get("canConfirm") is True)
+        )
     ):
         return registration_roster(page)
 

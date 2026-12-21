@@ -91,6 +91,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 - **报名与球衣号码**：`get_registration_and_numbers(section="registration"|"shirt_numbers")` 与 `propose_registration_and_numbers(section=..., operation="register"|"unregister"|"auto_select"|"confirm"|"assign"|"auto_assign")`。
   - 报名确认返回 `Unverified` 时，先查 `get_game_flow_state`。比赛日再查 `get_match_day_flow`，核对同一阵容名单确认框。只按原授权和当前弹窗编号操作一次，禁止重复报名。提交前后用 `allow_navigation=true` 回读同一赛事的完整名单，核对永久编号与草稿。撤销按钮在编辑前、确认后都可能可用，`hasUnconfirmedChanges=true` 时勾选名单仍待核。按实际比赛、场上阵容和赛后记录另核出场。不得为了验证而改变选人或推进，不能由个人出场推断整队满足全部规则。
   - `allRulesMet=false` 或「所有球员 (NOT MET)」单独出现时不能判定游戏拒绝。核对实际人数与青训要求、确认框、必回状态和最终完整名单。按执教计划决定是否补报球员，先核对离队和年龄豁免。确需新增时，保留原有球员，按编号核对本次新增项和最终名单，分别记录两版结果。原号重查只读原回执，不能代替提交后重新读取报名页。
+  - 每项赛事单独报名。先读必回邮件核对赛事，提案带上实际的 `expected_competition`。弹窗确认后，`canConfirm` 只表示此刻能否再次提交，按钮变灰或不再提供 `isWindowOpen` 都不能单凭这一点判断失败。核对弹窗回执、同一赛事的完整球员编号、人数、规则和待提交状态，不因按钮变化重发。
 - **训练**：
   - 查：`get_training(section="overview"|"week_styles"|"coaches"|"mentoring"|"traits", player=...)`。
   - 改：`propose_training_change(operation=...)`：
