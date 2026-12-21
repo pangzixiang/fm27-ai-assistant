@@ -353,31 +353,33 @@ public static class ContractNegotiationRules
 
     public static int MatchContractLengthChoiceIndex(IReadOnlyList<string> choices, int lengthYears)
     {
-        if (choices.Count == 0 || lengthYears <= 0) return -1;
-
-        var zhPrefix = $"{lengthYears} 年";
-        var zhCompact = $"{lengthYears}年";
-        var enSingle = $"{lengthYears} year";
-
+        if (lengthYears <= 0) return -1;
+        var index = -1;
         for (var i = 0; i < choices.Count; i++)
         {
-            var c = choices[i]?.Trim() ?? string.Empty;
-            if (c.StartsWith(zhPrefix, StringComparison.OrdinalIgnoreCase) ||
-                c.StartsWith(zhCompact, StringComparison.OrdinalIgnoreCase) ||
-                c.StartsWith(enSingle, StringComparison.OrdinalIgnoreCase))
-                return i;
+            // The dates in parentheses also contain years. Only the leading duration counts.
+            var match = Regex.Match(choices[i]?.Trim() ?? "",
+                @"^([0-9]+)\s*(?:年|years?)(?:\s*[（(][^()（）]+[）)])?$",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (!match.Success || !int.TryParse(match.Groups[1].Value, out var years) || years != lengthYears)
+                continue;
+            if (index >= 0) return -1;
+            index = i;
         }
+        return index;
+    }
 
-        for (var i = 0; i < choices.Count; i++)
-        {
-            var c = choices[i]?.Trim() ?? string.Empty;
-            if (c.Contains(zhPrefix, StringComparison.OrdinalIgnoreCase) ||
-                c.Contains(zhCompact, StringComparison.OrdinalIgnoreCase) ||
-                c.Contains(enSingle, StringComparison.OrdinalIgnoreCase))
-                return i;
-        }
-
-        return -1;
+    // Validate both fields before changing either. Missing controls or ambiguous lengths
+    // cannot prove a draft. A matching draft needs no focus or selection events.
+    public static (bool ChangeWage, int? SelectLength)? PlanTermEdits(
+        long? wage, int? years, long? currentWage, int? selected, IReadOnlyList<string> choices)
+    {
+        if (wage.HasValue && !currentWage.HasValue) return null;
+        var changeWage = wage.HasValue && wage != currentWage;
+        if (!years.HasValue) return (changeWage, null);
+        var index = MatchContractLengthChoiceIndex(choices, years.Value);
+        if (index < 0 || selected is null or < 0 || selected >= choices.Count) return null;
+        return (changeWage, index == selected ? null : index);
     }
 
     private static string PlayingTimeLabel(string? text) =>

@@ -1,5 +1,6 @@
 using FM.UI;
 using FM.UI.Widgets;
+using Fm27AiAssistant.Core.Domain;
 using SI.Bindable;
 using SI.Core;
 using UnityEngine.UIElements;
@@ -88,70 +89,58 @@ internal static class NativeFormAndPersonHelper
         return false;
     }
 
-    public static bool TrySelectVisibleDropdownChoiceOnMainThread(
-        string[] rowKeywords,
-        Func<IReadOnlyList<string>, int> matchChoice,
-        out string? selectedLabel,
-        out List<string> availableChoices)
+    // Player and staff contracts share these two native fields. Never infer a wage from a
+    // nearby fee, or the length from a different dropdown with year-like choices.
+    internal static bool CheckContractTerms(long? wage, int? years, bool edit)
     {
-        selectedLabel = null;
-        availableChoices = new List<string>();
-        try
+        if (!wage.HasValue && !years.HasValue) return true;
+        FMCombobox? pay = null;
+        SIDropdown? duration = null;
+        var panels = 0;
+        foreach (var el in NativeUiTableHelper.AllElements())
         {
-            var hasKeywords = rowKeywords is { Length: > 0 } && rowKeywords.Any(k => !string.IsNullOrWhiteSpace(k));
-            foreach (var el in NativeUiTableHelper.AllElements())
+            if (el.name == "ContractNegotiationTool" && NativeUiTableHelper.IsShown(el)) panels++;
+            if (wage.HasValue && el.TryCast<FMCombobox>() is { m_numericInput: not null } box &&
+                NativeUiTableHelper.IsShown(box) && NativeUiTableHelper.HasAncestorNamed(box, "wage-term") &&
+                NativeUiTableHelper.HasAncestorNamed(box, "ContractNegotiationTool", 60))
             {
-                if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
-                if (el.TryCast<SIDropdown>() is not { m_choices: { Count: > 0 } choices } dd) continue;
-
-                var labels = new List<string>(choices.Count);
-                for (var i = 0; i < choices.Count; i++)
-                    labels.Add(GameActionExecutor.ExtractChoiceText(choices[i]).Trim());
-
-                if (hasKeywords && !MatchesAncestorOrName(el, rowKeywords))
-                {
-                    // Also allow matching when the choice labels themselves match the selector
-                    // (e.g. "1 年 (2029年6月 - 2030年6月)" on contract length dropdowns).
-                    if (matchChoice(labels) < 0)
-                        continue;
-                }
-
-                availableChoices = labels;
-                var idx = matchChoice(labels);
-                if (idx < 0 || idx >= choices.Count) continue;
-
-                dd.OnSelectionChangedInternal(idx);
-                if (dd.SelectionEvents is { Count: > 0 } events)
-                    BindingAccess.UiEvents?.QueueEvents(events);
-                selectedLabel = labels[idx];
-                return true;
+                if (pay != null) return false;
+                pay = box;
+            }
+            if (el.TryCast<SIDropdown>() is not { } dd || !NativeUiTableHelper.IsShown(dd) ||
+                !NativeUiTableHelper.HasAncestorNamed(dd, "ContractNegotiationTool", 60)) continue;
+            switch (dd.SelectionValueBinding?.Path?.ToLowerInvariant())
+            {
+                case "negotiation.negotiationdisplaymode" when dd.SelectedIndex != 0:
+                    return false;
+                case "negotiation.enddate" when years.HasValue:
+                    if (duration != null) return false;
+                    duration = dd;
+                    break;
             }
         }
-        catch { }
-        return false;
-    }
 
-    internal static FMCombobox? WageControl()
-    {
-        var matches = NativeUiTableHelper.AllElements().Where(el => NativeUiTableHelper.IsShown(el) && el.enabledInHierarchy &&
-            el.TryCast<FMCombobox>() is { m_numericInput: not null } &&
-            MatchesAncestorOrName(el, ["工资", "薪资", "Basic Wage", "Wage"])).Take(2).ToList();
-        return matches.Count == 1 ? matches[0].TryCast<FMCombobox>() : null;
-    }
+        if (panels != 1) return false;
+        var labels = new List<string>();
+        if (duration?.m_choices is { Count: > 0 } choices)
+            for (var i = 0; i < choices.Count; i++)
+                labels.Add(GameActionExecutor.ExtractChoiceText(choices[i]).Trim());
 
-    internal static bool ContractLengthSelected(int years)
-    {
-        foreach (var element in NativeUiTableHelper.AllElements())
+        var plan = ContractNegotiationRules.PlanTermEdits(wage, years,
+            pay?.m_numericInput?.value, duration?.SelectedIndex, labels);
+        if (plan is not { } changes) return false;
+        if (!changes.ChangeWage && !changes.SelectLength.HasValue) return true;
+        if (!edit || changes.ChangeWage && pay?.enabledInHierarchy != true ||
+            changes.SelectLength.HasValue && duration?.enabledInHierarchy != true) return false;
+
+        if (changes.ChangeWage && !SetComboboxLongOnMainThread(pay!, wage!.Value)) return false;
+        if (changes.SelectLength is { } index)
         {
-            if (!NativeUiTableHelper.IsShown(element) || !element.enabledInHierarchy ||
-                element.TryCast<SIDropdown>() is not { m_choices: { Count: > 0 } choices } dd ||
-                dd.SelectedIndex < 0 || dd.SelectedIndex >= choices.Count ||
-                !MatchesAncestorOrName(element, ["合同长度", "Contract Length", "长度"])) continue;
-            var choice = GameActionExecutor.ExtractChoiceText(choices[dd.SelectedIndex]).Trim();
-            if (Fm27AiAssistant.Core.Domain.ContractNegotiationRules.MatchContractLengthChoiceIndex([choice], years) == 0)
-                return true;
+            duration!.OnSelectionChangedInternal(index);
+            if (duration.SelectionEvents is { Count: > 0 } events)
+                BindingAccess.UiEvents?.QueueEvents(events);
         }
-        return false;
+        return true;
     }
 
     private static bool MatchesAncestorOrName(VisualElement el, string[] keywords)

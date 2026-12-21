@@ -50,7 +50,7 @@ public static class NegotiationStageMapper
     public static ContractNegotiationDecision Evaluate(ContractNegotiationInputs? input)
     {
         if (input is null)
-            return new ContractNegotiationDecision { NextAction = "No negotiation state was readable; start one with propose_contract_offer(start_free_agent | start_renewal)." };
+            return new ContractNegotiationDecision { NextAction = "Cannot read the negotiation. Verify the player, previous proposal and inbox before taking action." };
 
         if (!input.PlayerMatches)
             return new ContractNegotiationDecision
@@ -125,7 +125,7 @@ public static class NegotiationStageMapper
             PendingInboxMessageId = input.PendingInboxMessageId,
             NextAction = input.HasRecentProposal && !input.ProposalFinalized
                 ? "The last contract proposal has not reached the game yet; use wait_for_proposal or get_proposal_status."
-                : "No negotiation is open. For an accepted transfer, check the original inbox action. Use start_free_agent for unattached players or start_renewal for your squad."
+                : "No open panel. Check the previous submission receipt, inbox and contract before starting talks. A missing panel does not mean an earlier offer expired."
         };
     }
 }

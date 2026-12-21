@@ -2279,7 +2279,7 @@ internal static partial class NativeClubAndTransfers
             }
             else if (!decision.IsActive && !decision.PlayerMismatch)
             {
-                note = "No open negotiation panel and no submitted contract offer for this player.";
+                note = "No open panel or matching last action. Only the most recent contract action in this process is tracked. Earlier offers may still be pending.";
             }
         }
 

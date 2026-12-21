@@ -30,21 +30,8 @@ public static class StaffNegotiationRules
         !string.IsNullOrWhiteSpace(role) && string.Equals(panel.StaffRole, role.Trim(), StringComparison.OrdinalIgnoreCase);
 
     // Only accept the leading duration. A year in the end date can also contain e.g. "1年".
-    public static int LengthIndex(IReadOnlyList<string> choices, int years)
-    {
-        if (years <= 0) return -1;
-        var match = -1;
-        for (var i = 0; i < choices.Count; i++)
-        {
-            var label = choices[i].Trim();
-            if (!label.StartsWith($"{years} 年", StringComparison.Ordinal) &&
-                !label.StartsWith($"{years}年", StringComparison.Ordinal) &&
-                !label.StartsWith($"{years} year", StringComparison.OrdinalIgnoreCase)) continue;
-            if (match >= 0) return -1;
-            match = i;
-        }
-        return match;
-    }
+    public static int LengthIndex(IReadOnlyList<string> choices, int years) =>
+        ContractNegotiationRules.MatchContractLengthChoiceIndex(choices, years);
 
     private static readonly string[] SubmissionMarkers =
         ["尽快做出决定", "尽快作出决定", "考虑这份报价", "decision soon", "consider the offer"];

@@ -1,5 +1,4 @@
 using FM.UI;
-using FM.UI.Widgets;
 using Fm27AiAssistant.Core.Actions;
 using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
@@ -120,30 +119,6 @@ internal static partial class NativeClubAndTransfers
         return result with { Submitted = true };
     }
 
-    private static FMCombobox? StaffWageControl()
-    {
-        var controls = NativeUiTableHelper.AllElements().Select(e => e.TryCast<FMCombobox>()).Where(box =>
-            box?.m_numericInput != null && box.enabledInHierarchy && NativeUiTableHelper.IsShown(box) &&
-            NativeUiTableHelper.HasAncestorNamed(box, "wage-term") &&
-            NativeUiTableHelper.HasAncestorNamed(box, "ContractNegotiationTool", 60)).Take(2).ToList();
-        return controls.Count == 1 ? controls[0] : null;
-    }
-
-    private static bool StaffLength(int years, bool edit)
-    {
-        var controls = NativeUiTableHelper.AllElements().Select(e => e.TryCast<SIDropdown>()).Where(d =>
-            d?.SelectionValueBinding?.Path == "negotiation.enddate" && d.enabledInHierarchy &&
-            NativeUiTableHelper.IsShown(d) && NativeUiTableHelper.HasAncestorNamed(d, "ContractNegotiationTool", 60)).Take(2).ToList();
-        if (controls.Count != 1 || controls[0] is not { } dd || dd.m_choices is not { Count: > 0 } choices) return false;
-        var labels = Enumerable.Range(0, choices.Count).Select(i => GameActionExecutor.ExtractChoiceText(choices[i]).Trim()).ToList();
-        var index = StaffNegotiationRules.LengthIndex(labels, years);
-        if (index < 0) return false;
-        if (!edit || dd.SelectedIndex == index) return dd.SelectedIndex == index;
-        dd.OnSelectionChangedInternal(index);
-        if (dd.SelectionEvents is { Count: > 0 } events) BindingAccess.UiEvents?.QueueEvents(events);
-        return true;
-    }
-
     private static async Task<GameActionApplyResult> ExecuteStaffContractAsync(ActionStep step, CancellationToken ct)
     {
         var op = step.Parameters["operation"];
@@ -164,10 +139,7 @@ internal static partial class NativeClubAndTransfers
         {
             var edited = await MainThreadDispatcher.RunAsync(() =>
             {
-                if (!MayAct(editing: true)) return false;
-                if (wage.HasValue && (StaffWageControl() is not { } box ||
-                    !NativeFormAndPersonHelper.SetComboboxLongOnMainThread(box, wage.Value))) return false;
-                return !length.HasValue || StaffLength(length.Value, edit: true);
+                return MayAct(editing: true) && NativeFormAndPersonHelper.CheckContractTerms(wage, length, edit: true);
             }, ct);
             if (!edited) return RejectRecruitment("Could not set staff terms. Inspect the draft. No offer sent.");
             await Task.Delay(300, ct);
@@ -175,9 +147,7 @@ internal static partial class NativeClubAndTransfers
 
         var clicked = await MainThreadDispatcher.RunAsync(() =>
         {
-            if (!MayAct() ||
-                wage.HasValue && StaffWageControl()?.m_numericInput?.value != wage.Value ||
-                length.HasValue && !StaffLength(length.Value, edit: false)) return false;
+            if (!MayAct() || !NativeFormAndPersonHelper.CheckContractTerms(wage, length, edit: false)) return false;
             var buttons = NativeUiTableHelper.AllElements().Where(e => e.name == "StandardButton" &&
                 e.enabledInHierarchy && NativeUiTableHelper.HasAncestorNamed(e, "ContractNegotiationTool", 60) &&
                 NativeUiTableHelper.IsShown(e)).Select(e => e.TryCast<SIButton>()).Where(b => b != null &&

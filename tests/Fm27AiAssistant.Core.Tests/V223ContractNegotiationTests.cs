@@ -216,6 +216,57 @@ public sealed class V223ContractNegotiationTests
     }
 
     [Fact]
+    public void RecommendedWageAndFiveYearTermRequireNoEdits()
+    {
+        string[] choices = ["4 年 (2034年6月 - 2038年6月)", "5 年 (2034年6月 - 2039年6月)"];
+        var exact = ContractNegotiationRules.PlanTermEdits(165000, 5, 165000, 1, choices);
+        Assert.True(exact.HasValue);
+        Assert.False(exact.Value.ChangeWage);
+        Assert.Null(exact.Value.SelectLength);
+        var changeBoth = ContractNegotiationRules.PlanTermEdits(165000, 5, 160000, 0, choices);
+        Assert.True(changeBoth.HasValue);
+        Assert.True(changeBoth.Value.ChangeWage);
+        Assert.Equal(1, changeBoth.Value.SelectLength);
+        Assert.Null(ContractNegotiationRules.PlanTermEdits(155000, 3, 165000, 1, choices));
+        Assert.Null(ContractNegotiationRules.PlanTermEdits(165000, 5, null, 1, choices));
+        Assert.Null(ContractNegotiationRules.PlanTermEdits(165000, 5, 165000, -1, choices));
+        Assert.Null(ContractNegotiationRules.PlanTermEdits(165000, 5, 165000, 2, choices));
+    }
+
+    [Fact]
+    public void OnlyRequestedContractFieldsAreEdited()
+    {
+        var wage = ContractNegotiationRules.PlanTermEdits(165000, null, 155000, null, []);
+        Assert.True(wage.HasValue);
+        Assert.True(wage.Value.ChangeWage);
+        Assert.Null(wage.Value.SelectLength);
+        var years = ContractNegotiationRules.PlanTermEdits(null, 5, null, 0, ["4 years", "5 years"]);
+        Assert.True(years.HasValue);
+        Assert.False(years.Value.ChangeWage);
+        Assert.Equal(1, years.Value.SelectLength);
+    }
+
+    [Fact]
+    public void ContractLengthMustBeUniqueAndNotPartOfAnEndDateOrClause()
+    {
+        string[] choices = ["4 年 (2031年6月 - 2035年6月)", "15 years", "5 years optional", "工资每年上浮 5 年"];
+        Assert.Equal(-1, ContractNegotiationRules.MatchContractLengthChoiceIndex(choices, 5));
+        Assert.Equal(-1, ContractNegotiationRules.MatchContractLengthChoiceIndex(["5 年", "5年（2034-2039）"], 5));
+        Assert.Equal(1, ContractNegotiationRules.MatchContractLengthChoiceIndex(["4年", "5年（2034-2039）"], 5));
+        Assert.Equal(0, ContractNegotiationRules.MatchContractLengthChoiceIndex(["1 Year (2034 - 2035)"], 1));
+        Assert.Null(ContractNegotiationRules.PlanTermEdits(165000, 5, 165000, 0, ["5 年", "5 年"]));
+    }
+
+    [Fact]
+    public void MissingLastOfferDoesNotEstablishThatAnEarlierOfferExpired()
+    {
+        var closed = NegotiationStageMapper.Evaluate(new ContractNegotiationInputs());
+        Assert.False(closed.IsActive);
+        Assert.Contains("previous submission receipt", closed.NextAction);
+        Assert.DoesNotContain("start_renewal", closed.NextAction);
+    }
+
+    [Fact]
     public void ExtractsPlayerNameFromReportTileAndMatchesLengthAndPlayingTimeChoices()
     {
         var tileZh = "球员报告 塔雷克·布赫曼 后卫 (中) 多哥 24岁 柏林赫塔 转会身价 €5万 - €8万";

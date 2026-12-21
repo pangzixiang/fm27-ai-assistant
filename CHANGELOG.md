@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.19] - 2026-12-21
+
+- 修复球员续约按推荐周薪及年限提交时误报草稿无法核实的问题。只核对当前合同的工资和到期日控件，相同值不重复编辑。年限缺失或有歧义时，先停止操作。
+- 查不到最近一份报价时，明确提示核对历史提交回执和收件箱，以免重复报价。
+
 ## [2.3.18] - 2026-12-21
 
 - 修复连续谈判时游戏复用合同面板，导致 `playerId` 缺失、无法确认承诺的问题。按当前存档和合同按钮指向的球员分别读取编号及姓名，核对报告全名后才允许操作。

@@ -1574,39 +1574,27 @@ internal static partial class NativeClubAndTransfers
                 };
             }
 
-            // Apply requested wage and/or length_years first, then wait briefly so FM27 updates the action button
-            // (e.g. changing 确认协议 back to 推荐条款 if terms were modified).
-            var edits = await MainThreadDispatcher.RunAsync(() =>
-            {
-                if (!StillSamePlayer()) return (WageSet: false, SelectedLength: (string?)null);
-                var wageSet = false;
-                if (wage.HasValue)
-                    wageSet = NativeFormAndPersonHelper.WageControl() is { } box &&
-                        NativeFormAndPersonHelper.SetComboboxLongOnMainThread(box, wage.Value);
-
-                string? selectedLength = null;
-                if (lengthYears.HasValue)
-                {
-                    NativeFormAndPersonHelper.TrySelectVisibleDropdownChoiceOnMainThread(
-                        new[] { "合同长度", "Contract Length", "长度" },
-                        choices => ContractNegotiationRules.MatchContractLengthChoiceIndex(choices, lengthYears.Value),
-                        out selectedLength,
-                        out _);
-                }
-
-                return (WageSet: wageSet, SelectedLength: selectedLength);
-            }, ct);
-
             if (wage.HasValue || lengthYears.HasValue)
+            {
+                var prepared = await MainThreadDispatcher.RunAsync(() => StillSamePlayer() &&
+                    NativeFormAndPersonHelper.CheckContractTerms(wage, lengthYears, edit: true), ct);
+                if (!prepared)
+                    return new GameActionApplyResult
+                    {
+                        Submitted = false, ObservedStatus = VerificationStatus.Unverified,
+                        ReadbackAfter = preState.Any.Stage,
+                        Message = "Could not verify the player, wage or available contract length. Offer not submitted. Read the current draft before taking action."
+                    };
+                // A changed term can switch Confirm Deal back to Suggest Terms.
                 await Task.Delay(300, ct);
+            }
 
             var submitClick = await MainThreadDispatcher.RunAsync(() =>
             {
                 var latest = ReadContractNegotiationOnMainThread(playerName);
                 if (!IsNegotiationPanelOpen(latest) || !ContractNegotiationRules.MatchesTarget(latest, playerId, activePlayer) ||
                     NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true } ||
-                    wage.HasValue && (!edits.WageSet || NativeFormAndPersonHelper.WageControl()?.m_numericInput?.value != wage.Value) ||
-                    lengthYears.HasValue && (edits.SelectedLength == null || !NativeFormAndPersonHelper.ContractLengthSelected(lengthYears.Value)))
+                    !NativeFormAndPersonHelper.CheckContractTerms(wage, lengthYears, edit: false))
                     return (Ok: false, Label: (string?)"unverified", ReadyToFinalizeAlready: false, Snap: (ContractNegotiationSnapshot?)latest);
                 if (ClickContractActionButtonOnMainThread(ContractActionKind.SuggestTerms, out var label))
                     return (Ok: true, Label: label, ReadyToFinalizeAlready: false, Snap: (ContractNegotiationSnapshot?)null);
