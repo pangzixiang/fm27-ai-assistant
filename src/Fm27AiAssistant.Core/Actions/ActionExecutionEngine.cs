@@ -364,11 +364,12 @@ public sealed class ActionExecutionEngine
             }
 
             var rb = await _gateway.ReadbackStepAsync(step, current, cancellationToken);
-            // Editor controls can normalize a value (e.g. a wage budget). A later poll
-            // with no new evidence must not erase the native before/after values.
-            if (step.Kind is AssistantActionKind.ApplyIgeEdit or AssistantActionKind.ApplyIgeQuickAction &&
-                prior is { Status: VerificationStatus.Unverified, ReadbackAfter.Length: > 0 } &&
-                rb.ObservedStatus == VerificationStatus.Unverified && string.IsNullOrEmpty(rb.ReadbackAfter))
+            // A generic page-refresh hint is not a new observation. Keep the actual submission
+            // and native evidence, including partial work, without upgrading its status.
+            var missingEditorValue = step.Kind is AssistantActionKind.ApplyIgeEdit or AssistantActionKind.ApplyIgeQuickAction &&
+                !string.IsNullOrEmpty(prior?.ReadbackAfter) && string.IsNullOrEmpty(rb.ReadbackAfter);
+            if (prior is { Status: VerificationStatus.Unverified } &&
+                rb.ObservedStatus == VerificationStatus.Unverified && (rb.ReadbackUnsupported || missingEditorValue))
             {
                 outcomes.Add(prior);
                 continue;
@@ -385,7 +386,7 @@ public sealed class ActionExecutionEngine
                 Title = step.Title,
                 Status = rb.ObservedStatus,
                 Message = rb.Message,
-                ReadbackBefore = rb.ReadbackBefore,
+                ReadbackBefore = rb.ReadbackBefore ?? prior?.ReadbackBefore,
                 ReadbackAfter = rb.ReadbackAfter,
                 SubmittedToGame = prior?.SubmittedToGame ?? false
             });

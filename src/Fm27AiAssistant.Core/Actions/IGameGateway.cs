@@ -5,6 +5,8 @@ namespace Fm27AiAssistant.Core.Actions;
 public sealed record GameActionApplyResult
 {
     public bool Submitted { get; init; }
+    /// <summary>The gateway has no dedicated recheck for this action. Preserve its native receipt.</summary>
+    public bool ReadbackUnsupported { get; init; }
     public bool? TeamSubmitted { get; init; }
     public int? ChangedSlot { get; init; }
     public bool? TargetReached { get; init; }

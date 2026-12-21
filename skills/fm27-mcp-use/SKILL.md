@@ -57,7 +57,8 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
   - 首发与角色：`operation="set_starter"`（`slot_index`, `player_id`, `player_name`）、`operation="set_role"`（`slot_index`, `role`, `phase="ip"|"oop"`）。
   - 对手针对指令：`operation="set_opposition"`（`op_action="apply_advice"|"clear"|"set_player"`, `player`, `field`, `value`, `expected_current`）。
   - `set_starter` 包括批量排阵，逐项传同一条 `get_squad` 的姓名和编号。先核对位置，执行后读名单核对人选，不能由位置推断惯用脚。
-- **新建战术到空槽（含三中卫等不同阵型）**：`propose_setup_wizard(target="tactics", style=..., ip_formation=..., oop_formation=..., quick_pick=true|false)` 同时支持**新档初始化**与**已有战术时向空槽位（槽 2/3）新建不同阵型战术**（3 槽全满时先 `clear_slot`）。有球和无球阵型使用不同的原生列表。遇到不支持的阵型时，根据回执标明的阶段更换对应参数，完成后用 `get_tactics` 核对两个阵型。
+- **新建战术到空槽（含三中卫等不同阵型）**：`propose_setup_wizard(target="tactics", style=..., ip_formation=..., oop_formation=..., quick_pick=false)` 同时支持**新档初始化**与**已有战术时向空槽位（槽 2/3）新建不同阵型战术**（3 槽全满时先 `clear_slot`）。有球和无球阵型使用不同的原生列表。遇到不支持的阵型时，根据回执标明的阶段更换对应参数，完成后用 `get_tactics` 核对两个阵型。
+  - **先保护选人** 新建战术默认 `quick_pick=false`。玩家禁用快捷选人时也禁用向导的快速挑选与比赛日的 `quick_pick_lineup`。已有首发或替补时，显式要求快速挑选会在操作前被拒绝。核对原名单和空槽后用 `false` 建阵。操作后分别按球员编号核对首发和替补。若战术已建而名单未核实，勿重开向导，先核查缺失席位和原回执。
 - **战术向导选项**。`style` 用「快速防反」等风格预设。「积极进取」是心态，建成后按授权另用 `propose_tactic_change(operation="set_mentality")`。有球「4-2-3-1 后腰 拉开」不保证无球同名可选。`Rejected` 且明确核实取消、未提交时，先读 `get_tactics` 核实空槽，按该阶段可选的完整名称另拟方案。取消不明、回读冲突或 `Failed` 时停手上报。
 - **定位球与队长**：`get_set_pieces_and_roles(section="routines"|"takers"|"penalties"|"captains", kind=...)` 与 `propose_set_pieces_and_roles(section="routine"|"takers"|"penalties"|"captains", operation=...)`（未初始化定位球用 `propose_setup_wizard(target="set_pieces")`）。
   - 先 `navigate_to_screen(screen="set_pieces", kind="corner")`，按 `aimChoices` 的原文用 `section="routine", operation="set_aim", aim=...`。主罚名单先开 `screen="set_piece_takers"`，核对类型、左右侧和人选。`move` 后用 `check_proposal` 查原提案，再核实目标顺序。遇超时先查原请求，勿重发。

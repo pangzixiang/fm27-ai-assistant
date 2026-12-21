@@ -4,6 +4,10 @@
 
 An MCP server for Football Manager 27 on Windows. Open the game from Steam and use your own agent session for game data and previews. After you confirm a change, the MCP submits it and reads back the result from FM27.
 
+## v2.3.20
+
+The tactic wizard now preserves the existing XI and bench by default. If anyone is selected, an explicit `quick_pick=true` is rejected before opening the wizard. The assistant checks the new tactic slot, starting XI and substitutes separately.
+
 ## v2.3.19
 
 When the panel shows Suggest Terms, `submit_offer` checks the wage and duration on the current draft and leaves matching values untouched. After switching players, check the original proposal receipt and inbox before reopening talks.

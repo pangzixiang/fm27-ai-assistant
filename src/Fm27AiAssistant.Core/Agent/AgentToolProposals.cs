@@ -103,7 +103,7 @@ internal sealed partial class AgentToolExecutor
                 setup["style"] = Read(args, "style") ?? string.Empty;
                 setup["ipFormation"] = Read(args, "ip_formation") ?? string.Empty;
                 setup["oopFormation"] = Read(args, "oop_formation") ?? string.Empty;
-                setup["quickPick"] = Flag(args, "quick_pick", true) ? "true" : "false";
+                setup["quickPick"] = Flag(args, "quick_pick", false) ? "true" : "false";
             }
             var rationale = _english ? "Complete the setup through FM27's wizard." : "使用 FM27 原生向导完成当前设置。";
             var beforeSummary = _english ? "Setup required" : "待初始化";

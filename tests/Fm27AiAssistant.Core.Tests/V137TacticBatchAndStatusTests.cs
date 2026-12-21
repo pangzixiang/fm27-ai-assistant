@@ -64,6 +64,27 @@ public sealed class V137TacticBatchAndStatusTests
 
     // ---------- RecheckUnverifiedAsync ----------
 
+    [Theory]
+    [InlineData(AssistantActionKind.InitializeTacticAndLineup)]
+    [InlineData(AssistantActionKind.InitializeSetPieces)]
+    public async Task UnsupportedPollPreservesNativeEvidenceWithoutClaimingSuccess(AssistantActionKind kind)
+    {
+        var proposal = TacticBatch(1);
+        proposal.Steps[0] = proposal.Steps[0] with { Kind = kind };
+        var prior = new StepExecutionOutcome
+        {
+            StepId = proposal.Steps[0].StepId, SubmittedToGame = true, Status = VerificationStatus.Unverified,
+            Message = "Verify the actual lineup", ReadbackBefore = "XI=11 Bench=12", ReadbackAfter = "XI=0 Bench=0"
+        };
+        var gateway = new CountingGateway { ReadbackStatus = VerificationStatus.Unverified, Unsupported = true };
+        var result = await new ActionExecutionEngine(gateway).RecheckUnverifiedAsync(proposal, default, [prior]);
+        Assert.Equal(VerificationStatus.Unverified, result.OverallStatus);
+        Assert.Equal(prior, Assert.Single(result.StepOutcomes));
+        var fresh = await new ActionExecutionEngine(new CountingGateway()).RecheckUnverifiedAsync(proposal, default, [prior]);
+        Assert.Equal(VerificationStatus.Applied, fresh.OverallStatus);
+        Assert.Equal(prior.ReadbackBefore, Assert.Single(fresh.StepOutcomes).ReadbackBefore);
+    }
+
     [Fact]
     public async Task Editor_poll_retains_native_rounding_when_no_new_evidence_is_available()
     {
@@ -188,6 +209,7 @@ public sealed class V137TacticBatchAndStatusTests
 
     private sealed class CountingGateway : IGameGateway
     {
+        public bool Unsupported { get; init; }
         public VerificationStatus ReadbackStatus { get; init; } = VerificationStatus.Applied;
         public GameSnapshot Snapshot { get; } = new()
         {
@@ -222,7 +244,7 @@ public sealed class V137TacticBatchAndStatusTests
             ReadbackSteps.Add(step);
             return Task.FromResult(new GameActionApplyResult
             {
-                ObservedStatus = ReadbackStatus,
+                ObservedStatus = ReadbackStatus, ReadbackUnsupported = Unsupported,
                 Message = "Readback confirmed."
             });
         }

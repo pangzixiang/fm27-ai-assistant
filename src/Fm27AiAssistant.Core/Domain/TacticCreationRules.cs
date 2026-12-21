@@ -28,15 +28,16 @@ public static class TacticCreationRules
     public static (bool Allowed, int TargetSlot, string? RejectReason) CanCreateNewTacticInEmptySlot(TacticSnapshot? tactic)
     {
         if (tactic is null) return (true, 1, null);
-        if (tactic.Starters.Count == 0 || string.IsNullOrWhiteSpace(tactic.InPossessionFormation)) return (true, 1, null);
 
-        var validSlots = tactic.TacticSlots.Where(s => s.Valid).ToList();
-        var validCount = tactic.TacticSlots.Count > 0 ? validSlots.Count : tactic.TacticCount;
+        // A blank team sheet (e.g. after Quick Pick) does not free a tactic slot.
+        var validCount = Math.Max(tactic.TacticCount, tactic.TacticSlots.Count(s => s.Valid));
 
         if (validCount < 3)
         {
-            var emptySlot = tactic.TacticSlots.FirstOrDefault(s => !s.Valid)?.Slot ?? Math.Clamp(validCount + 1, 1, 3);
-            return (true, emptySlot, null);
+            var emptySlot = tactic.TacticSlots.FirstOrDefault(s => !s.Valid && s.AvailabilityKnown)?.Slot;
+            if (validCount > 0 && tactic.TacticSlots.Count > 0 && emptySlot is null)
+                return (false, 0, "Empty tactic slot not confirmed. Read get_tactics before opening the wizard.");
+            return (true, emptySlot ?? Math.Clamp(validCount + 1, 1, 3), null);
         }
 
         return (false, 0,
@@ -150,19 +151,74 @@ public static class TacticCreationRules
             original.TacticSlots.Select(s => s.Slot).SequenceEqual(new[] { 1, 2, 3 }) &&
             original.TacticSlots.All(s => s.AvailabilityKnown && s.Active == (s.Slot == original.ActiveSlot + 1)) &&
             original.TacticSlots.Any(s => s.Active && s.Valid) && original.TacticSlots.SequenceEqual(current.TacticSlots) &&
-            original.ActiveSlot == current.ActiveSlot && !string.IsNullOrWhiteSpace(original.TacticName) &&
+            SelectionPreserved(original, current) && original.ActiveSlot == current.ActiveSlot && !string.IsNullOrWhiteSpace(original.TacticName) &&
             original.TacticName == current.TacticName &&
             !string.IsNullOrWhiteSpace(original.InPossessionFormation) && original.InPossessionFormation == current.InPossessionFormation &&
             !string.IsNullOrWhiteSpace(original.OutOfPossessionFormation) && original.OutOfPossessionFormation == current.OutOfPossessionFormation;
     }
 
-    /// <summary>Verifies that a new tactic really landed in a previously empty slot.</summary>
-    public static bool VerifyNewTacticCreated(int beforeValidCount, int afterValidCount, bool wizardCompleted,
-        bool hasTacticNow, bool runQuickPick, int namedStarters)
-    {
-        if (beforeValidCount > 0)
-            return wizardCompleted && afterValidCount > beforeValidCount && (!runQuickPick || namedStarters >= 11);
+    public static bool HasSelection(TacticSnapshot tactic) =>
+        tactic.Starters.Concat(tactic.Bench).Any(p => p.PlayerId > 0 || !string.IsNullOrWhiteSpace(p.PlayerName));
 
-        return hasTacticNow && (!runQuickPick || namedStarters >= 11);
+    // FM can remap positions when creating a new shape. Preserve XI and bench membership
+    // separately. A repeated player, missing ID or a name without an ID is not proof.
+    public static bool SelectionPreserved(TacticSnapshot before, TacticSnapshot after)
+    {
+        static bool SameGroup(List<TacticSlotSnapshot> left, List<TacticSlotSnapshot> right)
+        {
+            static int[] Ids(List<TacticSlotSnapshot> group) =>
+                group.Where(p => p.PlayerId > 0).Select(p => p.PlayerId!.Value).OrderBy(id => id).ToArray();
+            return Ids(left).SequenceEqual(Ids(right));
+        }
+
+        return ValidSelection(before) && ValidSelection(after) &&
+            SameGroup(before.Starters, after.Starters) && SameGroup(before.Bench, after.Bench);
+    }
+
+    private static bool ValidSelection(TacticSnapshot tactic)
+    {
+        var ids = new HashSet<int>();
+        var slots = new HashSet<int>();
+        foreach (var player in tactic.Starters.Concat(tactic.Bench))
+        {
+            if (player.PlayerId is not > 0 && string.IsNullOrWhiteSpace(player.PlayerName)) continue;
+            if (player.PlayerId is not > 0 || string.IsNullOrWhiteSpace(player.PlayerName) ||
+                !ids.Add(player.PlayerId.Value) || !slots.Add(player.SlotIndex)) return false;
+        }
+        return true;
+    }
+
+    public static bool FullStartingEleven(TacticSnapshot tactic) =>
+        tactic.Starters.Count == 11 && ValidSelection(tactic) &&
+        tactic.Starters.All(p => p.SlotIndex is >= 0 and < 11 && p.PlayerId > 0);
+
+    public static bool VerifyNewTacticCreated(GameSnapshot before, GameSnapshot after, bool wizardCompleted)
+    {
+        var original = before.Tactic;
+        var current = after.Tactic;
+        if (!before.Save.IsLoaded || !after.Save.IsLoaded || before.Save.SaveBranchKey != after.Save.SaveBranchKey ||
+            string.IsNullOrWhiteSpace(before.CurrentDate) || before.CurrentDate != after.CurrentDate ||
+            before.Match.IsDuringMatch || after.Match.IsDuringMatch || current.ActiveSlot is < 0 or > 2 ||
+            string.IsNullOrWhiteSpace(current.InPossessionFormation) || string.IsNullOrWhiteSpace(current.OutOfPossessionFormation) ||
+            !wizardCompleted) return false;
+        if (original.TacticCount == 0 && !original.TacticSlots.Any(s => s.Valid))
+            return current.TacticCount == 1 && current.ActiveSlot == 0;
+        if (original.TacticCount is not (1 or 2) || current.TacticCount != original.TacticCount + 1) return false;
+        static bool KnownSlots(TacticSnapshot t) =>
+            t.TacticSlots.Select(s => s.Slot).SequenceEqual(new[] { 1, 2, 3 }) &&
+            t.TacticSlots.Count(s => s.Valid) == t.TacticCount && t.TacticSlots.Any(s => s.Active && s.Valid) &&
+            t.TacticSlots.All(s => s.AvailabilityKnown && s.Active == (s.Slot == t.ActiveSlot + 1));
+        if (!KnownSlots(original) || !KnownSlots(current)) return false;
+        for (var i = 0; i < 3; i++)
+        {
+            var oldSlot = original.TacticSlots[i];
+            var newSlot = current.TacticSlots[i];
+            if (i == current.ActiveSlot)
+            {
+                if (oldSlot.Valid || !newSlot.Valid || string.IsNullOrWhiteSpace(newSlot.Name)) return false;
+            }
+            else if (oldSlot.Valid != newSlot.Valid || oldSlot.Name != newSlot.Name) return false;
+        }
+        return true;
     }
 }

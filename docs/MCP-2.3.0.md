@@ -2,6 +2,12 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.20 的名单保护
+
+`propose_setup_wizard(target="tactics", quick_pick=false, ...)` 用于建战术，默认不触发快速挑选。建备选阵前读 `get_tactics(section="overview")`，记下空槽、已有战术、首发和替补。换阵可改变球员站位。建好后回读新槽、两阶段阵型及首发、替补各自的球员编号，再按比赛需要调整站位和角色。
+
+只有玩家允许、首发与替补均为空时才可显式传 `quick_pick=true`。实测休赛期按钮可用仍可能清空名单。已有选人时返回 `Rejected` 且未操作向导，核对原阵容后改用 `false`。新建后已有名单也不会点击快速挑选。若 `Unverified` 且已提交，先查原回执和当前槽，逐项核对人员，勿重新建阵。即使首发已另行补齐，也要独立检查替补。没有专用回读的动作在 `check_proposal` 时保留原始证据，未核实状态继续触发故障检查。
+
 ## 2.3.19 的推荐条款
 
 球员续约进入 `Terms` 且有“推荐条款”时，`propose_contract_offer(operation="submit_offer", player_id=编号, player_name=全名, wage=165000, length_years=5)` 可以显式核对当前周薪和年限。仅在当前合同的 `wage-term` 数值框和 `negotiation.enddate` 选项中匹配请求，忽略其他金额和日期中的年份。先核实两项，再修改不同值，点击前重读。`submit_offer` 返回 `Applied` 只说明已向经纪人提出条款。即使进入 `ReadyToFinalize`，经纪人也可能重申原有条件。先复核回应中的周薪、年限和其他条款，完全符合授权时才另行 `finalize`。

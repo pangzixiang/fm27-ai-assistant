@@ -3,6 +3,12 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.20] - 2026-12-21
+
+- 战术向导的 `quick_pick` 默认值改为 `false`。已有首发或替补时，显式要求快速挑选会在操作前被拒绝。防止休赛期快速挑选清空整份名单。
+- 新建或取消战术时核对原战术、首发和替补。名单为空仍按实际战术槽判断是否可新建。最终创建结果不明时停止，避免重复确认。
+- 后续查询缺少专用回读时保留原始未核实回执。单独补齐首发不能抵消未核实的替补缺失。
+
 ## [2.3.19] - 2026-12-21
 
 - 修复球员续约按推荐周薪及年限提交时误报草稿无法核实的问题。只核对当前合同的工资和到期日控件，相同值不重复编辑。年限缺失或有歧义时，先停止操作。经纪人回应后重新核对条款，避免将还价误报成接受。

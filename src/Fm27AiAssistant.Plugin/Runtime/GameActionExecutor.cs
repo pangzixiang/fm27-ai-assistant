@@ -311,6 +311,7 @@ internal static partial class GameActionExecutor
         {
             Submitted = false,
             ObservedStatus = VerificationStatus.Unverified,
+            ReadbackUnsupported = true,
             Message = "已请求回读，但该动作需在对应 FM27 页面刷新确认。"
         };
     }
@@ -1352,24 +1353,33 @@ internal static partial class GameActionExecutor
             step.Parameters.GetValueOrDefault("ipFormation", string.Empty).Trim(),
             step.Parameters.GetValueOrDefault("oopFormation", string.Empty).Trim()
         };
-        var runQuickPick = !string.Equals(step.Parameters.GetValueOrDefault("quickPick", "true"), "false", StringComparison.OrdinalIgnoreCase);
+        var runQuickPick = string.Equals(step.Parameters.GetValueOrDefault("quickPick"), "true", StringComparison.OrdinalIgnoreCase);
 
         var chosenSummary = new List<string>();
         var beforeSnap = await MainThreadDispatcher.RunAsync(GameStateReader.CaptureOnMainThread, cancellationToken);
         static string Describe(TacticSnapshot tactic) => tactic.ActiveSlot < 0
             ? "未初始化战术槽"
-            : $"{tactic.TacticName} ({tactic.InPossessionFormation}/{tactic.OutOfPossessionFormation}) 首发={tactic.Starters.Count(s => !string.IsNullOrWhiteSpace(s.PlayerName))}";
+            : $"{tactic.TacticName} ({tactic.InPossessionFormation}/{tactic.OutOfPossessionFormation}) 首发={tactic.Starters.Count(s => !string.IsNullOrWhiteSpace(s.PlayerName))} 替补={tactic.Bench.Count}";
         var beforeSummary = Describe(beforeSnap.Tactic);
+        // Quick Pick can clear the entire XI and bench even when the button is enabled.
+        // Reject the combined request before opening a wizard or creating a slot.
+        if (runQuickPick && TacticCreationRules.HasSelection(beforeSnap.Tactic))
+            return new GameActionApplyResult
+            {
+                Submitted = false,
+                ObservedStatus = VerificationStatus.Rejected,
+                Message = "已有首发或替补，快速挑选可能清空名单。未操作向导。请用 quick_pick=false 新建战术，再逐槽核对名单。",
+                ReadbackBefore = beforeSummary, ReadbackAfter = beforeSummary
+            };
 
-        var beforeValidCount = beforeSnap.Tactic.TacticSlots.Count > 0
-            ? beforeSnap.Tactic.TacticSlots.Count(s => s.Valid)
-            : beforeSnap.Tactic.TacticCount;
-        if (beforeValidCount >= 3)
-        {
-            return Failed("3 个战术槽位均已有战术，请先使用 propose_tactic_change(operation=\"clear_slot\", slot=2|3) 清空槽位后再新建战术。");
-        }
-
-        var creatingInEmptySlot = beforeValidCount > 0;
+        var creation = TacticCreationRules.CanCreateNewTacticInEmptySlot(beforeSnap.Tactic);
+        if (!creation.Allowed)
+            return new GameActionApplyResult
+            {
+                Submitted = false, ObservedStatus = VerificationStatus.Rejected,
+                Message = creation.RejectReason!, ReadbackBefore = beforeSummary, ReadbackAfter = beforeSummary
+            };
+        var creatingInEmptySlot = beforeSnap.Tactic.TacticCount > 0 || beforeSnap.Tactic.TacticSlots.Any(s => s.Valid);
 
         // 1. Check if the Tactic Creator wizard is already open; if not, open it for the right context.
         var stage = await MainThreadDispatcher.RunAsync(ReadTacticCreatorStage, cancellationToken);
@@ -1509,11 +1519,11 @@ internal static partial class GameActionExecutor
                         break;
                     }
 
-                    // Retry once if the first click was swallowed by FM27 tour/wizard transition.
-                    if (wait == 8)
+                    // Never resend the final creation event when its outcome is uncertain.
+                    if (wait == 8 && s < 2 && cur == s)
                     {
                         await MainThreadDispatcher.RunAsync(() =>
-                            TryPressButtonByPluginEvent("EventFmxTacticCreatorIncrementStage", "EventFmxConfirmedCreateNewTactic"),
+                            ReadTacticCreatorStage() == s && TryPressButtonByPluginEvent("EventFmxTacticCreatorIncrementStage"),
                             cancellationToken);
                     }
                 }
@@ -1533,15 +1543,22 @@ internal static partial class GameActionExecutor
             await Task.Delay(600, cancellationToken);
         }
 
-        // 3. Run Quick Pick if requested.
+        // 3. Never run Quick Pick over a selection that appeared during the wizard.
         var quickPicked = false;
         if (runQuickPick)
         {
             for (var wait = 0; wait < 16 && !quickPicked; wait++)
             {
-                quickPicked = await MainThreadDispatcher.RunAsync(() =>
-                    TryPressButtonByPluginEvent("EventFmxQuickPick"),
-                    cancellationToken);
+                var picked = await MainThreadDispatcher.RunAsync(() =>
+                {
+                    var live = GameStateReader.CaptureOnMainThread();
+                    if (!live.Save.IsLoaded || live.Save.SaveBranchKey != beforeSnap.Save.SaveBranchKey ||
+                        live.CurrentDate != beforeSnap.CurrentDate || !live.CanApplyWrites || live.Match.IsDuringMatch ||
+                        TacticCreationRules.HasSelection(live.Tactic)) return (bool?)null;
+                    return TryPressButtonByPluginEvent("EventFmxQuickPick");
+                }, cancellationToken);
+                if (!picked.HasValue) break;
+                quickPicked = picked.Value;
                 if (!quickPicked)
                 {
                     await Task.Delay(250, cancellationToken);
@@ -1565,21 +1582,20 @@ internal static partial class GameActionExecutor
 
         var namedStarters = afterSnap.Tactic.Starters.Count(s => !string.IsNullOrWhiteSpace(s.PlayerName));
         var hasTacticNow = afterSnap.Tactic.ActiveSlot >= 0 || !string.IsNullOrWhiteSpace(afterSnap.Tactic.InPossessionFormation);
-        var afterValidCount = afterSnap.Tactic.TacticSlots.Count > 0
-            ? afterSnap.Tactic.TacticSlots.Count(s => s.Valid)
-            : afterSnap.Tactic.TacticCount;
         var afterSummary = $"槽位 {afterSnap.Tactic.ActiveSlot + 1} | {afterSnap.Tactic.TacticName} | 风格:{afterSnap.Tactic.TacticalStyle} | 阵型:{afterSnap.Tactic.InPossessionFormation}/{afterSnap.Tactic.OutOfPossessionFormation} | 首发:{namedStarters}/11 替补:{afterSnap.Tactic.Bench.Count}";
-        var verifiedNewTactic = Fm27AiAssistant.Core.Domain.TacticCreationRules.VerifyNewTacticCreated(
-            beforeValidCount, afterValidCount, chosenSummary.Count > 0, hasTacticNow, runQuickPick, namedStarters);
+        var tacticVerified = TacticCreationRules.VerifyNewTacticCreated(beforeSnap, afterSnap, chosenSummary.Count > 0);
+        var selectionVerified = runQuickPick
+            ? quickPicked && TacticCreationRules.FullStartingEleven(afterSnap.Tactic)
+            : TacticCreationRules.SelectionPreserved(beforeSnap.Tactic, afterSnap.Tactic);
 
-        if (verifiedNewTactic)
+        if (tacticVerified && selectionVerified)
         {
             var detail = chosenSummary.Count > 0 ? $"向导已选：{string.Join(" → ", chosenSummary)}；" : string.Empty;
             return new GameActionApplyResult
             {
                 Submitted = true,
                 ObservedStatus = VerificationStatus.Applied,
-                Message = $"{detail}{(quickPicked ? "已执行快捷选人；" : string.Empty)}回读确认：{afterSummary}",
+                Message = $"{detail}{(quickPicked ? "已执行快捷选人；" : "未使用快捷选人，已核对原名单；")}回读确认：{afterSummary}",
                 ReadbackBefore = beforeSummary,
                 ReadbackAfter = afterSummary
             };
@@ -1591,7 +1607,8 @@ internal static partial class GameActionExecutor
             {
                 Submitted = true,
                 ObservedStatus = VerificationStatus.Unverified,
-                Message = $"已执行初始化动作（{(chosenSummary.Count > 0 ? string.Join(" → ", chosenSummary) : "快捷选人")}），当前回读：{afterSummary}。",
+                Message = $"{(tacticVerified ? "已核实新战术" : "尚未核实新战术")}，{(selectionVerified ? "名单已核实" : "首发或替补未核实")}。" +
+                    $"当前回读：{afterSummary}。请用 get_tactics 核对战术槽、球员编号和替补，勿重复创建或快捷选人。",
                 ReadbackBefore = beforeSummary,
                 ReadbackAfter = afterSummary
             };

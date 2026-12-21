@@ -37,12 +37,14 @@ public sealed class V142CreateTacticInEmptySlotTests
     }
 
     [Fact]
-    public void CanCreate_NoLineup_AllowsInitialSetup()
+    public void ClearLineupDoesNotFreeAnOccupiedTacticSlot()
     {
-        var result = TacticCreationRules.CanCreateNewTacticInEmptySlot(Tactic(1, withLineup: false));
-        Assert.True(result.Allowed);
-        Assert.Equal(1, result.TargetSlot);
-        Assert.Null(result.RejectReason);
+        Assert.Equal(1, TacticCreationRules.CanCreateNewTacticInEmptySlot(Tactic(0, false)).TargetSlot);
+        Assert.Equal(2, TacticCreationRules.CanCreateNewTacticInEmptySlot(Tactic(1, false)).TargetSlot);
+        Assert.False(TacticCreationRules.CanCreateNewTacticInEmptySlot(Tactic(3, false)).Allowed);
+        var pending = Tactic(2, false);
+        pending.TacticSlots[2] = pending.TacticSlots[2] with { AvailabilityKnown = false };
+        Assert.False(TacticCreationRules.CanCreateNewTacticInEmptySlot(pending).Allowed);
     }
 
     [Fact]
@@ -150,22 +152,69 @@ public sealed class V142CreateTacticInEmptySlotTests
             new[] { "4-3-3 后腰 拉开", "4-2-3-1后腰 拉开", "3-4-3 后腰 拉开" }, "3-5-2 后腰 拉边"));
     }
 
-    [Fact]
-    public void VerifyNewTacticCreated_ExistingTactic_RequiresNewSlotAndLineup()
+    private static GameSnapshot Snapshot(int count)
     {
-        Assert.True(TacticCreationRules.VerifyNewTacticCreated(1, 2, true, true, true, 11));
-        Assert.False(TacticCreationRules.VerifyNewTacticCreated(1, 1, true, true, true, 11));
-        Assert.False(TacticCreationRules.VerifyNewTacticCreated(1, 2, false, true, true, 11));
-        Assert.False(TacticCreationRules.VerifyNewTacticCreated(1, 2, true, true, true, 9));
-        Assert.True(TacticCreationRules.VerifyNewTacticCreated(1, 2, true, true, false, 0));
+        var tactic = Tactic(count);
+        return new GameSnapshot
+        {
+            CurrentDate = "2034-06-09", Save = new() { ClubName = "Roma", SaveFileName = "career.fm" },
+            Tactic = tactic with { OutOfPossessionFormation = "4-1-4-1" }
+        };
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void OnlyTheNewActiveSlotInTheSameCareerCounts(int count)
+    {
+        var before = Snapshot(count);
+        var after = Snapshot(count + 1);
+        after = after with { Tactic = TacticSlotRules.WithActiveSlot(after.Tactic, count + 1) };
+        Assert.True(TacticCreationRules.VerifyNewTacticCreated(before, after, true));
+        Assert.False(TacticCreationRules.VerifyNewTacticCreated(before, after, false));
+        Assert.False(TacticCreationRules.VerifyNewTacticCreated(before, before, true));
+        Assert.False(TacticCreationRules.VerifyNewTacticCreated(before, after with { CurrentDate = "2034-06-10" }, true));
+        Assert.False(TacticCreationRules.VerifyNewTacticCreated(before, after with { Save = after.Save with { SaveFileName = "other.fm" } }, true));
+        if (count == 0) return;
+        Assert.False(TacticCreationRules.VerifyNewTacticCreated(before, Snapshot(count + 1), true));
+        after.Tactic.TacticSlots[0] = after.Tactic.TacticSlots[0] with { Name = "overwritten" };
+        Assert.False(TacticCreationRules.VerifyNewTacticCreated(before, after, true));
+    }
+
+    private static TacticSlotSnapshot Player(int slot) => new() { SlotIndex = slot, PlayerId = slot + 1000, PlayerName = $"P{slot}" };
+
+    [Fact]
+    public void ShiftPositionsWithoutDroppingTheBenchOrSubstitutingPlayers()
+    {
+        var before = Tactic(2) with
+        {
+            Starters = Enumerable.Range(0, 11).Select(Player).ToList(),
+            Bench = Enumerable.Range(11, 12).Select(Player).ToList()
+        };
+        var after = before with { Starters = before.Starters.Select(p => p with { SlotIndex = 10 - p.SlotIndex }).ToList() };
+        Assert.True(TacticCreationRules.SelectionPreserved(before, after));
+        Assert.True(TacticCreationRules.FullStartingEleven(after));
+        Assert.False(TacticCreationRules.SelectionPreserved(before, after with { Bench = [] }));
+        Assert.False(TacticCreationRules.SelectionPreserved(before, after with { Starters = [], Bench = [] }));
+        Assert.False(TacticCreationRules.SelectionPreserved(before, after with { Starters = after.Starters.Skip(1).ToList() }));
+        after.Starters[3] = after.Starters[3] with { PlayerId = 9999 };
+        Assert.False(TacticCreationRules.SelectionPreserved(before, after));
+        after.Starters[3] = after.Starters[3] with { PlayerId = after.Starters[1].PlayerId };
+        Assert.False(TacticCreationRules.FullStartingEleven(after));
+        Assert.False(TacticCreationRules.SelectionPreserved(before, after));
+        after.Starters[3] = after.Starters[3] with { PlayerId = null };
+        Assert.False(TacticCreationRules.FullStartingEleven(after));
     }
 
     [Fact]
-    public void VerifyNewTacticCreated_InitialSetup_UsesHasTacticNow()
+    public void QuickPickRequiresEmptyStartersAndBench()
     {
-        Assert.True(TacticCreationRules.VerifyNewTacticCreated(0, 1, true, true, true, 11));
-        Assert.False(TacticCreationRules.VerifyNewTacticCreated(0, 1, true, false, true, 11));
-        Assert.False(TacticCreationRules.VerifyNewTacticCreated(0, 1, true, true, true, 4));
-        Assert.True(TacticCreationRules.VerifyNewTacticCreated(0, 0, false, true, false, 0));
+        var blank = new TacticSnapshot { Starters = [new() { SlotIndex = 0 }] };
+        Assert.False(TacticCreationRules.HasSelection(blank));
+        Assert.True(TacticCreationRules.HasSelection(blank with { Bench = [Player(11)] }));
+        Assert.True(TacticCreationRules.HasSelection(blank with { Starters = [new() { PlayerId = 4 }] }));
+        Assert.True(TacticCreationRules.HasSelection(blank with { Starters = [new() { PlayerName = "P" }] }));
+        Assert.False(TacticCreationRules.FullStartingEleven(blank));
     }
 }

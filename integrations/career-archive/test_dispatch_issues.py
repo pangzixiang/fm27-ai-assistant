@@ -1531,6 +1531,35 @@ class Reports(unittest.TestCase):
         self.assertEqual(list(faults), [("propose_setup_wizard", "", "Failed")])
         self.assertIn("3333333333", next(iter(faults.values()))[1])
 
+    def test_wizard_keeps_a_cleared_bench_visible_after_a_separate_xi_repair(self):
+        for pid, status in (("1111111111", "Rejected"), ("2222222222", "Unverified")):
+            self.call(
+                "propose_setup_wizard",
+                {"target": "tactics", "quick_pick": True, "request_id": pid},
+                {"proposalId": pid, "status": "Processing"},
+            )
+            self.call(
+                "check_proposal",
+                {"proposal_id": pid},
+                {"proposalId": pid, "status": status},
+            )
+        self.call(
+            "propose_tactic_change",
+            {"operation": "batch", "request_id": "repair"},
+            {"proposalId": "3333333333", "status": "Applied"},
+        )
+        self.call(
+            "get_tactics",
+            {"section": "overview"},
+            {
+                "ok": True,
+                "data": {"tacticCount": 3, "starters": list(range(11)), "bench": []},
+            },
+        )
+        faults = missing(self.messages, **self.round_opts)
+        self.assertEqual(list(faults), [("propose_setup_wizard", "", "Unverified")])
+        self.assertIn("2222222222", next(iter(faults.values()))[1])
+
     def test_normal_rejections_waits_and_successful_recheck_do_not_create_tickets(self):
         for status in (
             "Busy",

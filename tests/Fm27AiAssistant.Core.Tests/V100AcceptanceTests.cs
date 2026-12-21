@@ -156,6 +156,25 @@ public sealed class V100AcceptanceTests
         Assert.Contains("not a duty", badJson.RootElement.GetProperty("error").GetString());
     }
 
+    [Theory]
+    [InlineData("{\"target\":\"tactics\"}", "false")]
+    [InlineData("{\"target\":\"tactics\",\"quick_pick\":false}", "false")]
+    [InlineData("{\"target\":\"tactics\",\"quick_pick\":true}", "true")]
+    public async Task TacticWizardOnlyRequestsQuickPickByExplicitOptIn(string input, string expected)
+    {
+        foreach (var definitions in new[] { AgentToolRegistry.Tools, McpToolConsolidation.McpCoreDefinitions })
+        {
+            var tool = definitions.Single(d => d.Name == "propose_setup_wizard");
+            using var schema = JsonDocument.Parse(tool.ParametersJsonSchema);
+            Assert.False(schema.RootElement.GetProperty("properties").GetProperty("quick_pick").GetProperty("default").GetBoolean());
+        }
+        var gateway = new FakeGateway();
+        var executor = new AgentToolExecutor(gateway, gateway.Snapshot, english: true, CancellationToken.None);
+        using var args = JsonDocument.Parse(input);
+        var proposal = await executor.BuildProposal("propose_setup_wizard", args.RootElement, gateway.Snapshot, CancellationToken.None);
+        Assert.Equal(expected, Assert.Single(proposal.Steps).Parameters["quickPick"]);
+    }
+
     [Fact]
     public async Task SetPieceInductionFromInboxStagesAfterOpeningCreator()
     {
