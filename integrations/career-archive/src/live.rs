@@ -74,6 +74,8 @@ pub struct Command {
     csrf: String,
     #[serde(default)]
     offer: String,
+    #[serde(default)]
+    cause: String,
 }
 
 fn valid_id(v: &str) -> bool {
@@ -94,9 +96,26 @@ fn validate(cmd: &Command, key: &str) -> Result<(), Error> {
         })
         || !matches!(
             cmd.action.as_str(),
-            "hd" | "low" | "keep" | "stop" | "offer"
+            "hd" | "low" | "full" | "keep" | "stop" | "offer"
         )
         || (cmd.action == "offer") == cmd.offer.is_empty()
+        || (!cmd.cause.is_empty()
+            && (cmd.action != "stop"
+                || !matches!(
+                    cmd.cause.as_str(),
+                    "rtc-wait"
+                        | "rtc-stall"
+                        | "rtc-failed"
+                        | "hls-wait"
+                        | "hls-stall"
+                        | "hls-manifest"
+                        | "hls-error"
+                        | "lease"
+                        | "network"
+                        | "slow"
+                        | "media-error"
+                        | "source"
+                )))
         || cmd.offer.len() > 32768
     {
         return Err(BAD);
@@ -173,7 +192,7 @@ pub async fn command(
     // Dropping the socket stops the specific relay container, including on
     // web shutdown. Both machines have their own heartbeat timeout.
     let mut active = live.session.lock().await;
-    let start = matches!(action, "hd" | "low");
+    let start = matches!(action, "hd" | "low" | "full");
     let until = || Instant::now() + Duration::from_secs(20);
     let mut session = if start {
         if active.as_ref().is_some_and(|s| s.until > Instant::now()) {
@@ -214,6 +233,11 @@ pub async fn command(
         {
             return Err(STALE);
         }
+        // Only a validated viewer can report one of the fixed reason codes.
+        // No session token, request body, SDP, account or game data goes to logs.
+        if !cmd.cause.is_empty() {
+            eprintln!("live playback: {}", cmd.cause);
+        }
         active.take().ok_or(STALE)?
     };
     let reply = timeout(Duration::from_secs(16), control(&cmd, action))
@@ -226,7 +250,10 @@ pub async fn command(
             *active = Some(session);
         }
         "busy" => return Err(BUSY),
-        "gone" if action != "stop" => return Err(STALE),
+        "gone" if action != "stop" => {
+            eprintln!("live playback: capture ended");
+            return Err(STALE);
+        }
         "gone" | "ok" => (),
         "unavailable" => {
             return Err(Error(
@@ -308,8 +335,18 @@ mod tests {
             revision: 9,
             csrf: game::token("key", 9, 0, "312-47", "live"),
             offer: String::new(),
+            cause: String::new(),
         };
         assert!(validate(&c, "key").is_ok());
+        c.action = "full".into();
+        assert!(validate(&c, "key").is_ok());
+        c.cause = "hls-manifest".into();
+        assert!(validate(&c, "key").is_err());
+        c.action = "stop".into();
+        assert!(validate(&c, "key").is_ok());
+        c.cause = "not-a-code\n".into();
+        assert!(validate(&c, "key").is_err());
+        c.cause.clear();
         c.action = "exit".into();
         assert!(validate(&c, "key").is_err());
         c.action = "keep".into();

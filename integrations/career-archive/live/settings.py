@@ -24,7 +24,7 @@ hlsVariant: fmp4
 hlsSegmentCount: 5
 hlsSegmentDuration: 650ms
 hlsPartDuration: 200ms
-hlsMuxerCloseAfter: 6s
+hlsMuxerCloseAfter: 14s
 hlsSegmentMaxSize: 5M
 srtAddress: :18890
 srtMinLatency: 40ms

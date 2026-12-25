@@ -25,7 +25,7 @@ class ViewingTests(unittest.TestCase):
 
     def test_bad_input_never_reaches_windows(self):
         for old, new in (
-            ("hd", "start"), ("hd", "screen-black"), ("hd", "shutdown"),
+            ("hd", "4k"), ("hd", "start"), ("hd", "screen-black"), ("hd", "shutdown"),
             ("23-45", "23-0"), ("23-45", "23-45'"), ("ab", "gg"),
             ("1800000015", "1799999999"), ("1800000015", "1800000099"),
             ("\n", "\nextra"),
@@ -35,7 +35,7 @@ class ViewingTests(unittest.TestCase):
         self.pc.assert_not_called()
 
     def test_limited_control(self):
-        for action in ("hd", "low", "keep", "stop", "check"):
+        for action in ("hd", "low", "full", "keep", "stop", "check"):
             self.assertEqual(winpc.live_request(winpc.LIVE, self.command.replace("hd", action)), "ok")
             self.assertIn(f"[FmLive]::Request('{action}','23-45'", self.ps.call_args.args[0])
         self.ps.return_value = "arbitrary"

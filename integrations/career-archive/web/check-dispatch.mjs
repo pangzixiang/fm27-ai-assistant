@@ -87,7 +87,7 @@ try {
         // Hold startup open so a stop or game exit can race its response.
         if (post.action === "stop") releaseStart();
         else {
-          assert.ok(["hd", "low"].includes(post.action));
+          assert.ok(["hd", "low", "full"].includes(post.action));
           await new Promise((resolve) => (releaseStart = resolve));
         }
         return route.fulfill({ json: { ok: true } });
@@ -249,8 +249,8 @@ try {
     await button("开始观看").waitFor();
     assert.deepEqual(views, []);
     const black = game;
-    for (const action of ["hd", "low"]) {
-      if (action === "low") await p.getByLabel("观看画质").selectOption("low");
+    for (const action of ["hd", "full", "low"]) {
+      if (action !== "hd") await p.getByLabel("观看画质").selectOption(action);
       const sent = (op) =>
         p.waitForRequest(
           (r) =>
@@ -261,7 +261,7 @@ try {
       await button("停止观看").waitFor();
       await assertWidth();
       const stopped = sent("stop");
-      if (action === "hd") await button("停止观看").click();
+      if (action !== "low") await button("停止观看").click();
       else {
         game = { ...game, running: false, live: null, action: "start" };
         await p.evaluate(() =>
@@ -274,11 +274,12 @@ try {
     }
     assert.deepEqual(
       views.map((v) => v.action),
-      ["hd", "stop", "low", "stop"],
+      ["hd", "stop", "full", "stop", "low", "stop"],
     );
     assert.equal(views[0].viewer, views[1].viewer);
     assert.equal(views[2].viewer, views[3].viewer);
-    assert.notEqual(views[0].viewer, views[2].viewer);
+    assert.equal(views[4].viewer, views[5].viewer);
+    assert.equal(new Set(views.map((v) => v.viewer)).size, 3);
     game = black;
     await p.reload();
     await p.getByText("保护中", { exact: true }).waitFor();

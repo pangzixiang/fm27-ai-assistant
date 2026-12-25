@@ -35,7 +35,7 @@ public static class FmLive
         return now <= until && until <= now + 30 &&
             Regex.IsMatch(instance, @"\A[1-9][0-9]{0,9}-[1-9][0-9]{0,18}\z") &&
             Regex.IsMatch(view, @"\A[0-9a-f]{32}\z") &&
-            Regex.IsMatch(action, @"\A(low|hd|keep|stop|check)\z");
+            Regex.IsMatch(action, @"\A(low|hd|full|keep|stop|check)\z");
     }
 
     static string Prefix(string instance, string view)
@@ -94,18 +94,29 @@ public static class FmLive
 
     static string Arguments(string action, IntPtr window, string view)
     {
-        int width = action == "low" ? 960 : 1280;
-        int fps = action == "low" ? 15 : 24;
-        int rate = action == "low" ? 1600 : 3200;
+        bool full = action == "full";
+        int width = full ? 1728 : action == "low" ? 960 : 1280;
+        int height = full ? 1080 : width*5/8;
+        int fps = full ? 20 : action == "low" ? 15 : 24;
+        int rate = full ? 5200 : action == "low" ? 1600 : 3200;
         var ip = Dns.GetHostAddresses("orangepi5-plus").Single(a=>a.AddressFamily==AddressFamily.InterNetwork);
         if (!ip.ToString().StartsWith("192.168.1.",StringComparison.Ordinal)) throw new InvalidOperationException();
         string secret = File.ReadAllText(Path.Combine(Root,"publish.key")).Trim();
         if (!Regex.IsMatch(secret,@"\A[0-9a-f]{40}\z")) throw new InvalidOperationException();
+        // WGC delivers fewer frames on quiet screens. Limit the IDR interval
+        // by elapsed time too, so joining a stream never depends on 24 changes.
         return "-nostdin -loglevel quiet -nostats -stats_period 0.5 -progress pipe:1 -filter_complex "+
             "gfxcapture=hwnd="+window.ToInt64()+":capture_cursor=0:display_border=0:width="+width+
-            ":height="+(width*5/8)+":resize_mode=scale_aspect:max_framerate="+fps+
-            ",hwmap=derive_device=qsv,vpp_qsv=format=nv12,setpts=PTS-STARTPTS"+
+            ":height="+height+":resize_mode=scale_aspect:max_framerate="+fps+
+            ",hwmap=derive_device=qsv,vpp_qsv=format=nv12"+
+            // gfxcapture anchors to the top left. For a centered 16:10 game
+            // on a 16:9 canvas, derive both black bars on the GPU with the
+            // same timestamps as the game. No second capture or CPU readback.
+            (full ? ",split[game][edge];[edge]vpp_qsv=w=96:h=1080:procamp=1:brightness=-100:contrast=0:saturation=0,"+
+                    "split[l][r];[l][game][r]hstack_qsv=inputs=3" : "")+
+            ",setpts=PTS-STARTPTS"+
             " -an -fps_mode passthrough -flush_packets 1 -c:v h264_qsv -preset veryfast -bf 0 -async_depth 1 -g "+fps+
+            " -forced_idr 1 -force_key_frames expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+1))"+
             " -b:v "+rate+"k -maxrate "+rate+"k -bufsize "+rate/2+"k -muxdelay 0 -muxpreload 0 -f mpegts "+
             "srt://"+ip+":18890?mode=caller&streamid=publish:fm_"+view+"&passphrase="+secret+
             "&pbkeylen=16&pkt_size=1316&latency=40000";
@@ -149,7 +160,7 @@ public static class FmLive
                     if (e.Data!=null && e.Data.StartsWith("frame=",StringComparison.Ordinal) &&
                         long.TryParse(e.Data.Substring(6),out n) && n>frames) {
                         frames=n;
-                        if (n>2) Interlocked.Exchange(ref frameTime,elapsed.ElapsedMilliseconds);
+                        if (n>1) Interlocked.Exchange(ref frameTime,elapsed.ElapsedMilliseconds);
                     }
                 };
                 if (!Valid(action,instance,view,until) || !Matches(game,window)) return 1;
@@ -179,7 +190,7 @@ public static class FmLive
         try {
             long until;
             if (args.Length!=4 || !long.TryParse(args[3],out until) ||
-                !Valid(args[0],args[1],args[2],until) || (args[0]!="low" && args[0]!="hd")) return 1;
+                !Valid(args[0],args[1],args[2],until) || (args[0]!="low" && args[0]!="hd" && args[0]!="full")) return 1;
             bool own;
             using (var single = new Mutex(true,@"Local\FM27-Live",out own)) {
                 if (!own) return 2;
