@@ -2297,8 +2297,8 @@ internal static class GameStateReader
 
             foreach (var (path, node) in BindingAccess.WalkTree())
             {
-                if (node.Value?.DataType?.Name == "MatchPlayerReference" &&
-                    GameMatchPlayback.TryFindHumanMatchRow(path, out var group, out var slot))
+                // Keep the injury stop and menu recheck on the same player rows as ReadMatch.
+                if (node.Name == "playerinfo" && GameMatchPlayback.TryFindHumanMatchRow(path, out var group, out var slot))
                 {
                     if (!matchPlayers.TryGetValue(group, out var rows))
                     {

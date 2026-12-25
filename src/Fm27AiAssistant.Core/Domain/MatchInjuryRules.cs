@@ -40,16 +40,41 @@ public static class MatchInjuryRules
         return vacancy;
     }
 
+    // The tactics table can show "S. Choquet" for "Steve Choquet". Match the
+    // complete remaining name, never a surname suffix or the player's row number.
+    public static PlayerSnapshot? TacticsRowPlayer(string label, IReadOnlyList<PlayerSnapshot> squad)
+    {
+        if (string.IsNullOrWhiteSpace(label)) return null;
+        var abbreviated = label.Length > 3 && char.IsLetter(label[0]) && label[1] == '.' &&
+            label[2] == ' ' && !char.IsWhiteSpace(label[3]);
+        bool Matches(string? full)
+        {
+            if (full == label) return true;
+            if (!abbreviated || string.IsNullOrEmpty(full) || full[0] != label[0]) return false;
+            var space = full.IndexOf(' ');
+            return space > 1 && full.AsSpan(space + 1).SequenceEqual(label.AsSpan(3));
+        }
+
+        PlayerSnapshot? result = null;
+        foreach (var player in squad)
+        {
+            if (!Matches(player.Name) && !(abbreviated && Matches(player.EnglishName))) continue;
+            if (result is not null || player.PlayerId <= 0 || string.IsNullOrWhiteSpace(player.Name)) return null;
+            result = player;
+        }
+        return result;
+    }
+
     public static LiveMatchInjuredPlayerSnapshot? MissingTacticsStarter(string rowName, bool hasInjuryBadge,
         IReadOnlyList<PlayerSnapshot> squad, IReadOnlyList<TacticSlotSnapshot> slots, IReadOnlyList<PlayerSnapshot> live,
         IReadOnlyList<string> sentOff, IReadOnlyDictionary<int, string> frameSeverities, int? currentSlot = null)
     {
-        var candidates = squad.Where(p => p.Name == rowName).Take(2).ToList();
-        if (candidates.Count != 1) return null;
-        var player = candidates[0];
+        if (TacticsRowPlayer(rowName, squad) is not { } player) return null;
         if (player.HasRedCard || sentOff.Contains(player.Name) || live.Any(p => p.PlayerId == player.PlayerId))
             return null;
-        if (!hasInjuryBadge && (!frameSeverities.TryGetValue(player.PlayerId, out var severity) || !IsForcedOffSeverity(severity)))
+        // A short label and a generic injury badge alone cannot prove a forced exit.
+        if ((!hasInjuryBadge || rowName != player.Name) &&
+            (!frameSeverities.TryGetValue(player.PlayerId, out var severity) || !IsForcedOffSeverity(severity)))
             return null;
         var slot = currentSlot.HasValue
             ? slots.FirstOrDefault(s => s.SlotIndex == currentSlot && s.SlotIndex is >= 0 and < 11)
@@ -63,6 +88,11 @@ public static class MatchInjuryRules
 
     public static string? SubstitutionTargetName(MatchSnapshot match, int slot, int playerId)
     {
+        // A player in the next position can move into the injured player's strip
+        // row. Until the vacancy is filled, that number belongs to the forced exit.
+        if (match.InjuredPlayers.Any(p => p.Source == TacticsTableSource && p.MustSubOff &&
+                p.SlotIndex == slot && p.PlayerId != playerId && !match.SentOff.Contains(p.Name)))
+            return null;
         var starter = match.KickoffLineup.FirstOrDefault(p => p.PlayerId == playerId);
         if (starter is not null)
             return !starter.HasRedCard && starter.SelectionSlotIndex == slot ? starter.Name : null;

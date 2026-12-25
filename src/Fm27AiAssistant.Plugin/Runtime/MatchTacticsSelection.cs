@@ -92,10 +92,13 @@ internal static class MatchTacticsSelection
         IReadOnlyList<string> sentOff, IReadOnlyDictionary<int, string> frameSeverities)
     {
         var rows = ReadStarters();
-        var vacancy = MatchInjuryRules.FindVacantTacticsSlot(rows.Select(r => (r.Row, r.Name)).ToList(), slots, live);
-        foreach (var row in rows)
+        var mapped = rows.Select(row => (Row: row, Player: MatchInjuryRules.TacticsRowPlayer(row.Name, squad))).ToList();
+        var vacancy = MatchInjuryRules.FindVacantTacticsSlot(
+            mapped.Select(x => (x.Row.Row, x.Player?.Name ?? x.Row.Name)).ToList(), slots, live);
+        foreach (var (row, player) in mapped)
         {
-            if (live.Any(p => p.Name == row.Name) || rows.Count(r => r.Name == row.Name) != 1) continue;
+            if (player is null || live.Any(p => p.PlayerId == player.PlayerId) ||
+                mapped.Count(x => x.Player?.PlayerId == player.PlayerId) != 1) continue;
             var ip = row.IpRole is null ? null : GameStateReader.ReadRoleContext(row.IpRole);
             var oop = row.OopRole is null ? null : GameStateReader.ReadRoleContext(row.OopRole);
             if (ip is { InPossession: false } || oop is { InPossession: true } ||

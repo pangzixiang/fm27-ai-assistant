@@ -21,8 +21,7 @@ internal static class NativeMatchSubstitution
         }
 
         var missing = !snapshot.Match.KickoffLineup.Any(p => p.PlayerId == leaving);
-        var enteringName = incoming.Name;
-        var tableResult = await TryTacticsTableAsync(snapshot, leavingName, enteringName, missing ? slot : null, token);
+        var tableResult = await TryTacticsTableAsync(snapshot, leaving, leavingName, incoming, missing ? slot : null, token);
         if (tableResult is not null) return tableResult;
         if (missing) return Failure("请在场内战术表的伤员行选择游戏提供的可用替补。");
 
@@ -37,10 +36,10 @@ internal static class NativeMatchSubstitution
                 !GameMatchPlayback.IsInMatchTacticsOverlayOpen(), token);
             if (canOpen && await NativeScreenNavigation.OpenMatchTacticsAsync(token))
             {
-                tableResult = await TryTacticsTableAsync(snapshot, leavingName, enteringName, null, token);
+                tableResult = await TryTacticsTableAsync(snapshot, leaving, leavingName, incoming, null, token);
                 if (tableResult is not null) return tableResult;
             }
-            return Failure($"未能在场内战术表或比赛底栏确认 {leavingName} 换为 {enteringName} 的可用选项，未提交。");
+            return Failure($"未能在场内战术表或比赛底栏确认 {leavingName} 换为 {incoming.Name} 的可用选项，未提交。");
         }
 
         await Task.Delay(300, token);
@@ -153,10 +152,15 @@ internal static class NativeMatchSubstitution
     }
 
     private static async Task<GameActionApplyResult?> TryTacticsTableAsync(GameSnapshot snapshot,
-        string leaving, string entering, int? missingSlot, CancellationToken token)
+        int leavingId, string leaving, PlayerSnapshot incoming, int? missingSlot, CancellationToken token)
     {
-        if (snapshot.Squad.Count(p => p.Name == leaving) != 1 || snapshot.Squad.Count(p => p.Name == entering) != 1)
-            return null;
+        var entering = incoming.Name;
+        if (snapshot.Squad.Count(p => p.Name == leaving) != 1 || snapshot.Squad.Count(p => p.Name == entering) != 1 ||
+            !snapshot.Squad.Any(p => p.PlayerId == leavingId && p.Name == leaving) ||
+            !snapshot.Squad.Any(p => p.PlayerId == incoming.PlayerId && p.Name == entering)) return null;
+        bool IsLeaving(string label) => missingSlot.HasValue
+            ? MatchInjuryRules.TacticsRowPlayer(label, snapshot.Squad)?.PlayerId == leavingId
+            : label == leaving;
         var target = await MainThreadDispatcher.RunAsync(() =>
         {
             if (!SameMatch(GameStateReader.CaptureLightHeaderOnMainThread(), snapshot) ||
@@ -165,9 +169,9 @@ internal static class NativeMatchSubstitution
             // against the mounted starter row and the current frame before opening its menu.
             if (missingSlot.HasValue && !GameStateReader.ReadLiveInjuredPlayersOnMainThread().Any(injury =>
                     injury.Source == MatchInjuryRules.TacticsTableSource && injury.MustSubOff &&
-                    injury.Name == leaving && injury.SlotIndex == missingSlot))
+                    injury.PlayerId == leavingId && injury.Name == leaving && injury.SlotIndex == missingSlot))
                 return null;
-            var rows = MatchTacticsSelection.ReadStarters().Where(row => row.Name == leaving).Take(2).ToList();
+            var rows = MatchTacticsSelection.ReadStarters().Where(row => IsLeaving(row.Name)).Take(2).ToList();
             if (rows.Count != 1) return null;
             rows[0].Menu.LazyBindChoices();
             rows[0].Menu.ShowDropdown();
@@ -203,7 +207,12 @@ internal static class NativeMatchSubstitution
                 if (!SameMatch(GameStateReader.CaptureLightHeaderOnMainThread(), snapshot, allowScoreChange: true))
                     return false;
                 var rows = MatchTacticsSelection.ReadStarters();
-                return rows.Any(row => row.Row == target.Row && row.Name == entering) && rows.All(row => row.Name != leaving);
+                if (rows.Count(row => row.Name == entering) != 1 ||
+                    !rows.Any(row => row.Row == target.Row && row.Name == entering) ||
+                    rows.Any(row => row.Name == target.Name || IsLeaving(row.Name))) return false;
+                if (missingSlot is int slot)
+                    GameStateReader.RecordSubstitutionOnMainThread(snapshot.Match, slot, leavingId, incoming.PlayerId);
+                return true;
             }, token);
             if (staged) return new GameActionApplyResult
             {

@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.27] - 2026-12-25
+
+- 修复强制伤退后战术表以首字母缩写球员名、伤员未出现在换人列表的问题。缩写须唯一匹配全队名单，且有同一球员编号的强制离场事件。
+- 保护被压缩到伤员行的队友。原生战术表确认补位草稿后，核对恢复到原位置的其余十人及待上场者，再标明换下者。
+
 ## [2.3.26] - 2026-12-25
 
 - 修复暂停中第二批换人因阵容短暂缺行或待上场球员暂时离开替补名单而丢失换下者的问题。只在原生菜单提交后保存本次换人依据，逐个比对未变动的球员与同批每一对换人。

@@ -62,7 +62,8 @@ public sealed class MatchBench
         if (_submission is { } proof)
         {
             if (pausedMinute != proof.Minute || matchId != _matchId ||
-                hasBindingLineup && pending.Count == 0 && lineup.Count == 11)
+                hasBindingLineup && pending.Count == 0 &&
+                (lineup.Count == 11 || proof.ReplacingForcedExit && lineup.Count == 10))
                 _submission = null;
             else if (hasBindingLineup && rows.Any(row => row.OutgoingPlayerId is null))
                 rows = proof.Resolve(lineup, rows, originalBench, appearances) ?? rows;

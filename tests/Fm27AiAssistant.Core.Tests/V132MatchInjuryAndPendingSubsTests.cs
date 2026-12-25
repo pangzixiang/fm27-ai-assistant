@@ -88,7 +88,8 @@ public sealed class V132MatchInjuryAndPendingSubsTests
         };
         if (sentOff) match.SentOff.Add("Savona");
         Assert.Equal(expected, MatchInjuryRules.SubstitutionTargetName(match, slot, 1));
-        Assert.Equal("Asencio", MatchInjuryRules.SubstitutionTargetName(match, 1, 2));
+        var occupiedByInjury = source == "tactics-table" && forced && !sentOff;
+        Assert.Equal(occupiedByInjury ? null : "Asencio", MatchInjuryRules.SubstitutionTargetName(match, 1, 2));
         Assert.Null(MatchInjuryRules.SubstitutionTargetName(match, 1, 999));
     }
 

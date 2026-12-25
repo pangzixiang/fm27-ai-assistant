@@ -81,6 +81,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
   - 重置微调与处理助教建议卡：`control_match_flow(action="reset_tweaks", scope="team"|"individual"|"all")` 与 `control_match_flow(action="dugout_advice", dugout_action="apply"|"dismiss"|"dismiss_all", card_index=...)`。
   - 比赛中支持 `propose_tactic_change(operation="set_mentality" | "switch_slot")`：底栏下拉不可见时会自动打开比赛内战术浮层（绝不切到 Portal 战术页）、应用、确认并关闭。
   - 强制伤退先读 `get_match_day_flow` 和 `get_live_match_state`。不足十一人时核对 `injuredPlayers` 中 `mustSubOff=true` 的球员 ID 和 `source=tactics-table` 的 `slotIndex`，别把压缩后同一行的队友换下。换人 `PendingInGame` 时先查面板，若 `InMatchTactics` 仍打开，核对草稿后用 `control_match_flow(action="close_panel", confirm_changes=true)` 确认，勿先 `resume`。仅在明确要丢弃整份调整时使用 `confirm_changes=false`。
+  - 遇到强制离场事件但伤员列表为空、同一行出现其他球员或换下者被拒，先按事件编号和战术表姓名、现状、位置核查。无法确认伤员编号和原位置时停手报障，禁止改用同一行的队友试提交。确认补位后比赛可能已继续，先查暂停状态再决定是否恢复。
   - 若确认被「有受伤的球员」弹窗拒绝，先按弹窗编号和标题应答，重读伤员、阵容、`pendingSubstitutions`、`usedSubstituteIds`、剩余名额和原提案。仅凭 `Unverified` 或伤员消失无法断定草稿已取消，结果不明禁止重发。生效后核对换入者的 ID、实际槽位和换人次数。
 - **进球后「确认战术调整」弹窗语义（必读）**：
   - 原生弹窗「确认战术调整」/ `"Confirm Tactical Changes"`：**选 `primary`（是/Yes）= 保留并照常执行待生效换人与微调；选 `secondary`（否/No）= 取消并丢弃**。查看 `activeDialog.actionGuidance` 与 `respond_dialog` 回执确认。

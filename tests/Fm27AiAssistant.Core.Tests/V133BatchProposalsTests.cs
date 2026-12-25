@@ -2,6 +2,7 @@ using System.Text.Json;
 using Fm27AiAssistant.Core.Actions;
 using Fm27AiAssistant.Core.Agent;
 using Fm27AiAssistant.Core.Bridge;
+using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 using Xunit;
 
@@ -297,6 +298,32 @@ public sealed class V133BatchProposalsTests
         Assert.Equal(3, gateway.ExecutedSteps.Count);
         // One capture for the validation, one before every following in-match step and the final readback.
         Assert.Equal(4, gateway.CaptureSnapshotCalls);
+    }
+
+    [Fact]
+    public async Task ForcedExitReservesTheSlotForTheInjuredPlayerThroughoutConfirmation()
+    {
+        var game = DuringMatchSnapshot();
+        var missing = new PlayerSnapshot { PlayerId = 109, Name = "Steve Choquet" };
+        var injury = Assert.IsType<LiveMatchInjuredPlayerSnapshot>(MatchInjuryRules.MissingTacticsStarter(
+            "S. Choquet", true, [missing, .. game.Match.KickoffLineup], [new TacticSlotSnapshot { SlotIndex = 6, PlayerId = 109 }],
+            game.Match.KickoffLineup, [], new Dictionary<int, string> { [109] = "Major" }));
+        var before = game with { Match = game.Match with { IsPaused = true, IsPlaying = false } };
+        var gateway = new BatchGateway { Snapshot = before };
+        const string tool = "propose_match_substitution";
+        JsonElement Args(int id) => JsonSerializer.SerializeToElement(new { slot_index = 6, off_player_id = id, on_player_id = 206, rationale = "Injury" });
+        var stale = (await GameToolCatalog.ExecuteAsync(gateway, tool, Args(106), default)).Proposal!;
+        gateway.Snapshot = before with { Match = before.Match with { InjuredPlayers = [injury] } };
+        var engine = new ActionExecutionEngine(gateway);
+        Assert.Equal(VerificationStatus.Rejected, (await engine.ConfirmAndApplyAsync(stale)).OverallStatus);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => GameToolCatalog.ExecuteAsync(gateway, tool, Args(106), default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => GameToolCatalog.ExecuteAsync(gateway, "propose_batch",
+            BatchJson("Forced exit", "Injury", (tool, Args(106).GetRawText())), default));
+        Assert.Empty(gateway.ExecutedSteps);
+        var proposal = (await GameToolCatalog.ExecuteAsync(gateway, tool, Args(109), default)).Proposal!;
+        Assert.Equal("109", Assert.Single(proposal.Steps).Parameters["offPlayerId"]);
+        Assert.Equal(VerificationStatus.Applied, (await engine.ConfirmAndApplyAsync(proposal)).OverallStatus);
+        Assert.Equal(206, Assert.Single(gateway.ExecutedSteps).TargetPlayerId);
     }
 
     [Theory]

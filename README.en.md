@@ -4,6 +4,10 @@
 
 An MCP server for Football Manager 27 on Windows. Open the game from Steam and use your own agent session for game data and previews. After you confirm a change, the MCP submits it and reads back the result from FM27.
 
+## v2.3.27
+
+For [forced injury substitutions](docs/MCP-2.3.0.md#2327-的强制伤退补位), the assistant checks abbreviated names against the player ID in the injury event. It also protects the teammate who moved into the vacated row on the match strip.
+
 ## v2.3.26
 
 For [substitutions during a pause](docs/MCP-2.3.0.md#2326-的暂停换人), the assistant now checks the complete match strip against the lineup at submission if a row temporarily disappears. Check each step of a stopped batch before taking further action.
