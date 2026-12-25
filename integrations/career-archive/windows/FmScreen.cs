@@ -202,9 +202,27 @@ public sealed class FmScreen : Form
         return changed;
     }
 
+    // Keep an already black AC-powered panel renderable for an on-demand
+    // window capture. No stored power settings, input simulation or unlock.
+    [DllImport("kernel32.dll")]
+    static extern uint SetThreadExecutionState(uint flags);
+    const uint Continuous = 0x80000000, SystemNeeded = 1, DisplayNeeded = 2;
+    readonly bool liveInstalled = System.IO.File.Exists(System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "FM27-Live", "FmLive.exe"));
+    bool holding;
+    void AllowViewing(bool covered)
+    {
+        bool needed = covered && liveInstalled &&
+            SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
+        if (needed == holding) return;
+        if (SetThreadExecutionState(needed ? Continuous | SystemNeeded | DisplayNeeded : Continuous) != 0)
+            holding = needed;
+    }
+
     int UpdateCover(int cmd)
     {
-        if (game.HasExited) { Application.ExitThread(); return 0; }
+        if (game.HasExited) { AllowViewing(false); Application.ExitThread(); return 0; }
         if (cmd == Stop || lease.ElapsedMilliseconds > LeaseMs) minutes = 0;
         if (cmd == 1 || cmd == 3 || cmd == 5 || cmd == 10)
         {
@@ -234,6 +252,7 @@ public sealed class FmScreen : Form
             Hide();
             SetCursor(Cursors.Default.Handle);
         }
+        AllowViewing(Visible && foreground);
         if (!foreground) return Other + minutes;
         if (Visible) return Covered + minutes;
         return minutes > 0 ? Waiting + minutes : Normal;
@@ -271,7 +290,7 @@ public sealed class FmScreen : Form
                 using (var form = new FmScreen(game, args[0]))
                 {
                     var unused = form.Handle; // message target, initially hidden
-                    Application.Run();
+                    try { Application.Run(); } finally { form.AllowViewing(false); }
                 }
             }
         }

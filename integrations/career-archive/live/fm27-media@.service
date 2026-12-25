@@ -1,0 +1,22 @@
+[Unit]
+Description=Private FM27 media for one active viewer
+After=docker.service
+
+[Service]
+# Only these two fixed commands get Docker access. The web process never does.
+ExecStartPre=+/usr/bin/docker start fm27-career-archive-live-1
+ExecStart=/usr/bin/python3 -I /opt/fm27-career-archive/live/lease.py
+ExecStopPost=+/usr/bin/docker stop --timeout 2 fm27-career-archive-live-1
+TimeoutStartSec=8
+TimeoutStopSec=6
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=

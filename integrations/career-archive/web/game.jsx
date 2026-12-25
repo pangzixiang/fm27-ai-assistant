@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { LoaderCircle, Monitor, Moon, Play, Power, Sun } from "lucide-react";
 import { Link } from "./common";
+import { LiveView } from "./live";
 import "./game.css";
 
 function ScreenControl({ game, disabled, send }) {
@@ -244,6 +245,7 @@ export function GameControl({ view, setPending, refresh }) {
           send={read}
         />
       )}
+      <LiveView game={game} disabled={!!sending || !!error || !!pending} />
       <dialog
         className="exitConfirm"
         ref={dialog}

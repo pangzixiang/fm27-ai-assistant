@@ -33,6 +33,8 @@ try {
     let calls = 0;
     let controls = 0;
     let screenCalls = 0;
+    const views = [];
+    let releaseStart;
     function screen(status, minutes = 3) {
       return {
         minutes,
@@ -75,6 +77,21 @@ try {
         new URL(req.url()).searchParams.get("view") === "game"
       )
         return route.fulfill({ json: game });
+      if (file === "live") {
+        assert.equal(req.method(), "POST");
+        const post = Object.fromEntries(new URLSearchParams(req.postData()));
+        assert.equal(post.csrf, "watch-only");
+        assert.equal(post.instance, "42-73");
+        assert.match(post.viewer, /^[0-9a-f]{32}$/);
+        views.push(post);
+        // Hold startup open so a stop or game exit can race its response.
+        if (post.action === "stop") releaseStart();
+        else {
+          assert.ok(["hd", "low"].includes(post.action));
+          await new Promise((resolve) => (releaseStart = resolve));
+        }
+        return route.fulfill({ json: { ok: true } });
+      }
       if (file === "game") {
         assert.equal(req.method(), "POST");
         const post = Object.fromEntries(new URLSearchParams(req.postData()));
@@ -159,6 +176,7 @@ try {
     await check("已暂停");
     const delay = p.getByRole("combobox", { name: "自动屏保等待时间" });
     await delay.waitFor();
+    assert.equal(await button("开始观看").count(), 0);
     assert.equal(await delay.inputValue(), "3");
     assert.ok(await button("立即黑屏").isDisabled());
     for (const value of ["0", "1", "5", "10", "3"]) {
@@ -219,6 +237,7 @@ try {
       paused: false,
       csrf: null,
       block: "请先暂停自动续接。",
+      live: { revision: 3, instance: "42-73", csrf: "watch-only" },
       screen: screen("waiting"),
     };
     await p.reload();
@@ -227,6 +246,42 @@ try {
     await p.getByText("保护中", { exact: true }).waitFor();
     await assertWidth();
     assert.ok(await button("退出游戏").isDisabled());
+    await button("开始观看").waitFor();
+    assert.deepEqual(views, []);
+    const black = game;
+    for (const action of ["hd", "low"]) {
+      if (action === "low") await p.getByLabel("观看画质").selectOption("low");
+      const sent = (op) =>
+        p.waitForRequest(
+          (r) =>
+            r.url().endsWith("/live") &&
+            new URLSearchParams(r.postData()).get("action") === op,
+        );
+      await Promise.all([sent(action), button("开始观看").click()]);
+      await button("停止观看").waitFor();
+      await assertWidth();
+      const stopped = sent("stop");
+      if (action === "hd") await button("停止观看").click();
+      else {
+        game = { ...game, running: false, live: null, action: "start" };
+        await p.evaluate(() =>
+          document.dispatchEvent(new Event("visibilitychange")),
+        );
+      }
+      await stopped;
+      await p.locator(".liveStage").waitFor({ state: "detached" });
+      assert.equal(screenCalls, 6);
+    }
+    assert.deepEqual(
+      views.map((v) => v.action),
+      ["hd", "stop", "low", "stop"],
+    );
+    assert.equal(views[0].viewer, views[1].viewer);
+    assert.equal(views[2].viewer, views[3].viewer);
+    assert.notEqual(views[0].viewer, views[2].viewer);
+    game = black;
+    await p.reload();
+    await p.getByText("保护中", { exact: true }).waitFor();
     if (process.env.CHECK_SCREEN)
       await p
         .locator(".gameControl")

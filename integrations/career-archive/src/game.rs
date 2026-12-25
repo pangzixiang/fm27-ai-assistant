@@ -67,6 +67,18 @@ pub async fn read(tx: &Transaction<'_>, secret: &str) -> Result<Value, Error> {
     };
     let csrf = (block.is_empty() && pending.is_none())
         .then(|| token(secret, revision, row.get(4), instance, action));
+    let live = (crate::live::enabled()
+        && online
+        && running
+        && fresh
+        && pending.is_none()
+        && row.get::<_, bool>(7))
+    .then(|| {
+        json!({
+            "instance": instance, "revision":revision,
+            "csrf": token(secret, revision, 0, instance, "live")
+        })
+    });
     let screen = crate::screen::read(
         tx,
         secret,
@@ -76,7 +88,7 @@ pub async fn read(tx: &Transaction<'_>, secret: &str) -> Result<Value, Error> {
     )
     .await?;
     Ok(
-        json!({"screen":screen,"revision":revision,"online":online,"checking":checking,"running":running,"pending":pending,
+        json!({"live":live,"screen":screen,"revision":revision,"online":online,"checking":checking,"running":running,"pending":pending,
         "reason":row.get::<_,&str>(3),"block":block,"paused":!enabled,"action":action,"csrf":csrf}),
     )
 }

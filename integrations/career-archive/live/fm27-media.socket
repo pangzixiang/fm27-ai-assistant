@@ -1,0 +1,12 @@
+[Unit]
+Description=Start private FM27 media only for a viewing session
+
+[Socket]
+ListenStream=/run/fm27-live/media.sock
+SocketMode=0600
+ExecStartPost=/usr/bin/chown --no-dereference 10000:10000 /run/fm27-live/media.sock
+Accept=yes
+MaxConnections=1
+
+[Install]
+WantedBy=sockets.target

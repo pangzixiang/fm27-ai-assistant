@@ -1,6 +1,7 @@
 mod data;
 mod dispatch;
 mod game;
+mod live;
 mod operations;
 mod report;
 mod screen;
@@ -31,6 +32,7 @@ struct App {
     index: Bytes,
     js: Bytes,
     css: Bytes,
+    live: live::Viewing,
 }
 
 type Shared = Arc<App>;
@@ -83,7 +85,7 @@ async fn guard(State(app): State<Shared>, req: Request<Body>, next: Next) -> Res
     let h = r.headers_mut();
     h.insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
     h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
-    h.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'".parse().unwrap());
+    h.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'".parse().unwrap());
     r
 }
 
@@ -187,6 +189,7 @@ async fn main() {
         .unwrap();
     let app = Arc::new(App {
         pool,
+        live: live::Viewing::new(),
         owner: var("ARCHIVE_OWNER").trim().to_lowercase(),
         gateway: var("ARCHIVE_GATEWAY_TOKEN"),
         index: fs::read("web/index.html").unwrap().into(),
@@ -226,6 +229,8 @@ async fn main() {
         .route("/goals", post(save))
         .route("/dispatch", post(dispatch::change))
         .route("/game", post(game::change))
+        .route("/live", post(live::command))
+        .route("/live/{viewer}/{file}", get(live::media))
         .layer(DefaultBodyLimit::max(100 * 1024))
         .layer(CompressionLayer::new())
         .layer(middleware::from_fn_with_state(app.clone(), guard))

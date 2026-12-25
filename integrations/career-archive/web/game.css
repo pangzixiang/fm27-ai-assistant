@@ -110,6 +110,11 @@
 .exitConfirm > div {
   justify-content: flex-end;
 }
+@media (min-width: 621px) {
+  .screenControl select {
+    min-width: 132px;
+  }
+}
 @media (max-width: 620px) {
   .gameControl {
     display: grid;

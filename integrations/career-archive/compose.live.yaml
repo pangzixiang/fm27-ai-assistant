@@ -1,0 +1,28 @@
+# Optional. Install alongside compose.yaml as compose.override.yaml.
+services:
+  archive:
+    environment:
+      FM27_LIVE: "1"
+    volumes:
+      - /run/fm27-live:/run/fm27-live:ro
+    networks: [default, viewing]
+  live:
+    build: ./live
+    profiles: [viewing]
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 0.8
+    mem_limit: 224m
+    logging:
+      options: {max-size: "2m", max-file: "2"}
+    volumes:
+      - /etc/server-maintain/fm27-career/live.yml:/live.yml:ro
+    networks: [viewing]
+    ports:
+      - "${FM27_LAN_ADDRESS:?set the local IPv4 address}:18890:18890/udp"
+      - "${FM27_LAN_ADDRESS:?set the local IPv4 address}:18189:18189/udp"
+
+networks:
+  viewing: {}

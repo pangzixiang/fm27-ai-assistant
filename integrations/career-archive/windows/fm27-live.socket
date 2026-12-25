@@ -1,0 +1,13 @@
+[Unit]
+Description=Private FM27 viewing control for the archive
+After=local-fs.target
+
+[Socket]
+ListenStream=/run/fm27-live/control.sock
+SocketMode=0600
+ExecStartPost=/usr/bin/chown --no-dereference 10000:10000 /run/fm27-live/control.sock
+Accept=yes
+MaxConnections=3
+
+[Install]
+WantedBy=sockets.target

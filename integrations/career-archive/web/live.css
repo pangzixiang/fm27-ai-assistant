@@ -1,0 +1,42 @@
+.liveView button.primary:enabled:not(:hover) {
+  color: #fff;
+}
+.liveStage {
+  grid-column: 1 / -1;
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 10px;
+  background: #142645;
+}
+.liveStage video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  max-height: 78vh;
+  object-fit: contain;
+  background: #000;
+}
+.liveStage video:fullscreen {
+  max-height: none;
+  height: 100%;
+}
+.liveStage > div {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: white;
+  background: var(--ink);
+  font-size: 14px;
+}
+@media (max-width: 620px) {
+  .liveView .screenText {
+    grid-column: 1 / -1;
+  }
+  .liveView button,
+  .liveView select {
+    min-width: 0;
+  }
+}

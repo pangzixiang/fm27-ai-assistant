@@ -225,6 +225,7 @@ class PC:
         return reply
 
 
+LIVE = "/run/fm27-live/control.sock"
 DASHBOARD = "/run/fm27-career-relay/windows.sock"
 HERMES = "/var/lib/server-maintain/hermes/fm27-windows.sock"
 
@@ -252,16 +253,42 @@ def parse_request(path, data):
     return action, int(expires), target or ""
 
 
+def live_request(path, data):
+    # A different socket from both desktop control and Hermes. Never accept
+    # a window, media URL, command line, or path from the caller.
+    m = re.fullmatch(
+        r"(hd|low|keep|stop|check) ([0-9-]{3,30}) ([a-f0-9]{32}) ([1-9][0-9]{9})\n", data
+    )
+    if path != LIVE or not m or not PROCESS.fullmatch(m[2]):
+        raise ValueError("Bad viewing request")
+    action, target, viewer, expires = m.groups()
+    if not time.time() <= int(expires) <= time.time() + 30:
+        raise ValueError("Stale viewing request")
+    command = (
+        r'$ErrorActionPreference = "Stop"; '
+        r'[void][Reflection.Assembly]::LoadFrom("$env:LOCALAPPDATA\FM27-Live\FmLive.exe"); '
+        f"[FmLive]::Request('{action}','{target}','{viewer}',{expires})"
+    )
+    with PC() as pc:
+        result = pc.ps(command, 13)
+    if result not in ("ok", "invalid", "gone", "unavailable", "busy"):
+        raise RuntimeError("Unexpected viewing response")
+    return result
+
+
 def bridge():
     # Socket-activated with one request per process. Never deserialize shell input.
     try:
         with socket.fromfd(0, socket.AF_UNIX, socket.SOCK_STREAM) as stream:
             path = stream.getsockname()
-        action, expires, target = parse_request(
-            path, sys.stdin.buffer.readline(64).decode("ascii")
-        )
-        with PC() as pc:
-            receipt = pc.game(action, expires, target)
+        if path == LIVE:
+            receipt = live_request(path, sys.stdin.buffer.readline(96).decode("ascii"))
+        else:
+            action, expires, target = parse_request(
+                path, sys.stdin.buffer.readline(64).decode("ascii")
+            )
+            with PC() as pc:
+                receipt = pc.game(action, expires, target)
     except Exception as exc:  # noqa: BLE001 - do not leak PowerShell responses into systemd
         print(type(exc).__name__, file=sys.stderr)
         receipt = "error"
