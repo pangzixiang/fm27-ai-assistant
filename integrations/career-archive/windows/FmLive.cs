@@ -50,7 +50,7 @@ public static class FmLive
         if (action=="check") {
             try {
                 using (var game = Process.GetProcessById(int.Parse(instance.Split('-')[0])))
-                    return Target(game,instance) && Matches(game,game.MainWindowHandle) ? "ok" : "unavailable";
+                    return Target(game,instance) ? WindowStatus(game,game.MainWindowHandle) : "gone";
             } catch { return "unavailable"; }
         }
         string prefix = Prefix(instance,view);
@@ -77,19 +77,51 @@ public static class FmLive
 
     [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint flags);
 
+    [DllImport("wtsapi32.dll")]
+    static extern bool WTSQuerySessionInformationW(IntPtr server, int sessionId, int infoClass,
+        out IntPtr data, out int size);
+    [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr data);
+
+    // An inaccessible input desktop can also be UAC or a session transition.
+    // Only tell the viewer to unlock when Windows confirms this session is locked.
+    static string DesktopReason(int sessionId)
+    {
+        const int WTSSessionInfoEx = 25;
+        IntPtr buffer;
+        int bytes;
+        if (!WTSQuerySessionInformationW(IntPtr.Zero,sessionId,WTSSessionInfoEx,out buffer,out bytes))
+            return "desktop";
+        try {
+            // x64 WTSINFOEXW: Level at 0, aligned Level1 starts at 8.
+            // Level1 contains SessionId, SessionState, then SessionFlags.
+            if (IntPtr.Size==8 && bytes>=20 && Marshal.ReadInt32(buffer,0)==1 &&
+                Marshal.ReadInt32(buffer,8)==sessionId && Marshal.ReadInt32(buffer,16)==0)
+                return "locked";
+            return "desktop";
+        } finally { WTSFreeMemory(buffer); }
+    }
+
+    static string WindowStatus(Process game, IntPtr window)
+    {
+        if (game.HasExited) return "gone";
+        IntPtr front = GetForegroundWindow();
+        if (front==IntPtr.Zero) return DesktopReason(game.SessionId);
+        IntPtr desktop = OpenInputDesktop(0,false,1);
+        if (desktop==IntPtr.Zero) return DesktopReason(game.SessionId);
+        CloseDesktop(desktop);
+        int owner;
+        if (window==IntPtr.Zero || GetWindowThreadProcessId(window,out owner)==0 ||
+            owner!=game.Id) return "unavailable";
+        if (IsIconic(window)) return "minimized";
+        if (!IsWindowVisible(window) || (front!=window && front!=GetShellWindow() &&
+            front!=FindWindow("Shell_TrayWnd",null) &&
+            (GetWindowThreadProcessId(front,out owner)==0 || owner!=game.Id))) return "background";
+        return "ok";
+    }
+
     static bool Matches(Process game, IntPtr window)
     {
-        int owner;
-        // Never start or continue a capture over a Windows lock or secure desktop.
-        var front = GetForegroundWindow();
-        if (front==IntPtr.Zero) return false;
-        if (front!=window && front!=GetShellWindow() && front!=FindWindow("Shell_TrayWnd",null)
-            && (GetWindowThreadProcessId(front,out owner)==0 || owner!=game.Id)) return false;
-        var desktop = OpenInputDesktop(0,false,1);
-        if (desktop==IntPtr.Zero) return false;
-        CloseDesktop(desktop);
-        return !game.HasExited && window != IntPtr.Zero && IsWindowVisible(window) && !IsIconic(window)
-            && GetWindowThreadProcessId(window,out owner)!=0 && owner==game.Id;
+        return WindowStatus(game,window)=="ok";
     }
 
     static string Arguments(string action, IntPtr window, string view)

@@ -15,7 +15,7 @@ function ScreenControl({ game, disabled, send }) {
         waiting: "等待保护",
         normal: "正常显示",
         black: "保护中",
-        background: "游戏在后台",
+        background: "未在前台",
       }[status];
   const hint =
     !game.online || !game.running || game.pending
@@ -24,7 +24,7 @@ function ScreenControl({ game, disabled, send }) {
         (black
           ? "轻触屏幕或移动鼠标即可恢复。"
           : status === "background"
-            ? "切回 FM27 后可保护屏幕。"
+            ? "请确认 Windows 已解锁并切回 FM27。"
             : status === "unknown" && !pending
               ? "正在核对屏幕状态…"
               : minutes

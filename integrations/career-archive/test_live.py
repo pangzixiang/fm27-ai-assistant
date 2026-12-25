@@ -42,6 +42,14 @@ class ViewingTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             winpc.live_request(winpc.LIVE, self.command)
 
+    def test_desktop_reasons_are_preflight_only(self):
+        for status in ("locked", "desktop", "minimized", "background"):
+            self.ps.return_value = status
+            request = self.command.replace("hd", "check")
+            self.assertEqual(winpc.live_request(winpc.LIVE, request), status)
+            with self.assertRaises(RuntimeError):
+                winpc.live_request(winpc.LIVE, self.command)
+
     def test_private_config(self):
         for bad in ("0.0.0.0", "127.0.0.1", "192.168.1.1\n", "8.8.8.8"):
             with self.assertRaises(ValueError):

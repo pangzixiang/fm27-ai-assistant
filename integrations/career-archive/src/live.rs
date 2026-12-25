@@ -160,6 +160,23 @@ async fn control(cmd: &Command, action: &str) -> Result<String, Error> {
     Ok(reply.trim().to_owned())
 }
 
+fn require_window(state: &str) -> Result<(), Error> {
+    let message = match state {
+        "ok" => return Ok(()),
+        "locked" => {
+            "Windows 已锁定。请在游戏机上解锁，切回 FM27 后再点「开始观看」。OLED 黑屏保护可以保留。"
+        }
+        "desktop" => "暂时无法访问游戏机桌面。请检查登录状态或系统提示，回到 FM27 后再试。",
+        "minimized" => "FM27 已最小化。请在游戏机上还原游戏窗口后再试。",
+        "background" => "FM27 在后台。请在游戏机上切回游戏窗口，黑屏保护可以保留。",
+        "unavailable" => "暂时找不到 FM27 窗口，请等游戏加载完成后再试。",
+        "gone" => return Err(STALE),
+        _ => return Err(OFFLINE),
+    };
+    eprintln!("live preflight: {state}");
+    Err(Error(StatusCode::CONFLICT, message))
+}
+
 pub async fn command(
     State(app): State<Shared>,
     Form(cmd): Form<Command>,
@@ -208,16 +225,10 @@ pub async fn command(
             return Err(STALE);
         }
         // Never bring up the relay solely on a cached game status.
-        if timeout(Duration::from_secs(6), control(&cmd, "check"))
+        let state = timeout(Duration::from_secs(6), control(&cmd, "check"))
             .await
-            .map_err(|_| OFFLINE)??
-            != "ok"
-        {
-            return Err(Error(
-                StatusCode::CONFLICT,
-                "请确认游戏机已唤醒，FM27 在前台。",
-            ));
-        }
+            .map_err(|_| OFFLINE)??;
+        require_window(&state)?;
         Session {
             viewer: cmd.viewer.clone(),
             instance: cmd.instance.clone(),
@@ -358,6 +369,24 @@ mod tests {
         c.viewer = "a".repeat(31) + "\n";
         assert!(validate(&c, "key").is_err());
     }
+    #[test]
+    fn only_confirmed_locks_request_an_unlock() {
+        assert!(require_window("ok").is_ok());
+        for reason in [
+            "locked",
+            "desktop",
+            "minimized",
+            "background",
+            "unavailable",
+            "gone",
+            "error",
+        ] {
+            let err = require_window(reason).unwrap_err();
+            assert_eq!(err.1.contains("已锁定"), reason == "locked");
+            assert_eq!(err.0.is_server_error(), reason == "error");
+        }
+    }
+
     #[test]
     fn fixed_playback_paths() {
         for f in [

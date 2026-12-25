@@ -98,6 +98,10 @@ test("authorization and game checks cannot be retried into a different process",
   await s.step();
   await s.step(60000);
   assert.deepEqual(s.closed, ["rejected"]);
+  assert.deepEqual(
+    s.calls.map((c) => c.action),
+    ["hd"],
+  );
   assert.equal(s.starts().length, 1);
 });
 test("recovering from offline releases the old lease before a new one", async (t) => {

@@ -293,7 +293,7 @@ try {
     assert.equal(controls, 2);
     game.screen = screen("background");
     await p.reload();
-    await p.getByText("游戏在后台", { exact: true }).waitFor();
+    await p.getByText("未在前台", { exact: true }).waitFor();
     assert.ok(await button("立即黑屏").isDisabled());
     await p.getByRole("button", { name: "暂停续接" }).click();
     await check("本轮结束后暂停");

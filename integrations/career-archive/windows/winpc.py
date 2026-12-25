@@ -271,7 +271,10 @@ def live_request(path, data):
     )
     with PC() as pc:
         result = pc.ps(command, 13)
-    if result not in ("ok", "invalid", "gone", "unavailable", "busy"):
+    allowed = ("ok", "invalid", "gone", "unavailable", "busy")
+    if action == "check":
+        allowed += ("locked", "desktop", "minimized", "background")
+    if result not in allowed:
         raise RuntimeError("Unexpected viewing response")
     return result
 

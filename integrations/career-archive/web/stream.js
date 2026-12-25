@@ -44,6 +44,7 @@ function loadHls(path) {
 function attempt(session, quality, route, video, update, fail) {
   const path = "./live/" + session.viewer + "/";
   let stopped = false,
+    rejectedStart = false,
     draining,
     peer,
     hls,
@@ -73,6 +74,9 @@ function attempt(session, quality, route, video, update, fail) {
     video.srcObject = null;
     video.removeAttribute("src");
     video.load();
+    // A rejected start never acquired a lease. Do not send a second
+    // misleading "stale viewer" request. An in-flight start still needs stop.
+    if (rejectedStart) return;
     cause ||= fallbackReason;
     if (leaving) {
       const end = new URLSearchParams({
@@ -267,11 +271,11 @@ function attempt(session, quality, route, video, update, fail) {
       check = setInterval(progress, 500);
       connect();
     } catch (e) {
-      const rejected = e.status >= 400 && e.status < 500;
+      rejectedStart = e.status >= 400 && e.status < 500;
       problem(
         "source",
         e.status ? e.message : "暂时无法连接游戏画面。",
-        !rejected,
+        !rejectedStart,
       );
     }
   }

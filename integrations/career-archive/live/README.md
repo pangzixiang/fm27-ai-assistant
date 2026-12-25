@@ -35,6 +35,10 @@ docker compose up -d --no-deps --build archive
 
 ## 播放与故障定位
 
+点击「开始观看」后，先由 Shawn 校验本次 FM27 的进程、桌面和窗口，再启动转发。网页显示「未在前台」时，按观看按钮可获取具体原因。仅在 [Windows 的会话标志](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ns-wtsapi32-wtsinfoex_level1_w)明确为已锁定时才提示解锁。解锁后让 FM27 回到前台，再点「开始观看」。原来的 OLED 纯黑保护可以保持开启，无需退出游戏或重新读档。
+
+检查站点日志中以 `live preflight` 开头的固定原因码。对应 `locked` 时需解锁 Windows，`desktop` 时先查看本机的登录或系统提示，`minimized` 时还原游戏窗口，`background` 时切回 FM27，`unavailable` 时等游戏窗口加载。收到启动拒绝后不自动补发，网络超时或请求在途时仍会尝试停止并由租约兜底。
+
 | 画质 | 画面 | 帧率上限 | 目标码率 |
 | --- | --- | ---: | ---: |
 | 高清 | 1920×1080，16:10 游戏区为 1728×1080，左右各 96 列黑边 | 20 | 5.2 Mbit/s |
