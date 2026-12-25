@@ -4,6 +4,10 @@
 
 An MCP server for Football Manager 27 on Windows. Open the game from Steam and use your own agent session for game data and previews. After you confirm a change, the MCP submits it and reads back the result from FM27.
 
+## v2.3.26
+
+For [substitutions during a pause](docs/MCP-2.3.0.md#2326-的暂停换人), the assistant now checks the complete match strip against the lineup at submission if a row temporarily disappears. Check each step of a stopped batch before taking further action.
+
 ## v2.3.25
 
 When FM27 temporarily reorders the match strip between [successive substitutions](docs/MCP-2.3.0.md#2325-的连续换人), the assistant checks player IDs against the original slots. Staged changes remain pending until the incoming players appear on the pitch.

@@ -6,6 +6,7 @@ namespace Fm27AiAssistant.Core.Domain;
 public sealed class MatchBench
 {
     private readonly MatchSubstitutionRows _rows = new();
+    private SubmittedMatchSubstitution? _submission;
     private string _matchId = string.Empty;
     private readonly HashSet<int> _used = new();
 
@@ -14,13 +15,24 @@ public sealed class MatchBench
         _matchId = string.Empty;
         _used.Clear();
         _rows.Reset();
+        _submission = null;
+    }
+
+    // A light playback poll can see the resume before the next full lineup is captured.
+    public void EndPause() => _submission = null;
+
+    public void RecordSubmission(MatchSnapshot before, int slot, int leaving, int entering)
+    {
+        _submission = _matchId.Length > 0 && before.MatchId == _matchId
+            ? SubmittedMatchSubstitution.Capture(before, slot, leaving, entering)
+            : null;
     }
 
     public (List<PlayerSnapshot> Bench, List<int> Used,
         List<LiveMatchPendingSubstitutionSnapshot> Pending) Read(
         string matchId, IReadOnlyList<PlayerSnapshot> originalBench, IReadOnlyList<PlayerSnapshot> lineup,
         bool hasBindingLineup, IReadOnlyList<LiveMatchPendingSubstitutionSnapshot> pending,
-        IEnumerable<int> confirmed)
+        IEnumerable<int> confirmed, int? pausedMinute = null)
     {
         // A missing match header during a panel transition cannot establish a new fixture.
         if (matchId.Length > 0 && matchId != _matchId)
@@ -45,6 +57,17 @@ public sealed class MatchBench
         var rows = hasBindingLineup && matchId.Length > 0
             ? _rows.Read(lineup, pending, originalBench, appearances, staged)
             : pending.ToList();
+        // A partial poll can replace the last lineup between submission and readback.
+        // Use the immutable pre-event evidence only for a complete matching native strip.
+        if (_submission is { } proof)
+        {
+            if (pausedMinute != proof.Minute || matchId != _matchId ||
+                hasBindingLineup && pending.Count == 0 && lineup.Count == 11)
+                _submission = null;
+            else if (hasBindingLineup && rows.Any(row => row.OutgoingPlayerId is null))
+                rows = proof.Resolve(lineup, rows, originalBench, appearances) ?? rows;
+        }
+
         var bench = originalBench.Where(p => !appearances.Contains(p.PlayerId) &&
             !active.Contains(p.PlayerId) && !staged.Contains(p.PlayerId)).ToList();
         return (bench, appearances.OrderBy(id => id).ToList(), rows);

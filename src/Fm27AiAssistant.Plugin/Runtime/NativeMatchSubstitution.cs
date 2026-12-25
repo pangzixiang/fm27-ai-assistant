@@ -65,6 +65,7 @@ internal static class NativeMatchSubstitution
                 return false;
             }
             events.SendEvent(new MatchPlayerMenuEvent { Target = tactic, Data = choice }.TryCast<EventBase>());
+            GameStateReader.RecordSubstitutionOnMainThread(snapshot.Match, slot, leaving, entering);
             return true;
         }, token);
         if (!submitted) return Failure("FM27 未为这对球员提供已核对的换人选项。");
@@ -75,9 +76,19 @@ internal static class NativeMatchSubstitution
             var result = await MainThreadDispatcher.RunAsync(() =>
             {
                 var current = GameStateReader.CaptureOnMainThread();
-                return SameMatch(current, snapshot, allowScoreChange: true)
+                var observed = SameMatch(current, snapshot, allowScoreChange: true)
                     ? Readback(step, current, submitted: true)
                     : Unverified(submitted: true);
+                if (attempt == 7 && observed.ObservedStatus == VerificationStatus.Unverified)
+                {
+                    var match = current.Match;
+                    var rows = string.Join(",", match.PendingSubstitutions.Select(p =>
+                        $"{p.SlotIndex}:{p.OutgoingPlayerId}->{p.IncomingPlayerId}"));
+                    Plugin.Log?.LogWarning($"[Fm27AiAssistant] Unverified substitution {slot}:{leaving}->{entering} " +
+                        $"minute={match.Minute} paused={match.IsPaused} source={match.LineupSource} " +
+                        $"active={match.KickoffLineup.Count} pending=[{rows}] used={match.UsedSubstituteIds.Count}");
+                }
+                return observed;
             }, token);
             if (result.ObservedStatus != VerificationStatus.Unverified || attempt == 7) return result;
         }

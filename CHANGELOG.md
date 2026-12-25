@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.26] - 2026-12-25
+
+- 修复暂停中第二批换人因阵容短暂缺行或待上场球员暂时离开替补名单而丢失换下者的问题。只在原生菜单提交后保存本次换人依据，逐个比对未变动的球员与同批每一对换人。
+- 补充批量换人中断后的核对步骤。仍需实机回读实际出场，无法确认的换人继续报障。
+
 ## [2.3.25] - 2026-12-25
 
 - 修正连续换人时比赛底栏临时重排导致换下球员误认的问题。按上一批待生效的换人和其余球员的编号核对原位置，保留底栏当前行号。

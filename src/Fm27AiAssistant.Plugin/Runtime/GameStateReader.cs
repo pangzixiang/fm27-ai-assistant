@@ -184,6 +184,7 @@ internal static class GameStateReader
         var period = ReadMatchPeriod(nativeUi);
         var isPlaying = GameMatchPlayback.TryReadIsPlaying(nativeUi)
             ?? string.Equals(ReadMatchField("IsPlaying"), "True", StringComparison.OrdinalIgnoreCase);
+        if (isPlaying) SubstituteHistory.EndPause();
         var matchTimeRaw = ReadMatchField("MatchTime");
         var minute = !string.IsNullOrWhiteSpace(matchTimeRaw)
             ? ParseMinute(matchTimeRaw)
@@ -1913,6 +1914,9 @@ internal static class GameStateReader
         _ => null
     };
 
+    internal static void RecordSubstitutionOnMainThread(MatchSnapshot before, int slot, int leaving, int entering) =>
+        SubstituteHistory.RecordSubmission(before, slot, leaving, entering);
+
     private static MatchSnapshot ReadMatch(List<PlayerSnapshot> squad, TacticSnapshot tactic, ref bool newlyBound)
     {
         var nativeUi = GameMatchPlayback.GetActiveUi();
@@ -2215,7 +2219,8 @@ internal static class GameStateReader
         }
 
         var (bench, usedSubstituteIds, resolvedPending) = SubstituteHistory.Read(matchId, originalBench, kickoffLineup,
-            liveStarters is not null, pendingSubstitutions, confirmedSubstitutes);
+            liveStarters is not null, pendingSubstitutions, confirmedSubstitutes,
+            !isPlaying && sentOff.Count == 0 ? minute : null);
         var (subsRemaining, subsUsed) = MatchSubstitutionCounts.Read(nativeRemaining, allowed, stoppages,
             liveStarters is null ? null : usedSubstituteIds.Count);
         var extras = NativeLiveMatchStatsReader.ReadOnMainThread(minute, humanIsHome, tactic, humanTactic,

@@ -75,6 +75,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
   - `get_live_match_state` 返回 `stats`/`liveStats`、阵容（`lineupSource`/`visibleStarters`/`injuredPlayers`/`pendingSubstitutions`）、`mentality`/`availableMentalities`/`mentalityDropdownEnabled`、`activeTacticSlot`/`tacticSlots`。
   - 换人用 `propose_match_substitution`（看 `canMakeSubstitution`/`subsRemaining`/`substitutionStoppagesRemaining`）；球队/个人临场微调用 `propose_match_tweak(scope="team"|"player", tweak_id=..., slot_index=..., player_id=...)`。
   - 换入者只从最新的 `bench` 选择，排除本场已出场的 `usedSubstituteIds` 和待生效的 `pendingSubstitutions`。替补再次被换下后，加时也不能重新上场。换下在场替补仍用实时槽位和 ID。
+  - 批量换人中断时逐项核对 `steps`、`submittedToGame` 和 `firstFailedStep`。有 `Unverified` 时先停止新写入，查原提案和比赛实况。前一项未核实前，不单独补交后续项，不重发整批。确认工具故障时按排障规则上报。
   - 连续换人时底栏可能重排。`pendingSubstitutions.slotIndex` 是当前行号，用 `outgoingSlotIndex`、`outgoingPlayerId`、`incomingPlayerId` 核对原提案。前一批暂时消失时先等比赛结算，按原编号复查场上人选、已用替补、名额和窗口。证据不足时停手，不按临时行号重发。
   - 个人微调传当前场上同一行的 `slot_index`（0–10）和 `player_id`。按 `targetPlayerId` 和 `tweakId` 核对待生效和已生效列表。比赛名单编号 `targetPlayerIndex` 跳过空替补席，换上场后保持不变。请用球员 ID 核对，勿按替补席槽号查人。批量回执逐项核对 `submittedToGame`，遇到 `Unverified` 停止新写入，查原提案，禁止重发。
   - 重置微调与处理助教建议卡：`control_match_flow(action="reset_tweaks", scope="team"|"individual"|"all")` 与 `control_match_flow(action="dugout_advice", dugout_action="apply"|"dismiss"|"dismiss_all", card_index=...)`。
