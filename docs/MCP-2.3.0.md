@@ -2,6 +2,14 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.25 的连续换人
+
+`get_live_match_state` 和 `wait_for_match_event` 的 `pendingSubstitutions` 同时提供底栏当前行号 `slotIndex` 和已核实的换下前位置 `outgoingSlotIndex`。用后者与提案中的 `slot_index` 核对，同时检查 `outgoingPlayerId`、`incomingPlayerId`。缺少证据时换下者和原位置留空。
+
+例如，原第 3、4 位的换人尚未生效时，再换第 8 位，游戏可能把先前两名待换下的球员排到末尾，新替补显示在第 6 行。只有前一批待生效记录、完整十一人和其余十人的编号顺序都吻合，才按第 8 位核对新换人。先前暂时隐去的替补此时也不列入可选名单。名额和换人窗口以游戏实际回读为准。
+
+`PendingInGame` 表示尚待生效。按原提案号复查，实际出场后核对新球员的编号与位置、离场者、`usedSubstituteIds` 和剩余名额。不要根据临时行号重发。
+
 ## 2.3.24 的球员合同年限
 
 用 `get_transfers_and_contracts(section="contract_negotiation", allow_navigation=false)` 核对当前球员的编号、姓名、`wageText` 和 `contractLength`。谈判中的 `availableLengthYears` 来自当前报价的到期日下拉框，按原顺序列出整年选项。空列表表示读不到可靠的完整选项。每次切换球员或收到还价后重新读取。

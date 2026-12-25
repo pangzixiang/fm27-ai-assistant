@@ -118,12 +118,14 @@ internal static class NativeMatchSubstitution
                     ReadbackBefore = $"#{leaving}", ReadbackAfter = $"{enteringPlayer!.Name} (#{entering})"
                 };
             }
+            return PendingVisibleBar(submitted);
         }
 
+        if (MatchBench.PendingRow(match, slot, leaving, entering) is not { } row) return Unverified(submitted);
         var bound = false;
         foreach (var (path, _) in BindingAccess.WalkTree())
         {
-            if (!GameMatchPlayback.TryFindHumanMatchRow(path, out _, out var playerSlot) || playerSlot != slot ||
+            if (!GameMatchPlayback.TryFindHumanMatchRow(path, out _, out var playerSlot) || playerSlot != row ||
                 GameMatchPlayback.ReadHumanMatchPlayerId(path.TrimStart('.'), ref bound) != entering ||
                 BindingAccess.TryReadOrBindString($"{path}.IsSub", ref bound) != "True" ||
                 BindingAccess.TryReadOrBindString($"{path}.MatchWasSubbedOn", ref bound) != "False")
@@ -136,8 +138,7 @@ internal static class NativeMatchSubstitution
                 Message = "比赛底栏显示替补已进入该位置的待生效状态。", ReadbackBefore = $"#{leaving}", ReadbackAfter = $"#{entering}（待生效）"
             };
         }
-        // The visible bar cannot confirm a pending substitution, so report it as pending instead of unverified.
-        return match.LineupSource == "visible-bar" ? PendingVisibleBar(submitted) : Unverified(submitted);
+        return Unverified(submitted);
     }
 
     private static async Task<GameActionApplyResult?> TryTacticsTableAsync(GameSnapshot snapshot,

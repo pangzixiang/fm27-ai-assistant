@@ -382,6 +382,8 @@ public sealed record LiveMatchPendingSubstitutionSnapshot
     public int SlotIndex { get; init; }
     public int IncomingPlayerId { get; init; }
     public string IncomingPlayerName { get; init; } = string.Empty;
+    /// <summary>Slot of the outgoing player before staging. SlotIndex is the current native strip row.</summary>
+    public int? OutgoingSlotIndex { get; init; }
     public int? OutgoingPlayerId { get; init; }
     public string? OutgoingPlayerName { get; init; }
     public string Position { get; init; } = string.Empty;

@@ -339,7 +339,6 @@ internal static class GameMatchPlayback
         string playerPath,
         int slot,
         IReadOnlyList<PlayerSnapshot> squad,
-        IReadOnlyList<PlayerSnapshot> kickoffTemplate,
         ref bool newlyBound)
     {
         if (slot is < 0 or >= 11) return null;
@@ -358,17 +357,13 @@ internal static class GameMatchPlayback
         var position = positionRaw is null
             ? (incoming?.Position ?? string.Empty)
             : GameStateReader.DecodePositionMask(positionRaw);
-        var outgoing = kickoffTemplate.FirstOrDefault(p => p.SelectionSlotIndex == slot && p.PlayerId != id.Value)
-            ?? (slot < kickoffTemplate.Count && kickoffTemplate[slot].PlayerId != id.Value ? kickoffTemplate[slot] : null);
 
         return new LiveMatchPendingSubstitutionSnapshot
         {
             SlotIndex = slot,
             IncomingPlayerId = id.Value,
             IncomingPlayerName = incoming?.Name ?? $"Player#{id.Value}",
-            OutgoingPlayerId = outgoing?.PlayerId,
-            OutgoingPlayerName = outgoing?.Name,
-            Position = string.IsNullOrWhiteSpace(position) ? (outgoing?.Position ?? string.Empty) : position
+            Position = position
         };
     }
 

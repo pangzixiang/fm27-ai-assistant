@@ -2046,7 +2046,7 @@ internal static class GameStateReader
                 {
                     players.Add(item);
                 }
-                else if (GameMatchPlayback.TryReadPendingSubstitutionOnSlot(path, slot, squad, kickoffLineup, ref newlyBound) is { } staged)
+                else if (GameMatchPlayback.TryReadPendingSubstitutionOnSlot(path, slot, squad, ref newlyBound) is { } staged)
                 {
                     pending.Add(staged);
                 }
@@ -2214,7 +2214,7 @@ internal static class GameStateReader
             });
         }
 
-        var (bench, usedSubstituteIds) = SubstituteHistory.Read(matchId, originalBench, kickoffLineup,
+        var (bench, usedSubstituteIds, resolvedPending) = SubstituteHistory.Read(matchId, originalBench, kickoffLineup,
             liveStarters is not null, pendingSubstitutions, confirmedSubstitutes);
         var (subsRemaining, subsUsed) = MatchSubstitutionCounts.Read(nativeRemaining, allowed, stoppages,
             liveStarters is null ? null : usedSubstituteIds.Count);
@@ -2252,7 +2252,7 @@ internal static class GameStateReader
             SentOff = sentOff,
             InjuryHints = injuryHints,
             InjuredPlayers = injuredPlayers,
-            PendingSubstitutions = pendingSubstitutions,
+            PendingSubstitutions = resolvedPending,
             UsedSubstituteIds = usedSubstituteIds,
             KickoffLineup = kickoffLineup,
             Bench = bench,

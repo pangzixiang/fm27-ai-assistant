@@ -5,6 +5,7 @@ namespace Fm27AiAssistant.Core.Domain;
 /// <summary>Tracks appearances on the Unity main thread while the original team sheet stays unchanged.</summary>
 public sealed class MatchBench
 {
+    private readonly MatchSubstitutionRows _rows = new();
     private string _matchId = string.Empty;
     private readonly HashSet<int> _used = new();
 
@@ -12,9 +13,11 @@ public sealed class MatchBench
     {
         _matchId = string.Empty;
         _used.Clear();
+        _rows.Reset();
     }
 
-    public (List<PlayerSnapshot> Bench, List<int> Used) Read(
+    public (List<PlayerSnapshot> Bench, List<int> Used,
+        List<LiveMatchPendingSubstitutionSnapshot> Pending) Read(
         string matchId, IReadOnlyList<PlayerSnapshot> originalBench, IReadOnlyList<PlayerSnapshot> lineup,
         bool hasBindingLineup, IReadOnlyList<LiveMatchPendingSubstitutionSnapshot> pending,
         IEnumerable<int> confirmed)
@@ -39,9 +42,24 @@ public sealed class MatchBench
                 if (active.Contains(player.PlayerId) && !staged.Contains(player.PlayerId))
                     appearances.Add(player.PlayerId);
 
+        var rows = hasBindingLineup && matchId.Length > 0
+            ? _rows.Read(lineup, pending, originalBench, appearances, staged)
+            : pending.ToList();
         var bench = originalBench.Where(p => !appearances.Contains(p.PlayerId) &&
             !active.Contains(p.PlayerId) && !staged.Contains(p.PlayerId)).ToList();
-        return (bench, appearances.OrderBy(id => id).ToList());
+        return (bench, appearances.OrderBy(id => id).ToList(), rows);
+    }
+
+    public static int? PendingRow(MatchSnapshot match, int slot, int leaving, int entering)
+    {
+        if (!match.HasBindingLineupReadback || !match.IsDuringMatch ||
+            match.UsedSubstituteIds.Contains(entering) ||
+            match.KickoffLineup.Any(p => p.PlayerId == leaving || p.PlayerId == entering))
+            return null;
+
+        var rows = match.PendingSubstitutions.Where(p => p.IncomingPlayerId == entering).ToList();
+        return rows.Count == 1 && rows[0].OutgoingSlotIndex == slot && rows[0].OutgoingPlayerId == leaving
+            ? rows[0].SlotIndex : null;
     }
 
     public static PlayerSnapshot? EligibleIncoming(MatchSnapshot match, int id)
