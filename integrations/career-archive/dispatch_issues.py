@@ -1040,6 +1040,190 @@ def forced_exit_receipt(trail, scope, branch):
     return (SUBSTITUTION, "", "Unverified", first[2]["proposalId"]), lost[3], ids
 
 
+def chat_action(args, value, scope, branch, *, failure=None):
+    """Check the journal and native action result, including an exact refusal if expected."""
+    rid = scoped_request(scope, args)
+    applied = failure is None
+    return (
+        rid
+        and value.get("requestId") == rid
+        and value.get("requestSaveBranchKey") == branch
+        and all(
+            isinstance(layer, dict)
+            and layer.get("ok") is applied
+            and layer.get("submitted") is applied
+            and layer.get("status") == ("Applied" if applied else "Failed")
+            and (applied or layer.get("message") == failure)
+            for layer in (value, value.get("result"))
+        )
+    )
+
+
+def chat_returned_to_daily(start, finish, branch):
+    """The same loaded game went from a single chat blocker to an unblocked day."""
+    if not all(
+        snapshot.get("ok") is True
+        and snapshot.get("transient") is False
+        and type(snapshot.get("stateRev")) is int
+        and isinstance(flow := snapshot.get("data"), dict)
+        and flow.get("isLoaded") is True
+        and flow.get("saveBranchKey") == branch
+        and flow.get("isProcessing") is False
+        and flow.get("isSaving") is False
+        and flow.get("isDuringMatch") is False
+        and "activeDialog" in flow
+        and flow["activeDialog"] is None
+        and type(flow.get("mustRespondCount")) is int
+        and flow["mustRespondCount"] == 0
+        for snapshot in (start, finish)
+    ):
+        return False
+    before, after = start["data"], finish["data"]
+    blockers = before.get("blockers")
+    return (
+        isinstance(start.get("stateEpoch"), str)
+        and start["stateEpoch"]
+        and start["stateEpoch"] == finish.get("stateEpoch")
+        and start["stateRev"] < finish["stateRev"]
+        and all(
+            isinstance(before.get(field), str)
+            and before[field]
+            and before[field] == after.get(field)
+            for field in ("clubName", "currentDate")
+        )
+        and before.get("stage") == "Conversation"
+        and before.get("activeConversationType") == "PlayerChat"
+        and isinstance(blockers, list)
+        and len(blockers) == 1
+        and isinstance(blockers[0], dict)
+        and blockers[0].get("kind") == "Conversation"
+        and after.get("stage") == "Daily"
+        and "activeConversationType" in after
+        and after["activeConversationType"] is None
+        and after.get("blockers") == []
+        and after.get("canContinue") is True
+    )
+
+
+def auto_closed_chat_receipt(trail, scope, branch):
+    """A reply left zero options and the game closed the chat before end_talk ran."""
+    if not scope or not branch or len(trail) < 6:
+        return None
+    tool, end, failure, message = trail[-3]
+    flow, _, final, _ = trail[-2]
+    inbox, query, result, _ = trail[-1]
+    closed = failure.get("conversation")
+    mail = result.get("data")
+    if not (
+        tool == "respond_conversation"
+        and end.get("action") == "end_talk"
+        and set(end) == {"action", "expected_conversation_key", "request_id"}
+        and chat_action(
+            end, failure, scope, branch, failure="No active conversation in FM27."
+        )
+        and failure["result"].get("readbackAfter") is None
+        and isinstance(closed, dict)
+        and closed.get("isActive") is False
+        and closed.get("conversationType") == "None"
+        and closed.get("canEndTalk") is False
+        and closed.get("canDelegateToAssistant") is False
+        and closed.get("options") == []
+        and flow == "get_game_flow_state"
+        and inbox == "get_inbox"
+        and query.get("filter") == "must_respond"
+        and query.get("mode", "list") == "list"
+        and query.get("include_messages", True) is True
+        and query.get("allow_navigation", False) is False
+        and "message_id" not in query
+        and result.get("ok") is True
+        and isinstance(mail, dict)
+        and mail.get("filter") == "must_respond"
+        and type(mail.get("mustRespondCount")) is int
+        and mail["mustRespondCount"] == 0
+        and mail.get("messages") == []
+    ):
+        return None
+
+    # Walk back only to the immediately preceding flow. Never cross another action.
+    start = next(
+        (i for i in range(len(trail) - 4, -1, -1) if trail[i][0] == flow), None
+    )
+    if start is None or not chat_returned_to_daily(trail[start][2], final, branch):
+        return None
+    ids = chat_replies(
+        list(trail)[start + 1 : -3], scope, branch, end["expected_conversation_key"]
+    )
+    if ids:
+        ids.append(failure["requestId"])
+        return (tool, "end_talk", "Failed", (end["request_id"], None)), message, ids
+
+
+def chat_replies(actions, scope, branch, end_key):
+    """Follow each enabled choice from the initial read to the last, empty chat."""
+    if actions and actions[0][0] == "get_schedule_and_standings":
+        schedule = actions.pop(0)[2]
+        if schedule.get("ok") is not True or not isinstance(schedule.get("data"), dict):
+            return None
+    if len(actions) < 2 or actions[0][0] != "get_active_conversation":
+        return None
+    read = actions.pop(0)[2]
+    if read.get("ok") is not True:
+        return None
+    chat = read.get("data")
+    recheck = None
+    if actions[-1][0] == "get_active_conversation":
+        recheck = actions.pop()[2]
+    ids = []
+    for name, args, value, _ in actions:
+        index = args.get("option_index")
+        if not (
+            name == "respond_conversation"
+            and args.get("action") == "reply"
+            and set(args)
+            == {"action", "expected_conversation_key", "option_index", "request_id"}
+            and isinstance(chat, dict)
+            and chat.get("isActive") is True
+            and chat.get("conversationType") == "PlayerChat"
+            and isinstance(key := chat.get("conversationKey"), str)
+            and key
+            and key == args.get("expected_conversation_key")
+            and type(index) is int
+            and 0 <= index <= 100
+            and isinstance(options := chat.get("options"), list)
+            and index < len(options)
+            and isinstance(options[index], dict)
+            and type(options[index].get("index")) is int
+            and options[index]["index"] == index
+            and options[index].get("isEnabled") is True
+            and chat_action(args, value, scope, branch)
+            and value["result"].get("readbackAfter") == ""
+        ):
+            return None
+        ids.append(value["requestId"])
+        chat = value.get("conversation")
+        if not isinstance(chat, dict) or chat.get("conversationKey") == key:
+            return None
+
+    if (
+        ids
+        and chat.get("isActive") is True
+        and chat.get("conversationType") == "PlayerChat"
+        and chat.get("canEndTalk") is True
+        and chat.get("canDelegateToAssistant") is False
+        and chat.get("options") == []
+        and isinstance(end_key, str)
+        and end_key
+        and chat.get("conversationKey") == end_key
+        and value.get("message")
+        == value["result"].get("message")
+        == "Submitted 'reply'; conversation continues (0 options)."
+        and (
+            recheck is None or recheck.get("ok") is True and recheck.get("data") == chat
+        )
+    ):
+        return ids
+
+
 def chat_close_receipt(trail, scope, branch):
     """The only close action was a reply. Confirm it without retrying the write."""
     if not scope or not branch or len(trail) < 3:
@@ -1052,26 +1236,13 @@ def chat_close_receipt(trail, scope, branch):
     ids = []
 
     def receipt(args, value, success):
-        rid = scoped_request(scope, args)
-        if (
-            not rid
-            or value.get("requestId") != rid
-            or value.get("requestSaveBranchKey") != branch
-        ):
-            return False
-        ids.append(rid)
-        return all(
-            isinstance(layer, dict)
-            and layer.get("ok") is success
-            and layer.get("submitted") is success
-            and layer.get("status") == ("Applied" if success else "Failed")
-            and (
-                success
-                or layer.get("message")
-                == "Could not execute conversation action 'end_talk'."
-            )
-            for layer in (value, value.get("result"))
+        reason = (
+            None if success else "Could not execute conversation action 'end_talk'."
         )
+        if not chat_action(args, value, scope, branch, failure=reason):
+            return False
+        ids.append(value["requestId"])
+        return True
 
     name, args, before, _ = trail[-3]
     if name == "get_active_conversation" and before.get("ok") is True:
@@ -1310,8 +1481,8 @@ def press_lookup(reads, mid, subject, action):
     )
 
 
-def registration_read_pair(items, calls, trail):
-    """Only two observed pairs, with both reads returning in submission order."""
+def ordered_read_pair(items, calls, trail):
+    """Only known read pairs, with both results returning in submission order."""
     if (
         len(items) != 2
         or not all(
@@ -1327,6 +1498,19 @@ def registration_read_pair(items, calls, trail):
     pair = tuple(i["function"].get("name") for i in items)
     if pair == (PREFIX + "get_player_detail", PREFIX + "get_registration_and_numbers"):
         return True
+    if pair == (PREFIX + "get_game_flow_state", PREFIX + "get_schedule_and_standings"):
+        return (
+            bool(trail)
+            and trail[-1][0] == "control_match_flow"
+            and trail[-1][1].get("action") == "leave_match"
+            and trail[-1][2].get("status") == "Applied"
+        )
+    if pair == (PREFIX + "get_game_flow_state", PREFIX + "get_inbox"):
+        return (
+            bool(trail)
+            and trail[-1][0] == "respond_conversation"
+            and trail[-1][1].get("action") == "end_talk"
+        )
     return (
         pair == (PREFIX + "get_game_flow_state", PREFIX + "get_match_day_flow")
         and len(trail) >= 2
@@ -1367,7 +1551,7 @@ def missing(messages, *, request=None, branch=None):
             if not isinstance(items, list):
                 trail.clear()
                 continue
-            read_pair = registration_read_pair(items, calls, trail)
+            read_pair = ordered_read_pair(items, calls, trail)
             for item in items:
                 if not isinstance(item, dict) or item.get("id") is None:
                     continue
@@ -1467,7 +1651,15 @@ def missing(messages, *, request=None, branch=None):
         if matchday and matchday.observe(tool, args, value):
             confirmed.append(matchday.proof)
             matchday = None
-        if tool not in (
+        if tool == "get_schedule_and_standings":
+            # Keep only the opening chat flow when it was paired with a schedule read.
+            if serial and trail and trail[-1][0] == "get_game_flow_state":
+                opened = trail[-1]
+                trail.clear()
+                trail.extend((opened, (tool, args, value, row["id"])))
+            else:
+                trail.clear()
+        elif tool not in (
             SUBSTITUTION,
             "control_match_flow",
             "get_live_match_state",
@@ -1506,6 +1698,10 @@ def missing(messages, *, request=None, branch=None):
                     confirmed.append(proof)
             if tool == "respond_conversation" and args.get("action") == "reply":
                 proof = chat_close_receipt(trail, scope, branch)
+                if proof:
+                    confirmed.append(proof)
+            if tool == "get_inbox" and args.get("filter") == "must_respond":
+                proof = auto_closed_chat_receipt(trail, scope, branch)
                 if proof:
                     confirmed.append(proof)
             if tool == "get_registration_and_numbers":

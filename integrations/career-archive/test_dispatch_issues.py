@@ -497,6 +497,249 @@ class Reports(unittest.TestCase):
         )
         self.assertTrue(missing(self.messages, **self.round_opts))
 
+    def auto_close(self, *, batch=False, reread=False):
+        self.messages.clear()
+        self.call(
+            "control_match_flow", {"action": "leave_match"}, {"status": "Applied"}
+        )
+        common = {
+            "isLoaded": True,
+            "isProcessing": False,
+            "isSaving": False,
+            "isDuringMatch": False,
+            "saveBranchKey": "main",
+            "currentDate": "2034-12-16",
+            "clubName": "Roma",
+            "mustRespondCount": 0,
+            "activeDialog": None,
+        }
+        opened = dict(
+            common,
+            stage="Conversation",
+            activeConversationType="PlayerChat",
+            blockers=[{"kind": "Conversation"}],
+        )
+        daily = dict(
+            common,
+            stage="Daily",
+            activeConversationType=None,
+            blockers=[],
+            canContinue=True,
+        )
+
+        def flow(rev, data):
+            self.call(
+                "get_game_flow_state",
+                {},
+                {
+                    "ok": True,
+                    "stateEpoch": "game",
+                    "stateRev": rev,
+                    "transient": False,
+                    "data": data,
+                },
+            )
+
+        def pair():
+            second = self.messages.pop(-2)
+            first = self.messages[-3]
+            first["tool_calls"] = json.dumps(
+                json.loads(first["tool_calls"]) + json.loads(second["tool_calls"])
+            )
+
+        flow(10, opened)
+        if batch:
+            self.call("get_schedule_and_standings", {}, {"ok": True, "data": {}})
+            pair()
+        active = {
+            "isActive": True,
+            "conversationType": "PlayerChat",
+            "canEndTalk": True,
+            "canDelegateToAssistant": False,
+        }
+        options = [{"index": 0, "text": "回答", "isEnabled": True}]
+        pending = dict(active, conversationKey="last", options=[])
+        self.call(
+            "get_active_conversation",
+            {},
+            {
+                "ok": True,
+                "data": dict(active, conversationKey="first", options=options),
+            },
+        )
+
+        def write(rid, key, chat, *, reply=True):
+            args = {
+                "action": "reply" if reply else "end_talk",
+                "request_id": rid,
+                "expected_conversation_key": key,
+            }
+            result = {
+                "ok": reply,
+                "submitted": reply,
+                "status": "Applied" if reply else "Failed",
+            }
+            if reply:
+                args["option_index"] = 0
+                result["message"] = (
+                    f"Submitted 'reply'; conversation continues ({len(chat['options'])} options)."
+                )
+            else:
+                result["message"] = "No active conversation in FM27."
+            nested = result.copy()
+            if reply:
+                nested["readbackAfter"] = ""
+            self.call(
+                "respond_conversation",
+                args,
+                dict(
+                    **result,
+                    result=nested,
+                    requestSaveBranchKey="main",
+                    requestId="a" * 32 + "." + rid,
+                    conversation=chat,
+                ),
+            )
+
+        write("q51", "first", dict(active, conversationKey="next", options=options))
+        write("q52", "next", pending)
+        if reread:
+            self.call("get_active_conversation", {}, {"ok": True, "data": pending})
+        write(
+            "q53",
+            "last",
+            {
+                "isActive": False,
+                "conversationType": "None",
+                "options": [],
+                "canEndTalk": False,
+                "canDelegateToAssistant": False,
+                "conversationKey": "inactive",
+            },
+            reply=False,
+        )
+        flow(11, daily)
+        self.call(
+            "get_inbox",
+            {"filter": "must_respond", "limit": 10},
+            {
+                "ok": True,
+                "data": {
+                    "filter": "must_respond",
+                    "mustRespondCount": 0,
+                    "messages": [],
+                },
+            },
+        )
+        if batch:
+            pair()
+
+    def test_chat_auto_close_confirms_only_the_unsubmitted_end(self):
+        for batch in (True, False):
+            for reread in (True, False):
+                self.auto_close(batch=batch, reread=reread)
+                self.assertEqual(missing(self.messages, **self.round_opts), {})
+                self.assertTrue(missing(self.messages))
+                self.assertTrue(missing(self.messages[:-1], **self.round_opts))
+        self.call(
+            "respond_conversation",
+            {"action": "end_talk", "request_id": "other"},
+            {"status": "Failed"},
+        )
+        errors = missing(self.messages, **self.round_opts)
+        self.assertEqual(
+            errors[("respond_conversation", "end_talk", "Failed")][0],
+            self.messages[-1]["id"],
+        )
+
+    def test_chat_auto_close_needs_the_same_conversation_and_two_clear_reads(self):
+        for row, field, value in (
+            (3, "data.activeConversationType", "PressConference"),
+            (3, "data.stage", "Daily"),
+            (3, "data.blockers", []),
+            (3, "stateEpoch", "different"),
+            (5, "data.options.0.isEnabled", False),
+            (5, "data.conversationKey", "changed"),
+            (6, "option_index", True),
+            (7, "status", "Rejected"),
+            (7, "requestSaveBranchKey", "other"),
+            (7, "result.ok", False),
+            (8, "expected_conversation_key", "old"),
+            (9, "conversation.options", [{"index": 0}]),
+            (9, "conversation.canEndTalk", False),
+            (9, "conversation.conversationType", "TransferOffer"),
+            (9, "conversation.isActive", False),
+            (9, "result.readbackAfter", "ConversationEnded"),
+            (9, "message", "Submitted 'reply'; conversation ended."),
+            (9, "result.message", "Unverified"),
+            (9, "result.submitted", False),
+            (10, "expected_conversation_key", "other"),
+            (10, "option_index", 0),
+            (11, "message", "Other failure"),
+            (11, "result.message", "Other failure"),
+            (11, "result", None),
+            (11, "submitted", True),
+            (11, "result.submitted", True),
+            (11, "requestId", "q53"),
+            (11, "requestSaveBranchKey", "other"),
+            (11, "conversation.isActive", True),
+            (11, "conversation.options", [{}]),
+            (11, "conversation.canEndTalk", True),
+            (11, "result.readbackAfter", "ConversationEnded"),
+            (13, "data.stage", "Conversation"),
+            (13, "data.activeDialog", {"isOpen": True}),
+            (13, "data.activeConversationType", "PlayerChat"),
+            (13, "data.mustRespondCount", 1),
+            (13, "data.currentDate", "2034-12-17"),
+            (13, "data.clubName", "Other"),
+            (13, "data.isDuringMatch", True),
+            (13, "data.blockers", [{}]),
+            (13, "data.canContinue", False),
+            (13, "stateRev", 10),
+            (13, "transient", True),
+            (13, "data.saveBranchKey", "other"),
+            (14, "filter", "unread"),
+            (14, "mode", "message"),
+            (14, "allow_navigation", True),
+            (14, "include_messages", False),
+            (15, "ok", False),
+            (15, "data.messages", [{}]),
+            (15, "data.mustRespondCount", 1),
+            (15, "data.filter", "unread"),
+        ):
+            with self.subTest(row=row, field=field):
+                self.auto_close()
+                self.change_field(row, field, value)
+                self.assertIn(
+                    ("respond_conversation", "end_talk", "Failed"),
+                    missing(self.messages, **self.round_opts),
+                )
+
+    def test_chat_auto_close_preserves_gaps_reused_ids_and_explicit_reports(self):
+        for row in (2, 4, 6, 8, 12, 14):
+            self.auto_close()
+            del self.messages[row : row + 2]
+            self.assertTrue(missing(self.messages, **self.round_opts))
+        for row in (3, -2):
+            self.auto_close(batch=True)
+            self.messages[row], self.messages[row + 1] = (
+                self.messages[row + 1],
+                self.messages[row],
+            )
+            self.assertTrue(missing(self.messages, **self.round_opts))
+        self.auto_close(reread=True)
+        self.change_field(11, "data.conversationKey", "changed")
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.auto_close()
+        self.call("advance_game", {"request_id": "q52"}, {"status": "Applied"})
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.auto_close()
+        self.messages[12]["content"] = "【工具故障】respond_conversation 对话异常"
+        self.assertIn(
+            ("respond_conversation", "", "助教报告工具异常"),
+            missing(self.messages, **self.round_opts),
+        )
+
     def press(
         self,
         *,

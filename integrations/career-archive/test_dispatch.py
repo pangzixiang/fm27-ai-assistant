@@ -473,6 +473,16 @@ class ProofTests(unittest.TestCase):
         self.assertIn("option_index", text)
         self.assertIn("ConversationEnded", text)
 
+    def test_recheck_an_empty_chat_before_ending_it(self):
+        text = relay.prompt("2034-12-16", START["branch"])
+        self.assertIn("options 为空，先单独重读 get_active_conversation", text)
+        self.assertIn("已关就查流程，不再 end_talk", text)
+        self.assertIn("明确未提交并提示 No active conversation in FM27.", text)
+        self.assertIn(
+            "不重试，依次核对 get_game_flow_state 和 get_inbox(filter=must_respond)",
+            text,
+        )
+
     def test_after_leaving_match_verify_required_message_before_advancing(self):
         text = relay.prompt(
             "2033-09-11", START["branch"], request="fm27-site-" + "a" * 32
