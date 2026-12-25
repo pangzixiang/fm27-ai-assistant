@@ -17,6 +17,7 @@ async function request(session, action, offer = "", cause = "") {
   if (!r.ok)
     throw Object.assign(Error(body.error || "画面连接已断开。"), {
       status: r.status,
+      noFrames: r.status === 504 && body.code === "no-frames",
     });
   return body;
 }
@@ -44,7 +45,7 @@ function loadHls(path) {
 function attempt(session, quality, route, video, update, fail) {
   const path = "./live/" + session.viewer + "/";
   let stopped = false,
-    rejectedStart = false,
+    noLease = false,
     draining,
     peer,
     hls,
@@ -74,9 +75,9 @@ function attempt(session, quality, route, video, update, fail) {
     video.srcObject = null;
     video.removeAttribute("src");
     video.load();
-    // A rejected start never acquired a lease. Do not send a second
-    // misleading "stale viewer" request. An in-flight start still needs stop.
-    if (rejectedStart) return;
+    // A rejected start or expired lease needs no stop. An in-flight
+    // request with an unknown outcome still needs cleanup.
+    if (noLease) return;
     cause ||= fallbackReason;
     if (leaving) {
       const end = new URLSearchParams({
@@ -255,6 +256,7 @@ function attempt(session, quality, route, video, update, fail) {
     try {
       await request(session, "keep");
     } catch (e) {
+      if (e.status === 409) noLease = true;
       if (e.status === 403 || e.status === 401)
         problem("lease", "请重新登录助教站。", false);
       else problem("lease", "画面连接已断开。");
@@ -271,11 +273,12 @@ function attempt(session, quality, route, video, update, fail) {
       check = setInterval(progress, 500);
       connect();
     } catch (e) {
-      rejectedStart = e.status >= 400 && e.status < 500;
+      const rejected = e.status >= 400 && e.status < 500;
+      noLease = rejected || e.noFrames;
       problem(
         "source",
         e.status ? e.message : "暂时无法连接游戏画面。",
-        !rejectedStart,
+        !rejected,
       );
     }
   }

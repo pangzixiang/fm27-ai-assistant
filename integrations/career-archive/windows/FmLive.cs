@@ -12,6 +12,7 @@ using System.Threading;
 
 public static class FmLive
 {
+    const int NoFrames = 3;
     const string GamePath = @"C:\games\Steam\steamapps\common\Football Manager 27\fm.exe";
     const string EncoderHash = "ED8F66CB877087A96F5BBB40A2944F0E764F2AD8870D5CB647360D912E62BC07";
     static readonly string Root = Path.GetDirectoryName(typeof(FmLive).Assembly.Location);
@@ -29,13 +30,18 @@ public static class FmLive
     [DllImport("kernel32.dll")] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
 
+    static bool IsProfile(string action)
+    {
+        return action=="low" || action=="hd" || action=="full" || action=="smooth";
+    }
+
     static bool Valid(string action, string instance, string view, long until)
     {
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         return now <= until && until <= now + 30 &&
             Regex.IsMatch(instance, @"\A[1-9][0-9]{0,9}-[1-9][0-9]{0,18}\z") &&
             Regex.IsMatch(view, @"\A[0-9a-f]{32}\z") &&
-            Regex.IsMatch(action, @"\A(low|hd|full|keep|stop|check)\z");
+            (IsProfile(action) || action=="keep" || action=="stop" || action=="check");
     }
 
     static string Prefix(string instance, string view)
@@ -67,10 +73,13 @@ public static class FmLive
             using (var process = Process.Start(info)) {
                 for (int i = 0; i < 90; ++i) {
                     if (ready.WaitOne(100)) return "ok";
-                    if (process.HasExited) return process.ExitCode == 2 ? "busy" : "unavailable";
+                    if (process.HasExited) {
+                        if (process.ExitCode==NoFrames) return "no-frames";
+                        return process.ExitCode==2 ? "busy" : "unavailable";
+                    }
                 }
                 Request("stop",instance,view,DateTimeOffset.UtcNow.ToUnixTimeSeconds()+5);
-                return "unavailable";
+                return "no-frames";
             }
         }
     }
@@ -126,28 +135,34 @@ public static class FmLive
 
     static string Arguments(string action, IntPtr window, string view)
     {
+        bool smooth = action == "smooth";
         bool full = action == "full";
-        int width = full ? 1728 : action == "low" ? 960 : 1280;
-        int height = full ? 1080 : width*5/8;
-        int fps = full ? 20 : action == "low" ? 15 : 24;
-        int rate = full ? 5200 : action == "low" ? 1600 : 3200;
+        int width = (full || smooth) ? 1728 : action == "low" ? 960 : 1280;
+        int height = width*5/8;
+        int fps = smooth ? 60 : full ? 20 : action == "low" ? 15 : 24;
+        int rate = smooth ? 8500 : full ? 5200 : action == "low" ? 1600 : 3200;
+        // WGC can deliver adjacent game frames just under 16.7 ms apart.
+        // Give capture headroom, then keep at most one frame per 1/60 s
+        // timestamp. VFR drops collisions without filling gaps with repeats.
+        int captureRate = smooth ? 2*fps : fps;
+        string timing = smooth ? "vfr -enc_time_base 1:"+fps : "passthrough";
         var ip = Dns.GetHostAddresses("orangepi5-plus").Single(a=>a.AddressFamily==AddressFamily.InterNetwork);
         if (!ip.ToString().StartsWith("192.168.1.",StringComparison.Ordinal)) throw new InvalidOperationException();
         string secret = File.ReadAllText(Path.Combine(Root,"publish.key")).Trim();
         if (!Regex.IsMatch(secret,@"\A[0-9a-f]{40}\z")) throw new InvalidOperationException();
         // WGC delivers fewer frames on quiet screens. Limit the IDR interval
-        // by elapsed time too, so joining a stream never depends on 24 changes.
+        // by elapsed time too, so joining a stream never depends on a full GOP of changes.
         return "-nostdin -loglevel quiet -nostats -stats_period 0.5 -progress pipe:1 -filter_complex "+
             "gfxcapture=hwnd="+window.ToInt64()+":capture_cursor=0:display_border=0:width="+width+
-            ":height="+height+":resize_mode=scale_aspect:max_framerate="+fps+
+            ":height="+height+":resize_mode=scale_aspect:max_framerate="+captureRate+
             ",hwmap=derive_device=qsv,vpp_qsv=format=nv12"+
-            // gfxcapture anchors to the top left. For a centered 16:10 game
-            // on a 16:9 canvas, derive both black bars on the GPU with the
-            // same timestamps as the game. No second capture or CPU readback.
+            // The 60 fps profile sends the whole 16:10 picture; object-fit
+            // centers it on the web player without a GPU stack per frame.
+            // Preserve the 1920x1080 padded stream for the original full profile.
             (full ? ",split[game][edge];[edge]vpp_qsv=w=96:h=1080:procamp=1:brightness=-100:contrast=0:saturation=0,"+
                     "split[l][r];[l][game][r]hstack_qsv=inputs=3" : "")+
             ",setpts=PTS-STARTPTS"+
-            " -an -fps_mode passthrough -flush_packets 1 -c:v h264_qsv -preset veryfast -bf 0 -async_depth 1 -g "+fps+
+            " -an -fps_mode "+timing+" -flush_packets 1 -c:v h264_qsv -preset veryfast -bf 0 -async_depth 1 -g "+fps+
             " -forced_idr 1 -force_key_frames expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+1))"+
             " -b:v "+rate+"k -maxrate "+rate+"k -bufsize "+rate/2+"k -muxdelay 0 -muxpreload 0 -f mpegts "+
             "srt://"+ip+":18890?mode=caller&streamid=publish:fm_"+view+"&passphrase="+secret+
@@ -204,7 +219,8 @@ public static class FmLive
                 while (!encoder.HasExited && Matches(game,window) && !stop.WaitOne(250)) {
                     if (keep.WaitOne(0)) lease.Restart();
                     long last=Interlocked.Read(ref frameTime);
-                    if (lease.ElapsedMilliseconds>20000 || elapsed.ElapsedMilliseconds-last>8000) return 1;
+                    if (lease.ElapsedMilliseconds>20000) return 1;
+                    if (elapsed.ElapsedMilliseconds-last>8000) return started ? 1 : NoFrames;
                     if (!started && last>0) {
                         // Only this viewer thread holds the request. A manual sleep or lock still wins.
                         SetThreadExecutionState(0x80000003);
@@ -222,7 +238,7 @@ public static class FmLive
         try {
             long until;
             if (args.Length!=4 || !long.TryParse(args[3],out until) ||
-                !Valid(args[0],args[1],args[2],until) || (args[0]!="low" && args[0]!="hd" && args[0]!="full")) return 1;
+                !Valid(args[0],args[1],args[2],until) || !IsProfile(args[0])) return 1;
             bool own;
             using (var single = new Mutex(true,@"Local\FM27-Live",out own)) {
                 if (!own) return 2;

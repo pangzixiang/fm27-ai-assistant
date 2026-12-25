@@ -87,7 +87,7 @@ try {
         // Hold startup open so a stop or game exit can race its response.
         if (post.action === "stop") releaseStart();
         else {
-          assert.ok(["hd", "low", "full"].includes(post.action));
+          assert.ok(["hd", "low", "full", "smooth"].includes(post.action));
           await new Promise((resolve) => (releaseStart = resolve));
         }
         return route.fulfill({ json: { ok: true } });
@@ -249,7 +249,7 @@ try {
     await button("开始观看").waitFor();
     assert.deepEqual(views, []);
     const black = game;
-    for (const action of ["hd", "full", "low"]) {
+    for (const action of ["hd", "full", "smooth", "low"]) {
       if (action !== "hd") await p.getByLabel("观看画质").selectOption(action);
       const sent = (op) =>
         p.waitForRequest(
@@ -259,6 +259,16 @@ try {
         );
       await Promise.all([sent(action), button("开始观看").click()]);
       await button("停止观看").waitFor();
+      const stage = await p.locator(".liveStage video").evaluate((v) => {
+        const style = getComputedStyle(v);
+        return [style.aspectRatio, style.objectFit, style.objectPosition];
+      });
+      const wide = action === "full" || action === "smooth";
+      assert.deepEqual(stage, [
+        wide ? "16 / 9" : "16 / 10",
+        "contain",
+        "50% 50%",
+      ]);
       await assertWidth();
       const stopped = sent("stop");
       if (action !== "low") await button("停止观看").click();
@@ -274,12 +284,12 @@ try {
     }
     assert.deepEqual(
       views.map((v) => v.action),
-      ["hd", "stop", "full", "stop", "low", "stop"],
+      ["hd", "stop", "full", "stop", "smooth", "stop", "low", "stop"],
     );
-    assert.equal(views[0].viewer, views[1].viewer);
-    assert.equal(views[2].viewer, views[3].viewer);
-    assert.equal(views[4].viewer, views[5].viewer);
-    assert.equal(new Set(views.map((v) => v.viewer)).size, 3);
+    for (let i = 0; i < views.length; i += 2) {
+      assert.equal(views[i].viewer, views[i + 1].viewer);
+    }
+    assert.equal(new Set(views.map((v) => v.viewer)).size, 4);
     game = black;
     await p.reload();
     await p.getByText("保护中", { exact: true }).waitFor();

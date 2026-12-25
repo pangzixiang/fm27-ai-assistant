@@ -257,7 +257,7 @@ def live_request(path, data):
     # A different socket from both desktop control and Hermes. Never accept
     # a window, media URL, command line, or path from the caller.
     m = re.fullmatch(
-        r"(hd|low|full|keep|stop|check) ([0-9-]{3,30}) ([a-f0-9]{32}) ([1-9][0-9]{9})\n", data
+        r"(hd|low|full|smooth|keep|stop|check) ([0-9-]{3,30}) ([a-f0-9]{32}) ([1-9][0-9]{9})\n", data
     )
     if path != LIVE or not m or not PROCESS.fullmatch(m[2]):
         raise ValueError("Bad viewing request")
@@ -272,6 +272,8 @@ def live_request(path, data):
     with PC() as pc:
         result = pc.ps(command, 13)
     allowed = ("ok", "invalid", "gone", "unavailable", "busy")
+    if action in ("hd", "low", "full", "smooth"):
+        allowed += ("no-frames",)
     if action == "check":
         allowed += ("locked", "desktop", "minimized", "background")
     if result not in allowed:

@@ -74,6 +74,7 @@ export function LiveView({ game, disabled }) {
         onChange={(e) => change({ quality: e.target.value })}
       >
         <option value="auto">自动画质</option>
+        <option value="smooth">1080p 60帧</option>
         <option value="full">高清 1080p</option>
         <option value="hd">标准 800p</option>
         <option value="low">省流 600p</option>
@@ -104,7 +105,11 @@ export function LiveView({ game, disabled }) {
           )}
         </div>
         <div className="gameHint">
-          {info.error || info.text || "只观看 FM27 窗口，本机可保持黑屏。"}
+          {info.error ||
+            info.text ||
+            (options.quality === "smooth"
+              ? "最高 60 帧/秒，实际帧率随游戏和网络变化。"
+              : "只观看 FM27 窗口，本机可保持黑屏。")}
           {info.reduced && " · 已自动省流"}
         </div>
       </div>
@@ -131,7 +136,12 @@ export function LiveView({ game, disabled }) {
       </button>
       {session && (
         <>
-          <div className="liveStage" data-wide={options.quality === "full"}>
+          <div
+            className="liveStage"
+            data-wide={
+              options.quality === "full" || options.quality === "smooth"
+            }
+          >
             <video
               ref={player}
               muted

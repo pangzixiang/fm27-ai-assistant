@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { watch } from "./stream.js";
 
 // Timing and transport are local to each test. No gateway or media server.
-function setup(t, status = () => 200) {
+function setup(t, status = () => 200, reason) {
   const calls = [],
     info = [],
     closed = [];
@@ -41,7 +41,7 @@ function setup(t, status = () => 200) {
         status: code,
         ok: code === 200,
         headers: { get: () => "application/json" },
-        json: async () => ({ error: "rejected" }),
+        json: async () => ({ error: "rejected", code: reason }),
       };
     },
   };
@@ -69,7 +69,7 @@ function setup(t, status = () => 200) {
     await new Promise((resolve) => setImmediate(resolve));
   };
   const starts = () =>
-    calls.filter((c) => ["hd", "low", "full"].includes(c.action));
+    calls.filter((c) => ["hd", "low", "full", "smooth"].includes(c.action));
   return { calls, info, closed, win, doc, video, viewer, step, device, starts };
 }
 
@@ -103,6 +103,36 @@ test("authorization and game checks cannot be retried into a different process",
     ["hd"],
   );
   assert.equal(s.starts().length, 1);
+});
+test("first-frame timeouts retry with a fresh viewer and no redundant stop", async (t) => {
+  const s = setup(t, () => 504, "no-frames");
+  for (const delay of [0, 2000, 4000, 8000, 60000]) await s.step(delay);
+  assert.deepEqual(
+    s.calls.map((c) => c.action),
+    ["hd", "hd", "low", "low"],
+  );
+  assert.equal(new Set(s.calls.map((c) => c.viewer)).size, 4);
+  assert.equal(s.closed.length, 1);
+});
+test("unknown 504 still cleans up a potentially active publisher", async (t) => {
+  const s = setup(t, () => 504);
+  await s.step();
+  assert.deepEqual(
+    s.calls.map((c) => c.action),
+    ["hd", "stop"],
+  );
+  s.viewer.stop();
+});
+test("an expired heartbeat reconnects without stopping a stale viewer", async (t) => {
+  const s = setup(t, ({ action }) => (action === "keep" ? 409 : 200));
+  await s.step();
+  await s.step(7000);
+  await s.step(2000);
+  assert.deepEqual(
+    s.calls.map((c) => c.action),
+    ["hd", "keep", "hd"],
+  );
+  s.viewer.stop();
 });
 test("recovering from offline releases the old lease before a new one", async (t) => {
   const s = setup(t);
@@ -149,6 +179,41 @@ test("changing resolution drains one attempt and stop cancels later changes", as
   await s.step(20000);
   assert.equal(s.starts().length, 2);
 });
+test("manual 60 fps survives retry and reports displayed frames, not the cap", async (t) => {
+  const s = setup(t, ({ action }) => (action === "hd" ? 502 : 200));
+  await s.step();
+  s.viewer.change({ quality: "smooth", route: "hls" });
+  await s.step();
+  await s.step(1600);
+  s.win.dispatchEvent(new Event("offline"));
+  s.win.dispatchEvent(new Event("online"));
+  await s.step();
+  await s.step(1700);
+  assert.deepEqual(
+    s.starts().map((c) => c.action),
+    ["hd", "smooth", "smooth"],
+  );
+  let count = 0;
+  Object.assign(s.video, {
+    paused: false,
+    readyState: 4,
+    videoWidth: 1728,
+    videoHeight: 1080,
+    getVideoPlaybackQuality: () => ({
+      totalVideoFrames: count,
+      droppedVideoFrames: count / 4,
+    }),
+  });
+  for (let i = 0; i < 9; i++) {
+    count += 48;
+    s.video.currentTime++;
+    await s.step(1000);
+  }
+  assert.equal(s.info.findLast((v) => v.stats)?.stats.fps, 36);
+  assert.equal(s.starts().length, 3);
+  s.viewer.stop();
+});
+
 test("a static menu does not trigger downshift, persistent drops do", async (t) => {
   const s = setup(t);
   await s.step();

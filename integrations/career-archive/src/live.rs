@@ -9,7 +9,7 @@ use axum::{
 };
 use reqwest::{Client, redirect::Policy};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 use tokio::{
@@ -84,6 +84,10 @@ fn valid_id(v: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+fn is_profile(action: &str) -> bool {
+    matches!(action, "hd" | "low" | "full" | "smooth")
+}
+
 fn validate(cmd: &Command, key: &str) -> Result<(), Error> {
     if !valid_id(&cmd.viewer)
         || !cmd.instance.split_once('-').is_some_and(|(pid, start)| {
@@ -94,10 +98,7 @@ fn validate(cmd: &Command, key: &str) -> Result<(), Error> {
                     && n.bytes().all(|b| b.is_ascii_digit())
             }) && pid.len() <= 10
         })
-        || !matches!(
-            cmd.action.as_str(),
-            "hd" | "low" | "full" | "keep" | "stop" | "offer"
-        )
+        || !(is_profile(&cmd.action) || matches!(cmd.action.as_str(), "keep" | "stop" | "offer"))
         || (cmd.action == "offer") == cmd.offer.is_empty()
         || (!cmd.cause.is_empty()
             && (cmd.action != "stop"
@@ -180,7 +181,7 @@ fn require_window(state: &str) -> Result<(), Error> {
 pub async fn command(
     State(app): State<Shared>,
     Form(cmd): Form<Command>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Response, Error> {
     if !enabled() {
         return Err(OFFLINE);
     }
@@ -204,12 +205,12 @@ pub async fn command(
             return Err(OFFLINE);
         }
         let answer = res.text().await.map_err(|_| OFFLINE)?;
-        return Ok(Json(json!({"answer":answer})));
+        return Ok(Json(json!({"answer":answer})).into_response());
     }
     // Dropping the socket stops the specific relay container, including on
     // web shutdown. Both machines have their own heartbeat timeout.
     let mut active = live.session.lock().await;
-    let start = matches!(action, "hd" | "low" | "full");
+    let start = is_profile(action);
     let until = || Instant::now() + Duration::from_secs(20);
     let mut session = if start {
         if active.as_ref().is_some_and(|s| s.until > Instant::now()) {
@@ -260,6 +261,16 @@ pub async fn command(
             session.until = until();
             *active = Some(session);
         }
+        "no-frames" if start => {
+            // No lease was issued. A fresh attempt must pass the same window,
+            // process and session checks even when the game resumes rendering.
+            eprintln!("live playback: no initial frames");
+            return Ok((
+                StatusCode::GATEWAY_TIMEOUT,
+                Json(json!({"code":"no-frames","error":"等待游戏画面超时。"})),
+            )
+                .into_response());
+        }
         "busy" => return Err(BUSY),
         "gone" if action != "stop" => {
             eprintln!("live playback: capture ended");
@@ -274,7 +285,7 @@ pub async fn command(
         }
         _ => return Err(OFFLINE),
     }
-    Ok(Json(json!({"ok":true})))
+    Ok(Json(json!({"ok":true})).into_response())
 }
 
 // Only the fixed playback path is reachable, with no caller-selected host,
@@ -349,8 +360,14 @@ mod tests {
             cause: String::new(),
         };
         assert!(validate(&c, "key").is_ok());
-        c.action = "full".into();
-        assert!(validate(&c, "key").is_ok());
+        for profile in ["low", "hd", "full", "smooth"] {
+            c.action = profile.into();
+            assert!(is_profile(profile));
+            assert!(validate(&c, "key").is_ok());
+        }
+        for other in ["check", "stop", "keep", "offer", "smooth 120"] {
+            assert!(!is_profile(other));
+        }
         c.cause = "hls-manifest".into();
         assert!(validate(&c, "key").is_err());
         c.action = "stop".into();
