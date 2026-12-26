@@ -550,8 +550,9 @@ internal static partial class GameActionExecutor
 
             // All three IDs come from the proposal. Warm one stable roster binding
             // instead of resolving each player against a new, still cold path.
+            var bindings = new MentoringBindings();
             var roster = await Fm27GameGateway.ReadWithBindingWarmupAsync((out bool bound) =>
-                ReadMentoringIdsOnMainThread("Human.Team.Players", "fm27ai.mentroster", out bound), ct);
+                ReadMentoringIdsOnMainThread("Human.Team.Players", $"{bindings.Root}.roster", out bound, out _), ct);
             if (roster is null || !targetIds.All(roster.Contains))
                 return Failed("未能从当前一线队名单核实全部 3 人的编号，未创建师徒小组。", beforeSummary);
 
@@ -569,7 +570,7 @@ internal static partial class GameActionExecutor
                     NativeV101Readers.ReadMentoringGroups(out _, includeControls: false), ct);
                 if (MentoringRules.SameRows(previous, now))
                     (editor, reason) = await MainThreadDispatcher.RunAsync(() =>
-                        FindMentoringEditorOnMainThread(beforeSnap, now, targetIds), ct);
+                        FindMentoringEditorOnMainThread(beforeSnap, now, targetIds, bindings), ct);
                 else reason = now.Error ?? "新建师徒小组的成员仍在变化。";
                 previous = now;
             }
@@ -588,7 +589,7 @@ internal static partial class GameActionExecutor
                 for (var poll = 0; poll < 18 && !ticked; poll++)
                 {
                     if (poll > 0) await Task.Delay(250, ct);
-                    var picked = await MainThreadDispatcher.RunAsync(() => ReadMentoringSelectionOnMainThread(groupRowPath), ct);
+                    var picked = await MainThreadDispatcher.RunAsync(() => ReadMentoringSelectionOnMainThread(groupRowPath, bindings), ct);
                     if (picked is null) continue;
                     if (picked.Length == i + 1 && targetIds.Take(i + 1).All(picked.Contains))
                     {
@@ -598,12 +599,13 @@ internal static partial class GameActionExecutor
                     if (picked.Length != i || !targetIds.Take(i).All(picked.Contains)) break;
                     if (!dispatched)
                         dispatched = await MainThreadDispatcher.RunAsync(() =>
-                            MatchMentoringTableOnMainThread(editor.Offered, targetId, editor.Table) != IntPtr.Zero, ct);
+                            MatchMentoringTableOnMainThread(editor.Offered, targetId, editor.Table, bindings) != IntPtr.Zero, ct);
                 }
                 if (!ticked)
                 {
                     await AbandonMentoringEditorAsync(beforeSnap, ct);
-                    return Failed($"未核实师徒候选表中球员 #{targetId} 的勾选结果，请回读师徒小组。", beforeSummary);
+                    return Failed($"未核实师徒候选表中球员 #{targetId} 的勾选结果（已发送 {dispatched}，" +
+                        $"{bindings.TableState}，已选 {bindings.SelectionState}），请回读师徒小组。", beforeSummary);
                 }
             }
 
@@ -632,7 +634,7 @@ internal static partial class GameActionExecutor
 
             var confirmed = await MainThreadDispatcher.RunAsync(() =>
             {
-                var selected = ReadMentoringSelectionOnMainThread(groupRowPath);
+                var selected = ReadMentoringSelectionOnMainThread(groupRowPath, bindings);
                 return selected?.Length == targetIds.Length && targetIds.All(selected.Contains) &&
                     HasMentoringEditorOnMainThread() &&
                     string.Equals(BindingAccess.TryReadString($"{groupRowPath}.IsValid"), "True", StringComparison.OrdinalIgnoreCase) &&
@@ -682,6 +684,17 @@ internal static partial class GameActionExecutor
         return null;
     }
 
+    // One namespace per editor session. Index zero in the next candidate table
+    // can be a different person, even when its roster has exactly the same size.
+    private sealed class MentoringBindings
+    {
+        public string Root { get; } = NativeUiTableHelper.NextTempRoot("menteditor");
+        public int[]? LastOffered { get; set; }
+        public Dictionary<IntPtr, int[]> TableOrders { get; } = new();
+        public string TableState { get; set; } = "候选表未就绪";
+        public string SelectionState { get; set; } = "未知";
+    }
+
     private sealed record MentoringEditor(string Row, int[] Offered, IntPtr Table);
 
     private static bool HasMentoringEditorOnMainThread() =>
@@ -689,7 +702,7 @@ internal static partial class GameActionExecutor
             NativeUiTableHelper.ElementHasEvent(e, "EventFmxRevertMentoringGroupChanges"));
 
     private static (MentoringEditor? Editor, string? Reason) FindMentoringEditorOnMainThread(
-        MentoringGroupsSnapshot before, MentoringGroupsSnapshot now, int[] targetIds)
+        MentoringGroupsSnapshot before, MentoringGroupsSnapshot now, int[] targetIds, MentoringBindings bindings)
     {
         if (!HasMentoringEditorOnMainThread()) return (null, "未找到师徒选人页的取消按钮。");
         var index = MentoringRules.NewEmptyGroupIndex(before, now);
@@ -698,46 +711,57 @@ internal static partial class GameActionExecutor
                 $"已证实空组 {now.Groups.Count(g => g.EmptyConfirmed)} 个，原分组是否保留 " +
                 $"{MentoringRules.Membership(now.Groups.Where(g => !g.EmptyConfirmed)) == MentoringRules.Membership(before.Groups)}）。");
         var row = $"{NativeV101Readers.MentoringGroupRoot}.{index}";
-        var offered = ReadMentoringIdsOnMainThread($"{row}.PlayersAvailableForMentoring", "fm27ai.mentoffered", out var bound);
-        if (bound || offered is null) return (null, "候选球员编号尚未完整读取。");
+        var offered = ReadMentoringIdsOnMainThread($"{row}.PlayersAvailableForMentoring",
+            $"{bindings.Root}.offered", out _, out var counts);
+        if (offered is null) return (null, $"第 {index + 1} 组候选球员编号尚未完整读取（{counts}）。");
+        // Rebinding is not evidence that a list is incomplete. Compare the
+        // actual candidate IDs across frames, allowing a change in display order.
+        var previous = bindings.LastOffered;
+        bindings.LastOffered = offered;
+        if (previous is null || !previous.ToHashSet().SetEquals(offered))
+            return (null, $"第 {index + 1} 组候选名单仍在变化（{counts}）。");
         var missing = targetIds.Except(offered).ToArray();
-        if (missing.Length > 0) return (null, $"当前师徒候选名单未包含编号 {string.Join(", ", missing)}。");
-        if (ReadMentoringSelectionOnMainThread(row) is not { Length: 0 }) return (null, "未能核实新增组的已选名单为空。");
-        var table = MatchMentoringTableOnMainThread(offered, targetIds[0], IntPtr.Zero);
-        if (table == IntPtr.Zero) return (null, $"无法唯一匹配 {offered.Length} 人的师徒候选表。");
+        if (missing.Length > 0)
+            return (null, $"第 {index + 1} 组的 {offered.Length} 名候选人未包含编号 {string.Join(", ", missing)}。");
+        if (ReadMentoringSelectionOnMainThread(row, bindings) is not { Length: 0 })
+            return (null, $"未能核实新增组的已选名单为空（{bindings.SelectionState}）。");
+        var table = MatchMentoringTableOnMainThread(offered, targetIds[0], IntPtr.Zero, bindings);
+        if (table == IntPtr.Zero) return (null, $"无法唯一匹配 {offered.Length} 人的师徒候选表（{bindings.TableState}）。");
         return (new MentoringEditor(row, offered, table), null);
     }
 
     // A null result means we have no complete list yet. Only an observed count
     // of zero can denote an empty selection.
-    private static int[]? ReadMentoringIdsOnMainThread(string path, string root, out bool bound)
+    private static int[]? ReadMentoringIdsOnMainThread(string path, string root, out bool bound, out string state)
     {
         bound = false;
         int? count = null;
         var rows = BindingAccess.TryPullList(path, root, ["UniqueId"], ref bound, maxItems: 256, reportCount: n => count = n);
-        if (rows.Count != count) return null;
-        var ids = new int[rows.Count];
-        for (var i = 0; i < rows.Count; i++)
-            if (!int.TryParse(rows[i].GetValueOrDefault("UniqueId"), out ids[i]) || ids[i] <= 0) return null;
-        return ids.Distinct().Count() == ids.Length ? ids : null;
+        var ids = rows.Select(r => int.TryParse(r.GetValueOrDefault("UniqueId"), out var id) ? id : 0).ToArray();
+        var valid = ids.Count(id => id > 0);
+        var distinct = ids.Where(id => id > 0).Distinct().Count();
+        state = $"总数 {count?.ToString() ?? "未知"}，读取 {rows.Count}，有效编号 {valid}，不同编号 {distinct}";
+        return count == rows.Count && distinct == rows.Count ? ids : null;
     }
 
-    private static int[]? ReadMentoringSelectionOnMainThread(string row)
+    private static int[]? ReadMentoringSelectionOnMainThread(string row, MentoringBindings bindings)
     {
-        var ids = ReadMentoringIdsOnMainThread($"{row}.SelectedPlayers", "fm27ai.mentsel", out var bound);
-        return bound ? null : ids;
+        var ids = ReadMentoringIdsOnMainThread($"{row}.SelectedPlayers", $"{bindings.Root}.selected", out _, out var state);
+        bindings.SelectionState = state;
+        return ids;
     }
 
     // Locate the editor's own checkable table by its entire roster. Once pinned,
     // find the player again in the live sort order immediately before selecting.
-    private static IntPtr MatchMentoringTableOnMainThread(int[] offered, int playerId, IntPtr pinned)
+    private static IntPtr MatchMentoringTableOnMainThread(int[] offered, int playerId, IntPtr pinned,
+        MentoringBindings bindings)
     {
         if (!HasMentoringEditorOnMainThread()) return IntPtr.Zero;
         var tables = NativeUiTableHelper.FindCheckableTables();
         var matched = IntPtr.Zero;
-        for (var t = 0; t < tables.Count; t++)
+        bindings.TableState = $"可勾选表 {tables.Count} 张，行数 {string.Join("/", tables.Select(t => t.ItemCount))}";
+        foreach (var table in tables)
         {
-            var table = tables[t];
             if (pinned != IntPtr.Zero && table.Pointer != pinned) continue;
             var selection = table.ListElement?.SelectionInternal;
             if (selection is null || table.ItemCount != offered.Length) continue;
@@ -749,18 +773,29 @@ internal static partial class GameActionExecutor
                 try { item = table.GetItemFromView(i)?.TryCast<TypedValue>(); }
                 catch { continue; }
                 if (item is null || item.IsNull) continue;
-                var row = $"fm27ai.mentcand.{t}.{i}";
-                if (BindingAccess.TryGetValue(row)?.Pointer != item.Pointer)
-                {
-                    if (!BindingAccess.TrySetNode(row, item)) continue;
-                    bound = true;
-                }
+                var row = $"{bindings.Root}.table{table.Pointer.ToInt64():x}.{i}";
+                if (BindingAccess.TryGetValue(row)?.Pointer != item.Pointer && !BindingAccess.TrySetNode(row, item)) continue;
                 int.TryParse(BindingAccess.TryReadOrBindString($"{row}.UniqueId", ref bound), out ids[i]);
             }
-            if (bound || ids.Any(id => id <= 0)) return IntPtr.Zero;
+            bindings.TableOrders.TryGetValue(table.Pointer, out var previous);
+            bindings.TableOrders[table.Pointer] = ids;
+            var distinct = ids.Where(id => id > 0).Distinct().Count();
+            if (distinct != ids.Length || previous is null || !previous.SequenceEqual(ids))
+            {
+                bindings.TableState += $"，编号 {distinct}/{ids.Length}，待排序稳定";
+                return IntPtr.Zero;
+            }
             var index = MentoringRules.CandidateIndex(offered, ids, playerId);
-            if (index < 0) continue;
-            if (matched != IntPtr.Zero) return IntPtr.Zero;
+            if (index < 0)
+            {
+                bindings.TableState += $"，候选差异 {offered.Except(ids).Count()}";
+                continue;
+            }
+            if (matched != IntPtr.Zero)
+            {
+                bindings.TableState += "，有多个匹配表";
+                return IntPtr.Zero;
+            }
             matched = table.Pointer;
             if (pinned != IntPtr.Zero && !selection.Contains(index)) selection.SetSelected(index, true);
         }

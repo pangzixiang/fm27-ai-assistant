@@ -39,6 +39,8 @@ internal static partial class NativeClubAndTransfers
             // A checkbox can be bound to a nested list item. Follow that actual
             // control up to the edit session, independently of the navigation route.
             diagnostic = "registration row bindings";
+            var linked = false;
+            var visibleRows = new HashSet<IntPtr>();
             var bindings = BindingAccess.Bindings;
             if (bindings is not null)
             {
@@ -47,11 +49,21 @@ internal static partial class NativeClubAndTransfers
                     var key = box.m_valueKey;
                     for (var node = bindings.GetNode(ref key); node is not null; node = node.Parent)
                     {
-                        Add(node.Value);
-                        for (var child = node.FirstChild; child is not null; child = child.NextSibling)
-                            if (child.Name?.Contains("SquadRegistration", StringComparison.OrdinalIgnoreCase) == true)
+                        if (node.Value?.Get()?.TryCast<SquadRegistrationPlayersReference>() is { } row)
+                            visibleRows.Add(row.Pointer);
+                        if (node.Value?.Get()?.TryCast<SquadRegistrationEditSession>() is { } owner)
+                        {
+                            targets.TryAdd(owner.Pointer, node.Value);
+                            linked = true;
+                            break;
+                        }
+                        if (node.Name?.StartsWith(RegistrationPageGuid, StringComparison.OrdinalIgnoreCase) == true)
+                        {
+                            for (var child = node.FirstChild; child is not null; child = child.NextSibling)
                                 Add(child.Value);
-                        if (targets.Count > 0) break;
+                            linked = targets.Count > 0;
+                            break;
+                        }
                     }
                 }
             }
@@ -66,6 +78,7 @@ internal static partial class NativeClubAndTransfers
                                 StringComparison.OrdinalIgnoreCase)) continue;
                         Add(NativeUiTableHelper.ReadEventTargetHandlerValue(ctx));
                         Add(NativeUiTableHelper.NearestNodeValue(ctx, "SquadRegistration"));
+                        linked = targets.Count > 0;
                     }
                 }
             }
@@ -89,6 +102,7 @@ internal static partial class NativeClubAndTransfers
                     if (path.Contains(RegistrationPageGuid, StringComparison.OrdinalIgnoreCase))
                         targets.TryAdd(editor.Pointer, value);
                 }
+                linked = targets.Count == 1;
                 if (targets.Count == 0 && mounted.Count == 1)
                     targets = mounted;
                 diagnostic = $"mounted editors={mounted.Count}, page targets={targets.Count}";
@@ -114,6 +128,8 @@ internal static partial class NativeClubAndTransfers
             if (!Bind(root, targets.Values.Single())) return null;
             var name = Text("Competition.Name");
             var shortName = Text("Competition.ShortName");
+            if (Text("SquadSelectionName").Equals(competition, StringComparison.OrdinalIgnoreCase))
+                linked = true;
             var changed = Flag("HasMadeChanges");
             var undo = Flag("CanUndoChanges");
             int? count = int.TryParse(Text("RegisteredPlayersCount"), out var total) ? total : null;
@@ -134,8 +150,24 @@ internal static partial class NativeClubAndTransfers
                 return ids.Count == count ? ids : null;
             }
             var ids = ReadIds("RegisteredPlayers") ?? ReadIds("SelectedPlayers");
-            diagnostic = $"competition bound={name.Length > 0 || shortName.Length > 0}, draft flag={changed.HasValue}, count={count}, IDs={ids?.Count}";
-            return new Editor(name, shortName, changed, undo, count, ids);
+            // The dropdown uses the full competition title. Competition.Name
+            // can be an abbreviated label. Only accept the visible title when
+            // controls actually belong to this editor, never by a fuzzy match.
+            if (!linked && visibleRows.Count >= 2)
+            {
+                foreach (var field in new[] { "Players", "PlayersToDisplay" })
+                {
+                    var rows = BindingAccess.TryGetValueList(BindingAccess.TryGetOrBindValue(root + "." + field, ref bound));
+                    if (rows is not { Count: > 0 and <= 512 }) continue;
+                    var seen = new HashSet<IntPtr>();
+                    for (var i = 0; i < rows.Count; i++)
+                        if (rows[i]?.Get()?.TryCast<SquadRegistrationPlayersReference>() is { } row)
+                            seen.Add(row.Pointer);
+                    if (visibleRows.IsSubsetOf(seen)) { linked = true; break; }
+                }
+            }
+            diagnostic = $"editor={name}/{shortName}, linked={linked}, visible rows={visibleRows.Count}, draft={changed}, count={count}, IDs={ids?.Count}";
+            return new Editor(linked ? competition : name, shortName, changed, undo, count, ids);
         }
         catch (Exception ex) { diagnostic += " " + ex.GetType().Name; return null; }
     }
