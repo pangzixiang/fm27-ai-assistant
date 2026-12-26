@@ -153,7 +153,13 @@ internal static partial class NativeClubAndTransfers
             for (var g = 0; g < groups.Count; g++)
             {
                 var group = $"{tab}.groups.{g}";
-                if (!Bind(group, groups[g])) { incomplete ??= $"Group {t}/{g} not bound."; continue; }
+                if (!Bind(group, groups[g]))
+                {
+                    // Switching tabs may replace a group while its previous binding
+                    // is still held. Resolve it independently, as for duty rows.
+                    group = $"fm27ai.dutyGroups.t{t}g{g}";
+                    if (!Bind(group, groups[g])) { incomplete ??= $"Group {t}/{g} not bound."; continue; }
+                }
                 var groupId = Text(group + ".ResponsibilityGroupID");
                 var team = Text(group + ".ResponsibilityGroupTeamType");
                 var category = $"{area} / {Text(group + ".ResponsibilityName")}";
@@ -289,7 +295,14 @@ internal static partial class NativeClubAndTransfers
             {
                 if (!await MainThreadDispatcher.RunAsync(() => DutyScreenSafe() && SelectDutyTab(initial.Targets[target.Id].TabIndex), ct))
                     return Reject("The matching responsibilities tab could not be selected.");
-                await Task.Delay(450, ct);
+                // Team settings repopulates the other tabs after changing selection.
+                // Wait for a complete read, then repeat the guards at the point of use.
+                for (var attempt = 0; attempt < 10; attempt++)
+                {
+                    await Task.Delay(250, ct);
+                    var editor = await MainThreadDispatcher.RunAsync(ReadDutyEditor, ct);
+                    if (editor?.SelectedTab == target.Id.Tab) break;
+                }
             }
 
             // Re-bind after navigation. Do not toggle a group, a hidden tab or another row.
