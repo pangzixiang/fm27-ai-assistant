@@ -9,6 +9,9 @@ namespace Fm27AiAssistant.Plugin.Runtime;
 
 internal static partial class NativeClubAndTransfers
 {
+    private static IntPtr _lastRegistrationEditor;
+    private static string _registrationRoot = string.Empty;
+
     // Human.Team.NextSquadRegistration may refer to another competition. Only use
     // the current registration page's event targets or its own mounted editor.
     private static Editor? ReadRegistrationEditorOnMainThread(string competition) =>
@@ -109,7 +112,15 @@ internal static partial class NativeClubAndTransfers
             }
             if (targets.Count != 1) return null;
             diagnostic = "editor binding";
-            const string root = "fm27ai.registration.editor";
+            // Reopening the same competition can allocate a new session. A
+            // previously bound subtree can keep the first session alive.
+            var pointer = targets.Keys.Single();
+            if (_lastRegistrationEditor != pointer || _registrationRoot.Length == 0)
+            {
+                _lastRegistrationEditor = pointer;
+                _registrationRoot = NativeUiTableHelper.NextTempRoot("registration");
+            }
+            var root = _registrationRoot;
             var bound = false;
             static bool Bind(string path, TypedValue value)
             {
@@ -141,7 +152,7 @@ internal static partial class NativeClubAndTransfers
                 for (var i = 0; i < list.Count; i++)
                 {
                     var row = list[i];
-                    var slot = $"fm27ai.registration.members.{field}.{i}";
+                    var slot = $"{root}.members.{field}.{i}";
                     if (row is null || row.IsNull || !Bind(slot, row)) return null;
                     var person = row.Get()?.TryCast<PersonReference>() is not null ? slot : slot + ".Player";
                     if (int.TryParse(BindingAccess.TryReadOrBindString(person + ".UniqueId", ref bound), out var id))

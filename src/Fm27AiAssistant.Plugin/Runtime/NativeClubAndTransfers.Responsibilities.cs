@@ -16,11 +16,17 @@ internal static partial class NativeClubAndTransfers
     private sealed record DutyEditor(InteropReference Session, string SelectedTab, bool? CanRevert,
         List<Duty> Rows, Dictionary<DutyKey, (int TabIndex, InteropReference Target, string Category)> Targets);
 
+    // FM27 replaces the tab and group references after edits, even when
+    // the outer session stays the same. Keep one root per editor generation.
+    private static string _dutyRoot = "fm27ai.staff.duties";
+    private static IntPtr _dutySession;
+    private static void RefreshDutyBindings() => _dutyRoot = NativeUiTableHelper.NextTempRoot("duties");
+
     // Resolve a single editor from this page, never a global team-settings
     // object. A partial read can still report verified rows but cannot be edited.
     private static (DutyEditor? Editor, StaffResponsibilitiesSnapshot Snapshot, bool Bound) ScanDuties()
     {
-        const string root = "fm27ai.staff.duties";
+        var root = _dutyRoot;
         var bound = false;
         var entries = new List<StaffResponsibilityEntry>();
         var elements = NativeUiTableHelper.AllElements();
@@ -127,7 +133,15 @@ internal static partial class NativeClubAndTransfers
         }
         if (sessions.Count != 1) return Finish($"Expected one team-settings editor on this page, found {sessions.Count}.");
         var source = sessions.Values.Single();
-        if (source.Get()?.TryCast<InteropReference>() is not { } editor || !Bind(root, source))
+        if (source.Get()?.TryCast<InteropReference>() is not { } editor)
+            return Finish("Missing native team settings.");
+        if (_dutySession != editor.Pointer)
+        {
+            _dutySession = editor.Pointer;
+            RefreshDutyBindings();
+            root = _dutyRoot;
+        }
+        if (!Bind(root, source))
             return Finish("Failed to bind the team-settings editor.");
         var tabs = BindingAccess.TryGetValueList(BindingAccess.TryGetOrBindValue(root + ".ResponsibilityTabList", ref bound));
         if (tabs is not { Count: > 0 and <= 32 }) return Finish("ResponsibilityTabList is missing, empty or out of range.");
@@ -145,7 +159,11 @@ internal static partial class NativeClubAndTransfers
         for (var t = 0; t < tabs.Count; t++)
         {
             var tab = $"{root}.tabs.{t}";
-            if (!Bind(tab, tabs[t])) { incomplete ??= $"Tab {t} not bound."; continue; }
+            if (!Bind(tab, tabs[t]))
+            {
+                tab = $"{root}.replacementTab{t}";
+                if (!Bind(tab, tabs[t])) { incomplete ??= $"Tab {t} not bound."; continue; }
+            }
             var area = Text(tab + ".ResponsibilityName");
             var tabId = Text(tab + ".ResponsibilityTabID");
             var groups = BindingAccess.TryGetValueList(BindingAccess.TryGetOrBindValue(tab + ".ResponsibilityGroupList", ref bound));
@@ -157,7 +175,7 @@ internal static partial class NativeClubAndTransfers
                 {
                     // Switching tabs may replace a group while its previous binding
                     // is still held. Resolve it independently, as for duty rows.
-                    group = $"fm27ai.dutyGroups.t{t}g{g}";
+                    group = $"{root}.dutyGroups.t{t}g{g}";
                     if (!Bind(group, groups[g])) { incomplete ??= $"Group {t}/{g} not bound."; continue; }
                 }
                 var groupId = Text(group + ".ResponsibilityGroupID");
@@ -179,7 +197,7 @@ internal static partial class NativeClubAndTransfers
                     {
                         // An old nested path may still own another object. Use an
                         // independent slot and re-check its identity before reading.
-                        path = $"fm27ai.dutyRows.t{t}g{g}i{i}";
+                        path = $"{root}.dutyRows.t{t}g{g}i{i}";
                         if (!Bind(path, value)) { RowIssue(Location(), "unverified row binding"); continue; }
                     }
                     var title = Text(path + ".ResponsibilityName");
@@ -244,6 +262,7 @@ internal static partial class NativeClubAndTransfers
         if (radios.Count != 1 || radios[0]?.m_radioButtons is not { } buttons || index >= buttons.Count ||
             buttons[index]?.TryCast<SIRadioButton>() is not { enabledInHierarchy: true } radio) return false;
         radio.OnClickedOrSubmitted();
+        RefreshDutyBindings();
         return true;
     }
 
@@ -316,6 +335,7 @@ internal static partial class NativeClubAndTransfers
                 sent = true;
                 interop.SendEvent((uint)InteropEventIDs.EventFmxResponsibilityTakeOrDelegateControl,
                     fresh.Targets[target.Id].Target, null!);
+                RefreshDutyBindings();
                 return true;
             }, ct);
             if (!toggled) return Reject("The selected duty or edit session changed. No changes sent.");
@@ -339,6 +359,7 @@ internal static partial class NativeClubAndTransfers
                         {
                             if (BindingAccess.Interop is not { } interop) return false;
                             interop.SendEvent((uint)InteropEventIDs.EventFmxResponsibilitySettingsChangeConfirm, actual.Session, null!);
+                            RefreshDutyBindings();
                         }
                         else
                         {
