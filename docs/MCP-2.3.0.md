@@ -2,6 +2,20 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.28 的转会操作
+
+`propose_transfer_action` 根据交易意图选择一个 `section`。下表省略各分区共用的 `title`、`rationale` 和请求编号。批量提案逐项遵守相同规则。
+
+| 意图 | section | 参数 |
+| --- | --- | --- |
+| 买入或租入 | `bid` | `player_id`、`player_name`、`bid_type` 取 `transfer` 或 `loan`，可传 `fee`。不传 `operation` |
+| 处理已有报价 | `respond_offer` | `offer_id` 和当前行允许的 `operation`。转会活动行用 `expected_player` 传完整姓名 |
+| 本队挂牌、撤牌、挂牌外租、推荐 | `player_status` | 传 `player_id`，`operation` 按意图选择 `transfer_list`、`unlist`、`loan_list`、`offer_to_clubs`。建议传同一行的 `player_name`。不传 `bid_type` 或 `fee`。只有推荐可选传 `asking_price` |
+
+挂牌示例为 `section="player_status", operation="transfer_list", player_id=球员编号, player_name="当前全名"`。仅查看时用 `get_transfers_and_contracts` 查询报价并核对阵容和邮件。`player_status` 是写入提案，不能省略操作名来查询。合同解约仍须显式提供 `expected_current`。
+
+混用分区时返回 `Rejected`，不创建提案、不自动改投其他分区。旧版若返回打开报价表失败，先检查原始 `section`、每步 `submittedToGame` 和当前转会记录。买入报价表的按钮列表不能说明本队挂牌菜单是否可用。已提交或结果不明的动作禁止重发。确认未提交后，再根据当前状态和授权决定下一步。
+
 ## 2.3.27 的强制伤退补位
 
 比赛底栏可能在伤员必须离场后缩短为十人，而战术表仍显示十一人。例如，战术表的左前腰显示为 `S. Choquet`，比赛事件用全名 `Steve Choquet`。首字母与余下姓名必须在队内唯一匹配，且强制伤退事件的球员编号必须一致。只有普通受伤标志、姓名有歧义或无法核实位置时，停止换人并保留现场。

@@ -992,7 +992,7 @@ internal static partial class NativeClubAndTransfers
         {
             if (playerId is not > 0) return Fail("A positive player ID is required.");
             long? price = long.TryParse(step.Parameters.GetValueOrDefault("askingPrice"), out var amount) ? amount : null;
-            return await ChangePlayerMarketStatusAsync(playerId.Value, op, price, ct);
+            return await ChangePlayerMarketStatusAsync(playerId.Value, expectedName, op, price, ct);
         }
 
         if (op is "release_free" or "mutual_termination")

@@ -828,6 +828,23 @@ public sealed class McpBridgeAcceptanceTests
                 section = "player_status", operation = "transfer_list", player_id = 7, player_name = "Test Player",
                 title = "Test listing", rationale = "Slow listing", request_id = "r6"
             };
+            foreach (var operation in new[] { "transfer_list", "offer_to_clubs" })
+            {
+                var invalid = await client.ToolAsync("propose_transfer_action",
+                    listing with { section = "bid", operation = operation });
+                Assert.Equal("Rejected", Status(invalid));
+                Assert.Contains("section=player_status", invalid.GetProperty("error").GetString());
+                var complete = await client.ToolAsync("propose_transfer_action", new
+                {
+                    section = "bid", operation, listing.player_id, listing.player_name, bid_type = "transfer",
+                    listing.title, listing.rationale, listing.request_id
+                });
+                Assert.Equal("Rejected", Status(complete));
+                Assert.Contains("section=player_status", complete.GetProperty("error").GetString());
+                Assert.False(complete.TryGetProperty("proposalId", out _));
+                Assert.Equal(0, game.Submissions);
+            }
+            // Invalid calls did not reserve this request. The corrected listing can run exactly once.
             var receipt = await client.ToolAsync("propose_transfer_action", listing);
             if (policy == "supervised")
                 receipt = await client.ToolAsync("confirm_proposal",

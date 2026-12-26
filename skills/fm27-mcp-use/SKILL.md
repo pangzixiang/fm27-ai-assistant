@@ -108,6 +108,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
   - 检索与球探：`search_database(entity="players"|"staff", ...)`（自由身看 `isFreeAgent=true` & `canBeOfferedContract=true`）、`manage_shortlist_and_scouting`。
   - 查报价与谈判：`get_transfers_and_contracts(section="offers"|"contract_negotiation", player=...)`。
   - **邮件与报价** 先核对当前报价来源。仅有 `ta:p…:r…` 时按最新转会行和完整球员名回复，邮件用于查俱乐部和条款。行号会变，同一球员可能有多份报价。回复邮件前重读原编号、完整主题和可用动作。未找到或 `Stale` 时先核对原回执，切勿只换请求号重发。结果不明先停手。
+  - **本队出售与挂牌** 用 `propose_transfer_action(section="player_status", operation="transfer_list", player_id=编号, player_name="同一行的全名", ...)`。撤牌用 `unlist`，挂牌外租用 `loan_list`，推荐用 `offer_to_clubs`，只有推荐可选填 `asking_price`。这些操作不传 `bid_type` 或 `fee`。买入或租入才用 `section="bid"`，不带 `operation`。只查报价用 `get_transfers_and_contracts(section="offers")`。若挂牌时看到买入报价表错误，先核对分区和原提案每步回执，不能据此判断挂牌菜单为空或关窗。结果不明不重发。
   - 转会操作：`propose_transfer_action(section="bid"|"respond_offer"|"player_status", ...)`（若报价带 `inboxMessageId` 用 `respond_inbox_message`，带 `ta:p*:r*` 用 `section="respond_offer"` 传 `offer_id` + `expected_player`）。
   - **工作证进度** `WorkPermit` 表示工作证阶段，继续核对邮件与转会进度。回复 `ta:p…:r…` 时按最新行的 `playerName` 原样传完整的 `expected_player`。若姓名缺失、显示进度词或返回 `Stale`，先刷新并核对原生球员卡、对方俱乐部、金额和可用动作。
   - **挂牌和来价** 本人菜单置灰且 `Rejected`、`submittedToGame=false` 时先核对转会状态、当前报价和邮件。不要重复挂牌或推荐。可回应的来价按同一行的俱乐部和按钮处理，`reject` 拒绝来价，`withdraw` 撤回己方报价。`ContractOffered` 仍待球员决定。主动报价用 `section="bid"` 并省略 `operation`。

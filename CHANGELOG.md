@@ -3,6 +3,11 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.28] - 2026-12-26
+
+- 修复将本队球员挂牌、推荐等操作传给买入报价入口时丢弃操作名、误开买入报价表的问题。单笔和批量提案在访问游戏前检查操作与分区，冲突时拒绝并提示正确分区。
+- 本队挂牌、撤牌、挂牌外租和推荐可同时传入姓名。游戏在打开菜单前按编号复核姓名，防止对错误对象操作。
+
 ## [2.3.27] - 2026-12-25
 
 - 修复强制伤退后战术表以首字母缩写球员名、伤员未出现在换人列表的问题。缩写须唯一匹配全队名单，且有同一球员编号的强制离场事件。

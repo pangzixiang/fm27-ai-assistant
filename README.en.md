@@ -4,6 +4,10 @@
 
 An MCP server for Football Manager 27 on Windows. Open the game from Steam and use your own agent session for game data and previews. After you confirm a change, the MCP submits it and reads back the result from FM27.
 
+## v2.3.28
+
+[Transfer actions](docs/MCP-2.3.0.md#2328-的转会操作) now check the section before creating a proposal. Use `player_status` to list your players or offer them to clubs. A listing sent to the purchase section returns a correction before the bid form opens.
+
 ## v2.3.27
 
 For [forced injury substitutions](docs/MCP-2.3.0.md#2327-的强制伤退补位), the assistant checks abbreviated names against the player ID in the injury event. It also protects the teammate who moved into the vacated row on the match strip.

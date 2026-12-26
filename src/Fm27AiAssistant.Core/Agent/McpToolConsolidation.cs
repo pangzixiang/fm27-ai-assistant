@@ -42,7 +42,7 @@ public static class McpToolConsolidation
         Tool("search_database", "Players: use WBR/WBL, DC or ST. Repeat filters with offset=nextOffset even after an empty page. Staff: query, role and limit only. May navigate.", """{"allow_navigation":{"type":"boolean"},"entity":{"type":"string","enum":["players","staff"],"default":"players"},"query":{"type":"string"},"position":{"type":"string"},"offset":{"type":"integer","minimum":0,"maximum":2147483647},"role":{"type":"string"},"min_age":{"type":"integer","minimum":15,"maximum":50},"max_age":{"type":"integer","minimum":15,"maximum":50},"max_value":{"type":"integer","minimum":0},"transfer_listed":{"type":"boolean"},"loan_listed":{"type":"boolean"},"expiring_contract":{"type":"boolean"},"free_agent":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":50,"default":25}}"""),
         Tool("manage_shortlist_and_scouting", "Manage shortlist or request scouting and check reports.", """{"operation":{"type":"string","enum":["list_shortlist","add_shortlist","remove_shortlist","scout_player","get_scout_report"]},"player_id":{"type":"integer","minimum":1},"player_name":{"type":"string"}}""", "operation"),
         Tool("get_transfers_and_contracts", "Offers or negotiation. May navigate.", """{"allow_navigation":{"type":"boolean"},"section":{"type":"string","enum":["offers","contract_negotiation"]},"player":{"type":"string"}}""", "section"),
-        Tool("propose_transfer_action", "For bid omit operation. For respond_offer use the current row and available action. For ta:p…:r… set expected_player to the full playerName from that row. For player_status check existing offers after a disabled choice. No wage_percent or clauses.", """{"section":{"type":"string","enum":["bid","respond_offer","player_status"]},"title":{"type":"string"},"rationale":{"type":"string"},"player_id":{"type":"integer","minimum":1},"player_name":{"type":"string"},"bid_type":{"type":"string","enum":["transfer","loan"]},"fee":{"type":"integer","minimum":0},"wage_percent":{"type":"integer","minimum":0,"maximum":100},"clauses":{"type":"string"},"offer_id":{"type":"string"},"operation":{"type":"string","enum":["accept","reject","stall","negotiate","withdraw","transfer_list","unlist","loan_list","offer_to_clubs","recall_loan","terminate_loan","release_free","mutual_termination"]},"expected_player":{"type":"string"},"asking_price":{"type":"integer","minimum":0},"expected_current":{"type":"string"}}""", "section", "title", "rationale"),
+        Tool("propose_transfer_action", "Buy/borrow: section=bid, bid_type, no operation. List/sell: section=player_status, operation=transfer_list or offer_to_clubs, no bid_type or fee. For respond_offer use the current row and action. For ta:p…:r… pass full playerName as expected_player.", """{"section":{"type":"string","enum":["bid","respond_offer","player_status"]},"title":{"type":"string"},"rationale":{"type":"string"},"player_id":{"type":"integer","minimum":1},"player_name":{"type":"string"},"bid_type":{"type":"string","enum":["transfer","loan"]},"fee":{"type":"integer","minimum":0},"wage_percent":{"type":"integer","minimum":0,"maximum":100},"clauses":{"type":"string"},"offer_id":{"type":"string"},"operation":{"type":"string","enum":["accept","reject","stall","negotiate","withdraw","transfer_list","unlist","loan_list","offer_to_clubs","recall_loan","terminate_loan","release_free","mutual_termination"]},"expected_player":{"type":"string"},"asking_price":{"type":"integer","minimum":0},"expected_current":{"type":"string"}}""", "section", "title", "rationale"),
         Tool("propose_contract_offer", "start_free_agent needs player_id and player_name. For staff terms use staff_id, staff_name and role from contract_negotiation.", """{"operation":{"type":"string","enum":["start_renewal","start_free_agent","ask_agent","set_promises","submit_offer","finalize","walk_away"]},"title":{"type":"string"},"rationale":{"type":"string"},"staff_id":{"type":"integer","minimum":1},"staff_name":{"type":"string"},"role":{"type":"string"},"player_id":{"type":"integer","minimum":1},"player_name":{"type":"string"},"wage":{"type":"integer","minimum":0},"length_years":{"type":"integer","minimum":1,"maximum":8},"playing_time":{"type":"string"}}""", "operation", "title", "rationale"),
         Tool("get_club_management", "Club, jobs and board. May navigate. Job Centre reads native job indices. Check rowsComplete before ruling out vacancies.", """{"allow_navigation":{"type":"boolean"},"section":{"type":"string","enum":["finances_and_staff","responsibilities","board_and_vision","confidence","job_centre"]},"view":{"type":"string","enum":["vacancies","security"],"default":"vacancies"},"search":{"type":"string"}}""", "section"),
         Tool("propose_club_management", "Stage staff, board, player or career action. Use a positive staff_id from a full-name search. Hire/renew opens talks only. Read contract_negotiation next.", """{"staff_id":{"type":"integer","minimum":1},"section":{"type":"string","enum":["responsibility","staff","board","interaction","career"]},"title":{"type":"string"},"rationale":{"type":"string"},"duty":{"type":"string"},"assignee":{"type":"string"},"operation":{"type":"string","enum":["hire","renew","terminate","place_advert","praise_training","criticise_training","praise_form","criticise_form","praise_conduct","warn_player","discipline_player","hold_team_meeting","apply_job","apply_all_jobs","declare_interest","withdraw_application","resign_club","resign_nation"]},"staff_name":{"type":"string"},"role":{"type":"string"},"expected_current":{"type":"string"},"category":{"type":"string"},"request":{"type":"string"},"player_id":{"type":"integer","minimum":1},"player_name":{"type":"string"},"club_name":{"type":"string"},"job_index":{"type":"integer","minimum":0}}""", "section", "title", "rationale"),
@@ -276,12 +276,56 @@ public static class McpToolConsolidation
         }
     }
 
-    private static (string, JsonElement) ResolveTransferAction(JsonElement arguments) => Text(arguments, "section") switch
+    private static (string, JsonElement) ResolveTransferAction(JsonElement arguments)
     {
-        "respond_offer" => ("propose_transfer_offer_response", Project("propose_transfer_offer_response", arguments)),
-        "player_status" => ("propose_player_transfer_status", Project("propose_player_transfer_status", arguments)),
-        _ => ("propose_transfer_or_loan_bid", Project("propose_transfer_or_loan_bid", arguments))
-    };
+        // Project drops fields outside the target schema. Never let it turn a listing into a purchase.
+        var section = RequireText(arguments, "section");
+        var operation = Text(arguments, "operation");
+        if (operation is not null)
+        {
+            var required = operation switch
+            {
+                "accept" or "reject" or "stall" or "negotiate" or "withdraw" => "respond_offer",
+                "transfer_list" or "unlist" or "loan_list" or "offer_to_clubs" or "recall_loan" or
+                    "terminate_loan" or "release_free" or "mutual_termination" => "player_status",
+                _ => throw new ArgumentException("Unknown transfer operation.")
+            };
+            if (section != required)
+                throw new ArgumentException($"{operation} requires section={required}. Omit bid_type. " +
+                    (required == "player_status" ? "Omit fee. Use asking_price only with offer_to_clubs." : "Use the current offer_id."));
+        }
+        else if (section == "player_status")
+            throw new ArgumentException("section=player_status requires operation, e.g. transfer_list or offer_to_clubs. Read get_transfers_and_contracts for enquiries.");
+
+        var target = section switch
+        {
+            "bid" => "propose_transfer_or_loan_bid",
+            "respond_offer" => "propose_transfer_offer_response",
+            "player_status" => "propose_player_transfer_status",
+            _ => throw new ArgumentException("Unknown transfer section.")
+        };
+        foreach (var field in arguments.EnumerateObject())
+        {
+            if (field.Name == "section" || section == "player_status" && field.Name == "player_name")
+                continue;
+            if (!RegistryProperties[target].Contains(field.Name))
+                throw new ArgumentException($"{field.Name} is not applicable to section={section}.");
+        }
+        if (operation != "offer_to_clubs" && arguments.TryGetProperty("asking_price", out _))
+            throw new ArgumentException("asking_price requires section=player_status and operation=offer_to_clubs.");
+
+        var projected = ProjectBag(target, arguments);
+        if (section == "player_status" && Text(arguments, "player_name") is { } name)
+        {
+            if (string.IsNullOrWhiteSpace(name) || Text(arguments, "expected_current") is { } expected &&
+                !name.Trim().Equals(expected.Trim(), StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Provide the same exact player name in player_name and expected_current.");
+            // An explicit expected_current is still mandatory for contract termination.
+            if (operation is not ("release_free" or "mutual_termination"))
+                projected["expected_current"] = Str(name.Trim());
+        }
+        return (target, Done(projected));
+    }
 
     private static (string, JsonElement) ResolveClubRead(JsonElement arguments) => Text(arguments, "section") switch
     {

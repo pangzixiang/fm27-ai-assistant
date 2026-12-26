@@ -154,7 +154,7 @@ internal static class McpArgumentRules
             case "propose_transfer_or_loan_bid":
                 if (Has("wage_percent") || Has("clauses"))
                     throw new ArgumentException("wage_percent and clauses require the native FM27 offer editor.");
-                if (op is "release_free" or "mutual_termination") Need("expected_current");
+                if (section == "player_status" && op is "release_free" or "mutual_termination") Need("expected_current");
                 break;
             case "propose_club_management" when section == "staff":
                 if (op == "place_advert") Need("role");

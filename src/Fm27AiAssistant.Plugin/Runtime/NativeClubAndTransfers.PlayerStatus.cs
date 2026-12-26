@@ -66,7 +66,7 @@ internal static partial class NativeClubAndTransfers
     }
 
     private static async Task<GameActionApplyResult> ChangePlayerMarketStatusAsync(
-        int playerId, string operation, long? price, CancellationToken ct)
+        int playerId, string? expectedName, string operation, long? price, CancellationToken ct)
     {
         if (price is not null && operation != "offer_to_clubs")
             return Fail("To send an asking price to clubs, use offer_to_clubs with asking_price. Listing status was unchanged.");
@@ -84,6 +84,9 @@ internal static partial class NativeClubAndTransfers
             if (status is null) await Task.Delay(200, ct);
         }
         if (status is null) return Fail($"Could not verify squad player {playerId} in FM27.");
+        if (!string.IsNullOrWhiteSpace(expectedName) &&
+            !expectedName.Trim().Equals(status.Name, StringComparison.OrdinalIgnoreCase))
+            return RejectRecruitment($"The current squad name for player {playerId} does not match '{expectedName}'. Check get_squad. No action submitted.");
         bool? Listed(PlayerSearchResultEntry? row) => loan ? row?.IsLoanListed : row?.IsTransferListed;
         if (!offer && wanted && Listed(status) == true)
             return new GameActionApplyResult { ObservedStatus = VerificationStatus.Applied, Submitted = false,
