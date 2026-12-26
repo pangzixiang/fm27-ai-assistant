@@ -91,6 +91,10 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 
 ## 5. 阵容、训练、转会续约、俱乐部与 IGE
 
+- **导师小组**。先查 `get_training(section="mentoring")`。变更前核师徒指导页和完整成员编号。用 `propose_training_change(operation="mentoring", sub_operation="create", player_1="编号", player_2="编号", player_3="编号", title=..., rationale=...)`，三名不同的一队球员，逐组核实。解散用 `sub_operation="disband"` 加 `expected_current` 唯一原组名。保留其他组，按编号重读。不要用自动分配代替主教练选人。
+- **可见球探候选**。2.3.31 起，若接口声明支持，`get_registration_and_numbers(section="scouting", allow_navigation=false)` 可查当前可见候选的排名、评级及属性范围。列表不完整，依原始筛选与球员详情复核。
+- **职员职责**。先 `get_club_management(section="responsibilities")` 核完整单项与未确认改动。需要调整并获授权时，2.3.31 起用 `propose_club_management(section="responsibility", duty="完整唯一职责名", assignee="human", title=..., rationale=...)`。仅明确允许时才用 `delegate`，核本人及其他职责未受影响。
+
 - **阵容与球员**：`get_squad`（含 `reserves`/`youth`/`loan`/`injured`/`expiring`）、`get_player_detail`（支持 `player_id`）、`get_schedule_and_standings`、`move_player_squad`。青年队、预备队默认首批 128 人。一队默认 28。以 hasMore 和 nextOffset 翻页传 offset，逐页核对 rosterKey、总数和不同编号数，变动重读。include_development=true 附租借球队等，数字编号查详情。名单中 `first_team`、`reserves` 和 `youth` 表示队籍。提拔返回 `Applied` 且 `submitted=false` 时，核对 `readbackAfter` 即可。
 - **报名与球衣号码**：`get_registration_and_numbers(section="registration"|"shirt_numbers")` 与 `propose_registration_and_numbers(section=..., operation="register"|"unregister"|"auto_select"|"confirm"|"assign"|"auto_assign")`。
   - 报名确认返回 `Unverified` 时，先查 `get_game_flow_state`。比赛日再查 `get_match_day_flow`，核对同一阵容名单确认框。只按原授权和当前弹窗编号操作一次，禁止重复报名。提交前后用 `allow_navigation=true` 回读同一赛事的完整名单，核对永久编号与草稿。撤销按钮在编辑前、确认后都可能可用，`hasUnconfirmedChanges=true` 时勾选名单仍待核。按实际比赛、场上阵容和赛后记录另核出场。不得为了验证而改变选人或推进，不能由个人出场推断整队满足全部规则。

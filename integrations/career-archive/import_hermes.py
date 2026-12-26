@@ -20,6 +20,7 @@ import insights
 import recruitment
 import transfers
 from archive import connect, encode, ingest, initialize, key, read_history
+from collector import mentoring_groups
 
 
 def depth_delivery(db, state, snapshot, brief):
@@ -117,11 +118,90 @@ def schedule_read(db, checkpoint, at):
     })
 
 
+def operation_fields(name):
+    fields = (
+        "operation", "action", "slot", "slot_index", "off_player_id", "on_player_id",
+        "player_id", "player_name", "fee", "tweak_id", "bid_type", "target", "title", "rationale",
+    )
+    if name == "propose_training_change":
+        fields += (
+            "sub_operation", "player_1", "player_2", "player_3", "group_name", "expected_current",
+        )
+    return fields
+
+
+def mentoring_scope(name, out, flow, ctx, branch, club, day, at):
+    # The group list usually carries no save identity. Require one complete
+    # loaded observation in this session, never assemble a scope from fragments.
+    if name in (
+        "get_status", "get_game_flow_state", "advance_game", "manage_save_game",
+        "wait_for_state_change",
+    ) or "flowState" in out:
+        ctx.pop("mentorScope", None)
+        source = out if name == "get_status" else flow
+        if (
+            source.get("isLoaded") is True and not source.get("isUnemployed")
+            and not source.get("isDuringMatch") and not source.get("isProcessing")
+            and not source.get("isSaving") and not out.get("flowStateNeedsRefresh")
+            and not out.get("transient") and not out.get("cached")
+            and not out.get("truncated") and not out.get("error")
+            and out.get("ok") is not False and out.get("status") not in ("Busy", "Failed")
+            and club and source.get("clubName") == club
+            and source.get("saveBranchKey") == branch
+            and source.get("currentDate") == day and isinstance(day, str) and len(day) == 10
+        ):
+            try:
+                dt.date.fromisoformat(day)
+            except ValueError:
+                return
+            ctx["mentorScope"] = [branch, club, day, at]
+    scope = ctx.get("mentorScope")
+    if scope and (
+        scope[:3] != [branch, club, day] or out.get("clubName", club) != club
+        or out.get("isLoaded") is False or out.get("isDuringMatch")
+        or out.get("flowStateNeedsRefresh")
+    ):
+        ctx.pop("mentorScope", None)
+
+
+def mentoring_readback(db, out, ctx, packet):
+    scope = ctx.get("mentorScope")
+    if (
+        not scope or out.get("ok") is not True or out.get("cached") or out.get("transient")
+        or out.get("status") in ("Busy", "Failed") or scope[3] > packet["at"]
+    ):
+        return None
+    try:
+        groups = mentoring_groups(out)
+    except (KeyError, TypeError, ValueError):
+        return None
+    for fields in (out, out["data"]):
+        if (
+            fields.get("saveBranchKey", packet["branch"]) != packet["branch"]
+            or fields.get("clubName", packet["club"]) != packet["club"]
+            or fields.get("currentDate", packet["day"]) != packet["day"]
+        ):
+            ctx.pop("mentorScope", None)
+            return None
+    if db.execute(
+        """SELECT 1 FROM packets WHERE branch=? AND club=? AND at>? AND at<=?
+        AND (kind='rewind' OR (kind='standing' AND day<>?)) LIMIT 1""",
+        (packet["branch"], packet["club"], scope[3], packet["at"], packet["day"]),
+    ).fetchone():
+        ctx.pop("mentorScope", None)
+        return None
+    return {"section": "mentors", "groups": groups}
+
+
 def record(db, name, args, out, row, ctx, replay_branch=None):
     if not isinstance(out, dict):
+        ctx.pop("mentorScope", None)
         return
     data = out.get("data") or {}
     flow = out.get("flowState") or (data if name == "get_game_flow_state" else {})
+    if not isinstance(flow, dict):
+        ctx.pop("mentorScope", None)
+        return
     info = out.get("moment") or {}
     if flow.get("isLoaded") is False:
         ctx.clear()
@@ -145,7 +225,9 @@ def record(db, name, args, out, row, ctx, replay_branch=None):
     )
     ctx.update(branch=branch, day=day)
     club = accepted(db, branch)
-    board_expectations.record_receipt(db, name, data, flow, ctx, branch, day, stamp(row["timestamp"]), club, replay_branch)
+    at = stamp(row["timestamp"])
+    mentoring_scope(name, out, flow, ctx, branch, club, day, at)
+    board_expectations.record_receipt(db, name, data, flow, ctx, branch, day, at, club, replay_branch)
     if not club or not day or (replay_branch and branch != replay_branch):
         return
     if name == "get_live_match_state" and isinstance(data, dict):
@@ -165,7 +247,6 @@ def record(db, name, args, out, row, ctx, replay_branch=None):
     if flow and not flow.get("isDuringMatch"):
         ctx.pop("minute", None)
         ctx.pop("situation", None)
-    at = stamp(row["timestamp"])
     packet = {
         "id": key("hermes", row["session_id"], row["id"]),
         "branch": branch,
@@ -183,7 +264,12 @@ def record(db, name, args, out, row, ctx, replay_branch=None):
                 k: last.get(k) for k in ("matchId", "matchDate", "finalScore")
             }
         return
-    if (
+    if name == "get_training" and args.get("section") == "mentoring":
+        body = mentoring_readback(db, out, ctx, packet)
+        if body is None:
+            return
+        packet.update(kind="academy", body=body)
+    elif (
         name == "manage_save_game"
         and args.get("operation") == "save"
         and out.get("status") == "Applied"
@@ -261,22 +347,7 @@ def record(db, name, args, out, row, ctx, replay_branch=None):
         )
         if name == "check_proposal" and not identifier:
             return
-        fields = (
-            "operation",
-            "action",
-            "slot",
-            "slot_index",
-            "off_player_id",
-            "on_player_id",
-            "player_id",
-            "player_name",
-            "fee",
-            "tweak_id",
-            "bid_type",
-            "target",
-            "title",
-            "rationale",
-        )
+        fields = operation_fields(name)
         body = {
             "tool": name,
             "operationId": identifier,
@@ -306,34 +377,34 @@ def record(db, name, args, out, row, ctx, replay_branch=None):
 def arguments(row):
     for call in json.loads(row["tool_calls"] or "[]"):
         fn = call.get("function") or {}
-        if not fn.get("name", "").startswith("mcp__fm27__"):
+        name = fn.get("name", "")
+        if not name.startswith("mcp__fm27__") and name != "tool_call":
             continue
-        raw = fn.get("arguments", {})
         try:
+            raw = fn.get("arguments", {})
             args = json.loads(raw) if isinstance(raw, str) else raw
+            if name == "tool_call":
+                # A single wrapped training call has one unambiguous receipt.
+                calls = args.get("calls") if isinstance(args, dict) else None
+                if not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict):
+                    continue
+                name = calls[0].get("name")
+                if name not in ("mcp__fm27__get_training", "mcp__fm27__propose_training_change"):
+                    continue
+                raw = calls[0].get("arguments", {})
+                args = json.loads(raw) if isinstance(raw, str) else raw
         except ValueError:
             continue
         if not isinstance(args, dict):
             continue
-        keep = (
-            "operation",
-            "action",
-            "slot",
-            "slot_index",
-            "off_player_id",
-            "on_player_id",
-            "player_id",
-            "player_name",
-            "fee",
-            "tweak_id",
-            "bid_type",
-            "target",
-            "title",
-            "rationale",
-            "proposal_id",
-            "request_id",
+        name = name.removeprefix("mcp__fm27__")
+        identifier = call.get("id") or call.get("call_id")
+        if name == "get_training" and not identifier:
+            continue
+        keep = ("section",) if name == "get_training" else (
+            *operation_fields(name), "proposal_id", "request_id"
         )
-        yield str(call.get("id") or call.get("call_id")), {k: args[k] for k in keep if k in args}
+        yield str(identifier), {k: args[k] for k in keep if k in args}
 
 
 TOOL_ROWS = """SELECT id,session_id,role,tool_name,tool_call_id,timestamp,

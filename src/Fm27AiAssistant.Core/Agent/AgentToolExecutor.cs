@@ -685,17 +685,33 @@ internal sealed partial class AgentToolExecutor
                 debtsAndLoans = s.Alerts.DebtsAndLoans,
                 navigationHint = s.Staff.CandidateStaff.Count == 0 ? ToolNavigationHints.Staff(_english) : null },
                 $"{s.Staff.CurrentStaff.Count} staff · {s.Staff.CandidateStaff.Count} candidates"),
-            "get_scouting_and_registration" => Data(new { s.Scouting.RegistrationRules,
-                candidates = PersonnelAnalyzer.RankScoutingCandidates(s.Scouting)
-                    .Select(rank => new { rank, attributes = (s.Scouting.Candidates.FirstOrDefault(p => p.PlayerId == rank.Id && p.Name == rank.Name)
-                        ?? s.Scouting.Candidates.FirstOrDefault(p => p.PlayerId == rank.Id))?.Attributes
-                        .ToDictionary(a => a.Key, a => a.Value.FormatDisplay()) ?? new Dictionary<string, string>() }).ToList(),
-                transferTargets = s.Alerts.PlayerTargets,
-                missingData = s.Alerts.MissingDataNotes,
-                navigationHint = s.Scouting.Candidates.Count == 0 ? ToolNavigationHints.Recruitment(_english) : null },
-                $"{s.Scouting.Candidates.Count} candidates · {s.Alerts.PlayerTargets.Count} targets"),
+            "get_scouting_and_registration" => VisibleScouting(s),
             _ => new ToolValue(new { ok = false, error = "Unknown tool" }, "Unknown tool", Success: false)
         };
+    }
+
+    private ToolValue VisibleScouting(GameSnapshot s)
+    {
+        var candidates = s.Scouting.Candidates.Where(p => p.PlayerId > 0 && !string.IsNullOrWhiteSpace(p.Name))
+            .GroupBy(p => p.PlayerId).Where(g => g.Count() == 1)
+            .Select(g => g.Single()).ToDictionary(p => p.PlayerId,
+                p => p with { ScoutGrade = ScoutReportReader.AvailableGrade(p.ScoutGrade) });
+        var scouting = s.Scouting with { Candidates = candidates.Values.ToList() };
+        return Data(new
+        {
+            scope = "visibleRecruitmentRowsOrProfile",
+            complete = false,
+            s.CurrentDate,
+            scouting.RegistrationRules,
+            candidates = PersonnelAnalyzer.RankScoutingCandidates(scouting).Select(rank => new
+            {
+                rank,
+                attributes = candidates[rank.Id].Attributes.ToDictionary(a => a.Key, a => a.Value.FormatDisplay())
+            }).ToList(),
+            transferTargets = s.Alerts.PlayerTargets,
+            missingData = s.Alerts.MissingDataNotes,
+            navigationHint = candidates.Count == 0 ? ToolNavigationHints.Recruitment(_english) : null
+        }, $"{candidates.Count} visible candidates · {s.Alerts.PlayerTargets.Count} targets");
     }
 
     private ToolValue ReadMemory(GameSnapshot header)

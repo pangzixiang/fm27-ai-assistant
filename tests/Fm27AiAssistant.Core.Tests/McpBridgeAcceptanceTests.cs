@@ -506,6 +506,8 @@ public sealed class McpBridgeAcceptanceTests
             Assert.Equal("General", weekStyles.GetProperty("data").GetProperty("weeks")[0].GetProperty("currentStyle").GetString());
             var coaches = await client.ToolAsync("get_training", new { section = "coaches" });
             Assert.Equal("Coach A", coaches.GetProperty("data").GetProperty("coaches")[0].GetProperty("name").GetString());
+            var scouting = await client.ToolAsync("get_registration_and_numbers", new { section = "scouting", allow_navigation = false });
+            Assert.False(scouting.GetProperty("data").GetProperty("complete").GetBoolean());
             var mentoring = await client.ToolAsync("get_training", new { section = "mentoring" });
             Assert.Equal("Group 1", mentoring.GetProperty("data").GetProperty("groups")[0].GetProperty("name").GetString());
             var traits = await client.ToolAsync("get_training", new { section = "traits" });

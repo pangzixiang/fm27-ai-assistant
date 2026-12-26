@@ -1,4 +1,5 @@
 using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 using FM.UI;
 using SI.Bindable;
@@ -471,10 +472,14 @@ internal static partial class GameActionExecutor
         if (!nav.Navigated) return Failed(nav.Message);
 
         var beforeSnap = await ReadMentoringSettledAsync(ct);
+        if (!beforeSnap.IsPageOpen || !MentoringRules.IsReadable(beforeSnap))
+            return Failed("师徒指导页或分组信息尚未完整读取，请重新核实。");
         var beforeSummary = $"{beforeSnap.Groups.Count} groups";
 
         if (operation == "auto_assign")
         {
+            if (step.Parameters.GetValueOrDefault("previousMembers") != MentoringRules.Membership(beforeSnap.Groups))
+                return Failed("师徒小组成员已变化，未请求重新分配。", beforeSummary);
             // Two-pass bind+read so SI.Bindable resolves SpeakToAction ActionID/Event on newly-bound nodes.
             await MainThreadDispatcher.RunAsync(TryPressMentoringAskOnMainThread_BindOnly, ct);
             await Task.Delay(260, ct);
@@ -513,21 +518,28 @@ internal static partial class GameActionExecutor
         if (operation == "disband")
         {
             var expectedCurrent = step.Parameters.GetValueOrDefault("expectedCurrent", string.Empty).Trim();
-            var idx = beforeSnap.Groups.FindIndex(g => g.Name.Equals(expectedCurrent, StringComparison.OrdinalIgnoreCase));
-            if (idx < 0)
+            var idx = MentoringRules.UniqueIndex(beforeSnap, expectedCurrent);
+            if (idx < 0 || step.Parameters.GetValueOrDefault("expectedMembers") != MentoringRules.Membership([beforeSnap.Groups[idx]]) ||
+                step.Parameters.GetValueOrDefault("remainingMembers") != MentoringRules.Membership(beforeSnap.Groups.Where((_, i) => i != idx)))
                 return new GameActionApplyResult
                 {
                     Submitted = false, ObservedStatus = VerificationStatus.Stale,
-                    Message = $"未找到师徒小组「{expectedCurrent}」。", ReadbackBefore = beforeSummary
+                    Message = $"师徒小组「{expectedCurrent}」无法唯一确认或成员已变化。", ReadbackBefore = beforeSummary
                 };
 
-            var deleted = await DeleteMentoringGroupByIndexAsync(idx, beforeSnap.Groups.Count, ct);
-            if (!deleted) return Failed($"未能解散师徒小组「{expectedCurrent}」。", beforeSummary);
+            var pressed = await DeleteMentoringGroupAsync(beforeSnap, idx, ct);
+            if (!pressed) return Failed($"未能解散师徒小组「{expectedCurrent}」。", beforeSummary);
             return await ReadbackMentoringGroupsAsync(step, beforeSummary, submitted: true, ct);
         }
 
         if (operation == "create")
         {
+            if (!MentoringRules.PreservesGroups(step, beforeSnap))
+                return Failed("原师徒小组成员已变化，未新建小组。", beforeSummary);
+            for (var i = 1; i <= 3; i++)
+                if (!int.TryParse(step.Parameters.GetValueOrDefault($"player{i}"), out var id) || id <= 0 ||
+                    beforeSnap.Groups.Any(g => g.Members.Any(m => m.PlayerId == id)))
+                    return Failed("须提供未加入师徒小组的一线队球员编号。", beforeSummary);
             var p1 = await MainThreadDispatcher.RunAsync(() => ResolveSquadPlayer(step.Parameters.GetValueOrDefault("player1", string.Empty)), ct);
             var p2 = await MainThreadDispatcher.RunAsync(() => ResolveSquadPlayer(step.Parameters.GetValueOrDefault("player2", string.Empty)), ct);
             var p3 = await MainThreadDispatcher.RunAsync(() => ResolveSquadPlayer(step.Parameters.GetValueOrDefault("player3", string.Empty)), ct);
@@ -550,7 +562,7 @@ internal static partial class GameActionExecutor
             }
             if (groupRowPath is null)
             {
-                await AbandonMentoringEditorAsync(beforeSnap.Groups.Count, ct);
+                await AbandonMentoringEditorAsync(beforeSnap, ct);
                 return Failed("师徒小组编辑器未打开。", beforeSummary);
             }
 
@@ -565,12 +577,12 @@ internal static partial class GameActionExecutor
                     for (var poll = 0; poll < 5 && !ticked; poll++)
                     {
                         await Task.Delay(250, ct);
-                        ticked = await MainThreadDispatcher.RunAsync(() => IsMentoringCandidateSelectedOnMainThread(groupRowPath, targetId), ct);
+                        ticked = await MainThreadDispatcher.RunAsync(() => ReadMentoringSelectionOnMainThread(groupRowPath).Contains(targetId), ct);
                     }
                 }
                 if (!ticked)
                 {
-                    await AbandonMentoringEditorAsync(beforeSnap.Groups.Count, ct);
+                    await AbandonMentoringEditorAsync(beforeSnap, ct);
                     return Failed($"无法在师徒候选表中勾选球员 #{targetId}，已取消创建。", beforeSummary);
                 }
             }
@@ -588,7 +600,7 @@ internal static partial class GameActionExecutor
             }
             if (!valid)
             {
-                await AbandonMentoringEditorAsync(beforeSnap.Groups.Count, ct);
+                await AbandonMentoringEditorAsync(beforeSnap, ct);
                 return Failed("FM27 不允许这 3 名球员组成师徒小组（IsValid=false），已取消。", beforeSummary);
             }
 
@@ -599,15 +611,20 @@ internal static partial class GameActionExecutor
                 await Task.Delay(200, ct);
             }
 
-            var confirmed = await MainThreadDispatcher.RunAsync(() => PressEnabledButtonByEvent("EventFmxEditMentoringGroup"), ct);
+            var confirmed = await MainThreadDispatcher.RunAsync(() =>
+            {
+                var selected = ReadMentoringSelectionOnMainThread(groupRowPath);
+                return selected.Length == targetIds.Length && targetIds.All(selected.Contains) &&
+                    PressEnabledButtonByEvent("EventFmxEditMentoringGroup");
+            }, ct);
             if (!confirmed)
             {
-                await AbandonMentoringEditorAsync(beforeSnap.Groups.Count, ct);
-                return Failed("未找到师徒小组确认按钮（EventFmxEditMentoringGroup）。", beforeSummary);
+                await AbandonMentoringEditorAsync(beforeSnap, ct);
+                return Failed("师徒小组选人发生变化或未找到确认按钮，已取消。", beforeSummary);
             }
 
             await Task.Delay(800, ct);
-            return await ReadbackMentoringGroupsAsync(step, beforeSummary, submitted: true, ct, targetIds);
+            return await ReadbackMentoringGroupsAsync(step, beforeSummary, submitted: true, ct);
         }
 
         return Failed($"不支持的师徒小组操作：{operation}");
@@ -693,12 +710,12 @@ internal static partial class GameActionExecutor
         return false;
     }
 
-    private static bool IsMentoringCandidateSelectedOnMainThread(string groupRowPath, int playerId)
+    private static int[] ReadMentoringSelectionOnMainThread(string groupRowPath)
     {
         var dummy = false;
         const string tempRoot = "fm27ai.mentsel";
         var selected = BindingAccess.TryPullList($"{groupRowPath}.SelectedPlayers", tempRoot, ["UniqueId"], ref dummy, maxItems: 10);
-        return selected.Any(r => int.TryParse(r.GetValueOrDefault("UniqueId"), out var pid) && pid == playerId);
+        return selected.Select(r => int.TryParse(r.GetValueOrDefault("UniqueId"), out var pid) ? pid : 0).ToArray();
     }
 
     private static void TrySetMentoringGroupNameOnMainThread(string name)
@@ -725,55 +742,78 @@ internal static partial class GameActionExecutor
         }
     }
 
-    private static async Task AbandonMentoringEditorAsync(int beforeCount, CancellationToken ct)
+    private static async Task AbandonMentoringEditorAsync(MentoringGroupsSnapshot before, CancellationToken ct)
     {
         await MainThreadDispatcher.RunAsync(() => PressEnabledButtonByEvent("EventFmxRevertMentoringGroupChanges"), ct);
         await Task.Delay(500, ct);
         var now = await ReadMentoringSettledAsync(ct);
-        if (now.Groups.Count == beforeCount + 1)
-        {
-            var emptyIdx = now.Groups.FindIndex(g => g.Members.Count == 0);
-            if (emptyIdx >= 0) await DeleteMentoringGroupByIndexAsync(emptyIdx, now.Groups.Count, ct);
-        }
+        // A cancelled editor can leave a new empty row. Never clean up an existing or ambiguous group.
+        if (now.Error is not null || now.Groups.Count != before.Groups.Count + 1) return;
+        var emptyIdx = now.Groups.FindIndex(g => g.Members.Count == 0);
+        if (emptyIdx < 0 || MentoringRules.UniqueIndex(now, now.Groups[emptyIdx].Name) != emptyIdx ||
+            before.Groups.Any(g => g.Name.Equals(now.Groups[emptyIdx].Name, StringComparison.OrdinalIgnoreCase)) ||
+            MentoringRules.Membership(now.Groups.Where((_, i) => i != emptyIdx)) != MentoringRules.Membership(before.Groups))
+            return;
+        await DeleteMentoringGroupAsync(now, emptyIdx, ct);
     }
 
-    private static async Task<bool> DeleteMentoringGroupByIndexAsync(int index, int countBefore, CancellationToken ct)
+    private static async Task<bool> DeleteMentoringGroupAsync(MentoringGroupsSnapshot before, int index, CancellationToken ct)
     {
-        var selected = await MainThreadDispatcher.RunAsync(() =>
+        var target = before.Groups[index];
+        SIRadioButton? FindButton()
         {
             foreach (var e in NativeUiTableHelper.AllElements())
             {
-                if (!NativeUiTableHelper.IsShown(e)) continue;
-                var radio = e.TryCast<SIRadioGroup>();
-                if (radio is null) continue;
+                if (!NativeUiTableHelper.IsShown(e) || e.TryCast<SIRadioGroup>() is not { } radio) continue;
                 try
                 {
                     if (!string.Equals(radio.SelectionBinding?.Path, "selectedmentoringgroup", StringComparison.OrdinalIgnoreCase))
                         continue;
                     var buttons = radio.m_radioButtons;
-                    if (buttons is null || index < 0 || index >= buttons.Count) continue;
-                    var btn = buttons[index]?.TryCast<SIRadioButton>();
-                    if (btn is null) continue;
-                    btn.OnClickedOrSubmitted(btn);
-                    return true;
+                    if (buttons is null || buttons.Count != before.Groups.Count) continue;
+                    var matches = new List<SIRadioButton>();
+                    for (var i = 0; i < buttons.Count; i++)
+                    {
+                        if (buttons[i]?.TryCast<SIRadioButton>() is not { enabledInHierarchy: true } button) continue;
+                        if (buttons.Count == 1 || FindElementsOfType<TextElement>(button).Any(label =>
+                            BindingAccess.CleanRichText(label.text ?? string.Empty).Trim().Equals(target.Name.Trim(), StringComparison.OrdinalIgnoreCase)))
+                            matches.Add(button);
+                    }
+                    return matches.Count == 1 ? matches[0] : null;
                 }
-                catch { }
+                catch { return null; }
             }
-            return false;
+            return null;
+        }
+
+        var selected = await MainThreadDispatcher.RunAsync(() =>
+        {
+            if (FindButton() is not { } button) return false;
+            if (!button.value) button.OnClickedOrSubmitted(button);
+            return true;
         }, ct);
         if (!selected) return false;
         await Task.Delay(400, ct);
 
-        var pressed = await MainThreadDispatcher.RunAsync(() => PressEnabledButtonByEvent("EventFmxDeleteMentoringGroup"), ct);
+        var pressed = await MainThreadDispatcher.RunAsync(() =>
+        {
+            var now = NativeV101Readers.ReadMentoringGroups(out _);
+            var current = MentoringRules.UniqueIndex(now, target.Name);
+            return current >= 0 && now.Groups.Count == before.Groups.Count &&
+                MentoringRules.Membership([now.Groups[current]]) == MentoringRules.Membership([target]) &&
+                MentoringRules.Membership(now.Groups) == MentoringRules.Membership(before.Groups) &&
+                FindButton() is { value: true } && PressEnabledButtonByEvent("EventFmxDeleteMentoringGroup");
+        }, ct);
         if (!pressed) return false;
 
         for (var i = 0; i < 16; i++)
         {
             await Task.Delay(300, ct);
             var now = await MainThreadDispatcher.RunAsync(() => NativeV101Readers.ReadMentoringGroups(out _), ct);
-            if (now.Groups.Count == countBefore - 1) return true;
+            if (now.Error is null && now.Groups.Count == before.Groups.Count - 1) break;
         }
-        return false;
+        // A dispatched delete is submitted, even if its effect has not yet appeared.
+        return true;
     }
 
     private static async Task<MentoringGroupsSnapshot> ReadMentoringSettledAsync(CancellationToken ct)
@@ -784,22 +824,11 @@ internal static partial class GameActionExecutor
     }
 
     private static async Task<GameActionApplyResult> ReadbackMentoringGroupsAsync(
-        ActionStep step, string? beforeText, bool submitted, CancellationToken ct, int[]? createdMemberIds = null)
+        ActionStep step, string? beforeText, bool submitted, CancellationToken ct)
     {
-        var operation = step.Parameters.GetValueOrDefault("operation", string.Empty).Trim().ToLowerInvariant();
-        var expectedCurrent = step.Parameters.GetValueOrDefault("expectedCurrent", string.Empty).Trim();
         var snap = await ReadMentoringSettledAsync(ct);
-        var afterText = $"{snap.Groups.Count} groups: {string.Join("; ", snap.Groups.Select(g => $"{g.Name}({string.Join(",", g.Members.Select(m => m.Name))})"))}";
-
-        var ok = operation switch
-        {
-            "auto_assign" => snap.Groups.Count > 0,
-            "disband" => !snap.Groups.Any(g => g.Name.Equals(expectedCurrent, StringComparison.OrdinalIgnoreCase)),
-            "create" when createdMemberIds is { Length: 3 } =>
-                snap.Groups.Any(g => createdMemberIds.All(id => g.Members.Any(m => m.PlayerId == id))),
-            "create" => snap.Groups.Count > 0,
-            _ => false
-        };
+        var afterText = snap.Error ?? $"{snap.Groups.Count} groups: {string.Join("; ", snap.Groups.Select(g => $"{g.Name}({string.Join(",", g.Members.Select(m => $"{m.Name} #{m.PlayerId}"))})"))}";
+        var ok = MentoringRules.MatchesReadback(step, snap);
         return new GameActionApplyResult
         {
             Submitted = submitted,

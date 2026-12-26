@@ -121,6 +121,7 @@ public sealed class V133BatchProposalsTests
     public async Task ProposeBatchReadsEveryStagingPageAtMostOnce()
     {
         var gateway = new BatchGateway();
+        gateway.Snapshot.Squad.AddRange("ABCDEF".Select((n, i) => new PlayerSnapshot { Name = n.ToString(), PlayerId = 300 + i }));
         var result = await GameToolCatalog.ExecuteAsync(gateway, "propose_batch", BatchJson("Read once", "One pass",
             ("propose_tactic_change", """{"operation":"set_team_instruction","instruction_id":9,"option_id":1}"""),
             ("propose_tactic_change", """{"operation":"set_team_instruction","instruction_id":9,"option_id":2}"""),
@@ -804,7 +805,7 @@ public sealed class V133BatchProposalsTests
             return Task.FromResult<MentoringGroupsSnapshot?>(new MentoringGroupsSnapshot
             {
                 IsPageOpen = true, CanAddGroup = true, CanAutoAssign = true,
-                Groups = [new MentoringGroupSnapshot { Index = 0, Name = "Group 1" }]
+                Groups = [new MentoringGroupSnapshot { Index = 0, Name = "Group 1", Members = [new() { PlayerId = 4 }] }]
             });
         }
 

@@ -1,0 +1,143 @@
+using System.Text.Json;
+using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Agent;
+using Fm27AiAssistant.Core.Domain;
+using Fm27AiAssistant.Core.Models;
+using Xunit;
+
+namespace Fm27AiAssistant.Core.Tests;
+
+public sealed class MentoringRulesTests
+{
+    private static MentoringGroupSnapshot Group(string name, params int[] ids) =>
+        new() { Name = name, Members = ids.Select(id => new MentoringMemberSnapshot { PlayerId = id }).ToList() };
+
+    private static MentoringGroupsSnapshot Groups(params MentoringGroupSnapshot[] groups) =>
+        new() { Groups = groups.ToList() };
+
+    private static readonly MentoringGroupSnapshot A = Group("A", 21, 23, 22);
+    private static readonly MentoringGroupSnapshot B = Group("B", 31, 33, 32);
+
+    private static async Task<ActionStep> Stage(MentoringGroupsSnapshot groups, string operation,
+        string player = "Alex", string? group = null, string expected = "A")
+    {
+        var args = new Dictionary<string, string>
+        {
+            ["title"] = "Training", ["rationale"] = "Mentoring", ["operation"] = "mentoring",
+            ["sub_operation"] = operation
+        };
+        if (operation == "create")
+        {
+            args["player_1"] = player;
+            args["player_2"] = "2";
+            args["player_3"] = "3";
+        }
+        if (operation == "disband") args["expected_current"] = expected;
+        if (group is not null) args["group_name"] = group;
+        var result = await GameToolCatalog.ExecuteAsync(new Gateway(groups), "propose_training_change",
+            JsonSerializer.SerializeToElement(args), default);
+        return Assert.Single(Assert.IsType<ActionProposal>(result.Proposal).Steps);
+    }
+
+    [Fact]
+    public async Task CreateAndRecheckUseTheSameThreePermanentIds()
+    {
+        var step = await Stage(Groups(A), "create");
+        Assert.Equal("1", step.Parameters["player1"]);
+        Assert.False(MentoringRules.MatchesReadback(step, Groups(A)));
+        Assert.False(MentoringRules.MatchesReadback(step, Groups(A, Group("New", 1, 2, 4))));
+        Assert.False(MentoringRules.MatchesReadback(step, Groups(Group("New", 1, 2), Group("Extra", 3))));
+        Assert.False(MentoringRules.MatchesReadback(step, Groups(Group("New", 3, 1, 2))));
+        Assert.True(MentoringRules.MatchesReadback(step, Groups(A, Group("New", 3, 1, 2))));
+        step.Parameters["player1"] = "Alex"; // an older receipt did not pin an ID
+        Assert.False(MentoringRules.MatchesReadback(step, Groups(A, Group("New", 1, 2, 3))));
+    }
+
+    [Theory]
+    [InlineData("Ale")]
+    [InlineData("Max")]
+    [InlineData("2")]
+    [InlineData("5")]
+    [InlineData("6")]
+    [InlineData("9999999999999")]
+    [InlineData("0")]
+    [InlineData("88")]
+    public async Task CreateRejectsPartialAmbiguousRepeatedAwayYouthAndInvalidPlayers(string query) =>
+        await Assert.ThrowsAsync<ArgumentException>(() => Stage(Groups(), "create", player: query));
+
+    [Fact]
+    public async Task NumericIdDoesNotMatchPlayerNameOrBypassCurrentMembership()
+    {
+        var step = await Stage(Groups(), "create", player: "4");
+        Assert.Equal("4", step.Parameters["player1"]);
+        await Assert.ThrowsAsync<ArgumentException>(() => Stage(Groups(Group("Existing", 4)), "create", player: "4"));
+        await Assert.ThrowsAsync<ArgumentException>(() => Stage(Groups(A), "create", group: " a "));
+    }
+
+    [Fact]
+    public async Task AutoAssignmentNeedsActualMembershipChange()
+    {
+        var step = await Stage(Groups(A, B), "auto_assign");
+        Assert.False(MentoringRules.MatchesReadback(step, Groups(B, Group("Renamed", 22, 21, 23))));
+        Assert.False(MentoringRules.MatchesReadback(step, Groups()));
+        Assert.True(MentoringRules.MatchesReadback(step, Groups(Group("A", 21, 22, 31), Group("B", 23, 32, 33))));
+    }
+
+    [Fact]
+    public async Task AmbiguousAndMismatchedDeletesCannotBeStaged()
+    {
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Stage(Groups(A, Group(" a ", 42)), "disband"));
+        await Assert.ThrowsAsync<ArgumentException>(() => Stage(Groups(A, B), "disband", group: "B"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Stage(Groups(A), "disband", expected: "Missing"));
+    }
+
+    [Fact]
+    public async Task DeletionPinsMembersAndRequiresPreservedGroups()
+    {
+        var step = await Stage(Groups(A, B), "disband");
+        Assert.Equal("21,22,23", step.Parameters["expectedMembers"]);
+        Assert.False(MentoringRules.MatchesReadback(step, Groups(A)));
+        Assert.False(MentoringRules.MatchesReadback(step, Groups()));
+        Assert.False(MentoringRules.MatchesReadback(step, Groups(Group("B", 31, 32, 34))));
+        Assert.True(MentoringRules.MatchesReadback(step, Groups(B)));
+        var last = await Stage(Groups(A), "disband");
+        Assert.True(MentoringRules.MatchesReadback(last, Groups()));
+        Assert.False(MentoringRules.MatchesReadback(last, Groups() with { Error = "unbound" }));
+    }
+
+    [Fact]
+    public async Task UnknownOrConflictingIdsCannotBeReadAsProof()
+    {
+        var step = await Stage(Groups(), "create");
+        foreach (var groups in new[] { Groups(Group("A")), Groups(Group("A", 0)), Groups(A, Group("B", 21)),
+                     Groups() with { Error = "unbound" } })
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Stage(groups, "create"));
+            Assert.False(MentoringRules.MatchesReadback(step, groups));
+        }
+    }
+
+    private sealed class Gateway(MentoringGroupsSnapshot groups) : IGameGateway
+    {
+        public Task<GameSnapshot> CaptureSnapshotAsync(CancellationToken ct = default) => Task.FromResult(new GameSnapshot
+        {
+            Save = new() { SaveFileName = "qa.fm" }, CanApplyWrites = true,
+            Squad =
+            [
+                new() { Name = "Alex", PlayerId = 1 },
+                new() { Name = "Max", PlayerId = 2 },
+                new() { Name = "Lou", PlayerId = 3 },
+                new() { Name = "Max", PlayerId = 4 },
+                new() { Name = "Loan", PlayerId = 5, IsOnLoan = true },
+                new() { Name = "Teen", PlayerId = 6, SquadMembership = "youth" },
+                new() { Name = "88", PlayerId = 7 }
+            ]
+        });
+        public Task<MentoringGroupsSnapshot?> QueryMentoringGroupsAsync(CancellationToken ct = default) =>
+            Task.FromResult<MentoringGroupsSnapshot?>(groups);
+        public Task<GameActionApplyResult> ExecuteStepAsync(ActionStep step, GameSnapshot snapshot, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+        public Task<GameActionApplyResult> ReadbackStepAsync(ActionStep step, GameSnapshot snapshot, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+    }
+}

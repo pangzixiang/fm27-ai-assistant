@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from archive import connect, initialize
-from collector import CURSOR, MCP, roster, sample, save
+from archive import connect, initialize, key
+from collector import CURSOR, MCP, PREPARATION, academy, roster, sample, save
 
 
 class PassiveReadTest(unittest.TestCase):
@@ -22,6 +22,7 @@ class PassiveReadTest(unittest.TestCase):
         client.session = "test"
         client.schemas = {
             "get_club_management": {"allow_navigation": {}},
+            "get_training": {"allow_navigation": {}},
             "wait_for_match_event": {"history_mode": {}},
         }
         client.rpc = Mock(return_value={"structuredContent": {"ok": True}})
@@ -29,6 +30,11 @@ class PassiveReadTest(unittest.TestCase):
         client.read("get_club_management", args)
         self.assertTrue(args["allow_navigation"])
         self.assertFalse(client.rpc.call_args.args[1]["arguments"]["allow_navigation"])
+        client.read("get_training", {"section": "mentoring"})
+        self.assertEqual(
+            client.rpc.call_args.args[1]["arguments"],
+            {"section": "mentoring", "allow_navigation": False},
+        )
         client.read("wait_for_match_event", {"timeout_seconds": 0})
         self.assertEqual(
             client.rpc.call_args.args[1]["arguments"]["history_mode"], "incremental"
@@ -52,6 +58,7 @@ class PassiveReadTest(unittest.TestCase):
         client.rpc = Mock()
         for name, args in [
             ("get_player_detail", {"player_id": 1}),
+            ("get_training", {"section": "mentoring"}),
             ("get_transfers_and_contracts", {"section": "offers"}),
             ("get_club_management", {"section": "board_and_vision"}),
             ("get_inbox", {"mode": "message", "message_id": "1"}),
@@ -255,3 +262,139 @@ class PullTest(unittest.TestCase):
                     ),
                     self.state,
                 )
+
+
+class MentoringTest(unittest.TestCase):
+    def setUp(self):
+        day = "2030-01-02"
+        self.flow = {
+            "isLoaded": True,
+            "saveBranchKey": "career-1",
+            "clubName": "team",
+            "currentDate": day,
+            "stage": "Daily",
+            "isDuringMatch": False,
+        }
+        self.observation = {"data": self.flow, "stateEpoch": "e"}
+        self.state = {
+            "branch": "career-1",
+            "epoch": "e",
+            "day": day,
+            "nextSchedule": 500,
+            "confidenceDay": day,
+            "nextConfidence": 500,
+            "anchored": True,
+            "prepToken": key(day, "team", "e", None),
+            "prepDone": list(PREPARATION),
+            "academyMonth": key("team", "2030-01", "e"),
+            "academyRetry": {},
+            "academyDone": {
+                "youth": day,
+                "reserves": day,
+                "loans": day,
+                "board": day,
+                "staff": "2030-01-01",
+                "mentors": "2030-01-01",
+            },
+        }
+        self.group = {"name": "A", "members": [{"name": "甲", "playerId": 17}]}
+
+    def test_daily_read_reuses_monthly_cursor_and_accepts_explicit_zero(self):
+        for groups in [[], [self.group]]:
+            read = Mock(side_effect=[{"data": {"groups": groups}}, self.observation])
+            state, packets = sample(read, self.state, "career-", 100, self.observation)
+            read.assert_any_call("get_training", {"section": "mentoring"})
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual(
+                [p["body"] for p in packets], [{"section": "mentors", "groups": groups}]
+            )
+            self.assertEqual(state["academyDone"]["mentors"], state["day"])
+            self.assertEqual(state["academyDone"]["staff"], "2030-01-01")
+            self.assertFalse(academy(read, state, self.flow, Mock(), 400))
+            self.assertEqual(read.call_count, 2)
+
+    def test_incomplete_groups_retry_without_overwriting_the_last_snapshot(self):
+        for reply in [
+            {"ok": False, "data": {"groups": []}},
+            {"truncated": True, "data": {"groups": [self.group]}},
+            {"data": {"error": "unavailable", "groups": []}},
+            {"data": {}},
+            {"data": {"groups": None}},
+            {"data": {"groups": {}}},
+            {"data": {"groups": [self.group, None]}},
+            {"data": {"groups": [{"name": "A"}]}},
+            {"data": {"groups": [{"name": "A", "members": []}]}},
+            {"data": {"groups": [dict(self.group, members=[None])]}},
+            {"data": {"groups": [dict(self.group, members=[{"name": "甲"}])]}},
+            {"data": {"groups": [self.group, dict(self.group, name="B")]}},
+        ]:
+            with (
+                self.subTest(reply=reply),
+                self.assertLogs("collector", level="WARNING"),
+            ):
+                read = Mock(
+                    side_effect=[reply, self.observation, {"data": {"groups": []}}]
+                )
+                state, packets = sample(
+                    read, self.state, "career-", 100, self.observation
+                )
+                self.assertFalse(packets)
+                self.assertEqual(state["academyDone"]["mentors"], "2030-01-01")
+                self.assertFalse(academy(read, state, self.flow, Mock(), 279))
+                self.assertTrue(academy(read, state, self.flow, Mock(), 280))
+                self.assertEqual(state["academyDone"]["mentors"], state["day"])
+
+    def test_discard_if_dialog_opens_or_scope_changes_during_read(self):
+        for change in [
+            {"activeDialog": "d"},
+            {"activeConversationType": "talk"},
+            {"isProcessing": True},
+            {"isSaving": True},
+            {"stage": "MatchDay"},
+            {"clubName": "other"},
+            {"currentDate": "2030-01-03"},
+            {"saveBranchKey": "career-2"},
+        ]:
+            check = dict(self.observation, data=dict(self.flow, **change))
+            read = Mock(side_effect=[{"data": {"groups": []}}, check])
+            self.assertEqual(
+                sample(read, self.state, "career-", 100, self.observation),
+                (self.state, []),
+            )
+
+    def test_new_day_clears_failed_read_backoff_and_rewind_resets_coverage(self):
+        self.state["academyRetry"]["mentors"] = 280
+        self.flow["currentDate"] = "2030-01-03"
+        read = Mock(side_effect=[{"data": {}}, self.observation])
+        state, _ = sample(read, self.state, "career-", 101, self.observation)
+        self.assertNotIn("mentors", state["academyRetry"])
+        self.flow["currentDate"] = "2030-01-01"
+        read = Mock(side_effect=[{"data": {}}, self.observation])
+        state, packets = sample(read, state, "career-", 102, self.observation)
+        self.assertEqual(packets[0]["kind"], "rewind")
+        squad = {"data": {"players": [], "total": 0, "fields": "id,name"}}
+        read = Mock(
+            side_effect=[
+                squad,
+                squad,
+                {"data": {"playersOutOnLoan": []}},
+                {"data": {"groups": []}},
+            ]
+        )
+        record = Mock()
+        for tick in range(4):
+            self.assertTrue(academy(read, state, self.flow, record, 103 + tick))
+        self.assertEqual(record.call_args.args[1], {"section": "mentors", "groups": []})
+
+    def test_preparation_precedes_mentoring_and_board_retry_uses_one_idle_poll(self):
+        self.state["prepDone"].remove("get_training")
+        read = Mock(side_effect=[{"data": {"weeklySchedule": [1]}}, self.observation])
+        state, packets = sample(read, self.state, "career-", 100, self.observation)
+        self.assertEqual(packets[0]["kind"], "preparation")
+        state["academyDone"]["mentors"] = state["day"]
+        del state["academyDone"]["board"]
+        read = Mock(side_effect=[{"data": {}}, self.observation])
+        state, packets = sample(read, state, "career-", 101, self.observation)
+        self.assertEqual(read.call_count, 2)
+        self.assertFalse(packets)
+        self.assertEqual(state["academyRetry"]["board"], 281)

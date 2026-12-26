@@ -2353,68 +2353,6 @@ internal static partial class NativeClubAndTransfers
         return false;
     }
 
-    public static StaffResponsibilitiesSnapshot ReadStaffResponsibilitiesOnMainThread()
-    {
-        var duties = new List<StaffResponsibilityEntry>();
-        var isPageOpen = false;
-        try
-        {
-            foreach (var path in BindingAccess.EnumeratePaths())
-            {
-                if (!path.EndsWith(".ResponsibilityName", StringComparison.Ordinal)) continue;
-                isPageOpen = true;
-                var prefix = path[..^".ResponsibilityName".Length];
-                var name = BindingAccess.CleanRichText(BindingAccess.TryReadString(path) ?? string.Empty);
-                var isHuman = string.Equals(BindingAccess.TryReadString($"{prefix}.IsUserInControl"), "True", StringComparison.OrdinalIgnoreCase);
-                var staff = BindingAccess.CleanRichText(BindingAccess.TryReadString($"{prefix}.StaffMemberInCharge.Name") ?? (isHuman ? "Human" : "Staff"));
-                if (!string.IsNullOrWhiteSpace(name))
-                {
-                    duties.Add(new StaffResponsibilityEntry
-                    {
-                        Duty = name,
-                        AssignedTo = staff,
-                        IsDelegated = !isHuman
-                    });
-                }
-            }
-        }
-        catch { }
-
-        return new StaffResponsibilitiesSnapshot
-        {
-            IsPageOpen = isPageOpen,
-            Duties = duties,
-            NavigationHint = isPageOpen ? null : "Navigate to 'responsibilities' via navigate_to_screen first."
-        };
-    }
-
-    public static async Task<GameActionApplyResult> ExecuteManageStaffResponsibilityAsync(ActionStep step, CancellationToken ct)
-    {
-        var assignee = step.Parameters.GetValueOrDefault("assignee", string.Empty).Trim().ToLowerInvariant();
-        if (!await MainThreadDispatcher.RunAsync(() => ReadStaffResponsibilitiesOnMainThread().IsPageOpen, ct))
-        {
-            await NativeScreenNavigation.NavigateAsync("responsibilities", null, ct);
-            await Task.Delay(500, ct);
-        }
-
-        var ok = await MainThreadDispatcher.RunAsync(() =>
-        {
-            var changed = assignee == "human"
-                ? ClickButtonWithEvent("EventFmxResponsibilityGroupTakeControl") || ClickButtonWithEvent("EventFmxResponsibilityTakeOrDelegateControl")
-                : ClickButtonWithEvent("EventFmxResponsibilityGroupDelegateRecommended") || ClickButtonWithEvent("EventFmxResponsibilityTakeOrDelegateControl");
-            if (changed) ClickButtonWithEvent("EventFmxResponsibilitySettingsChangeConfirm");
-            return changed;
-        }, ct);
-
-        await Task.Delay(450, ct);
-        return new GameActionApplyResult
-        {
-            Submitted = ok,
-            ObservedStatus = ok ? VerificationStatus.Applied : VerificationStatus.Failed,
-            Message = ok ? $"Updated staff responsibility ({assignee}) and confirmed." : "Could not update staff responsibility."
-        };
-    }
-
     public static async Task<GameActionApplyResult> ExecuteManageStaffActionAsync(ActionStep step, CancellationToken ct)
     {
         var op = step.Parameters.GetValueOrDefault("operation", string.Empty).Trim().ToLowerInvariant();

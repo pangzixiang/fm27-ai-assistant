@@ -9,6 +9,7 @@ from statistics import median
 import coaching
 import insights
 from archive import encode, season
+from collector import mentoring_groups
 
 GROUPS = ("all", "youth", "reserves")
 METRICS = {
@@ -56,6 +57,11 @@ def read_history(db, a):
                 kind, kind
             )
         )
+        if section == "mentors":
+            try:
+                r["groups"] = mentoring_groups({"data": r})
+            except (KeyError, TypeError, ValueError):
+                continue
         if section in GROUPS:
             rows = r.get("players") or []
             if (
@@ -419,6 +425,103 @@ def consolidate(db, a, epoch, tracked, docs):
     )
 
 
+def mentoring_plan(day, index, youth, samples, history, loans):
+    """Distinguish evidence of group membership from same-day first-team options."""
+    observed, groups = (
+        (history[-1][0], history[-1][1]["groups"]) if history else (None, [])
+    )
+    member_ids = {m["playerId"] for g in groups for m in g["members"]}
+    changes = []
+    for g in groups:
+        if len(g["members"]) < 3:
+            changes.append({"group": g["name"], "reason": "不足三人"})
+        for m in g["members"]:
+            pid = m["playerId"]
+            row = index.get(pid)
+            if (
+                not row
+                or row[0] != day
+                or row[1] != "all"
+                or row[2][1] != m["name"]
+                or pid in loans
+                or "loan" in str(row[2][14])
+            ):
+                changes.append(
+                    {"group": g["name"], "check": pid, "reason": "核本人队籍与外租"}
+                )
+    pool = [
+        {
+            "id": p["id"],
+            "name": p["name"],
+            "age": p["age"],
+            "position": p["position"],
+            "personality": p["personality"],
+            "determination": p["attrs"].get("Determination"),
+            "profileDay": p["samples"][-1]["day"] if p["samples"] else None,
+            "tier": p["tier"],
+            "injured": p["injured"],
+        }
+        for p in youth
+        if p["group"] == "all"
+        and p["asOf"] == day
+        and not p["loan"]
+        and p["id"] not in member_ids | loans
+    ]
+    mentors = []
+    for asof, group, r in index.values():
+        age = integer(r[2], 80)
+        if (
+            asof != day
+            or group != "all"
+            or not age
+            or age < 26
+            or not r[8]
+            or "loan" in str(r[14])
+            or r[0] in member_ids | loans
+        ):
+            continue
+        position = set(insights.position_tags(r[3]))
+        data = samples[r[0], r[1]]
+        latest = max(data, default=None)
+        mentors.append(
+            {
+                "id": r[0],
+                "name": r[1],
+                "age": age,
+                "position": r[3],
+                "personality": r[8],
+                "injured": "injured" in str(r[14]),
+                "determination": profile(latest, data[latest])["attrs"].get(
+                    "Determination"
+                )
+                if latest
+                else None,
+                "profileDay": latest,
+                "options": [
+                    p["id"]
+                    for p in pool
+                    if position.intersection(insights.position_tags(p["position"]))
+                ],
+            }
+        )
+    count = len(groups) if observed else None
+    status = "尚无有效回读" if observed is None else f"{observed} 回读 {count} 组"
+    if changes:
+        status += f"，{len(changes)} 项成员变化待核"
+    check = (
+        "先复核实际分组"
+        if observed != day or changes
+        else ("核实空组后自主选人建组" if not groups else "核人员变化、反馈和培养效果")
+    )
+    return mentors, {
+        "asOf": observed,
+        "count": count,
+        "changes": changes,
+        "learners": pool,
+        "summary": f"导师小组 · {status}。当日一队未列入已知分组的导师候选 {len(mentors)} 人、U21 学员 {len(pool)} 人。{check}。用 --topic mentors 查人选，以游戏回读为准。",
+    }
+
+
 def build(db, a, workspace):
     h, epoch = read_history(db, a)
     docs = sorted(history_for(workspace, a, epoch), key=lambda x: x["day"])
@@ -726,6 +829,16 @@ def build(db, a, workspace):
         p["lessons"] = [
             l for l in lessons if any(t["route"] == l["route"] for t in plans)
         ]
+    mentors, mentoring = mentoring_plan(
+        day,
+        index,
+        youth,
+        samples,
+        h["mentors"],
+        {item.get("playerId") for item in alerts.get("playersOutOnLoan") or []}
+        if h["loans"] and h["loans"][-1][0] == day
+        else set(),
+    )
     return {
         "branch": a["branch"],
         "club": a["club"],
@@ -767,24 +880,8 @@ def build(db, a, workspace):
         "tracking": results,
         "lessons": lessons,
         "records": docs,
-        "mentors": [
-            {
-                "id": r[0],
-                "name": r[1],
-                "age": r[2],
-                "position": r[3],
-                "personality": r[8],
-                "options": [
-                    p["id"]
-                    for p in youth
-                    if p["age"] <= 19
-                    and not p["loan"]
-                    and set(p["tags"]) & set(insights.position_tags(r[3]))
-                ][:3],
-            }
-            for _, g, r in index.values()
-            if g == "all" and r[2] and r[2] >= 26 and "loan" not in str(r[14]) and r[8]
-        ],
+        "mentors": mentors,
+        "mentoring": mentoring,
     }
 
 
@@ -794,6 +891,8 @@ def brief(x):
         f"# 青训中心 · {x['club']} · {x['day']} · {x['branch']}",
         "数据仅用于复查，先核现场与名单。潜力为评价值。按编号查 scripts/academy.py，采纳后记录，次月复核。",
     ]
+    if x.get("mentoring"):
+        lines.append(x["mentoring"]["summary"])
     lines.extend(
         f"{label} {c['count']}/{c['total']} 人 · {c['day']}"
         for k, label in zip(GROUPS, ("一队", "青年", "预备"))

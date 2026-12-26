@@ -169,6 +169,58 @@ class Development(unittest.TestCase):
         self.assertEqual(self.build()["tracking"], [])
         self.assertEqual(self.build()["players"], [])
 
+    def test_mentoring_current_first_team_receipts_and_candidate_lookup(self):
+        x = self.sample(10)
+        self.assertIsNone(x["mentoring"]["count"])
+        senior = page(1, 6, 6)["data"]
+        senior["fields"] = (
+            "id,name,age,position,condition,sharpness,fatigue,injuryRisk,personality,bestIP,bestOOP,perceivedPotential,contract,wage,status,slot"
+        )
+        for row in senior["players"]:
+            row[2] = 31 if row[0] in (2, 6, 7) else 21
+            row[8] = "专业"
+            row[14] = "first_team"
+        self.add("academy", dict(senior, section="all"))
+        self.add(
+            "academy",
+            {
+                "section": "loans",
+                "playersOutOnLoan": [
+                    {"playerId": 5, "name": "青训5"},
+                    {"playerId": 7, "name": "青训7"},
+                ],
+            },
+        )
+        self.add("academy", {"section": "mentors", "groups": []})
+        x = self.build()
+        self.assertIn("回读 0 组", projection.brief(x))
+        self.assertEqual(x["mentoring"]["count"], 0)
+        self.assertEqual([m["id"] for m in x["mentors"]], [2, 6])
+        self.assertEqual(
+            self.cli.select(x, "mentors", 2)["candidate"]["options"], [3, 4]
+        )
+        self.assertEqual(
+            [m["id"] for m in self.cli.select(x, "mentors")["learners"]], [3, 4]
+        )
+        group = {
+            "name": "甲",
+            "members": [{"playerId": i, "name": "青训" + str(i)} for i in (2, 3, 4)],
+        }
+        self.add("academy", {"section": "mentors", "groups": [group]})
+        self.add("academy", {"section": "mentors", "groups": [{"name": "损坏"}]})
+        x = self.build()
+        self.assertEqual(self.cli.select(x, "mentors", 2)["groups"], [group])
+        self.assertEqual(x["mentoring"]["count"], 1)
+        self.assertEqual(x["mentors"][0]["options"], [])
+        self.assertEqual(x["mentoring"]["learners"], [])
+        self.a["day"] = "2032-01-02"
+        x = self.build()
+        self.assertFalse(x["mentors"])
+        self.assertIn("先复核实际分组", projection.brief(x))
+        self.assertEqual(len(x["mentoring"]["changes"]), 3)
+        self.add("rewind", {})
+        self.assertIsNone(self.build()["mentoring"]["count"])
+
     def test_goals_confidence_and_hiring_are_distinct(self):
         self.add("expectations", {"messageId": "8", "sections": [["约束", "不超预算"]]})
         self.add(

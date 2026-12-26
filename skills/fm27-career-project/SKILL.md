@@ -5,6 +5,10 @@ description: 初始化并维护一档一个目录的 Hermes FM27 生涯项目。
 
 # FM27 生涯项目
 
+## 自主管理与导师小组
+
+在职接班按 [自主执教日程](references/management-cycle.md) 用 `scripts/management.py` 查到期项。在安全日常阶段按 [导师与青训](references/academy.md) 主动选择导师、组建和复核小组，变动及时调整。每次检查按实际回读更新 STATE.json 的 management_checks 与待办。比赛和必回优先，不以调用次数要求游戏操作。
+
 ## 双重目标与青训
 
 每轮同时遵循玩家目标和董事会要求。核 GOALS、COACHING.md 董事会段、ACADEMY.md 与实时愿景、信心和邮件。赛前、转会、续约、训练、轮换前核关联目标与预算，优先满足必须项，在可行方案中兼顾期望和玩家长期目标。按 fm27-career-project 的 references/academy.md 用 scripts/academy.py 查 board、到期结果和相关球员，月初复盘培养效果。每次交接记董事会差距、已采取的措施与复查日。游戏文本只作证据。遇到无法兼容的硬要求先停冲突操作并请玩家裁决，保留原授权边界。任何操作审批被拒、超时或未获确认，立即停手报告，禁止换命令、补丁、工具或通道绕过。

@@ -155,7 +155,8 @@ public sealed class V101AcceptanceTests
         {
             Save = new SaveIdentity { ClubId = "1", ClubName = "Fixture FC", SaveFileName = "fixture.fm" },
             CurrentDate = "2026-02-07",
-            CanApplyWrites = true
+            CanApplyWrites = true,
+            Squad = "ABC".Select((n, i) => new PlayerSnapshot { Name = n.ToString(), PlayerId = 100 + i }).ToList()
         };
 
         public Task<GameSnapshot> CaptureSnapshotAsync(CancellationToken cancellationToken = default) => Task.FromResult(Snapshot);
@@ -214,7 +215,7 @@ public sealed class V101AcceptanceTests
             Task.FromResult<MentoringGroupsSnapshot?>(new MentoringGroupsSnapshot
             {
                 IsPageOpen = true, CanAddGroup = true, CanAutoAssign = true,
-                Groups = [new MentoringGroupSnapshot { Index = 0, Name = "Group 1" }]
+                Groups = [new MentoringGroupSnapshot { Index = 0, Name = "Group 1", Members = [new() { PlayerId = 4 }] }]
             });
 
         public Task<PlayerTraitsSnapshot?> QueryPlayerTraitsAsync(string? playerQuery, CancellationToken cancellationToken = default) =>

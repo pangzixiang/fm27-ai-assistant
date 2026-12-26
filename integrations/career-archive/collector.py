@@ -266,12 +266,67 @@ ACADEMY = {
 }
 
 
-def academy(read, state, flow, record, now):
-    if (
-        flow.get("stage") != "Daily"
-        or flow.get("activeDialog")
-        or flow.get("activeConversationType")
+def idle_daily(flow):
+    return (
+        flow.get("stage") == "Daily"
+        and not flow.get("isDuringMatch")
+        and not flow.get("isProcessing")
+        and not flow.get("isSaving")
+        and not flow.get("activeDialog")
+        and not flow.get("activeConversationType")
+    )
+
+
+def mentoring_groups(reply):
+    # An explicit empty list is an observation. Missing or malformed groups
+    # must not replace the last observation or mark the day as collected.
+    data = reply["data"]
+    if not isinstance(data, dict) or any(
+        obj.get("truncated") or obj.get("error") or obj.get("ok") is False
+        for obj in (reply, data)
     ):
+        raise ValueError("Incomplete mentoring response")
+    groups = data.get("groups")
+    if not isinstance(groups, list):
+        raise TypeError("Missing mentoring groups")
+    clean, seen = [], set()
+    for group in groups:
+        if not isinstance(group, dict) or not isinstance(group.get("name", ""), str):
+            raise TypeError("Malformed mentoring group")
+        if "index" in group and type(group["index"]) is not int:
+            raise TypeError("Malformed mentoring group index")
+        if not group.get("name", "").strip():
+            raise ValueError("Missing mentoring group identity")
+        members = group.get("members")
+        if not isinstance(members, list) or not members:
+            raise ValueError("Missing mentoring group members")
+        row = {k: group[k] for k in ("index", "name") if k in group}
+        row["members"] = []
+        for member in members:
+            if (
+                not isinstance(member, dict)
+                or not isinstance(member.get("name"), str)
+                or not member["name"].strip()
+                or not isinstance(member.get("personality", ""), str)
+                or type(member.get("playerId")) is not int
+                or member["playerId"] <= 0
+                or member["playerId"] in seen
+            ):
+                raise ValueError("Malformed or duplicate mentoring group member")
+            seen.add(member["playerId"])
+            row["members"].append(
+                {
+                    k: member[k]
+                    for k in ("name", "playerId", "personality")
+                    if k in member
+                }
+            )
+        clean.append(row)
+    return clean
+
+
+def academy(read, state, flow, record, now):
+    if not idle_daily(flow):
         return False
     day = flow["currentDate"]
     month = key(flow["clubName"], day[:7], state.get("epoch"))
@@ -289,7 +344,7 @@ def academy(read, state, flow, record, now):
         if (
             now < retry.get(name, 0)
             or done.get(name) == day
-            or (name in done and name in ("staff", "mentors"))
+            or (name == "staff" and name in done)
         ):
             continue
         try:
@@ -303,10 +358,19 @@ def academy(read, state, flow, record, now):
                         state["academyQueue"].append(r[0])
             else:
                 tool, args, fields = spec
-                data = read(tool, args)["data"]
-                if name == "board" and not data.get("isPageOpen") and not data.get("visionObjectives"):
+                reply = read(tool, args)
+                data = (
+                    {"groups": mentoring_groups(reply)}
+                    if name == "mentors"
+                    else reply["data"]
+                )
+                if (
+                    name == "board"
+                    and not data.get("isPageOpen")
+                    and not data.get("visionObjectives")
+                ):
                     retry[name] = now + 180
-                    continue
+                    return True
                 data = {k: data[k] for k in fields if k in data}
                 if not data:
                     raise ValueError("No academy fields")
@@ -320,11 +384,7 @@ def academy(read, state, flow, record, now):
 
 
 def prepare(read, state, flow, record, now):
-    if (
-        flow.get("stage") != "Daily"
-        or flow.get("activeDialog")
-        or flow.get("activeConversationType")
-    ):
+    if not idle_daily(flow):
         return False
     token = key(
         flow["currentDate"],
@@ -572,6 +632,9 @@ def sample(read, old, prefix, now, observation=None):
                     record("competition_table", {"competition": name, "rows": ranking})
                     previous[name] = digest
             s["competitionKeys"] = previous
+            if s.get("day") != day:
+                # A failed read must not delay a different game day's snapshot.
+                s.get("academyRetry", {}).pop("mentors", None)
             s.update(
                 leagueSummary=standing,
                 fixturesKey=fixtures_key,
@@ -622,18 +685,11 @@ def sample(read, old, prefix, now, observation=None):
                 s["windowPeriod"] = period
             else:
                 s["windowRetry"] = now + 180
-        elif s.get("players") or (
-            s.get("academyQueue")
-            and flow.get("stage") == "Daily"
-            and not flow.get("activeConversationType")
-            and not flow.get("activeDialog")
-        ):
+        elif s.get("players") or (s.get("academyQueue") and idle_daily(flow)):
             is_academy = bool(
                 s.get("academyQueue")
                 and (not s.get("players") or not s.get("lastAcademy"))
-                and flow.get("stage") == "Daily"
-                and not flow.get("activeDialog")
-                and not flow.get("activeConversationType")
+                and idle_daily(flow)
             )
             s["lastAcademy"] = is_academy
             player = s["academyQueue" if is_academy else "players"].pop(0)
@@ -667,7 +723,7 @@ def sample(read, old, prefix, now, observation=None):
         (
             packets
             and packets[0]["kind"] in ("preparation", "academy")
-            and check["data"].get("stage") != "Daily"
+            and not idle_daily(check["data"])
         )
         or not ready(check["data"])
         or scope(check["data"]) != scope(flow)

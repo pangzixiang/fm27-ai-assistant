@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 
 namespace Fm27AiAssistant.Core.Agent;
@@ -343,38 +344,51 @@ internal sealed partial class AgentToolExecutor
             ["operation"] = operation
         };
         var current = await CachedMentoringGroupsAsync(ct);
-        string before;
+        if (current is null || !MentoringRules.IsReadable(current))
+            throw new InvalidOperationException("Mentoring groups are incomplete. Open Mentoring and read again.");
+        string before = $"{current.Groups.Count} mentoring group(s)";
         string after;
 
         switch (operation)
         {
             case "auto_assign":
-                before = $"{current?.Groups.Count ?? 0} mentoring group(s)";
+                parameters["previousMembers"] = MentoringRules.Membership(current.Groups);
                 after = "Assistant-recommended mentoring groups";
                 break;
             case "create":
             {
-                var p1 = Required(args, "player_1");
-                var p2 = Required(args, "player_2");
-                var p3 = Required(args, "player_3");
-                parameters["player1"] = p1;
-                parameters["player2"] = p2;
-                parameters["player3"] = p3;
-                if (!string.IsNullOrWhiteSpace(groupName)) parameters["groupName"] = groupName;
-                before = $"{current?.Groups.Count ?? 0} mentoring group(s)";
-                after = $"New mentoring group{(string.IsNullOrWhiteSpace(groupName) ? string.Empty : $" '{groupName}'")}: {p1}, {p2}, {p3}";
+                parameters["previousMembers"] = MentoringRules.Membership(current.Groups);
+                var players = Enumerable.Range(1, 3)
+                    .Select(i => MentoringRules.ResolvePlayer(live, Required(args, $"player_{i}"))).ToArray();
+                if (players.Select(p => p.PlayerId).Distinct().Count() != 3 ||
+                    current.Groups.SelectMany(g => g.Members).Any(m => players.Any(p => p.PlayerId == m.PlayerId)))
+                    throw new ArgumentException("Choose three different first-team players not already in a mentoring group.");
+                for (var i = 0; i < players.Length; i++)
+                    parameters[$"player{i + 1}"] = players[i].PlayerId.ToString();
+                if (!string.IsNullOrWhiteSpace(groupName))
+                {
+                    groupName = groupName.Trim();
+                    if (current.Groups.Any(g => g.Name.Trim().Equals(groupName, StringComparison.OrdinalIgnoreCase)))
+                        throw new ArgumentException("That mentoring group name is already in use.");
+                    parameters["groupName"] = groupName;
+                }
+                var members = string.Join(", ", players.Select(p => $"{p.Name} (#{p.PlayerId})"));
+                after = $"New mentoring group{(string.IsNullOrWhiteSpace(groupName) ? string.Empty : $" '{groupName}'")}: {members}";
                 break;
             }
             case "disband":
             {
-                if (string.IsNullOrWhiteSpace(expectedCurrent))
-                    throw new ArgumentException("disband requires expected_current matching the mentoring group name.");
-                var targetName = string.IsNullOrWhiteSpace(groupName) ? expectedCurrent : groupName;
-                parameters["groupName"] = targetName;
-                parameters["expectedCurrent"] = expectedCurrent;
-                if (current is not null && !current.Groups.Any(g => g.Name.Equals(expectedCurrent, StringComparison.OrdinalIgnoreCase)))
-                    throw new InvalidOperationException($"No mentoring group named '{expectedCurrent}' exists.");
-                before = expectedCurrent;
+                if (string.IsNullOrWhiteSpace(expectedCurrent) || !string.IsNullOrWhiteSpace(groupName) &&
+                    !expectedCurrent.Trim().Equals(groupName.Trim(), StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException("disband requires expected_current matching the group name.");
+                var index = MentoringRules.UniqueIndex(current, expectedCurrent);
+                if (index < 0)
+                    throw new InvalidOperationException($"No unique mentoring group named '{expectedCurrent}' exists.");
+                var target = current.Groups[index];
+                parameters["groupName"] = parameters["expectedCurrent"] = target.Name.Trim();
+                parameters["expectedMembers"] = MentoringRules.Membership([target]);
+                parameters["remainingMembers"] = MentoringRules.Membership(current.Groups.Where((_, i) => i != index));
+                before = $"{target.Name} ({parameters["expectedMembers"]})";
                 after = "Disbanded mentoring group";
                 break;
             }

@@ -9,7 +9,7 @@ DIST_DIR="$ROOT_DIR/dist"
 BEP_ZIP="$ROOT_DIR/.local/cache/BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.791.zip"
 BEP_SHA256=bb1c510909b69522733791f3a0817a487379a52da6468a492f1c9c19b3ec6f9a
 
-(cd integrations/career-archive && python3 -B -m unittest test_save_snapshot test_position_depth test_dispatch.ProofTests test_dispatch_issues)
+(cd integrations/career-archive && python3 -B -m unittest test_save_snapshot test_position_depth test_dispatch.ProofTests test_dispatch_issues test_academy test_collector test_management_cycle test_mentoring_import)
 dotnet build Fm27AiAssistant.slnx -c Release
 dotnet test Fm27AiAssistant.slnx -c Release --no-build --filter 'FullyQualifiedName!~LiveDgxIntegration'
 

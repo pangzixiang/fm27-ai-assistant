@@ -55,6 +55,17 @@ def read(root, branch, club, day):
 
 
 def select(x, t, player=None, offset=0):
+    if player and t == "mentors":
+        groups = [
+            g for g in x["groups"] if any(m["playerId"] == player for m in g["members"])
+        ]
+        possible = next((m for m in x["mentors"] if m["id"] == player), None)
+        if groups or possible:
+            return {
+                "groups": groups,
+                "asOf": x["dates"].get("mentors"),
+                "candidate": possible,
+            }
     if player:
         p = next((p for p in x["players"] if p["id"] == player), None)
         if p is None:
@@ -77,6 +88,7 @@ def select(x, t, player=None, offset=0):
             "counts": x["counts"],
             "checks": x["suggestions"][:8],
             "reviews": x["tracking"][:6],
+            "mentoring": x.get("mentoring", {}).get("summary"),
             "board": x["board"][:1],
             "boardChecks": x["mandate"].get("checks", []),
             "intake": x["intake"],
@@ -97,6 +109,7 @@ def select(x, t, player=None, offset=0):
         }
     if t == "mentors":
         return {
+            **x.get("mentoring", {}),
             "groups": x["groups"],
             "candidates": x["mentors"],
             "evidence": records("mentor"),

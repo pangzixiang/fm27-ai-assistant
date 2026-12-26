@@ -3986,7 +3986,7 @@ internal static class GameStateReader
                 Position = position,
                 EstimatedCostText = string.IsNullOrWhiteSpace(transferValue) ? null : transferValue,
                 WageText = string.IsNullOrWhiteSpace(wage) ? null : wage,
-                ScoutGrade = caStar?.FormatDisplay(),
+                ScoutGrade = BindingAccess.TryReadOrBindString($"{itemPath}.binding.ShortScoutRecommendation", ref newlyBound),
                 Attributes = attrs,
                 UnknownScoutFields = unknown
             });
@@ -4008,15 +4008,14 @@ internal static class GameStateReader
 
         if (hasMin && hasMax && min == max)
         {
-            return new AttributeValue { Name = label, Exact = min, TextDescription = $"{min / 4.0:0.##}★" };
+            return new AttributeValue { Name = label, TextDescription = $"{min / 4.0:0.##}★" };
         }
 
         return new AttributeValue
         {
             Name = label,
-            Min = hasMin ? min : null,
-            Max = hasMax ? max : null,
-            TextDescription = hasMin && hasMax ? $"{min / 4.0:0.##}-{max / 4.0:0.##}★" : null
+            TextDescription = hasMin && hasMax ? $"{min / 4.0:0.##}-{max / 4.0:0.##}★"
+                : hasMin ? $">={min / 4.0:0.##}★" : $"<={max / 4.0:0.##}★"
         };
     }
 

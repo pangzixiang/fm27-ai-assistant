@@ -2,6 +2,12 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.31 的导师、职责与球探候选
+
+- `get_training(section="mentoring")` 区分已读取的空列表和读取不全。`propose_training_change(operation="mentoring")` 创建时锁定三个一队编号，核已入组、重复与错人，确认前检查勾选结果，创建后和回查时核成员。解散要求唯一匹配的 `expected_current` 以及相符的成员。自动分配后需核成员变化。用最新读取核验结果，未决操作不能重发。
+- `get_club_management(section="responsibilities")` 查职责。用 `propose_club_management(section="responsibility")` 指定唯一职责全名及 `assignee` 的 `human` 或 `delegate`。仅对无预存草稿、权限及目标已确认的单项执行，草稿和确认后还要逐一核对其他职责。不能指定某个职员姓名或整组接管。
+- `get_registration_and_numbers(section="scouting",allow_navigation=false)` 新增只读视图。按当前招募行或档案列出已核实编号的可见候选，保留已显示的属性范围。返回 `complete=false`，不能据此断言全库没有候选。当前能力星级不作球探评级。
+
 ## 2.3.30 的球探报告
 
 `manage_shortlist_and_scouting(operation="get_scout_report")` 只读取球探摘要。传入 `player_id` 和 `player_name` 时，优先匹配已绑定的球员，必要时用姓名检索并核对永久编号和全名。单独传入编号或姓名仍受支持。全局姓名搜索可能漏掉本地化名字。

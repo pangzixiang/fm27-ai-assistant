@@ -15,6 +15,12 @@ public static class ScoutReportReader
         "Scout required", "Scout report required", "Requires scouting", "Needs to be scouted", "No scout report"
     };
 
+    internal static string? AvailableGrade(string? recommendation)
+    {
+        var grade = recommendation?.Trim();
+        return string.IsNullOrEmpty(grade) || MissingGrades.Contains(grade) ? null : grade;
+    }
+
     public static async Task<GameActionApplyResult> ReadAsync(
         IGameGateway gateway, int? playerId, string? playerName, CancellationToken ct)
     {
@@ -40,8 +46,8 @@ public static class ScoutReportReader
             !name.Equals(player.EnglishName?.Trim(), StringComparison.OrdinalIgnoreCase))
             return Reject("The returned profile does not match the requested player identity.");
 
-        var grade = player.ScoutGrade?.Trim();
-        var available = !string.IsNullOrEmpty(grade) && !MissingGrades.Contains(grade);
+        var grade = AvailableGrade(player.ScoutGrade);
+        var available = grade is not null;
         return new GameActionApplyResult
         {
             Submitted = false,

@@ -690,13 +690,15 @@ internal static class NativeV101Readers
     {
         newlyBound = false;
         const string tempRoot = "fm27ai.mentoring.groups";
-        var rawGroups = BindingAccess.TryPullList("Human.Team.MentoringGroups", tempRoot, ["Name"], ref newlyBound, maxItems: 20);
+        int? count = null;
+        var rawGroups = BindingAccess.TryPullList("Human.Team.MentoringGroups", tempRoot, ["Name"],
+            ref newlyBound, maxItems: 20, reportCount: n => count = n);
 
         var groups = new List<MentoringGroupSnapshot>();
         for (var i = 0; i < rawGroups.Count; i++)
         {
             var rowPath = rawGroups[i].GetValueOrDefault("_row", $"{tempRoot}.{i}");
-            var groupName = rawGroups[i].GetValueOrDefault("Name", $"Group {i + 1}");
+            var groupName = rawGroups[i].GetValueOrDefault("Name", string.Empty);
             var members = new List<MentoringMemberSnapshot>();
             foreach (var place in MentoringPlaces)
             {
@@ -756,6 +758,8 @@ internal static class NativeV101Readers
         return new MentoringGroupsSnapshot
         {
             Groups = groups,
+            Error = count != groups.Count || groups.Any(g => string.IsNullOrWhiteSpace(g.Name))
+                ? "师徒小组列表未完整读取，请在师徒指导页重新核实。" : null,
             IsPageOpen = isPageOpen,
             CanAddGroup = canAddGroup,
             CanAutoAssign = canAutoAssign

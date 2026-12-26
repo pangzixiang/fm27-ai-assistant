@@ -118,6 +118,30 @@ public sealed class ScoutReportReaderTests
         Assert.Null(result.Details);
     }
 
+    [Fact]
+    public async Task ScoutingOnlySummarizesVisibleEvidenceAndKeepsMaskedRanges()
+    {
+        var candidate = new PlayerSnapshot
+        {
+            PlayerId = 99, Name = "Player", ScoutGrade = "需要球探考察",
+            HiddenAttributes = new() { ["Secret"] = new() { Exact = 18 } },
+            CurrentAbility = 140, PotentialAbility = 160,
+            Attributes = new() { ["Finishing"] = new() { Name = "Finishing", Min = 9, Max = 12 } }
+        };
+        var game = new Gateway(null) { Scouting = new() { Candidates = [candidate] } };
+        var result = await GameToolCatalog.ExecuteAsync(game, "get_registration_and_numbers",
+            JsonSerializer.SerializeToElement(new { section = "scouting", allow_navigation = false }), default);
+        var data = result.Data!.Value.GetProperty("data");
+        Assert.Equal("visibleRecruitmentRowsOrProfile", data.GetProperty("scope").GetString());
+        Assert.False(data.GetProperty("complete").GetBoolean());
+        var row = Assert.Single(data.GetProperty("candidates").EnumerateArray());
+        Assert.Equal(99, row.GetProperty("rank").GetProperty("id").GetInt32());
+        Assert.Equal("9-12", row.GetProperty("attributes").GetProperty("Finishing").GetString());
+        Assert.DoesNotContain("需要球探考察", row.GetProperty("rank").GetProperty("roleSummary").GetString());
+        foreach (var key in new[] { "Secret", "currentAbility", "potentialAbility", "hiddenAttributes" })
+            Assert.DoesNotContain(key, row.GetRawText());
+    }
+
     private sealed class Gateway(PlayerSnapshot? single) : IGameGateway
     {
         public string? Before { get; init; } = "qa.fm";
@@ -142,7 +166,10 @@ public sealed class ScoutReportReaderTests
             return Task.FromResult(Exact);
         }
 
-        public Task<GameSnapshot> CaptureSnapshotAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        public ScoutingOverviewSnapshot? Scouting { get; init; }
+        public IGameGateway ForPassiveReads() => this;
+        public Task<GameSnapshot> CaptureSnapshotAsync(CancellationToken ct = default) =>
+            Task.FromResult(new GameSnapshot { Save = new() { SaveFileName = Before! }, Scouting = Scouting ?? throw new NotSupportedException() });
         public Task<GameActionApplyResult> ExecuteStepAsync(ActionStep step, GameSnapshot snapshot, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<GameActionApplyResult> ReadbackStepAsync(ActionStep step, GameSnapshot snapshot, CancellationToken ct = default) => throw new NotSupportedException();
     }

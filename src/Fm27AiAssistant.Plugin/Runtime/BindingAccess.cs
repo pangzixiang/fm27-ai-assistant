@@ -362,11 +362,12 @@ internal static class BindingAccess
 
         var entries = TryGetValueList(listVal);
 
-        if (entries is null || entries.Count == 0)
+        if (entries is null)
         {
             return results;
         }
 
+        // An observed zero distinguishes an empty list from a missing or unresolved binding.
         reportCount?.Invoke(entries.Count);
         var count = Math.Min(entries.Count, maxItems);
         for (var i = 0; i < count; i++)

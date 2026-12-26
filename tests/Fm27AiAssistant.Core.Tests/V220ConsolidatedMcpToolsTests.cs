@@ -70,6 +70,7 @@ public sealed class V220ConsolidatedMcpToolsTests
     [InlineData("get_training", """{"section":"coaches"}""", "get_coach_assignments")]
     [InlineData("get_training", """{"section":"mentoring"}""", "get_mentoring_groups")]
     [InlineData("get_training", """{"section":"traits","player":"Ann"}""", "get_player_traits")]
+    [InlineData("get_registration_and_numbers", """{"section":"scouting"}""", "get_scouting_and_registration")]
     [InlineData("get_registration_and_numbers", """{"section":"registration"}""", "get_squad_registration")]
     [InlineData("get_registration_and_numbers", """{"section":"shirt_numbers"}""", "get_shirt_numbers")]
     [InlineData("search_database", """{"entity":"players","query":"ann"}""", "search_players")]
