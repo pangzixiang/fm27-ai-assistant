@@ -10,7 +10,7 @@
 
 ## 2.3.31 的导师、职责与球探候选
 
-- `get_training(section="mentoring")` 区分已读取的空列表和读取不全。`propose_training_change(operation="mentoring")` 创建时锁定三个一队编号，核已入组、重复与错人，确认前检查勾选结果，创建后和回查时核成员。解散要求唯一匹配的 `expected_current` 以及相符的成员。自动分配后需核成员变化。用最新读取核验结果，未决操作不能重发。
+- `get_training(section="mentoring")` 区分已读取的空列表和读取不全。`propose_training_change(operation="mentoring")` 创建时锁定三个一队编号，核已入组、重复与错人，确认前检查勾选结果，创建后和回查时核成员。解散要求唯一匹配的 `expected_current` 以及相符的成员。取消选人后复查小组。已核实名单为空时可见 `members=[]`，成员人数或编号未核清时读取报错。只能清理本次创建并核实为空的组。自动分配后需核成员变化。用最新读取核验结果，未决操作不能重发。
 - `get_club_management(section="responsibilities")` 查职责。用 `propose_club_management(section="responsibility")` 指定唯一职责全名及 `assignee` 的 `human` 或 `delegate`。仅对无预存草稿、权限及目标已确认的单项执行，草稿和确认后还要逐一核对其他职责。不能指定某个职员姓名或整组接管。
 - `get_registration_and_numbers(section="scouting",allow_navigation=false)` 新增只读视图。按当前招募行或档案列出已核实编号的可见候选，保留已显示的属性范围。返回 `complete=false`，不能据此断言全库没有候选。当前能力星级不作球探评级。
 

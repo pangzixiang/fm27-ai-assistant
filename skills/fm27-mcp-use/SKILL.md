@@ -92,7 +92,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 
 ## 5. 阵容、训练、转会续约、俱乐部与 IGE
 
-- **导师小组**。先查 `get_training(section="mentoring")`。变更前核师徒指导页和完整成员编号。用 `propose_training_change(operation="mentoring", sub_operation="create", player_1="编号", player_2="编号", player_3="编号", title=..., rationale=...)`，三名不同的一队球员，逐组核实。解散用 `sub_operation="disband"` 加 `expected_current` 唯一原组名。保留其他组，按编号重读。取消建组后也要查空组。仅限本次新增、原成员均未变且游戏明确返回 `emptyConfirmed=true` 的唯一空组可按原组名解散，核实其余各组后再安排。不要用自动分配代替主教练选人。
+- **导师小组**。先查 `get_training(section="mentoring")`。变更前核师徒指导页和完整成员编号。用 `propose_training_change(operation="mentoring", sub_operation="create", player_1="编号", player_2="编号", player_3="编号", title=..., rationale=...)`，三名不同的一队球员，逐组核实。解散用 `sub_operation="disband"` 加 `expected_current` 唯一原组名。保留其他组，按编号重读。取消建组后也要查空组。仅限本次新增、原成员均未变且 2.3.31 完整回读成功、`members=[]` 的唯一空组可按原组名解散，核实其余各组后再安排。不要用自动分配代替主教练选人。
 - **可见球探候选**。2.3.31 起，若接口声明支持，`get_registration_and_numbers(section="scouting", allow_navigation=false)` 可查当前可见候选的排名、评级及属性范围。列表不完整，依原始筛选与球员详情复核。
 - **职员职责**。先 `get_club_management(section="responsibilities")` 核完整单项与未确认改动。需要调整并获授权时，2.3.31 起用 `propose_club_management(section="responsibility", duty="完整唯一职责名", assignee="human", title=..., rationale=...)`。仅明确允许时才用 `delegate`，核本人及其他职责未受影响。
 
