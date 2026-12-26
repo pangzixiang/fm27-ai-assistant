@@ -1,6 +1,7 @@
 using System.Text.Json;
 using FM.UI;
 using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Agent;
 using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 using SI.Bindable;
@@ -2177,23 +2178,14 @@ internal static partial class NativeClubAndTransfers
         int? playerId = int.TryParse(step.Parameters.GetValueOrDefault("playerId"), out var pid) ? pid : null;
         var playerName = step.Parameters.GetValueOrDefault("playerName");
         var gateway = new Fm27GameGateway();
+        if (op == "get_scout_report")
+            return await ScoutReportReader.ReadAsync(gateway, playerId, playerName, ct);
+
         var player = await gateway.QueryPlayerDetailAsync(playerId?.ToString() ?? playerName ?? "", ct);
         if (player is not { PlayerId: > 0 } || playerId.HasValue && player.PlayerId != playerId ||
             !string.IsNullOrWhiteSpace(playerName) && !string.Equals(player.Name, playerName, StringComparison.OrdinalIgnoreCase))
             return Fail("Could not verify this profile. Provide the permanent player_id and exact name.");
         playerId = player.PlayerId;
-        if (op == "get_scout_report")
-        {
-            var available = !string.IsNullOrWhiteSpace(player.ScoutGrade);
-            return new GameActionApplyResult
-            {
-                ObservedStatus = available ? VerificationStatus.Applied : VerificationStatus.Unverified,
-                Message = available ? "Read the available scouting summary." : "No scout grade available. Use scout_player to request scouting.",
-                Details = JsonSerializer.SerializeToElement(new { id = player.PlayerId, name = player.Name, reportAvailable = available,
-                    grade = player.ScoutGrade, knowledge = player.ScoutKnowledgePercent, unknown = player.UnknownScoutFields,
-                    source = player.Source, player.RiskNotes })
-            };
-        }
         if (!await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, player.Name, ct))
             return Fail($"Could not open the verified player profile for '{player.Name}'.");
 

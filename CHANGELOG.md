@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.30] - 2026-12-26
+
+- 修复只读球探报告同时传编号和姓名时丢失姓名的问题。找不到可核实的候选时返回未提交的 `Rejected` 并提示恢复原招募页。读取真实建议，区分已有评级与待考察提示。派遣和名单操作保留原有核验。
+
 ## [2.3.29] - 2026-12-26
 
 - 修复批量回复转会报价后行号失效、执行部分步骤才停止的问题。提案校验和预览均在执行前拦截含多笔报价回复的批次，并提示逐笔刷新核对。

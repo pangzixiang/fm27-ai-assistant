@@ -2,6 +2,14 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.30 的球探报告
+
+`manage_shortlist_and_scouting(operation="get_scout_report")` 只读取球探摘要。传入 `player_id` 和 `player_name` 时，优先匹配已绑定的球员，必要时用姓名检索并核对永久编号和全名。单独传入编号或姓名仍受支持。全局姓名搜索可能漏掉本地化名字。
+
+1. 首次筛选时保留搜索条件、`offset`、`limit`、球员编号、全名和俱乐部。切页、跨日或重启后，先用原条件重查 `search_database`，核对同一行的身份和俱乐部。名单顺序可能变化。
+2. 先用该行的编号和全名查 `get_player_detail`，匹配后再用同一对参数查报告。期间不要并发搜索、打开其他档案或提交考察。身份无法核实时返回 `Rejected`、`submitted=false`，按原筛选重新定位。未能核实本人就停下，不能改查同名球员。
+3. 以 `reportAvailable` 和实际 `grade` 为准。“需要球探考察”等占位和空值返回 `Unverified`、`reportAvailable=false`、`grade=null`。报告有评级也不能证明某次具体委派已完成。通过原请求回执和邮件复核，不重复派遣。真实的工具失败和写入异常照常报障。
+
 ## 2.3.29 的报价回复
 
 游戏可能在回复一笔报价后重排整张转会活动表，其他球员的行号也可能变化。`propose_batch` 每批最多包含一笔 `respond_offer`。若有多笔，整批在创建提案前返回 `Rejected`，没有提交任何步骤。旧工具名 `propose_transfer_offer_response` 计入同一限制。单笔回复仍可与独立改动一起提交。

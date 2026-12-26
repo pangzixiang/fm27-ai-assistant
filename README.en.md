@@ -4,6 +4,10 @@
 
 An MCP server for Football Manager 27 on Windows. Open the game from Steam and use your own agent session for game data and previews. After you confirm a change, the MCP submits it and reads back the result from FM27.
 
+## v2.3.30
+
+[Scout reports](docs/MCP-2.3.0.md#2330-的球探报告) now use both the permanent player ID and the exact name. Restore the original recruitment filters and page after a day change, navigation or restart. If no grade is available, check existing assignments and inbox updates before requesting more scouting.
+
 ## v2.3.29
 
 [Reply to transfer offers one at a time](docs/MCP-2.3.0.md#2329-的报价回复). FM27 can reorder the whole list after a reply. Batches with multiple replies are rejected before any step runs. Refresh offers after each reply.

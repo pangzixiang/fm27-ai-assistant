@@ -481,6 +481,7 @@ internal static class GameStateReader
             return EnrichWithOmniscientProfile(new PlayerSnapshot
             {
                 PlayerId = id, Source = "search", ProfileOpened = false,
+                ScoutGrade = BindingAccess.TryReadOrBindString($"{pinned}.ShortScoutRecommendation", ref newlyBound),
                 Name = row.GetValueOrDefault("RowData.Name") ?? row.GetValueOrDefault("Name") ?? name,
                 Position = position,
                 Age = ParseInt(BindingAccess.TryReadOrBindString($"{pinned}.Age", ref newlyBound))

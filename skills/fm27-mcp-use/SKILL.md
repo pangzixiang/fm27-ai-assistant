@@ -106,6 +106,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
     - `coach` / `mentoring` / `trait`（配合 `sub_operation`：`assign|unassign|auto_assign|clear_all`、`auto_assign|create|disband`、`learn|unlearn|cancel`）。
 - **引援、转会与合同续约**：
   - 检索与球探：`search_database(entity="players"|"staff", ...)`（自由身看 `isFreeAgent=true` & `canBeOfferedContract=true`）、`manage_shortlist_and_scouting`。
+  - **复查球探报告** 保留原搜索条件、页码（`offset`、`limit`）、球员全名、永久编号及俱乐部。跨日、切页或重启后先用原条件重找并核对该行。同页先读 `get_player_detail`，确认本人后再读 `manage_shortlist_and_scouting(operation="get_scout_report")`，均传同一 `player_id` 和 `player_name`。禁止并发切页或拆分姓名、编号试错。身份未核实而 `Rejected` 且未提交时，按原筛选纠正后再查。无评分或占位提示不能证明没有考察任务，核对原回执和邮件，不重复提交 `scout_player`。身份仍有冲突就停手，实际故障立即 `report_issue`。
   - 查报价与谈判：`get_transfers_and_contracts(section="offers"|"contract_negotiation", player=...)`。
   - **多笔转会报价** 逐笔回复。每批最多一笔 `respond_offer`。每次确认结果后重读 `get_transfers_and_contracts(section="offers")`，按全名、对方俱乐部、方向、类型、金额和可用动作核对下一笔，使用最新 `offer_id`。不同球员也可能重排，不能沿用行号或靠倒序处理。旧批次若中止，只处理明确未提交、能唯一匹配且仍待办的目标。
   - **邮件与报价** 先核对当前报价来源。仅有 `ta:p…:r…` 时按最新转会行和完整球员名回复，邮件用于查俱乐部和条款。行号会变，同一球员可能有多份报价。回复邮件前重读原编号、完整主题和可用动作。未找到或 `Stale` 时先核对原回执，切勿只换请求号重发。结果不明先停手。
