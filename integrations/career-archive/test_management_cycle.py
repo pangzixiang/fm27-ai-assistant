@@ -83,6 +83,21 @@ class Management(unittest.TestCase):
         self.state["club"] = "Unemployed"
         self.assertFalse(calendar(self.state, "main", "Unemployed", self.day)["due"])
 
+    def test_hints_only_for_due_checks_and_early_mentor_review(self):
+        checks = {"club": "Roma", "branch": "main"}
+        checks.update(dict.fromkeys(management["PERIODS"], self.day))
+        self.state["management_checks"] = checks
+        self.assertEqual(calendar(self.state, *self.scope)["hints"], {})
+        self.state["open_items"] = ["[导师 2035-01-15] 复查人员"]
+        hints = calendar(self.state, *self.scope)["hints"]
+        self.assertEqual(set(hints), {"mentoring"})
+        self.assertIn("sub_operation=create", hints["mentoring"])
+        del checks["training"], checks["set_pieces"]
+        hints = calendar(self.state, *self.scope)["hints"]
+        self.assertIn("coach_assignments", hints["training"])
+        self.assertIn("set_piece_takers", hints["set_pieces"])
+        self.assertIn("penalties", hints["set_pieces"])
+
     def test_counts_only_paired_calls_and_separates_batch_steps(self):
         catalog = [
             {"name": name, "inputSchema": {"properties": props}}

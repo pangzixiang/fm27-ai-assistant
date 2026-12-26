@@ -13,6 +13,19 @@ PERIODS = {
     "set_pieces": 30,
     "staff_board": 30,
 }
+# Only surface page prerequisites and conditional fields for checks due now.
+ROUTE_HINTS = {
+    "mentoring": (
+        "先查 get_training(section=mentoring)。确需新建时核 mentoring 页，"
+        "propose_training_change 同传 operation=mentoring、sub_operation=create 和"
+        " player_1、player_2、player_3 三个不同的一队编号。按实际回读核成员，不重复提交。"
+    ),
+    "training": "查九区教练前先开 coach_assignments，确认 pageReady 后读 get_training(section=coaches)。",
+    "set_pieces": (
+        "主罚名单和点球分属 set_piece_takers 与 penalties。"
+        "逐页 navigate_to_screen，核 pageReady 后分别读 section=takers、penalties，勿并行切页。"
+    ),
+}
 MARK = re.compile(
     r"^\s*(?:\[|【)(导师|管理|青训|引援|冬窗|夏窗|报名|承诺|复查|更衣室)(?:\s+(\d{4}-\d\d-\d\d))?[\]】]"
 )
@@ -69,6 +82,7 @@ def calendar(state, branch, club, day):
     return {
         "day": day,
         "due": due,
+        "hints": {key: ROUTE_HINTS[key] for key in due if key in ROUTE_HINTS},
         "dueItems": items,
         "undated": undated,
         "nextDay": min(later.values(), default=None),
