@@ -333,6 +333,28 @@ Hermes 遇到独立工具故障立即调用 `report_issue`，按编号同步项�
 
 当前回合内拦截游戏写入需要在游戏机配置 [分支暂停与工单状态](../../docs/MCP-2.3.0.md)。`request_scope` 使用派发请求的 32 位十六进制后缀，回合内保存只接受原编号或该范围下的完整回执。修改本节涉及的文件后同时部署 `relay.py` 并重建 dispatcher，安全停点前不要切换游戏版本。
 
+### 故障手机提醒
+
+Orange Pi 上的 `fm27-career-alerts.timer` 每 10 秒检查一次。助教站页面、游戏窗口和 Hermes 原聊天均无需保持打开。提醒发到现有 Hermes Conduit 主设备，带球队、轮次、该轮起始日、简短原因及[自动续接页](https://server.whatsit.top:8443/fm-career/?view=dispatch)。有工单时带编号。不会代为恢复、提交操作或更改暂停设置。
+
+- 主动上报和自动补报按工单编号去重。新编号逐个提醒，待核实的上报按任务和原因去重。同一故障随后出现的受阻记录或下一轮暂停不再发送。无工单的自动停派、核实后再次受阻以及原会话需要玩家继续的中断也会提醒。手动暂停、正常完成、维护和单条待核实的游戏工具失败不触发通知。
+- 开启自动续接时，派发心跳失联 90 秒或队列在排队、提交和等待之间连续停留 5 分钟会提醒。正常执教不设时限。提醒服务无法读取助教站数据库达 90 秒时单独提醒，恢复后继续读取未处理的事件。
+- `dispatch_alerts.py` 使用 PostgreSQL 只读事务，按提交后的派发事件及当前开关核对。首次启动从当前进度开始，不回发旧工单。先写入机主现有的 `server-phone-manual` 队列，再在 `/var/lib/fm27-career-alerts/alerts.sqlite3` 保存游标和去重记录。写入失败下次重试。手机服务按同一标识退避重试并记录 Conduit 回执。此路径不调用 SMTP 或微信，也不需要给派发器增加发送凭据。
+
+部署时先核实宿主的 python3-psycopg、database.env、`/opt/server-maintain/monitoring/mail/phone.py`、主设备绑定和 `server-phone.timer`。在本目录执行下列命令，独立安装提醒无需重启派发器。
+
+```bash
+python3 -B -m unittest test_dispatch_alerts
+sudo install -o root -g root -m 0644 dispatch_alerts.py /opt/fm27-career-archive/
+sudo install -o root -g root -m 0644 fm27-career-alerts.service fm27-career-alerts.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start fm27-career-alerts.service
+sudo systemctl enable --now fm27-career-alerts.timer
+systemctl list-timers fm27-career-alerts.timer server-phone.timer
+```
+
+用 `journalctl -u fm27-career-alerts.service -u server-phone.service` 对照 `spooled` 后的散列和 `Conduit accepted` 的 `ops:` 编号。回执只能证明接口接受。主机断电或手机投递服务停用期间无法实时提醒。停用监测用 `sudo systemctl disable --now fm27-career-alerts.timer`，保留游标，已经入队的通知仍会投递。
+
 ### 接入原会话
 
 1. 备份数据库和旧部署，在现有档案库执行 `dispatch.sql`。安装 `Dockerfile.dispatch`、`dispatcher.py`、`dispatch_proof.py`、`dispatch_issues.py`、`relay.sh` 和 `relay.py` 至应用目录，文件归 root 所有。更新 Compose、网页构建和 Nginx 的受保护 POST 路由。网页与分发容器都不挂载 Docker 套接字。

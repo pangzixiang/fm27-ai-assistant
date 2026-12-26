@@ -1,0 +1,8 @@
+[Unit]
+Description=Check for new FM27 dispatch problems
+[Timer]
+OnBootSec=20s
+OnUnitInactiveSec=10s
+AccuracySec=1s
+[Install]
+WantedBy=timers.target

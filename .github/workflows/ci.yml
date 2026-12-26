@@ -16,7 +16,7 @@ jobs:
 
       - name: Check Steam builds, save reader, squad depth and dispatch evidence
         working-directory: integrations/career-archive
-        run: python3 -B -m unittest test_save_snapshot test_position_depth test_dispatch.ProofTests test_dispatch_issues
+        run: python3 -B -m unittest test_save_snapshot test_position_depth test_dispatch.ProofTests test_dispatch_issues test_dispatch_alerts
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4

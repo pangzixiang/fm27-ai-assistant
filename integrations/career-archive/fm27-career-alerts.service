@@ -1,0 +1,21 @@
+[Unit]
+Description=Notify the FM27 owner of dispatch issues via the paired Conduit phone
+After=docker.service
+
+[Service]
+Type=oneshot
+StateDirectory=fm27-career-alerts
+StateDirectoryMode=0700
+EnvironmentFile=/etc/server-maintain/fm27-career/database.env
+Environment="PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=5000"
+ExecStart=/usr/bin/python3 -IB /opt/fm27-career-archive/dispatch_alerts.py
+TimeoutStartSec=25
+ProtectSystem=strict
+ReadWritePaths=/var/lib/server-phone-manual
+ProtectHome=true
+PrivateNetwork=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+UMask=0077
