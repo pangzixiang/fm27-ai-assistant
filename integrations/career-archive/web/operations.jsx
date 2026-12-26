@@ -103,87 +103,86 @@ export function Operations({ d, p }) {
     [term, setTerm] = useState(p.q || "");
   const quality = p.view === "quality";
   const count = Object.values(o.counts).reduce((a, b) => a + b, 0);
+  const applied = o.counts.Applied || 0;
+  const statuses = new Set([
+    ...Object.keys(o.counts),
+    ...Object.keys(statusNames),
+  ]);
+  if (quality && p.status) statuses.add(p.status);
+  function statusLabel(key) {
+    const label = Object.hasOwn(statusNames, key) ? statusNames[key] : key;
+    if (!quality) return label;
+    const n = Object.hasOwn(o.counts, key) ? o.counts[key] : 0;
+    // The server filters the two spellings separately.
+    const variant =
+      key === "Canceled" || key === "Cancelled" ? " · " + key : "";
+    return label + "（" + n + "）" + variant;
+  }
   const update = (fields) =>
     go(url(p.view, { ...p, page: 1, q: term.trim(), ...fields }) + "#actions");
   return (
-    <>
+    <Panel
+      title={
+        quality
+          ? "操作记录"
+          : p.view === "decisions"
+            ? "AI 决策"
+            : p.view === "transfers"
+              ? "转会操作"
+              : "战术与用人"
+      }
+      id="actions"
+    >
       {quality && (
-        <Panel title="操作质量" aside={<small>按提案合并回执</small>}>
-          <p>
-            已发起 {count} 项操作，回读生效 {o.counts.Applied || 0} 项
-            {count
-              ? "（" +
-                Math.round((100 * (o.counts.Applied || 0)) / count) +
-                "%）"
-              : ""}
-            。
-          </p>
-          <div className="counts">
-            {Object.entries(o.counts).map(([k, n]) => (
-              <button
-                key={k}
-                aria-pressed={p.status === k}
-                onClick={() => update({ status: p.status === k ? "" : k })}
-              >
-                {statusNames[k] || k}　<b>{n}</b>
-              </button>
-            ))}
-          </div>
-        </Panel>
+        <p>
+          共发起 <b>{count}</b> 项操作，回读生效 <b>{applied}</b> 项
+          {count ? "（" + Math.round((100 * applied) / count) + "%）" : ""}
+          <br />
+          <small>
+            按提案统计，筛选只影响下方记录。仅有检查、确认或取消回执的记录不计入统计。
+          </small>
+        </p>
       )}
-      <Panel
-        title={
-          quality
-            ? "操作记录"
-            : p.view === "decisions"
-              ? "AI 决策"
-              : p.view === "transfers"
-                ? "转会操作"
-                : "战术与用人"
-        }
-        id="actions"
+      <form
+        className="tools"
+        onSubmit={(e) => {
+          e.preventDefault();
+          update({});
+        }}
       >
-        <form
-          className="tools"
-          onSubmit={(e) => {
-            e.preventDefault();
-            update({});
-          }}
-        >
-          <Filter
-            value={term}
-            set={setTerm}
-            placeholder="日期、球队或关键词"
-            maxLength={120}
-          />
-          <select
-            aria-label="最终状态"
-            value={p.status || ""}
-            onChange={(e) => update({ status: e.target.value })}
-          >
-            <option value="">全部状态</option>
-            {Object.keys({ ...o.counts, ...statusNames }).map((k) => (
-              <option key={k} value={k}>
-                {statusNames[k] || k}
-              </option>
-            ))}
-          </select>
-          <button className="primary">搜索</button>
-          {(p.q || p.status) && (
-            <button type="button" onClick={() => update({ status: "", q: "" })}>
-              重置
-            </button>
-          )}
-        </form>
-        <Receipts items={o.items} />
-        <Pager
-          total={o.total}
-          page={Number(p.page) || 1}
-          size={o.size}
-          onChange={(page) => update({ page, q: p.q || "" })}
+        <Filter
+          value={term}
+          set={setTerm}
+          placeholder="日期、球队或关键词"
+          maxLength={120}
         />
-      </Panel>
-    </>
+        <select
+          aria-label="最终状态"
+          value={p.status || ""}
+          onChange={(e) => update({ status: e.target.value })}
+        >
+          <option value="">全部状态</option>
+          {[...statuses].map((k) => (
+            <option key={k} value={k}>
+              {statusLabel(k)}
+            </option>
+          ))}
+        </select>
+        <button className="primary">搜索</button>
+        {(p.q || p.status) && (
+          <button type="button" onClick={() => update({ status: "", q: "" })}>
+            重置
+          </button>
+        )}
+      </form>
+      <Receipts items={o.items} />
+      <Pager
+        total={o.total}
+        page={Number(p.page) || 1}
+        size={o.size}
+        onChange={(page) => update({ page, q: p.q || "" })}
+      />
+    </Panel>
   );
 }
 

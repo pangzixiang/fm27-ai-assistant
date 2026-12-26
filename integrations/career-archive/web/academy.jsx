@@ -897,6 +897,10 @@ export function Academy({ d, p }) {
         <span>
           档案 {x.day}　
           {Object.entries(x.coverage)
+            .filter(
+              ([k, c]) =>
+                tab !== "overview" || k !== "youth" || c.day !== x.day,
+            )
             .map(
               ([k, c]) =>
                 teams[k] +

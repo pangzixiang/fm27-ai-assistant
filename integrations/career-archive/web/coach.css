@@ -15,31 +15,36 @@
   flex-wrap: wrap;
 }
 .coachBrief {
-  background: white;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  padding: 10px var(--panel);
-  gap: 1.3vw;
+  gap: 10px 18px;
   flex-wrap: wrap;
 }
+.briefHeading,
 .coachBrief a {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 0;
-  font-weight: 650;
+  gap: 6px;
+  font-weight: 600;
 }
-.coachBrief a:not(:first-child) {
+.briefHeading {
+  gap: 18px;
+}
+.coachBrief a {
+  padding: 6px 0;
+}
+.briefHeading a + a {
+  font-size: 13px;
+}
+.coachBrief > a {
   flex: 1 0 auto;
   font-size: 14px;
   color: var(--muted);
   border-left: 1px solid var(--line);
-  padding-left: 1.3vw;
+  padding-left: 16px;
 }
 .coachBrief strong {
   color: var(--ink);
   margin-left: auto;
-  font-size: 17px;
+  font-size: 16px;
 }
 .coachTop > span {
   color: var(--muted);
@@ -55,7 +60,7 @@
   padding: 9px 14px;
 }
 .coachTop nav a[aria-current] {
-  background: var(--ink);
+  background: var(--blue);
   color: white;
 }
 .coachSwitch {
@@ -405,44 +410,48 @@
     padding: 7px;
   }
 }
-@media (max-width: 1160px) {
+@container (max-width: 1020px) {
   .coachBrief {
     display: grid;
     grid-template-columns: auto 1fr 1fr;
-    gap: 4px 12px;
+    gap: 4px 22px;
   }
-  .coachBrief a:first-child {
+  .briefHeading {
     grid-column: 1/-1;
+    justify-content: space-between;
   }
-  .coachBrief a:not(:first-child) {
+  .coachBrief > a {
     padding: 0;
     border: none;
   }
+}
+@container (max-width: 690px) {
+  .coachBrief {
+    display: block;
+  }
+  .coachBrief > a {
+    padding-block: 6px;
+    font-size: 13px;
+  }
   .coachBrief strong {
-    font-size: 16px;
+    font-size: 15px;
   }
 }
 @media (max-width: 780px) {
   .coachResults {
     grid-template-columns: 1fr;
   }
-  .coachBrief {
-    display: block;
-  }
-  .coachBrief a:not(:first-child) {
-    padding: 8px 0;
-    border-top: 1px solid var(--line);
-  }
   .coachTop nav {
     width: 100%;
+    flex-wrap: wrap;
     gap: 0;
     justify-content: space-between;
   }
   .coachTop nav a {
-    padding: 10px 7px;
+    padding: 11px 2px;
     justify-content: center;
-    font-size: 14px;
-    flex: auto;
+    font-size: 13px;
+    flex: 1 0 max-content;
   }
   .coachSwitch button {
     font-size: 13px;

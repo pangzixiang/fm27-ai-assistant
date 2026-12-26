@@ -1,12 +1,5 @@
 import React, { useState } from "react";
-import {
-  CalendarDays,
-  ChevronDown,
-  Database,
-  Users,
-  LayoutGrid,
-  ArrowRightLeft,
-} from "lucide-react";
+import { ChevronDown, Check, AlertCircle, Database } from "lucide-react";
 import { Panel, Empty, Link, More, Filter, PlayerLink, Table } from "./common";
 import { labels, positions, depth, scoreAt, expiring } from "./depth.js";
 
@@ -37,12 +30,6 @@ const skills = {
   reflexes: "反应",
   one_on_ones: "一对一",
 };
-const nav = [
-  ["depth", "阵容深度", LayoutGrid],
-  ["players", "球员合同", Users],
-  ["fixtures", "赛程", CalendarDays],
-  ["offers", "报价", ArrowRightLeft],
-];
 function Mark({ n }) {
   return (
     <b
@@ -62,45 +49,28 @@ function best(p) {
     .sort((a, b) => p.ratings[b] - p.ratings[a]);
 }
 
-export function SaveHeader({ d, active }) {
+export function SaveStamp({ d }) {
   const s = d.save,
     live = d.connection?.day || d.board?.day;
   return (
-    <Panel className="saveHeader">
-      <div className="saveStamp">
-        <h2>
-          <Database size={19} />
-          {s.club}　{s.day}
-        </h2>
-        <small>
-          正式存档 ·{" "}
-          {new Date(s.saved).toLocaleString("zh-CN", {
-            timeZone: "Asia/Hong_Kong",
-            month: "2-digit",
-            day: "2-digit",
-            hour: "2-digit",
-            minute: "2-digit",
-            hour12: false,
-          })}{" "}
-          保存
-          {live && live !== s.day && " · 游戏上次回读 " + live}
-        </small>
-      </div>
-      <nav aria-label="存档内容">
-        {nav.map(([key, label, Icon]) => (
-          <Link
-            key={key}
-            to={key === "players" ? "squad" : "save"}
-            params={["depth", "players"].includes(key) ? {} : { tab: key }}
-            aria-current={active === key ? "page" : undefined}
-          >
-            <Icon size={16} />
-            {label}
-            {key !== "depth" && <span>{s[key].length}</span>}
-          </Link>
-        ))}
-      </nav>
-    </Panel>
+    <div className="saveStamp">
+      <span>
+        <Database size={15} aria-hidden="true" />
+        {s.club}　存档日 <time>{s.day}</time>
+      </span>
+      <time dateTime={s.saved}>
+        {new Date(s.saved).toLocaleString("zh-CN", {
+          timeZone: "Asia/Hong_Kong",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        })}{" "}
+        保存
+      </time>
+      {live && live !== s.day && <strong>游戏上次回读 {live}</strong>}
+    </div>
   );
 }
 
@@ -226,76 +196,75 @@ export function SavedRoster({ d, q, set }) {
             a.name.localeCompare(b.name, "zh"),
     );
   return (
-    <>
-      <SaveHeader d={d} active="players" />
-      <Panel
-        className="savedRoster"
-        title="球员与合同"
-        aside={
-          <Filter value={q} set={set} placeholder="球员、位置或外租球队" />
-        }
-      >
-        <div className="saveTools">
-          {Object.entries(scopes).map(([k, label]) => (
-            <button key={k} aria-pressed={filter === k} onClick={() => pick(k)}>
-              {label} {s.players.filter((p) => inScope(p, k)).length}
-            </button>
+    <Panel className="savedRoster">
+      <div className="rosterBar">
+        <Filter value={q} set={set} placeholder="球员、位置或外租球队" />
+        <More to="save">阵容深度</More>
+      </div>
+      <div className="saveTools">
+        {Object.entries(scopes).map(([k, label]) => (
+          <button key={k} aria-pressed={filter === k} onClick={() => pick(k)}>
+            {label} {s.players.filter((p) => inScope(p, k)).length}
+          </button>
+        ))}
+        <select
+          aria-label="按位置熟练度排序"
+          value={pos}
+          onChange={(e) => choose(e.target.value)}
+        >
+          <option value="">按擅长位置分组</option>
+          {positions.map((k) => (
+            <option key={k} value={k}>
+              {labels[k]}熟练度 ↓
+            </option>
           ))}
-          <select
-            aria-label="按位置熟练度排序"
-            value={pos}
-            onChange={(e) => choose(e.target.value)}
-          >
-            <option value="">按擅长位置分组</option>
-            {positions.map((k) => (
-              <option key={k} value={k}>
-                {labels[k]}熟练度 ↓
-              </option>
-            ))}
-          </select>
-        </div>
-        <p className="muted">
-          共 {rows.length} 人 ·
-          选位置可按熟练度排序。点姓名查看全部位置、左右脚和关键属性。
-        </p>
-        <Table
-          cols={[
-            "球员",
-            "位置熟练度 / 20",
-            "年龄 · 身高",
-            "左脚 / 右脚",
-            "合同到期",
-          ]}
-          rows={rows.map((p) => [
-            <>
-              <PlayerLink id={p.id}>{p.name}</PlayerLink>
+        </select>
+      </div>
+      {q.trim() && <small role="status">匹配 {rows.length} 人</small>}
+      <Table
+        cols={[
+          "球员",
+          "位置熟练度 / 20",
+          "年龄 · 身高",
+          "左脚 / 右脚",
+          "合同到期",
+        ]}
+        rows={rows.map((p) => [
+          <>
+            <PlayerLink id={p.id}>{p.name}</PlayerLink>
+            {(p.group !== filter || p.other || p.loanEnd) && (
               <small>
-                {groups[p.group]} {p.other || ""}
-                {p.loanEnd && " · 租期至 " + p.loanEnd}
+                {[
+                  p.group !== filter && groups[p.group],
+                  p.other,
+                  p.loanEnd && "租期至 " + p.loanEnd,
+                ]
+                  .filter(Boolean)
+                  .join("　")}
               </small>
-            </>,
-            <div className="posList">
-              {(pos
-                ? [pos]
-                : best(p)
-                    .filter((k) => p.ratings[k] >= 12)
-                    .slice(0, 3)
-              ).map((k) => (
-                <span key={k}>
-                  {labels[k]} <Mark n={p.ratings[k]} />
-                </span>
-              ))}
-            </div>,
-            <>
-              {p.age != null ? p.age + " 岁" : "—"}
-              <small>{p.height && p.height + " cm"}</small>
-            </>,
-            (p.left ?? "–") + " / " + (p.right ?? "–"),
-            <Contract p={p} day={s.day} />,
-          ])}
-        />
-      </Panel>
-    </>
+            )}
+          </>,
+          <div className="posList">
+            {(pos
+              ? [pos]
+              : best(p)
+                  .filter((k) => p.ratings[k] >= 12)
+                  .slice(0, 3)
+            ).map((k) => (
+              <span key={k}>
+                {labels[k]} <Mark n={p.ratings[k]} />
+              </span>
+            ))}
+          </div>,
+          <>
+            {p.age != null ? p.age + " 岁" : "—"}
+            <small>{p.height && p.height + " cm"}</small>
+          </>,
+          (p.left ?? "–") + " / " + (p.right ?? "–"),
+          <Contract p={p} day={s.day} />,
+        ])}
+      />
+    </Panel>
   );
 }
 
@@ -318,11 +287,10 @@ function Pitch({ s, plan }) {
   const changed = plan.slots.some((v) => v.ip !== v.oop);
   const bench = s.bench.map((id) => people.get(id)).filter(Boolean);
   return (
-    <Panel
-      className="saveXI"
-      title="存档首发"
-      aside={
-        changed ? (
+    <section className="saveXI">
+      <div className="title">
+        <h2>首发站位</h2>
+        {changed ? (
           <div className="saveTools">
             {["ip", "oop"].map((k) => (
               <button
@@ -336,9 +304,8 @@ function Pitch({ s, plan }) {
           </div>
         ) : (
           <small>有球与无球站位相同</small>
-        )
-      }
-    >
+        )}
+      </div>
       <div className="savePitch" aria-label="存档首发站位">
         <svg
           aria-hidden="true"
@@ -379,7 +346,7 @@ function Pitch({ s, plan }) {
         })}
       </div>
       <h3>
-        存档替补 <small>{bench.length} 人</small>
+        替补 <small>{bench.length} 人</small>
       </h3>
       <div className="saveNames">
         {bench.map((p) => (
@@ -388,10 +355,8 @@ function Pitch({ s, plan }) {
           </PlayerLink>
         ))}
       </div>
-      <p className="muted">
-        数字为该位置的熟练度。首发和替补取自保存时的战术名单，比赛报名以赛前为准。
-      </p>
-    </Panel>
+      <p className="muted">数字为位置熟练度，首发和替补以赛前报名为准。</p>
+    </section>
   );
 }
 
@@ -414,6 +379,7 @@ function Depth({ s }) {
   );
   const gaps = rows.filter((r) => r.missing);
   const promoted = !youth && gaps.length ? depth(s, plan, min, true) : null;
+  const gain = promoted ? promoted.first + promoted.second - first - second : 0;
   const nameList = (list, r) =>
     list.map((p) => (
       <span key={p.id}>
@@ -424,13 +390,12 @@ function Depth({ s }) {
       </span>
     ));
   return (
-    <>
+    <Panel className="saveReport">
       <div className="saveFormation">
         {s.plans.length === 1 ? (
           <b>{plan.name || "一线队阵型"}</b>
         ) : (
-          <label>
-            按阵型试算{" "}
+          <>
             <select
               aria-label="阵型"
               value={n}
@@ -441,35 +406,37 @@ function Depth({ s }) {
                   槽 {t.index + 1} · {t.name}
                 </option>
               ))}
-            </select>{" "}
+            </select>
             <small>存档未标明启用槽位</small>
-          </label>
+          </>
         )}
-        <More to="transfers">查看转会与引援</More>
+        <div className="saveLinks">
+          <More to="squad">球员与合同</More>
+          <More to="transfers">转会</More>
+        </div>
       </div>
       <div className="saveLayout">
-        <Pitch s={s} plan={plan} />
-        <Panel
-          className="saveDepth"
-          title="阵容深度"
-          aside={
+        <section className="saveDepth">
+          <div className="title">
+            <h2>两套阵容试算</h2>
             <small>
-              一线队 {s.players.filter((p) => p.first).length} 人 · 外租{" "}
+              一线队 {s.players.filter((p) => p.first).length} 人　外租{" "}
               {s.players.filter((p) => p.group === "loanOut").length} 人
             </small>
-          }
-        >
+          </div>
           <div className="saveTools">
-            <span>最低熟练度</span>
-            {[12, 15, 18, 20].map((x) => (
-              <button
-                key={x}
-                aria-pressed={x === min}
-                onClick={() => setMin(x)}
-              >
-                {x}
-              </button>
-            ))}
+            <div className="depthMinimum" role="group" aria-label="最低熟练度">
+              <span>最低熟练度</span>
+              {[12, 15, 18, 20].map((x) => (
+                <button
+                  key={x}
+                  aria-pressed={x === min}
+                  onClick={() => setMin(x)}
+                >
+                  {x}
+                </button>
+              ))}
+            </div>
             <label>
               <input
                 type="checkbox"
@@ -484,56 +451,46 @@ function Depth({ s }) {
             aria-live="polite"
             data-short={gaps.length > 0}
           >
+            <strong>
+              {gaps.length ? <AlertCircle size={18} /> : <Check size={18} />}
+              {gaps.length
+                ? "还缺 " + (22 - first - second) + " 人"
+                : "两套均可配齐"}
+            </strong>
             <div>
               <span>
-                首套 <b>{first}</b> / 11
+                首套 <b>{first}</b>/11
               </span>
               <span>
-                轮换 <b>{second}</b> / 11
+                轮换 <b>{second}</b>/11
               </span>
             </div>
-            <strong>
-              {gaps.length
-                ? "两套阵容还缺 " + (22 - first - second) + " 人"
-                : "两套阵容均可配齐"}
-            </strong>
-            {gaps.length > 0 && (
-              <div>
-                {gaps.map((r) => (
-                  <span key={r.label}>
-                    {r.label}缺 {r.missing} 人
-                  </span>
-                ))}
-              </div>
-            )}
-            {promoted && (
+            {gain > 0 && (
               <small>
-                计入梯队后
-                {promoted.first + promoted.second === 22
+                计入其他梯队后
+                {first + second + gain === 22
                   ? "可补齐两套阵容"
-                  : "仍缺" +
-                    promoted.rows
-                      .filter((r) => r.missing)
-                      .map((r) => r.label + " " + r.missing + " 人")
-                      .join("、")}
+                  : "可多补 " + gain + " 人"}
               </small>
             )}
           </div>
           <div className="depthLine depthLabels">
-            <span>位置 / 每套席位</span>
+            <span>位置 / 每套人数</span>
             <span>达标</span>
-            <span>两套分配</span>
+            <span>分配</span>
             <span />
           </div>
           {rows.map((r) => (
             <details key={r.label} className="depthGroup">
               <summary className="depthLine">
                 <span>
-                  {r.label} <small>× {r.need}</small>
+                  {r.label} {r.need > 1 && <small>× {r.need}</small>}
                 </span>
                 <span>{r.choices.length} 人</span>
                 <b data-short={r.missing > 0}>
-                  {r.missing ? "缺 " + r.missing + " 人" : "已覆盖"}
+                  {r.missing
+                    ? "缺 " + r.missing + " 人"
+                    : r.primary.length + r.cover.length + " / " + 2 * r.need}
                 </b>
                 <ChevronDown size={15} />
               </summary>
@@ -581,11 +538,12 @@ function Depth({ s }) {
             </details>
           ))}
           <p className="muted">
-            展开查看人选。两阶段站位不同取较低分，每人只占一个席位，外租不计。按位置试排，未计伤停、报名限制和球员实力差距。
+            有球和无球取较低分，每人只占一席。不含外租，未计伤停、报名和实力差距。
           </p>
-        </Panel>
+        </section>
+        <Pitch s={s} plan={plan} />
       </div>
-    </>
+    </Panel>
   );
 }
 
@@ -593,10 +551,12 @@ export function SaveOffers({ s }) {
   const names = { buy: "买入", sell: "卖出", loanIn: "租入", loanOut: "租出" };
   return (
     <Panel
-      title="存档中的报价"
+      id="offers"
+      className="saveOffers reviewPage"
+      title="在谈报价"
       aside={
         <small>
-          {s.day} · {s.offers.length} 份
+          存档日 {s.day}　{s.offers.length} 份
         </small>
       }
     >
@@ -604,7 +564,7 @@ export function SaveOffers({ s }) {
         <Empty>本次存档未读到涉及本队的在谈报价。</Empty>
       ) : (
         <>
-          <p className="muted">在谈报价单列，未计入赛季成交。</p>
+          <p className="muted">以下报价尚未计入赛季成交。</p>
           <Table
             cols={["意向", "球员", "对方俱乐部", "阶段"]}
             rows={s.offers.map((o) => [
@@ -622,8 +582,7 @@ export function SaveOffers({ s }) {
 }
 
 export function Save({ d, p }) {
-  const s = d.save,
-    tab = ["fixtures", "offers"].includes(p.tab) ? p.tab : "depth";
+  const s = d.save;
   if (!s)
     return (
       <Panel>
@@ -634,29 +593,32 @@ export function Save({ d, p }) {
     );
   return (
     <>
-      <SaveHeader d={d} active={tab} />
-      {tab === "depth" ? (
+      {p.tab !== "fixtures" ? (
         <Depth s={s} />
-      ) : tab === "offers" ? (
-        <SaveOffers s={s} />
       ) : (
         <Panel
-          title="一线队赛程"
+          className="saveFixtures"
+          title="一线队后续比赛"
           aside={<small>已排定 {s.fixtures.length} 场</small>}
         >
-          <Table
-            cols={["比赛日", "场地", "对手"]}
-            rows={s.fixtures.map((f) => [
-              f.day,
-              { home: "主场", away: "客场", neutral: "中立场" }[f.venue],
-              f.opponent,
-            ])}
-          />
+          {s.fixtures.length ? (
+            <Table
+              cols={["比赛日", "场地", "对手"]}
+              rows={s.fixtures.map((f) => [
+                f.day,
+                { home: "主场", away: "客场", neutral: "中立场" }[f.venue],
+                f.opponent,
+              ])}
+            />
+          ) : (
+            <Empty>这次存档中暂无已知对手的后续比赛。</Empty>
+          )}
         </Panel>
       )}
-      <p className="muted">
-        数据来自 FM27 {s.build}{" "}
-        存档，球员中文名沿用同一生涯的回读记录。游戏未保存的变动会在下次存档后更新。
+      <p className="muted saveSource">
+        FM27 {s.build} 正式存档。
+        {p.tab !== "fixtures" && "中文名来自本生涯的游戏回读。"}
+        未保存的变动将在下次存档后更新。
       </p>
     </>
   );

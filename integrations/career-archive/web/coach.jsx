@@ -47,14 +47,16 @@ export function CoachBrief({ d }) {
   };
   return (
     <section className="coachBrief">
-      <Link to="coach">
-        <ChartNoAxesCombined size={20} />
-        助教分析{stale(d) && <small>{a.day}</small>}
-      </Link>
-      <Link to="academy">
-        青训中心
-        <ChevronRight size={15} />
-      </Link>
+      <div className="briefHeading">
+        <Link to="coach">
+          <ChartNoAxesCombined size={20} />
+          助教分析{stale(d) && <small>{a.day}</small>}
+        </Link>
+        <Link to="academy">
+          青训中心
+          <ChevronRight size={15} />
+        </Link>
+      </div>
       {Object.entries(hints).map(([tab, [title, value]]) => (
         <Link
           key={tab}
@@ -566,13 +568,13 @@ const reasonNames = {
   role: "有球个人训练效果低",
   focus: "附加训练效果低",
 };
-export function PlayerToday({ board, row }) {
+export function PlayerToday({ board, row, showName = true }) {
   const s = row.selection,
     plan = row.plan;
   return (
     <Panel
       className="coachPlayer"
-      title={row.name}
+      title={showName ? row.name : "当日状态"}
       aside={
         <More to="coach" params={{ tab: "lineup" }}>
           选人与轮换

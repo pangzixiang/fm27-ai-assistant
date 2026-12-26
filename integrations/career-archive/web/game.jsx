@@ -212,7 +212,7 @@ export function GameControl({ view, setPending, refresh }) {
         </div>
         <div className="gameHint">
           {hint}
-          {game?.paused === false && view !== "dispatch" && (
+          {game?.paused === false && view === "coach" && (
             <Link to="dispatch">前往续接</Link>
           )}
         </div>

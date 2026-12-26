@@ -171,8 +171,20 @@ export function TransferLedger({ d, p, select }) {
           ))}
         </select>
       </div>
+      <div className="transferLinks">
+        {p.season && p.club && (
+          <More to="season" params={{ club: p.club, season: p.season }}>
+            赛季详情
+          </More>
+        )}
+        {d.save && <a href="#offers">在谈报价 {d.save.offers.length}</a>}
+        <a href="#targets">候选对比</a>
+        <a href="#actions">转会操作</a>
+        <a href="#windows">历史窗口</a>
+        <a href="#changes">名单变化</a>
+      </div>
       <p className="muted">
-        按已归档的签约统计。缺少转会日时按确认日分季。点「买入」或「卖出」筛选。
+        按转会日分季，日期不详时取确认日。可按买入或卖出筛选。
       </p>
       {visible.length ? (
         visible.map((g) => <Period key={g.key} group={g} />)
@@ -191,17 +203,6 @@ export function TransferLedger({ d, p, select }) {
           <ChevronDown size={16} aria-hidden="true" />
         </button>
       )}
-      <div className="transferLinks">
-        {p.season && p.club && (
-          <More to="season" params={{ club: p.club, season: p.season }}>
-            赛季详情
-          </More>
-        )}
-        <a href="#targets">候选对比</a>
-        <a href="#actions">转会操作</a>
-        <a href="#windows">报价快照</a>
-        <a href="#changes">名单变化</a>
-      </div>
     </section>
   );
 }

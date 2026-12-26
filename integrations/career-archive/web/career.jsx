@@ -204,31 +204,39 @@ export function Home({ d, p }) {
           </Link>
         </Panel>
       </div>
-      {d.save && (
-        <Link to="save" className="panel saveHome">
-          <b>存档快照</b>
-          <span>
-            {d.save.day}　{d.save.count} 名球员
-          </span>
-          <strong>
-            当前阵容与深度 <ChevronRight size={17} />
-          </strong>
-        </Link>
+      {(upcoming || d.save || d.coach) && (
+        <section className="panel homeBrief">
+          {(upcoming || d.save) && (
+            <div className="next">
+              {upcoming && (
+                <>
+                  <CalendarDays size={18} aria-hidden="true" />
+                  <strong>下场</strong>
+                  <time>{game.date}</time>
+                  <b>{game.opponent}</b>
+                  <span>
+                    {game.competition}　
+                    {{ home: "主场", away: "客场" }[game.venue] || game.venue}
+                  </span>
+                  <More to="tactics">备战</More>
+                </>
+              )}
+              {d.save && (
+                <div className="saveHome">
+                  <More to="save" params={{ tab: "fixtures" }}>
+                    赛程
+                  </More>
+                  <More to="save">阵容深度</More>
+                  <small>
+                    存档 {d.save.day}　{d.save.count} 人
+                  </small>
+                </div>
+              )}
+            </div>
+          )}
+          <CoachBrief d={d} />
+        </section>
       )}
-      {upcoming && (
-        <div className="next">
-          <CalendarDays size={19} />
-          <strong>下场计划</strong>
-          <span>{game.date}</span>
-          <b>{game.opponent}</b>
-          <span>
-            {game.competition}　
-            {{ home: "主场", away: "客场" }[game.venue] || game.venue}
-          </span>
-          <More to="tactics">备战</More>
-        </div>
-      )}
-      <CoachBrief d={d} />
       <div className="grid bodyGrid">
         <Panel title="比赛记录" aside={results.control}>
           <div className="matchSearch">

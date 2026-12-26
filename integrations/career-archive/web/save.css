@@ -1,11 +1,13 @@
-/* Save dates stay visible across the depth, roster, schedule and offers pages. */
 .saveStamp,
-.saveStamp h2,
-.saveHome,
-.saveHome strong,
+.saveStamp span,
 .saveFormation,
 .saveTools,
+.rosterBar,
+.depthMinimum,
+.saveLinks,
 .saveNames,
+.saveVerdict,
+.saveVerdict strong,
 .saveVerdict > div,
 .posList,
 .depthNames,
@@ -16,77 +18,57 @@
   gap: 8px;
   flex-wrap: wrap;
 }
-.saveHome {
-  padding: 13px var(--panel);
-  gap: 8px 18px;
-  font-size: 14px;
-}
-.saveHome span {
-  color: var(--muted);
-}
-.saveHome strong {
-  margin-left: auto;
-  gap: 2px;
-}
-.saveHeader {
-  padding: 0;
-  display: flex;
-  align-items: stretch;
-  justify-content: space-between;
-  flex-wrap: wrap;
-}
 .saveStamp {
-  padding: 14px var(--panel);
-  align-items: start;
-  flex-direction: column;
-  gap: 3px;
+  color: var(--muted);
+  font-size: 13px;
+  gap: 2px 16px;
 }
-.saveStamp h2 svg {
+.saveStamp span {
+  color: var(--ink);
+  font-weight: 600;
+  gap: 5px;
+}
+.saveStamp svg {
   color: var(--blue);
 }
-.saveHeader nav {
-  display: flex;
-  align-items: stretch;
-  padding: 0 10px;
-  gap: 4px;
+.saveStamp strong {
+  color: #994511;
 }
-.saveHeader nav a {
-  border-bottom: 3px solid transparent;
-  border-radius: 0;
-  gap: 6px;
+.saveSource {
+  margin: 10px auto 0;
+}
+.saveFormation,
+.rosterBar {
+  gap: 10px 16px;
   font-size: 14px;
-  padding: 12px;
-}
-.saveHeader nav a[aria-current] {
-  background: #eff6ff;
-  border-color: var(--blue);
-}
-.saveHeader nav span {
-  font-weight: 500;
-  font-size: 13px;
+  margin-bottom: 16px;
 }
 .saveFormation {
-  justify-content: space-between;
-  font-size: 14px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 16px;
 }
-.saveFormation > label,
-.saveFormation select {
-  max-width: 100%;
-}
-.saveFormation b {
-  color: #364e6f;
-}
-.saveFormation + .saveLayout {
-  margin-top: 10px;
+.saveLinks {
+  margin-left: auto;
+  gap: 16px;
 }
 .saveLayout {
   display: grid;
-  gap: var(--gap);
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.06fr);
+  gap: var(--panel);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
   align-items: start;
 }
-.saveLayout .panel > .title {
-  margin-bottom: 13px;
+.saveDepth {
+  grid-column: 2;
+  padding-left: var(--panel);
+  border-left: 1px solid var(--line);
+}
+.saveXI {
+  grid-column: 1;
+  grid-row: 1;
+}
+.saveLayout .title {
+  min-height: 34px;
+  margin-bottom: 12px;
 }
 .saveLayout .muted {
   margin: 12px 0 0;
@@ -98,7 +80,7 @@
   align-items: center;
   gap: 16px;
   background: repeating-linear-gradient(0deg, #12614e 0 10%, #146954 10% 20%);
-  border-radius: 13px;
+  border-radius: 6px;
   padding: 22px 13px;
   min-height: 450px;
 }
@@ -145,11 +127,13 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
-  border-radius: 6px;
-  box-shadow: 0 2px 4px #00372355;
+  border-radius: 4px;
   padding: 4px 8px;
   font-weight: 650;
   font-size: 14px;
+}
+.pitchRow a:focus-visible {
+  outline-color: white;
 }
 .pitchRow a:hover {
   background: #dcf8eb;
@@ -164,7 +148,7 @@
   min-width: 26px;
   text-align: center;
   padding: 2px 4px;
-  border-radius: 5px;
+  border-radius: 3px;
   font-size: 13px;
   line-height: 1.35;
   text-shadow: none;
@@ -183,6 +167,9 @@
   font-size: 13px;
   gap: 6px;
 }
+.depthMinimum {
+  gap: 5px;
+}
 .saveTools select,
 .saveTools label {
   margin-left: auto;
@@ -200,6 +187,8 @@
 }
 .saveTools button {
   padding: 6px 10px;
+  min-height: 34px;
+  justify-content: center;
   font-weight: 600;
 }
 .saveTools button[aria-pressed="true"] {
@@ -208,37 +197,36 @@
   color: white;
 }
 .saveVerdict {
-  background: #eaf8f3;
-  margin: 14px 0;
-  padding: 12px 16px;
-  border-radius: 10px;
+  border-block: 1px solid var(--line);
+  margin: 14px 0 8px;
+  padding: 13px 0;
   font-size: 14px;
-  color: #085841;
-}
-.saveVerdict[data-short="true"] {
-  background: #fff4e5;
-  color: #843c0e;
+  color: var(--muted);
+  justify-content: space-between;
 }
 .saveVerdict b {
-  font-size: 22px;
+  color: var(--ink);
+  font-size: 20px;
   line-height: 1.3;
+  margin-right: 2px;
 }
-.saveVerdict small,
-.saveVerdict strong,
 .saveBio b,
 .savedRoster td small {
   display: block;
 }
 .saveVerdict > div {
-  column-gap: 18px;
+  gap: 14px;
 }
 .saveVerdict strong {
-  margin: 4px 0 2px;
+  gap: 5px;
+  color: #08644e;
   font-size: 16px;
 }
+.saveVerdict[data-short="true"] strong {
+  color: #9a4010;
+}
 .saveVerdict small {
-  margin-top: 6px;
-  color: inherit;
+  flex-basis: 100%;
 }
 .depthLine {
   display: grid;
@@ -249,7 +237,8 @@
   font-size: 14px;
 }
 .depthLine > :nth-child(3) {
-  text-align: center;
+  text-align: right;
+  margin-right: 8px;
 }
 .depthLabels {
   color: var(--muted);
@@ -268,21 +257,21 @@
 .depthGroup summary {
   padding: 9px 0;
 }
+.depthGroup summary:hover,
+.depthGroup[open] summary {
+  color: var(--blue);
+  background: #f4f8fd;
+}
 .depthGroup[open] summary {
   margin-bottom: 0;
 }
 .depthLine b {
   color: #08644e;
-  background: #e8f7f2;
-  border-radius: 6px;
   font-size: 13px;
 }
 .depthLine b[data-short="true"],
 .expires {
   color: #9a4010;
-}
-.depthLine b[data-short="true"] {
-  background: #fff0df;
 }
 .depthNames {
   font-size: 13px;
@@ -303,9 +292,8 @@
   gap: 10px 16px;
 }
 .saveBio {
-  padding: 14px;
-  border-radius: 10px;
-  background: var(--ground);
+  border-block: 1px solid var(--line);
+  padding: 14px 0;
 }
 .saveRatings > div {
   border-bottom: 1px solid var(--line);
@@ -318,6 +306,16 @@
 .savedRoster .filter {
   width: min(100%, 265px);
 }
+.rosterBar .more {
+  margin-left: auto;
+}
+.savedRoster small[role="status"] {
+  display: block;
+  margin-top: 10px;
+}
+.savedRoster .saveTools {
+  margin-bottom: 12px;
+}
 .savedRoster td small {
   margin-top: 3px;
 }
@@ -328,26 +326,22 @@
 .posList span {
   white-space: nowrap;
 }
-@media (max-width: 1160px) {
-  .saveHeader nav {
-    padding: 0;
-    width: 100%;
-    border-top: 1px solid var(--line);
-    overflow: hidden;
-    border-radius: 0 0 15px 15px;
-  }
-  .saveHeader nav a {
-    justify-content: center;
-    flex: 1;
-    padding: 11px 3px;
-  }
-}
-@media (max-width: 820px) {
+@container (max-width: 750px) {
   .saveLayout {
     grid-template-columns: minmax(0, 1fr);
   }
-  .saveTools label {
-    margin-left: 0;
+  .saveXI,
+  .saveDepth {
+    grid-column: 1;
+    grid-row: auto;
+  }
+  .saveDepth {
+    padding-left: 0;
+    border-left: 0;
+  }
+  .saveXI {
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
   }
   .saveXI h3 {
     margin-top: 10px;
@@ -356,6 +350,8 @@
     min-height: 365px;
     gap: 10px;
   }
+}
+@container (max-width: 760px) {
   .savedRoster :is(table, tbody) {
     display: block;
   }
@@ -399,22 +395,65 @@
   }
 }
 @media (max-width: 560px) {
-  .saveHeader nav a {
-    flex-direction: column;
-    gap: 3px;
+  .saveStamp {
+    font-size: 12px;
+    gap: 2px 10px;
+  }
+  .saveFormation {
+    gap: 8px 12px;
+    padding-bottom: 12px;
+    margin-bottom: 12px;
+  }
+  .rosterBar {
+    gap: 8px;
+  }
+  .rosterBar .filter {
+    flex: 1;
+    min-width: 0;
+    width: auto;
     font-size: 13px;
   }
-  .saveHeader nav a:nth-child(-n + 2) {
-    flex: 1.3;
+  .saveFormation select,
+  .saveTools select {
+    width: 100%;
   }
-  .saveHeader nav span {
-    display: none;
+  .saveTools select {
+    margin-top: 3px;
   }
-  .saveStamp small {
+  .saveTools label {
+    min-height: 34px;
+  }
+  .depthMinimum {
+    gap: 3px;
+  }
+  .depthMinimum > span {
+    margin-right: 3px;
+  }
+  .saveTools button {
+    padding: 6px 8px;
+    min-height: 36px;
+  }
+  .saveLinks {
+    gap: 10px;
+  }
+  .saveFormation small {
     font-size: 12px;
   }
-  .saveHome {
+  .saveDepth .title small {
+    font-size: 12px;
+  }
+  .saveVerdict strong {
+    font-size: 14px;
+  }
+  .saveVerdict > div {
     font-size: 13px;
+    gap: 8px;
+  }
+  .saveVerdict b {
+    font-size: 17px;
+  }
+  .saveBio {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .savePitch {
     padding: 18px 6px;
@@ -451,11 +490,13 @@
   .saveRatings small {
     font-size: 11px;
   }
-  .saveTools select {
-    margin-left: 0;
+  .saveFixtures td {
+    min-width: 0;
   }
-  .savedRoster .title .filter {
-    width: 100%;
-    font-size: 14px;
+  .saveFixtures td:nth-child(-n + 2) {
+    white-space: nowrap;
+  }
+  .saveFixtures td:last-child {
+    overflow-wrap: anywhere;
   }
 }

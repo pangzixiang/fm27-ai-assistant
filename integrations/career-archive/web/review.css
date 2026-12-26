@@ -19,9 +19,9 @@
 }
 .reviewNav {
   background: white;
-  padding: 9px;
+  padding: 5px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius);
   gap: 2px;
 }
 .reviewNav a {
@@ -161,10 +161,6 @@
   }
 }
 @media (max-width: 560px) {
-  .coachTop nav {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   .reviewNav a {
     font-size: 13px;
     padding-inline: 3px;

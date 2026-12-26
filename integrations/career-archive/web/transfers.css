@@ -155,9 +155,8 @@
 }
 .transferLinks {
   font-size: 14px;
-  padding-top: 13px;
-  gap: 8px 22px;
-  border-top: 1px solid var(--line);
+  padding: 8px 0;
+  gap: 6px 20px;
 }
 .transferLedger .transferEarlier:hover {
   color: white;
@@ -168,6 +167,19 @@
 }
 .transferEarlier[aria-expanded="true"] svg {
   transform: rotate(180deg);
+}
+@container (max-width: 510px) {
+  .transferLinks {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0 6px;
+    font-size: 13px;
+  }
+  .transferLinks a {
+    padding-block: 7px;
+    text-align: center;
+    justify-content: center;
+  }
 }
 @media (min-width: 760px) {
   .transferCard:only-child {

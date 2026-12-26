@@ -40,8 +40,33 @@ try {
         }
         if (view === "save" && params.has("empty"))
           return route.fulfill({ json: { ...pages.save, save: null } });
+        if (view === "save" && params.has("noPlan"))
+          return route.fulfill({
+            json: {
+              ...pages.save,
+              connection: { day: "2099-01-01" },
+              save: { ...pages.save.save, plans: [] },
+            },
+          });
+        if (view === "squad" && params.has("empty"))
+          return route.fulfill({ json: { ...pages.squad, save: null } });
         if (view === "coach" && params.has("empty"))
           return route.fulfill({ json: { ...pages.coach, coach: null } });
+        if (view === "player" && params.has("single"))
+          return route.fulfill({
+            json: {
+              squads: [],
+              appearances: [],
+              matches: [],
+              related: [],
+              profiles: [
+                {
+                  day: "2030-02-12",
+                  body: { name: "测试球员", attributes: { 速度: 16 } },
+                },
+              ],
+            },
+          });
         if (view === "player" && pages.coach.coach) {
           const { roster, feedback } = pages.coach.coach;
           const row = roster.find((r) => String(r.id) === params.get("id"));
@@ -71,10 +96,11 @@ try {
                 status: "unknown",
                 tokens: { "screen-0": "test" },
               },
-              action: "start",
+              action: "exit",
               csrf: "test",
               revision: 1,
-              paused: true,
+              running: true,
+              paused: false,
             },
           });
         if (!pages[key]) failures.push([width, view, "missing test data"]);
@@ -96,7 +122,7 @@ try {
       const info = await page.evaluate(() => {
         const problems = [];
         for (const node of document.querySelectorAll(
-          "main, section, .grid, .title, .tools, .teams, .fixture, .panel, .hero, .score, header, .results, .tenure, .receipt summary,nav,.coachTop,.coachBrief,.coachBrief a,.coachSwitch,.goalRow,.periodGames a,.coachMetrics > div,.coachOption,.coachWeek > div,.mailEntry,.coachTable .scroll,.reviewNav,.reviewPage,.reviewPage .scroll,.reviewSelect,.reviewEvent,.reviewLine,.reviewAdvice,.planResult summary,.yheader,.ystamp,.yfacts,.ynotes,.ycall,.cupSummary,.cupLatest,.cupRecord,.cupSchedule,.cupSchedule > div,.cupName,.cupDetails,.competition,.matchMeta,.matchSearch,.date,.transferHeading,.transferLine,.transferCard,.transferGrid,.transferPrice,.transferTotals,.transferLinks,.saveHeader,.saveDepth,.savedRoster,.saveRatings,.depthGroup summary,.saveHome,.saveLayout,.pitchRow,.saveVerdict",
+          "main, section, .grid, .title, .tools, .teams, .fixture, .panel, .hero, .score, header, .results, .tenure, .receipt summary,nav,.coachTop,.coachBrief,.coachBrief a,.coachSwitch,.goalRow,.periodGames a,.coachMetrics > div,.coachOption,.coachWeek > div,.mailEntry,.coachTable .scroll,.reviewNav,.reviewPage,.reviewPage .scroll,.reviewSelect,.reviewEvent,.reviewLine,.reviewAdvice,.planResult summary,.yheader,.ystamp,.yfacts,.ynotes,.ycall,.cupSummary,.cupLatest,.cupRecord,.cupSchedule,.cupSchedule > div,.cupName,.cupDetails,.competition,.matchMeta,.matchSearch,.date,.transferHeading,.transferLine,.transferCard,.transferGrid,.transferPrice,.transferTotals,.transferLinks,.pageHeading,.saveStamp,.saveFormation,.saveLinks,.depthMinimum,.saveTools,.rosterBar,.saveFixtures .scroll,.saveOffers .scroll,.saveDepth,.savedRoster,.saveRatings,.depthGroup summary,.saveHome,.saveLayout,.pitchRow,.saveVerdict",
         )) {
           if (
             !node.clientWidth ||
@@ -120,8 +146,43 @@ try {
       if (info[0] > width || info[1].length || info[2])
         failures.push([width, view, info[0], info[1].slice(0, 3), info[2]]);
     }
+    async function navigate(href) {
+      if (width <= 980) {
+        await page.locator(".bottom button").click();
+        const menu = page.locator(".side.open nav");
+        await menu.waitFor();
+        const box = await menu.boundingBox();
+        assert.ok(box.y + box.height < 600);
+        assert.ok(
+          await menu.evaluate((node) => node.scrollWidth <= node.clientWidth),
+        );
+      }
+      await page.locator('.side [href="' + href + '"]').click();
+      assert.equal(
+        await page.locator(".side [aria-current]").getAttribute("href"),
+        href,
+      );
+    }
     await page.goto(url);
     await check("home");
+    assert.equal(
+      await page.locator('main a[href="?view=dispatch"]').count(),
+      1,
+    );
+    assert.equal(
+      await page.locator(".side nav a").count(),
+      new Set(
+        await page
+          .locator(".side nav a")
+          .evaluateAll((links) => links.map((a) => a.href)),
+      ).size,
+    );
+    if (width <= 980) {
+      await page.locator(".bottom button").click();
+      await page.keyboard.press("Escape");
+      assert.equal(await page.locator(".side.open").count(), 0);
+      assert.equal(await page.locator("main[inert]").count(), 0);
+    }
     assert.ok(await page.locator(".hero").isVisible());
     const rect = await page.locator(".hero").boundingBox();
     console.log(
@@ -464,8 +525,7 @@ try {
       "transfers",
       "goals",
     ]) {
-      if (width <= 980) await page.locator(".bottom button").click();
-      await page.locator('.side [href="?view=' + view + '"]').click();
+      await navigate("?view=" + view);
       await check(view);
       if (view === "save" && pages.save.save?.plans.length) {
         const s = pages.save.save;
@@ -483,24 +543,84 @@ try {
           await controls.getByLabel("含其他梯队").click();
           await check("depth-" + level);
         }
-        const tabs = page.getByRole("navigation", { name: "存档内容" });
-        await tabs.getByText("赛程").click();
+        assert.equal(await page.locator("h1").innerText(), "阵容深度");
+        assert.equal(
+          await page.locator(".saveStamp time").first().innerText(),
+          s.day,
+        );
+        assert.equal(
+          await page.locator('nav[aria-label="存档内容"]').count(),
+          0,
+        );
+        if (width <= 820) {
+          const result = await page.locator(".saveVerdict").boundingBox();
+          const pitch = await page.locator(".savePitch").boundingBox();
+          assert.ok(result.y + result.height < pitch.y);
+          assert.ok(result.y + result.height < 600);
+        }
+        const changed = s.plans.findIndex((t) =>
+          t.slots.some((slot) => slot.ip !== slot.oop),
+        );
+        if (changed >= 0) {
+          if (s.plans.length > 1)
+            await page
+              .getByLabel("阵型", { exact: true })
+              .selectOption(String(changed));
+          const xi = page.locator(".saveXI");
+          const attack = await xi.locator(".savePitch").innerText();
+          await xi.getByRole("button", { name: "无球" }).click();
+          await check("shape-without-ball");
+          await xi.getByRole("button", { name: "有球" }).click();
+          assert.equal(await xi.locator(".savePitch").innerText(), attack);
+        }
+        await navigate("?view=save&tab=fixtures");
         await check("save-fixtures");
+        assert.equal(await page.locator("h1").innerText(), "赛程");
         assert.equal(
           await page.locator("main tbody tr").count(),
           s.fixtures.length,
         );
-        await tabs.getByText("报价").click();
+        await page.goBack();
+        await check("back-to-save");
+        assert.ok(await controls.isVisible());
+        await page.goto(url + "?view=save&tab=offers");
         await check("save-offers");
+        assert.equal(new URL(page.url()).search, "?view=transfers");
+        assert.equal(new URL(page.url()).hash, "#offers");
+        assert.equal(await page.locator("#offers").count(), 1);
         assert.equal(
-          await page.locator("main tbody tr").count(),
-          s.offers.length,
+          await page.locator("#offers tbody tr").count(),
+          pages.transfers.save?.offers.length || 0,
         );
+        await page.goto(url + "?view=save&noPlan=1");
+        await check("save-no-plan");
+        assert.equal(await page.locator(".savePitch").count(), 0);
+        assert.ok(
+          (await page.locator(".saveStamp").innerText()).includes("2099-01-01"),
+        );
+        await page.getByRole("link", { name: "查看球员与合同" }).click();
+        await check("save-no-plan-roster");
         await page.goto(url + "?view=save&empty=1");
         await check("no-save");
         assert.equal(await page.locator(".savePitch").count(), 0);
       }
       if (view === "transfers") {
+        if (pages.transfers.save) {
+          await page.locator('.transferLinks a[href="#offers"]').click();
+          await check("direct-offers");
+          await page.locator("#offers").waitFor();
+          assert.equal(
+            await page.locator("#offers tbody tr").count(),
+            pages.transfers.save.offers.length,
+          );
+        }
+        await page.locator('.transferLinks a[href="#windows"]').click();
+        await page.locator("#windows[open]").waitFor();
+        await check("historical-offers");
+        assert.equal(
+          await page.locator("#windows > details").count(),
+          pages.transfers.windows.length,
+        );
         const periods = transferSeasons(pages.transfers);
         const selector = page.getByLabel("转会赛季与球队");
         assert.ok(await selector.isVisible());
@@ -626,6 +746,14 @@ try {
         await filter.clear();
         if (pages.squad.save) {
           const roster = page.locator(".savedRoster");
+          if (pages.squad.squads.length) {
+            assert.equal(await page.locator("#rosters[open]").count(), 0);
+            await page.locator("#rosters > summary").click();
+            assert.ok(
+              await page.locator("#rosters section").first().isVisible(),
+            );
+            await check("historical-rosters");
+          }
           await roster.getByRole("button", { name: /^外租/ }).click();
           assert.equal(
             await rosterLinks.count(),
@@ -653,7 +781,38 @@ try {
             14,
           );
       }
+      if (view === "squad") {
+        await page.goto(url + "?view=player&single=1");
+        await check("single-profile");
+        assert.equal(
+          await page.locator("main table").last().locator("th").count(),
+          2,
+        );
+        assert.equal(await page.locator("main .empty").count(), 0);
+        await page.goto(url + "?view=squad&empty=1");
+        await check("squad-without-save");
+        assert.equal(await page.locator(".saveStamp").count(), 0);
+        assert.ok(await page.getByPlaceholder("球员姓名或位置").isVisible());
+      }
       if (view === "quality") {
+        assert.equal(await page.getByLabel("最终状态").count(), 1);
+        assert.equal(await page.locator("main .counts").count(), 0);
+        for (const [key, n] of Object.entries(
+          pages.quality.operations.counts,
+        )) {
+          assert.ok(
+            (
+              await page
+                .getByLabel("最终状态")
+                .locator("option")
+                .evaluateAll(
+                  (options, key) =>
+                    options.find((o) => o.value === key)?.textContent,
+                  key,
+                )
+            )?.includes("（" + n + "）"),
+          );
+        }
         assert.equal(await page.locator(".receipt").count(), 32);
         await page.locator(".receipt summary").first().click();
         await page.getByLabel("下一页").click();
@@ -755,7 +914,7 @@ try {
     console.log(
       "verified",
       width,
-      "13 navigation destinations + season, player and match, filters and pagination",
+      "navigation, season, player, match, filters, pagination and save links",
     );
   }
   console.log("issues", JSON.stringify(failures.slice(0, 10)));

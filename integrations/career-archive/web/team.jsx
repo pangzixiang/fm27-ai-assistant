@@ -160,7 +160,7 @@ function Board({ board }) {
             ]}
           />
           <div className="actions">
-            <More to="save">人员深度</More>
+            <More to="save">阵容深度</More>
             <More to="transfers" hash="#targets">
               引援比较
             </More>
@@ -224,12 +224,9 @@ export function Tactics({ d, p }) {
     </>
   );
 }
-function Review({ r, targets = false }) {
-  return (
-    <Panel
-      id={targets ? "targets" : "depth"}
-      title={targets ? "候选对比" : "按阵型看人员深度"}
-    >
+function Review({ r, targets = false, compact = false }) {
+  const body = (
+    <>
       {!r ? (
         <Empty>本任期尚无评估报告。</Empty>
       ) : (
@@ -319,54 +316,87 @@ function Review({ r, targets = false }) {
           )}
         </>
       )}
+    </>
+  );
+  if (compact)
+    return (
+      r && (
+        <details className="panel" id="depth">
+          <summary>
+            阵型评估与缺阵推演　<small>{r.day}</small>
+          </summary>
+          {body}
+        </details>
+      )
+    );
+  return (
+    <Panel
+      id={targets ? "targets" : "depth"}
+      title={targets ? "候选对比" : "按阵型看人员深度"}
+    >
+      {body}
     </Panel>
   );
 }
 export function Squad({ d }) {
   const [q, set] = useState("");
+  const clubs = latestBy(d.squads, (r) => r.club).sort((a, b) =>
+    b.at.localeCompare(a.at),
+  );
+  const history = clubs.map((r) => {
+    const roster = players(r.body).filter((x) =>
+      [x.name, x.position, x.id]
+        .join(" ")
+        .toLowerCase()
+        .includes(q.trim().toLowerCase()),
+    );
+    return (
+      <section key={r.id}>
+        <h3>
+          {r.club}　
+          <small>
+            {r.day}　{roster.length} / {r.body.total || r.body.players.length}{" "}
+            人
+          </small>
+        </h3>
+        <Table
+          cols={["球员", "位置", "年龄", "合同到期", "工资"]}
+          rows={roster.map((x) => [
+            <PlayerLink id={x.id}>{x.name}</PlayerLink>,
+            x.position,
+            x.age,
+            x.contract,
+            x.wage,
+          ])}
+        />
+      </section>
+    );
+  });
   return (
     <>
-      {d.save && <SavedRoster d={d} q={q} set={set} />}
-      <Panel
-        title={d.save ? "历史阵容与工资 · 游戏回读" : "球员与阵容"}
-        aside={
-          !d.save && <Filter value={q} set={set} placeholder="球员姓名或位置" />
-        }
-      >
-        {latestBy(d.squads, (r) => r.club)
-          .sort((a, b) => b.at.localeCompare(a.at))
-          .map((r) => {
-            const roster = players(r.body).filter((x) =>
-              [x.name, x.position, x.id]
-                .join(" ")
-                .toLowerCase()
-                .includes(q.trim().toLowerCase()),
-            );
-            return (
-              <section key={r.id}>
-                <h3>
-                  {r.club}　
-                  <small>
-                    {r.day}　{roster.length} /{" "}
-                    {r.body.total || r.body.players.length} 人
-                  </small>
-                </h3>
-                <Table
-                  cols={["球员", "位置", "年龄", "合同到期", "工资"]}
-                  rows={roster.map((x) => [
-                    <PlayerLink id={x.id}>{x.name}</PlayerLink>,
-                    x.position,
-                    x.age,
-                    x.contract,
-                    x.wage,
-                  ])}
-                />
-              </section>
-            );
-          })}
-        {!d.squads.length && <Empty />}
-      </Panel>
-      <Review r={d.review} />
+      {d.save ? (
+        <>
+          <SavedRoster d={d} q={q} set={set} />
+          {clubs.length > 0 && (
+            <details className="panel" id="rosters">
+              <summary>
+                历史阵容与工资　
+                <small>游戏回读 · {clubs.length} 家俱乐部</small>
+              </summary>
+              {history}
+            </details>
+          )}
+        </>
+      ) : (
+        <Panel
+          title="游戏回读名单"
+          aside={<Filter value={q} set={set} placeholder="球员姓名或位置" />}
+        >
+          {history}
+          {!clubs.length && <Empty />}
+        </Panel>
+      )}
+      <Review r={d.review} compact={!!d.save} />
     </>
   );
 }
@@ -379,7 +409,10 @@ export function Player({ d, p }) {
   const first = d.profiles[0]?.body,
     last = d.profiles.at(-1)?.body;
   const apps = new Map(d.appearances.map((x) => [x.attempt, x.minute]));
-  if (!snaps.length && !last && !d.today && !d.save)
+  const matches = d.matches.filter((m) => apps.has(m.attempt));
+  const attributes = Object.entries(last?.attributes || {});
+  const hasProfile = d.today || d.save;
+  if (!snaps.length && !last && !hasProfile && !matches.length)
     return (
       <Panel>
         <Empty>这名球员还没有档案。</Empty>
@@ -388,60 +421,79 @@ export function Player({ d, p }) {
   return (
     <>
       {d.save && <SavedPlayer save={d.save} />}
-      {d.today && <PlayerToday row={d.today} board={d.board} />}
-      <Panel
-        title={
-          d.today || d.save ? "历史阵容记录" : snaps.at(-1)?.name || last?.name
-        }
-        aside={<More to="squad">阵容</More>}
-      >
-        <Table
-          cols={["日期", "俱乐部", "位置", "薪资", "阵容槽位"]}
-          rows={[...snaps]
-            .reverse()
-            .map((x) => [x.day, x.club, x.position, x.wage, x.slot])}
+      {d.today && (
+        <PlayerToday
+          row={d.today}
+          board={d.board}
+          showName={d.today.name !== d.save?.player.name}
         />
-      </Panel>
-      <div className="grid half">
-        <Panel title="有场上记录的正式比赛">
+      )}
+      {snaps.length > 0 && (
+        <Panel title={hasProfile ? "历史阵容记录" : snaps.at(-1)?.name}>
           <Table
-            cols={["日期", "赛果", "使用情况"]}
-            rows={d.matches
-              .filter((m) => apps.has(m.attempt))
-              .map((m) => [
-                m.day,
-                <MatchLink m={m} />,
-                [0, 1].includes(apps.get(m.attempt))
-                  ? "首发"
-                  : "场上读回 " + (apps.get(m.attempt) ?? "—") + "′",
-              ])}
+            cols={["日期", "俱乐部", "位置", "薪资", "阵容槽位"]}
+            rows={[...snaps]
+              .reverse()
+              .map((x) => [x.day, x.club, x.position, x.wage, x.slot])}
           />
         </Panel>
-        <Panel title="成长记录">
-          <Table
-            cols={["日期", "出场分钟", "平均评分", "最佳角色"]}
-            rows={d.profiles.map(({ day, body: v }) => [
-              day,
-              v.minutesPlayed,
-              clean(v.averageRating),
-              v.bestRole,
-            ])}
-          />
-          {last && (
-            <>
-              <h3>属性快照</h3>
+      )}
+      {(matches.length > 0 || last) && (
+        <div className={matches.length && last ? "grid half" : undefined}>
+          {!!matches.length && (
+            <Panel title="有场上记录的正式比赛">
               <Table
-                cols={["属性", d.profiles[0].day, d.profiles.at(-1).day]}
-                rows={Object.entries(last.attributes || {}).map(([k, v]) => [
-                  k,
-                  clean(first.attributes?.[k]),
-                  clean(v),
+                cols={["日期", "赛果", "使用情况"]}
+                rows={matches.map((m) => [
+                  m.day,
+                  <MatchLink m={m} />,
+                  [0, 1].includes(apps.get(m.attempt))
+                    ? "首发"
+                    : "场上读回 " + (apps.get(m.attempt) ?? "—") + "′",
                 ])}
               />
-            </>
+            </Panel>
           )}
-        </Panel>
-      </div>
+          {last && (
+            <Panel
+              title={
+                !hasProfile && !snaps.length
+                  ? last.name + " · 成长记录"
+                  : "成长记录"
+              }
+            >
+              <Table
+                cols={["日期", "出场分钟", "平均评分", "最佳角色"]}
+                rows={d.profiles.map(({ day, body: v }) => [
+                  day,
+                  v.minutesPlayed,
+                  clean(v.averageRating),
+                  v.bestRole,
+                ])}
+              />
+              {attributes.length > 0 && (
+                <>
+                  <h3>属性快照</h3>
+                  <Table
+                    cols={[
+                      "属性",
+                      ...(d.profiles.length > 1 ? [d.profiles[0].day] : []),
+                      d.profiles.at(-1).day,
+                    ]}
+                    rows={attributes.map(([k, v]) => [
+                      k,
+                      ...(d.profiles.length > 1
+                        ? [clean(first.attributes?.[k])]
+                        : []),
+                      clean(v),
+                    ])}
+                  />
+                </>
+              )}
+            </Panel>
+          )}
+        </div>
+      )}
       {d.related.length > 0 && (
         <Panel title="关联操作">
           <Receipts items={d.related} />
@@ -483,10 +535,21 @@ export function Transfers({ d, p: initial }) {
   return (
     <>
       <TransferLedger d={d} p={p} select={select} />
-      {d.save && <SaveOffers s={d.save} />}
+      {d.save ? (
+        <SaveOffers s={d.save} />
+      ) : (
+        location.hash === "#offers" && (
+          <Panel id="offers" title="在谈报价">
+            <Empty>当前生涯暂无匹配的存档快照。</Empty>
+          </Panel>
+        )
+      )}
       <Review r={d.review} targets />
       <Operations d={d} p={p} />
-      <Panel title="转会窗口快照" id="windows">
+      <details className="panel" id="windows">
+        <summary>
+          历史报价与预算　<small>{d.windows.length} 次窗口回读</small>
+        </summary>
         {[...d.windows].reverse().map(({ id, body: b, club, day }) => (
           <details key={id}>
             <summary>
@@ -512,8 +575,11 @@ export function Transfers({ d, p: initial }) {
             />
           </details>
         ))}
-      </Panel>
-      <Panel title="阵容名单变化" id="changes">
+      </details>
+      <details className="panel" id="changes">
+        <summary>
+          名单变化　<small>{changes.length} 条记录</small>
+        </summary>
         <p className="muted">
           名单变化还可能来自梯队调整、合同到期或租借归队。
         </p>
@@ -521,7 +587,7 @@ export function Transfers({ d, p: initial }) {
           cols={["日期", "球队", "球员", "变化"]}
           rows={changes.reverse()}
         />
-      </Panel>
+      </details>
     </>
   );
 }

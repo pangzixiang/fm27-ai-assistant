@@ -11,8 +11,8 @@
   grid-template-columns: minmax(0, 1fr) auto;
   background: #fff;
   border: 1px solid var(--line);
-  border-radius: 15px;
-  padding: 15px var(--panel);
+  border-radius: var(--radius);
+  padding: 12px var(--panel);
 }
 .gameTitle {
   font-size: 16px;
@@ -80,8 +80,7 @@
   align-items: center;
   gap: 10px;
   border-top: 1px solid var(--line);
-  padding-top: 12px;
-  margin-top: 2px;
+  padding-top: 10px;
 }
 .screenControl select {
   font-size: 14px;
@@ -110,6 +109,18 @@
 .exitConfirm > div {
   justify-content: flex-end;
 }
+@media (min-width: 1100px) {
+  .gameText,
+  .screenText {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 18px;
+  }
+  .gameHint {
+    margin-top: 0;
+  }
+}
 @media (min-width: 621px) {
   .screenControl select {
     min-width: 132px;
@@ -123,12 +134,20 @@
     gap: 6px 4px;
   }
   .screenControl {
-    margin-top: 6px;
+    margin-top: 2px;
+    padding-top: 8px;
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 8px;
   }
   .screenText {
     grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+  }
+  .screenText .gameHint {
+    font-size: 12px;
   }
   .screenControl button,
   .screenControl select {

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  Database,
+  LayoutGrid,
   House,
   Sprout,
   ChartNoAxesCombined,
@@ -25,7 +25,7 @@ import { Panel, Link } from "./common";
 import { Home, Stories, Standings, Confidence, Season } from "./career";
 import { Match, Operations, Goals } from "./operations";
 import { Player, Squad, Tactics, Transfers } from "./team";
-import { Save } from "./save";
+import { Save, SaveStamp } from "./save";
 import { Coach } from "./coach.jsx";
 import { GameControl } from "./game";
 import { Dispatch } from "./dispatch.jsx";
@@ -42,18 +42,28 @@ const nav = {
   home: ["生涯", House, Home],
   dispatch: ["自动续接", Repeat2, Dispatch],
   coach: ["助教分析", ChartNoAxesCombined, Coach],
-  academy: ["青训中心", Sprout, Academy],
+  fixtures: ["赛程", CalendarDays, Save],
   standings: ["积分榜", Trophy, Standings],
-  squad: ["球员", Users, Squad],
+  squad: ["球员与合同", Users, Squad],
+  save: ["阵容深度", LayoutGrid, Save],
   tactics: ["战术", PanelTop, Tactics],
   transfers: ["转会", ArrowRightLeft, Transfers],
-  save: ["存档快照", Database, Save],
+  academy: ["青训中心", Sprout, Academy],
   confidence: ["董事会与帅位", ShieldHalf, Confidence],
   goals: ["目标", Goal, Goals],
   decisions: ["决策", MessagesSquare, Operations],
   quality: ["操作", ClipboardList, Operations],
   stories: ["故事", BookOpen, Stories],
 };
+const shortcuts = {
+  home: "生涯",
+  standings: "积分榜",
+  squad: "球员",
+  tactics: "战术",
+};
+function pageId({ view = "home", tab }) {
+  return view === "save" && tab === "fixtures" ? "fixtures" : view;
+}
 const extra = {
   match: ["比赛复盘", null, Match],
   player: ["球员档案", null, Player],
@@ -63,12 +73,23 @@ const pages = { ...nav, ...extra };
 function Nav({ view, open, toggle }) {
   const active =
     { player: "squad", season: "home", match: "home" }[view] || view;
-  const links = Object.entries(nav).map(([id, [name, Icon]]) => (
-    <Link key={id} aria-current={active === id ? "page" : undefined} to={id}>
-      <Icon size={19} />
-      {name}
-    </Link>
-  ));
+  function link(id, compact = false) {
+    const [name, Icon] = nav[id];
+    return (
+      <Link
+        key={id}
+        aria-current={active === id ? "page" : undefined}
+        className={
+          ["squad", "confidence"].includes(id) ? "groupStart" : undefined
+        }
+        to={id === "fixtures" ? "save" : id}
+        params={id === "fixtures" ? { tab: "fixtures" } : undefined}
+      >
+        <Icon size={18} aria-hidden="true" />
+        {compact ? shortcuts[id] : name}
+      </Link>
+    );
+  }
   return (
     <>
       {open && (
@@ -89,20 +110,27 @@ function Nav({ view, open, toggle }) {
             <span>执教档案</span>
           </div>
           {open && (
-            <button onClick={() => toggle(false)} aria-label="收起菜单">
+            <button
+              autoFocus
+              onClick={() => toggle(false)}
+              aria-label="收起菜单"
+            >
               <X size={18} />
             </button>
           )}
         </div>
-        <nav aria-label="主导航">{links}</nav>
+        <nav id="mainNav" aria-label="主导航">
+          {Object.keys(nav).map((id) => link(id))}
+        </nav>
       </aside>
       <nav className="bottom" aria-label="快捷导航">
-        {links
-          .filter(
-            (link) => !["coach", "academy", "dispatch"].includes(link.key),
-          )
-          .slice(0, 4)}
-        <button onClick={() => toggle(!open)} aria-expanded={open}>
+        {Object.keys(shortcuts).map((id) => link(id, true))}
+        <button
+          onClick={() => toggle(!open)}
+          aria-expanded={open}
+          aria-controls="mainNav"
+          className={Object.hasOwn(shortcuts, active) ? undefined : "current"}
+        >
           <Menu size={19} />
           更多
         </button>
@@ -126,10 +154,8 @@ class Boundary extends React.Component {
     );
   }
 }
-function Screen({ query, refresh }) {
-  const p = Object.fromEntries(new URLSearchParams(query));
-  const view = p.view || "home",
-    [title, , Page] = pages[view] || [];
+function Screen({ query, p, view, refresh, menuOpen }) {
+  const [title, , Page] = pages[view] || [];
   const [gamePending, setGamePending] = useState(false);
   const [controlRevision, setControlRevision] = useState(0);
   const [d, set] = useState(null),
@@ -159,6 +185,7 @@ function Screen({ query, refresh }) {
   useEffect(() => {
     if (!d) return;
     const anchor = document.getElementById(location.hash.slice(1));
+    if (anchor instanceof HTMLDetailsElement) anchor.open = true;
     if (anchor) anchor.scrollIntoView();
     else window.scrollTo(0, 0);
   }, [d]);
@@ -166,9 +193,9 @@ function Screen({ query, refresh }) {
     b = d?.board,
     gameDay = d?.connection?.day || b?.day;
   return (
-    <main>
+    <main inert={menuOpen}>
       <header>
-        <div>
+        <div className="pageHeading">
           {extra[view] && (
             <Link className="back" to={view === "player" ? "squad" : "home"}>
               <ChevronLeft size={15} />
@@ -187,6 +214,9 @@ function Screen({ query, refresh }) {
               title
             )}
           </h1>
+          {["save", "fixtures", "squad"].includes(view) && d?.save && (
+            <SaveStamp d={d} />
+          )}
         </div>
         <div className="stamp">
           {home && (
@@ -224,7 +254,7 @@ function Screen({ query, refresh }) {
         <Boundary>
           <Page
             d={d}
-            p={{ ...p, view }}
+            p={p}
             gamePending={gamePending}
             onControlChange={setControlRevision}
           />
@@ -248,19 +278,45 @@ function App() {
     const key = (e) => {
       if (e.key === "Escape") toggle(false);
     };
+    const desktop = window.matchMedia("(min-width: 981px)");
+    const closeMenu = () => toggle(false);
+    desktop.addEventListener("change", closeMenu);
     window.addEventListener("popstate", refresh);
     window.addEventListener("keydown", key);
     return () => {
+      desktop.removeEventListener("change", closeMenu);
       window.removeEventListener("popstate", refresh);
       window.removeEventListener("keydown", key);
     };
   }, []);
-  const view = new URLSearchParams(location.search).get("view") || "home";
+  const p = {
+    view: "home",
+    ...Object.fromEntries(new URLSearchParams(location.search)),
+  };
+  const view = pageId(p);
   return (
     <>
       <Nav view={view} open={open} toggle={toggle} />
-      <Screen key={screen} query={location.search} refresh={refresh} />
+      <Screen
+        key={screen}
+        query={location.search}
+        menuOpen={open}
+        p={p}
+        view={view}
+        refresh={refresh}
+      />
     </>
   );
+}
+// Old bookmarks for saved offers now land on the same list as the transfer page.
+const initial = new URL(location.href);
+if (
+  initial.searchParams.get("view") === "save" &&
+  initial.searchParams.get("tab") === "offers"
+) {
+  initial.searchParams.set("view", "transfers");
+  initial.searchParams.delete("tab");
+  initial.hash = "offers";
+  history.replaceState(history.state, "", initial);
 }
 createRoot(document.getElementById("root")).render(<App />);

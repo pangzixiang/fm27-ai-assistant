@@ -35,7 +35,7 @@
   padding: var(--panel);
   background: #113355;
   color: white;
-  border-radius: 16px;
+  border-radius: var(--radius);
 }
 .yheader span {
   color: #cae5fa;
@@ -154,34 +154,6 @@
   }
 }
 @media (max-width: 650px) {
-  .academy table,
-  .academy tbody,
-  .academy tr {
-    display: block;
-  }
-  .academy thead {
-    position: absolute;
-    clip-path: inset(50%);
-    height: 1px;
-    overflow: hidden;
-  }
-  .academy tr {
-    padding: 10px 0;
-    border-bottom: 1px solid var(--line);
-  }
-  .academy td {
-    display: grid;
-    grid-template-columns: 6em minmax(0, 1fr);
-    gap: 6px;
-    border: 0;
-    padding: 5px 0;
-    min-width: 0;
-  }
-  .academy td::before {
-    content: attr(data-label);
-    color: var(--muted);
-    font-size: 13px;
-  }
   .academy .ytier {
     justify-self: start;
   }
