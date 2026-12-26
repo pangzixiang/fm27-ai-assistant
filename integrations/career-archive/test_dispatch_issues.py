@@ -1998,6 +1998,150 @@ class Reports(unittest.TestCase):
         self.call("respond_dialog", {"request_id": "yes"}, {"status": "Applied"})
         self.assertEqual(len(missing(self.messages, **self.round_opts)), 2)
 
+    def locked_registration(self, *, navigate=True, hide_limits=True):
+        self.reopened_registration()
+        # The primary answer returned directly to Inbox. No stale page read.
+        rows = self.messages
+        self.messages = rows[:14] + (rows[16:18] if navigate else []) + rows[20:22]
+        competition = "欧洲冠军联赛"
+        limits = ["增补球员: 0/3 最多 (OK)", "替换人员: 0/3 最多 (OK)"]
+
+        def page(count):
+            pending = count == 23
+            rules = [
+                f"报名人数下限: {count}/15 最少 (OK)",
+                f"报名人数上限: {count}/25 最多 (OK)",
+                "国内培养青训: 8/8 最少 (OK)",
+                "俱乐部青训: 7/4 最少 (OK)",
+                "名单里的门将: 1/2 最少 (NOT MET)"
+                if pending
+                else "名单里的门将: 2/2 最少 (OK)",
+                "所有球员:  (NOT MET)",
+            ]
+            players = [
+                {
+                    "playerId": i,
+                    "name": str(i),
+                    "isRegistered": i <= count,
+                    "position": "门将" if i in (1, 24) else "中场",
+                    "isEligible": True,
+                }
+                for i in range(1, 42)
+            ]
+            self.change_field(
+                1 if pending else -1,
+                "data",
+                dict(
+                    isPageOpen=True,
+                    competitionName=competition,
+                    registeredPlayersCount=count,
+                    players=players,
+                    allRulesMet=False,
+                    canConfirm=pending,
+                    hasUnconfirmedChanges=pending,
+                    canUndoChanges=True,
+                    hasMadeChanges=pending,
+                    rules=limits + rules if pending or not hide_limits else rules,
+                    additionalRules=["豁免条款", f"还能再选入{25 - count}名球员。"],
+                    **({"isWindowOpen": True} if pending else {}),
+                ),
+            )
+            draft = f"draft {competition} [{','.join(map(str, range(1, count + 1)))}]"
+            self.change_field(5 if pending else 9, "steps.0.readbackBefore", draft)
+            if not pending:
+                for row in (5, 9):
+                    self.change_field(
+                        row,
+                        "steps.0.readbackAfter",
+                        f"{draft}, allRulesMet=False, canConfirm=True, selected=24/41, rules=[{'; '.join(limits + rules)}]",
+                    )
+
+        page(23)
+        page(24)
+        self.change_field(2, "player_ids", "24")
+        for row in (2, 6):
+            self.change_field(row, "expected_competition", competition)
+        self.change_field(11, "stateRev", 261)
+        for key, value in {
+            "activeScreen": "Portal",
+            "isSaving": False,
+            "isProcessing": False,
+            "canContinue": False,
+            "continueState": "NeedAction",
+            "mustRespondGrouping": "1",
+            "mustRespondCount": 1,
+            "blockers": [
+                {"kind": "Dialog"},
+                {"kind": "MustRespondMessage", "groupingCode": "1"},
+            ],
+        }.items():
+            self.change_field(11, "data." + key, value)
+        self.change_field(11, "data.activeDialog.buttons", ["确定", "取消"])
+        self.change_field(13, "flowState.activeScreen", "Inbox")
+        self.change_field(13, "flowState.mustRespondGrouping", "0")
+        self.change_field(13, "flowState.continueState", "CanContinue")
+
+    def test_locked_registration_verifies_the_addition_after_inbox_return(self):
+        for navigate in (True, False):
+            for hide in (True, False):
+                with self.subTest(navigate=navigate, hide=hide):
+                    self.locked_registration(navigate=navigate, hide_limits=hide)
+                    self.assertTrue(missing(self.messages[:-2], **self.round_opts))
+                    self.assertFalse(missing(self.messages, **self.round_opts))
+                    self.change_field(-1, "data.isWindowOpen", False)
+                    self.assertFalse(missing(self.messages, **self.round_opts))
+
+    def test_locked_registration_preserves_unresolved_confirmations(self):
+        for row, key, value in (
+            (1, "data.rules.0", "增补球员: 0/4 最多 (OK)"),
+            (1, "data.registeredPlayersCount", 24),
+            (1, "data.players.23.isEligible", False),
+            (2, "player_ids", "25"),
+            (3, "saveBranchKey", "other"),
+            (5, "steps.0.readbackAfter", ""),
+            (6, "expected_competition", "League"),
+            (9, "requestId", "wrong"),
+            (11, "data.mustRespondCount", 0),
+            (11, "data.blockers.1.kind", "TransferOffer"),
+            (11, "data.activeDialog.buttons", ["取消"]),
+            (11, "transient", True),
+            (11, "stateEpoch", ""),
+            (12, "expected_dialog_key", "other"),
+            (13, "flowState.mustRespondGrouping", "1"),
+            (13, "flowState.mustRespondCount", 1),
+            (15, "data.pageReady", False),
+            (17, "data.hasMadeChanges", None),
+            (17, "data.hasUnconfirmedChanges", True),
+            (17, "data.canConfirm", True),
+            (17, "data.isWindowOpen", True),
+            (17, "data.registeredPlayersCount", 23),
+            (17, "data.players.23.isRegistered", False),
+            (17, "data.players.25.name", "other"),
+            (17, "data.additionalRules.0", "other"),
+            (17, "data.additionalRules.1", "还能再选入2名球员。"),
+            (17, "data.rules.4", "名单里的门将: 1/2 最少 (NOT MET)"),
+            (17, "data.allRulesMet", True),
+        ):
+            with self.subTest(row=row, key=key):
+                self.locked_registration()
+                self.change_field(row, key, value)
+                self.assertTrue(missing(self.messages, **self.round_opts))
+        self.locked_registration()
+        self.call("advance_game", {}, {"status": "Applied"})
+        self.messages = self.messages[:14] + self.messages[-2:] + self.messages[14:-2]
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.locked_registration()
+        self.call(
+            "get_status",
+            {},
+            {"ok": True},
+            "【工具故障】propose_registration_and_numbers 人数异常",
+        )
+        self.assertIn(
+            ("propose_registration_and_numbers", "", "助教报告工具异常"),
+            missing(self.messages, **self.round_opts),
+        )
+
     def test_registration_final_controls_can_lock_after_submission(self):
         # The same dialog and list can end with Confirm enabled (league) or
         # disabled and no window flag (Champions League).

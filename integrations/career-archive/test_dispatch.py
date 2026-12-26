@@ -461,6 +461,8 @@ class ProofTests(unittest.TestCase):
     def test_registration_prompt_routes_stale_draft_to_readback(self):
         text = relay.prompt("2035-02-02", START["branch"])
         self.assertIn("同份名单只提交一次", text)
+        self.assertIn("已回收件箱就直接用 allow_navigation=true", text)
+        self.assertIn("核其余规则、剩余名额和指定变更", text)
         self.assertIn("旧页仍有草稿时勿重交", text)
         self.assertIn("portal、查流程、重读名单、再查流程", text)
         self.assertIn("hasMadeChanges=false 且 hasUnconfirmedChanges=false", text)

@@ -709,28 +709,149 @@ def registration_flow_read(entry, epoch, branch, club):
     )
 
 
-def deadline_flow(before, after, branch, *, mandatory):
-    """Only the first list confirmation should clear a mandatory response."""
+def deadline_flow(before, after, branch, *, blocker):
+    """Distinguish a mandatory inbox return from an in-editor confirmation."""
     blockers = before.get("blockers")
     if not isinstance(blockers, list) or not all(isinstance(b, dict) for b in blockers):
         return False
-    expected = ["Dialog", "NativeResponseRequired"] if mandatory else ["Dialog"]
+    mandatory = blocker is not None
+    expected = ["Dialog", blocker] if mandatory else ["Dialog"]
+    inbox = blocker == "MustRespondMessage"
+    screens = ("Portal", "Inbox") if inbox else ("Registration", "Registration")
     return (
         [b.get("kind") for b in blockers] == expected
         and (not mandatory or blockers[1].get("groupingCode") == "1")
         and before["activeDialog"].get("buttons") == ["确定", "取消"]
-        and before.get("activeScreen") == after.get("activeScreen") == "Registration"
+        and (before.get("activeScreen"), after.get("activeScreen")) == screens
         and before.get("isDuringMatch") is False
         and before.get("isSaving") is False
         and before.get("isProcessing") is False
         and before.get("canContinue") is False
-        and before.get("mustRespondCount") == 0
+        and before.get("mustRespondCount") == int(inbox)
         and before.get("continueState")
         == ("NeedAction" if mandatory else "CanContinue")
         and before.get("mustRespondGrouping") == ("1" if mandatory else "0")
         and registration_daily_flow(after, branch, before["clubName"])
         and after.get("mustRespondGrouping") == "0"
         and after.get("continueState") == "CanContinue"
+    )
+
+
+def remaining_places_match(initial, final, added):
+    """All eligibility text must survive. Only the number of places may shrink."""
+    old, new = (p.get("additionalRules") for p in (initial, final))
+    if not (
+        isinstance(old, list)
+        and isinstance(new, list)
+        and len(old) == len(new)
+        and old
+        and all(isinstance(line, str) for line in old + new)
+        and old[:-1] == new[:-1]
+    ):
+        return False
+    places = re.fullmatch(r"还能再选入([1-9][0-9]?)名球员。", old[-1])
+    return bool(
+        places
+        and int(places[1]) >= added
+        and new[-1] == f"还能再选入{int(places[1]) - added}名球员。"
+    )
+
+
+def locked_registration_rules(step, initial, final, roster):
+    """A locked list may omit the editor's two temporary quota rows."""
+    if registration_snapshot_matches(step, final, roster):
+        return True
+    rules = initial.get("rules")
+    remaining = final.get("rules")
+    if not (
+        isinstance(rules, list)
+        and isinstance(remaining, list)
+        and remaining
+        and len(rules) == len(remaining) + 2
+        and all(isinstance(line, str) for line in rules + remaining)
+    ):
+        return False
+    for label, line in zip(("增补球员", "替换人员"), rules[:2], strict=True):
+        quota = re.fullmatch(label + r": ([0-9]{1,2})/([1-9][0-9]?) 最多 \(OK\)", line)
+        if not quota or int(quota[1]) > int(quota[2]):
+            return False
+    # Compare against the original submitted draft, including the exact two
+    # counters from the first read. No other missing/reordered row is allowed.
+    return registration_snapshot_matches(
+        step, dict(final, rules=rules[:2] + remaining), roster
+    )
+
+
+def locked_registration(trail, scope, branch):
+    """The mandatory message closed the editor after an explicit addition."""
+    if len(trail) < 8:
+        return None
+    *prior, read = trail
+    if prior[-1][0] == "navigate_to_screen":
+        navigation = prior.pop()
+        if not portal_navigation(navigation) or len(prior) < 7:
+            return None
+    initial, edit, applied, start, check, seen, answer = prior[-7:]
+    if seen[0] != "get_game_flow_state" or edit[1].get("operation") != "register":
+        return None
+    change = registration_step(edit, applied, scope, branch, "Applied")
+    step = registration_step(start, check, scope, branch, "Unverified")
+    ids = registration_dialog(seen, answer, scope, branch)
+    competition = start[1].get("expected_competition")
+    if not (
+        change
+        and step
+        and ids
+        and competition
+        and start[1].get("operation") == "confirm"
+        and edit[1].get("expected_competition") == competition
+        and edit[2]["proposalId"] != start[2]["proposalId"]
+        and seen[2].get("transient") is False
+        and isinstance(seen[2].get("stateEpoch"), str)
+        and seen[2]["stateEpoch"]
+        and deadline_flow(
+            seen[2]["data"],
+            answer[2]["flowState"],
+            branch,
+            blocker="MustRespondMessage",
+        )
+    ):
+        return None
+
+    old = full_registration_roster(initial, competition, pending=True)
+    new = full_registration_roster(read, competition, pending=False)
+    if (
+        not old
+        or not new
+        or not only_requested_additions(old, new, edit[1].get("player_ids"))
+    ):
+        return None
+    first, final = initial[2]["data"], read[2]["data"]
+    before = sum(p["isRegistered"] for p in old.values())
+    after = sum(p["isRegistered"] for p in new.values())
+    if not (
+        first.get("hasMadeChanges") is True
+        and final.get("hasMadeChanges") is False
+        and final.get("canConfirm") is False
+        and ("isWindowOpen" not in final or final["isWindowOpen"] is False)
+        and not final.get("note")
+        and type(first.get("registeredPlayersCount")) is int
+        and type(final.get("registeredPlayersCount")) is int
+        and first["registeredPlayersCount"] == before
+        and final["registeredPlayersCount"] == after
+        and remaining_places_match(first, final, after - before)
+        and change.get("readbackBefore") == f"draft {competition} [{selection(old)}]"
+        and step.get("readbackBefore") == f"draft {competition} [{selection(new)}]"
+        and change.get("readbackAfter")
+        and change["readbackAfter"] == step.get("readbackAfter")
+        and locked_registration_rules(step, first, final, new)
+    ):
+        return None
+    ids.extend((edit[2]["requestId"], start[2]["requestId"]))
+    return (
+        (REGISTRATION, "confirm", "Unverified", start[2]["proposalId"]),
+        check[3],
+        ids,
     )
 
 
@@ -796,7 +917,10 @@ def deadline_registration(trail, scope, branch):
         before = seen[2]["data"]
         after = answer[2]["flowState"]
         if not step.get("readbackAfter") or not deadline_flow(
-            before, after, branch, mandatory=offset == 0
+            before,
+            after,
+            branch,
+            blocker="NativeResponseRequired" if offset == 0 else None,
         ):
             return []
         if offset and not (
@@ -2000,7 +2124,11 @@ def missing(messages, *, request=None, branch=None):
                     if previous:
                         confirmed.append(previous)
                 elif args.get("section") == "registration":
-                    matchday = matchday_registration(trail, scope, branch)
+                    proof = locked_registration(trail, scope, branch)
+                    if proof:
+                        confirmed.append(proof)
+                    else:
+                        matchday = matchday_registration(trail, scope, branch)
         if tool == "report_issue":
             if value.get("ok") is True and TICKET.fullmatch(str(value.get("issueId"))):
                 reports.append(

@@ -51,7 +51,7 @@ def prompt(day, branch, notices=(), request=None):
         "亲自选人建组或调整，逐组核三人编号。合适就保留，无合适组合说明依据，不交助教重排。训练和阵容7天，定位球、队长、职员及董事会30天复核。变化提前办，按实读更新 management_checks 和带日期待办。\n"
         "在职读 COACHING.md，按 references/position-depth.md 查 scripts/review.py --topic depth。赛前 --shape --xi --bench 核双阶段熟练度、伤停报名和兼任冲突，"
         "调位按最终整套名单重算，按 proposed.lineup 逐槽核人、位置及 fit。首发传同行 player_name 和 player_id。训练用 --player 核职责，专项按原选项。"
-        "报名按 fm27-mcp-use 操作，同份名单只提交一次。先核弹窗，答完用 allow_navigation=true 读同赛事完整名单。旧页仍有草稿时勿重交，日常无阻断才去 portal、查流程、重读名单、再查流程。逐人核编号与勾选，须 hasMadeChanges=false 且 hasUnconfirmedChanges=false，仍不明就停手。\n"
+        "报名按 fm27-mcp-use 操作，同份名单只提交一次。先核弹窗，答完已回收件箱就直接用 allow_navigation=true 读同赛事完整名单。欧冠锁定后可收起增补与替换限额，核其余规则、剩余名额和指定变更。旧页仍有草稿时勿重交，日常无阻断才去 portal、查流程、重读名单、再查流程。逐人核编号与勾选，须 hasMadeChanges=false 且 hasUnconfirmedChanges=false，仍不明就停手。\n"
         "在职窗前、窗内及引援到期用 fm27-squad-planning，离队前用 --out 查替代。分开核本队联赛主转会窗、临时短窗、杯赛报名与到队日。"
         "杯赛截止、邮件标题或按钮禁用不能证明主窗关闭。日期待核保留引援待办，两日内复查。先核在途交易，不能重复报价。"
         "每次回应报价后重读列表。外部候选先还原原筛选和页码，按编号、全名、俱乐部核本人及报告。无业先查 vacancies 及 rowsComplete，按要求逐项求职，不批量申请。不续约不等于辞职。\n"
