@@ -288,6 +288,9 @@ public sealed record SquadRegistrationSnapshot
     public bool CanConfirm { get; init; }
     public bool? IsWindowOpen { get; init; }
     public bool HasUnconfirmedChanges { get; init; }
+    public bool? HasMadeChanges { get; init; }
+    public bool? CanUndoChanges { get; init; }
+    public int? RegisteredPlayersCount { get; init; }
     public string? WindowStatus { get; init; }
     public List<string> Rules { get; init; } = new();
     // Native competition rule text, including any visible exemptions. An empty list is inconclusive.

@@ -34,11 +34,50 @@ internal sealed partial class GameToolSession
                 if (nested.TryGetProperty(key, out var value)) response[key] = JsonNode.Parse(value.GetRawText());
             outcome.Data = JsonSerializer.SerializeToElement(response, Json);
         }
-        outcome = (AnnotateDirectFlow(outcome.Data), outcome.Error);
+        outcome = (WithRecovery(name, status, AnnotateDirectFlow(outcome.Data)), outcome.Error);
         var error = outcome.Error && status is not ("Busy" or "Rejected" or "Stale" or "Unverified" or "PartialStopped" or "UnknownOutcome" or "NotReady");
         if (name != "get_diagnostics_bundle")
             RecordAudit(name, arguments, outcome.Data, error, elapsedMs, queueWaitMs);
         return (outcome.Data, error, png);
+    }
+
+    // Attach guidance only at the wire boundary so existing journal entries, replays
+    // and live receipts share the same contract. Never turn input IDs into evidence.
+    private static JsonElement WithRecovery(string name, string? status, JsonElement data)
+    {
+        if (status is not ("Processing" or "Queued" or "Busy" or "PendingInGame" or "Unverified" or
+            "UnknownOutcome" or "PartialStopped" or "TransportError" or "Stale" or "NotFound" or "Rejected") ||
+            data.TryGetProperty("recovery", out _)) return data;
+
+        var lookup = name is "check_proposal" or "get_proposal_status" or "wait_for_proposal";
+        var proposal = ReadString(data, "proposalId");
+        var request = ReadString(data, "requestId");
+        var replay = ReadBool(data, "journalReplay", false);
+        var reason = ReadString(data, "reason");
+        static object Read(string code, string tool, object args) =>
+            new { code, tool, arguments = args, resubmit = false };
+
+        object? recovery = status switch
+        {
+            // Busy.proposalId identifies the *blocking* proposal, never the caller's receipt.
+            "Busy" => Read(lookup ? "lookup_busy" : "wait_for_idle", "get_status", new { }),
+            "Rejected" when reason == "RequestIdConflict" && !string.IsNullOrWhiteSpace(request) =>
+                Read("inspect_original", "check_proposal", new { request_id = request, timeout_seconds = 0 }),
+            "Rejected" when reason == "IssuePause" => new { code = "stop", resubmit = false },
+            "Processing" or "Queued" when !replay && !string.IsNullOrWhiteSpace(proposal) =>
+                Read("wait_for_receipt", "check_proposal", new { proposal_id = proposal, timeout_seconds = 25 }),
+            "PendingInGame" or "Unverified" when !lookup && !replay && !string.IsNullOrWhiteSpace(proposal) =>
+                Read("check_receipt", "check_proposal", new { proposal_id = proposal, timeout_seconds = 0 }),
+            "PendingInGame" or "Unverified" or "UnknownOutcome" or "PartialStopped" or "Stale" =>
+                Read("verify_in_game", "get_game_flow_state", new { }),
+            "NotFound" when lookup => Read("verify_scope", "get_status", new { }),
+            "TransportError" => new { code = "verify_connection", resubmit = false },
+            _ => null
+        };
+        if (recovery is null) return data;
+        var response = JsonNode.Parse(data.GetRawText())!.AsObject();
+        response["recovery"] = JsonSerializer.SerializeToNode(recovery, Json);
+        return JsonSerializer.SerializeToElement(response, Json);
     }
 
     private List<McpToolAuditEntry> ReadAudit(int count, string branch)

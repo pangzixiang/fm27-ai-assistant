@@ -42,11 +42,11 @@ internal static partial class NativeClubAndTransfers
     internal static SquadRegistrationSnapshot ReadVisibleRegistrationOnMainThread()
     {
         var header = ReadRegistrationHeaderOnMainThread();
-        return header with
+        return RegistrationDraftRules.Reconcile(header with
         {
             Players = header.IsPageOpen ? ReadVisibleRegistrationRowsOnMainThread(BuildSquadIdLookupOnMainThread()) : [],
             NavigationHint = header.IsPageOpen ? "Visible rows only. Allow navigation for a full scroll." : header.NavigationHint
-        };
+        }, header.IsPageOpen ? ReadRegistrationEditorOnMainThread(header.CompetitionName) : null);
     }
 
     public static async Task<SquadRegistrationSnapshot> ReadSquadRegistrationScrolledAsync(CancellationToken ct)

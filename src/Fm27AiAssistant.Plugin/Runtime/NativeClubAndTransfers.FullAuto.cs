@@ -18,7 +18,7 @@ internal static partial class NativeClubAndTransfers
     // ==================== Auto-Navigating Readers ====================
 
     public static async Task<SquadRegistrationSnapshot> QuerySquadRegistrationAutoNavAsync(CancellationToken ct) =>
-        await ReadSquadRegistrationScrolledAsync(ct);
+        await ReconcileRegistrationAsync(await ReadSquadRegistrationScrolledAsync(ct), ct);
 
     public static async Task<ShirtNumbersSnapshot> QueryShirtNumbersAutoNavAsync(CancellationToken ct)
     {

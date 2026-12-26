@@ -418,7 +418,8 @@ public static class McpToolConsolidation
         return Done(bag);
     }
 
-    /// <summary>Keeps only the arguments the target registry tool declares, dropping merged-away fields.</summary>
+    // A merged proposal may consume a selector or rename a field. Everything else must
+    // reach the registry, especially IDs and expected values supplied as safeguards.
     private static JsonElement Project(string targetTool, JsonElement arguments) => Done(ProjectBag(targetTool, arguments));
 
     private static Dictionary<string, JsonElement> ProjectBag(string targetTool, JsonElement arguments)
@@ -428,8 +429,24 @@ public static class McpToolConsolidation
             : throw new ArgumentException($"Unknown FM27 tool: {targetTool}.");
         var bag = new Dictionary<string, JsonElement>();
         foreach (var property in arguments.EnumerateObject())
+        {
             if (allowed.Contains(property.Name)) bag[property.Name] = property.Value.Clone();
+            else if (targetTool.StartsWith("propose_", StringComparison.Ordinal) && !Consumed(property.Name))
+                throw new ArgumentException($"{property.Name} is not applicable to the selected operation ({targetTool}).");
+        }
         return bag;
+
+        bool Consumed(string field) => field switch
+        {
+            "section" => true,
+            "operation" => targetTool == "propose_training_week_style",
+            "scope" => targetTool is "propose_player_tweak" or "propose_live_tweak",
+            "mode" => targetTool is "propose_ige_edit" or "propose_ige_quick_action",
+            "op_action" => targetTool == "propose_opposition_instructions_change",
+            "sub_operation" => targetTool is "propose_coach_assignments_change" or "propose_mentoring_change" or "propose_player_trait_change",
+            "player_name" => targetTool == "propose_player_transfer_status",
+            _ => false
+        };
     }
 
     private static JsonElement Done(object bag) => JsonSerializer.SerializeToElement(bag);

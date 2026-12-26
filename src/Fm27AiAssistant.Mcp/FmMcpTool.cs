@@ -27,7 +27,7 @@ internal sealed class FmMcpTool : McpServerTool
             """{"type":"object","properties":{"proposal_id":{"type":"string"},"preview_version":{"type":"integer","const":1},"queue_if_busy":{"type":"boolean"}},"required":["proposal_id","preview_version"],"additionalProperties":false}"""),
         new LlmToolDefinition("cancel_proposal", "Cancel a staged proposal before it has been submitted to FM27.",
             """{"type":"object","properties":{"proposal_id":{"type":"string"}},"required":["proposal_id"],"additionalProperties":false}"""),
-        new LlmToolDefinition("check_proposal", "Read a proposal receipt. timeout_seconds=0 checks instantly; 1-40 waits.",
+        new LlmToolDefinition("check_proposal", "Use exactly one proposal_id or original request_id. Wait 25s for Processing/Queued, 0 for a quick check. Follow recovery without resubmitting. Busy may name another proposal.",
             """{"type":"object","properties":{"proposal_id":{"type":"string"},"request_id":{"type":"string"},"timeout_seconds":{"type":"integer","minimum":0,"maximum":40,"default":0}},"additionalProperties":false}"""),
         new LlmToolDefinition("wait_for_state_change", "Wait for flow change, settling or match readiness. Pair after_rev with state_epoch.",
             """{"type":"object","properties":{"until":{"type":"string","enum":["changed","settled","match_ready"],"default":"changed"},"after_rev":{"type":"integer","minimum":0},"state_epoch":{"type":"string"},"expected_save_branch":{"type":"string"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":40,"default":25}},"additionalProperties":false}"""),

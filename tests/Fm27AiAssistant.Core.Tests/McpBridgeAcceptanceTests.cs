@@ -16,7 +16,7 @@ using Xunit;
 
 namespace Fm27AiAssistant.Core.Tests;
 
-public sealed class McpBridgeAcceptanceTests
+public sealed partial class McpBridgeAcceptanceTests
 {
     [Fact]
     public async Task StaffApproachRecheckReadsPanelOnceAndTermsUseTheStaffIdentity()

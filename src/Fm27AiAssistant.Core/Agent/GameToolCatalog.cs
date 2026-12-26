@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Fm27AiAssistant.Core.Actions;
 using Fm27AiAssistant.Core.Llm;
@@ -18,7 +19,45 @@ public static class GameToolCatalog
 
     private static readonly Dictionary<string, LlmToolDefinition> ByName = Definitions.ToDictionary(tool => tool.Name);
 
-    /// <summary>v2.2.0 consolidated MCP surface: 38 high-cohesion domain tools.</summary>
+    private static readonly Dictionary<string, LlmToolDefinition> RegistryByName =
+        AgentToolRegistry.Tools.ToDictionary(tool => tool.Name, StringComparer.Ordinal);
+
+    // Registry and session schemas are stable strings. Share only the immutable schema,
+    // never player arguments, save state, results or permissions. Ad hoc schemas can expire.
+    private sealed class Schema
+    {
+        public JsonElement Root { get; }
+        public string? Type { get; }
+        public string[] Required { get; }
+        public Dictionary<string, (int Index, Schema Child)>? Fields { get; }
+        public Schema? Items { get; }
+        public Schema? Extra { get; }
+        public HashSet<string>? Choices { get; }
+
+        public Schema(JsonElement schema)
+        {
+            Root = schema;
+            if (schema.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String)
+                Type = type.GetString();
+            Required = schema.TryGetProperty("required", out var required)
+                ? required.EnumerateArray().Select(x => x.GetString()!).ToArray() : [];
+            if (schema.TryGetProperty("properties", out var fields))
+            {
+                Fields = new(StringComparer.Ordinal);
+                foreach (var field in fields.EnumerateObject())
+                    Fields.Add(field.Name, (Fields.Count, new Schema(field.Value)));
+            }
+            if (schema.TryGetProperty("items", out var items) && items.TryGetProperty("type", out _))
+                Items = new Schema(items);
+            if (schema.TryGetProperty("additionalProperties", out var extra) && extra.ValueKind == JsonValueKind.Object)
+                Extra = new Schema(extra);
+            if (schema.TryGetProperty("enum", out var choices))
+                Choices = choices.EnumerateArray().Select(v => v.ToString()).ToHashSet(StringComparer.Ordinal);
+        }
+    }
+    private static readonly ConditionalWeakTable<string, Schema> ParsedSchemas = new();
+
+    /// <summary>Public gameplay tools. Session-level tools are registered by the MCP host.</summary>
     public static IReadOnlyList<LlmToolDefinition> McpDefinitions => McpToolConsolidation.McpCoreDefinitions;
 
     public static bool IsProposal(string name) =>
@@ -104,19 +143,21 @@ public static class GameToolCatalog
     /// </summary>
     internal static void ValidateToolArguments(string toolName, JsonElement arguments)
     {
-        var definition = AgentToolRegistry.Tools.FirstOrDefault(tool => tool.Name == toolName)
-            ?? throw new ArgumentException("Unknown FM27 tool.");
+        if (!RegistryByName.TryGetValue(toolName, out var definition))
+            throw new ArgumentException("Unknown FM27 tool.");
         ValidateArguments(definition.ParametersJsonSchema, arguments);
     }
 
     public static void ValidateArguments(string schemaJson, JsonElement arguments)
     {
-        using var document = JsonDocument.Parse(schemaJson);
-        ValidateValue(document.RootElement, arguments, "arguments");
+        var schema = ParsedSchemas.GetValue(schemaJson,
+            static source => new Schema(JsonSerializer.Deserialize<JsonElement>(source)));
+        ValidateValue(schema, arguments, "arguments");
     }
 
-    private static void ValidateValue(JsonElement schema, JsonElement value, string path)
+    private static void ValidateValue(Schema rule, JsonElement value, string path)
     {
+        var schema = rule.Root;
         var types = schema.GetProperty("type");
         bool Matches(string? kind) => kind switch
         {
@@ -130,10 +171,10 @@ public static class GameToolCatalog
         };
         var type = types.ValueKind == JsonValueKind.Array
             ? types.EnumerateArray().Select(t => t.GetString()).FirstOrDefault(Matches)
-            : types.GetString();
+            : rule.Type;
         if (!Matches(type)) throw new ArgumentException($"Expected {types} for {path}.");
-        if (schema.TryGetProperty("enum", out var values) && !values.EnumerateArray().Any(v => v.ToString() == value.ToString()))
-            throw new ArgumentException($"Unsupported value for {path}. Allowed: {string.Join(", ", values.EnumerateArray())}.");
+        if (rule.Choices is { } values && !values.Contains(value.ToString()))
+            throw new ArgumentException($"Unsupported value for {path}. Allowed: {string.Join(", ", values)}.");
         if (schema.TryGetProperty("const", out var constant) && value.ToString() != constant.ToString())
             throw new ArgumentException($"Expected {constant} for {path}.");
         if (type == "integer" && (schema.TryGetProperty("minimum", out var min) && value.GetInt64() < min.GetInt64() ||
@@ -148,27 +189,43 @@ public static class GameToolCatalog
                 throw new ArgumentException($"Expected at least {lower} items for {path}.");
             if (schema.TryGetProperty("maxItems", out var upper) && size > upper.GetInt32())
                 throw new ArgumentException($"Expected at most {upper} items for {path}.");
-            if (schema.TryGetProperty("items", out var item) && item.TryGetProperty("type", out _))
+            if (rule.Items is { } item)
                 for (var index = 0; index < size; index++) ValidateValue(item, value[index], $"{path}[{index + 1}]");
         }
         if (type != "object") return;
-        if (!schema.TryGetProperty("properties", out var fields))
+        if (rule.Fields is not { } fields)
         {
-            if (schema.TryGetProperty("additionalProperties", out var child) && child.ValueKind == JsonValueKind.Object)
-                foreach (var property in value.EnumerateObject())
-                    ValidateValue(child, property.Value, $"{path}.{property.Name}");
+            HashSet<string>? seen = null;
+            foreach (var property in value.EnumerateObject())
+            {
+                var key = property.Name;
+                if (!(seen ??= new(StringComparer.Ordinal)).Add(key))
+                    throw new ArgumentException($"Duplicate argument at {path}: {key}.");
+                if (rule.Extra is { } child)
+                    ValidateValue(child, property.Value, $"{path}.{key}");
+            }
             return;
         }
-        if (schema.TryGetProperty("required", out var required))
-            foreach (var key in required.EnumerateArray())
-                if (!value.TryGetProperty(key.GetString()!, out var supplied) ||
-                    supplied.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(supplied.GetString()))
-                    throw new ArgumentException($"Missing {key}.");
+        foreach (var key in rule.Required)
+            if (!value.TryGetProperty(key, out var supplied) ||
+                supplied.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(supplied.GetString()))
+                throw new ArgumentException($"Missing {key}." + (path == "arguments" ? "" : $" At {path}."));
+
+        // One bit per declared field. Avoid allocating a set on the normal hot path.
+        ulong used = 0;
+        HashSet<int>? overflow = null;
         foreach (var property in value.EnumerateObject())
         {
-            if (!fields.TryGetProperty(property.Name, out var field))
-                throw new ArgumentException($"Unknown argument: {property.Name}.");
-            ValidateValue(field, property.Value, property.Name);
+            var key = property.Name;
+            if (!fields.TryGetValue(key, out var field))
+                throw new ArgumentException($"Unknown argument: {key}." +
+                    (path == "arguments" ? "" : $" At {path}.") +
+                    $" Allowed: {string.Join(", ", fields.Keys)}.");
+            if (field.Index < 64 ? (used & 1UL << field.Index) != 0 :
+                !(overflow ??= new()).Add(field.Index))
+                throw new ArgumentException($"Duplicate argument at {path}: {key}.");
+            if (field.Index < 64) used |= 1UL << field.Index;
+            ValidateValue(field.Child, property.Value, key);
         }
     }
 }
