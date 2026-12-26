@@ -513,6 +513,8 @@ def matchday_registration(trail, scope, branch):
     new = full_registration_roster(read, competition, pending=True)
     if not old or not new or old.keys() != new.keys():
         return None
+    if any(entry[2]["data"].get("hasMadeChanges") is True for entry in (initial, read)):
+        return None
     changed = [i for i in old if old[i]["isRegistered"] != new[i]["isRegistered"]]
     if len(changed) != 1:
         return None
@@ -591,6 +593,7 @@ def registration_receipt(trail, scope, branch):
         or read[2].get("ok") is not True
         or not isinstance(page, dict)
         or page.get("hasUnconfirmedChanges") is not False
+        or page.get("hasMadeChanges") is True
     ):
         return None
     ids.append(start[2]["requestId"])
@@ -654,6 +657,133 @@ def only_requested_additions(previous, current, requested):
             return False
         added.append(str(pid))
     return bool(added) and sorted(requested.split(",")) == sorted(added)
+
+
+def registration_daily_flow(flow, branch, club):
+    return (
+        isinstance(flow, dict)
+        and flow.get("isLoaded") is True
+        and flow.get("saveBranchKey") == branch
+        and flow.get("clubName") == club
+        and flow.get("stage") == "Daily"
+        and flow.get("isSaving") is False
+        and flow.get("isProcessing") is False
+        and flow.get("isDuringMatch") is False
+        and flow.get("canContinue") is True
+        and not flow.get("activeDialog")
+        and not flow.get("activeConversationType")
+        and flow.get("mustRespondCount") == 0
+        and flow.get("blockers") == []
+    )
+
+
+def reopened_registration(trail, scope, branch):
+    """A single Daily addition was ambiguous until a fresh editor proved it clean."""
+    if len(trail) < 12 or trail[-2][0] != "get_registration_and_numbers":
+        return None
+    recent = list(trail)[-12:]
+    initial, edit, applied, start, check, seen, answer, pending = recent[:8]
+    leave, away, read, end = recent[8:]
+    if seen[0] != away[0] or away[0] != "get_game_flow_state":
+        return None
+    proof = registration_receipt([start, check, seen, answer, read], scope, branch)
+    change = registration_step(edit, applied, scope, branch, "Applied")
+    competition = start[1].get("expected_competition")
+    if not proof or not change or not competition:
+        return None
+    old = full_registration_roster(initial, competition, pending=True)
+    draft = full_registration_roster(pending, competition, pending=True)
+    current = full_registration_roster(read, competition, pending=False)
+    requested = edit[1].get("player_ids")
+    step = check[2]["steps"][0]
+    if not (
+        old
+        and current
+        and draft == current
+        and initial[2]["data"].get("canUndoChanges") is True
+        and initial[2]["data"].get("hasMadeChanges") is None
+        and pending[2]["data"].get("hasMadeChanges") is None
+        and read[2]["data"].get("hasMadeChanges") is False
+        and edit[1].get("operation") == "register"
+        and edit[1].get("expected_competition") == competition
+        and edit[2]["proposalId"] != start[2]["proposalId"]
+        and isinstance(requested, str)
+        and "," not in requested
+        and only_requested_additions(old, current, requested)
+        and change.get("readbackBefore") == f"draft {competition} [{selection(old)}]"
+        and change.get("readbackAfter")
+        and change["readbackAfter"] == step.get("readbackAfter")
+        and registration_snapshot_matches(step, pending[2]["data"], draft)
+    ):
+        return None
+    before = seen[2]["data"]
+    first = answer[2]["flowState"]
+    epoch = seen[2].get("stateEpoch")
+    if not (
+        isinstance(epoch, str)
+        and epoch
+        and seen[2].get("transient") is False
+        and before.get("activeScreen") == first.get("activeScreen") == "Registration"
+        and before.get("mustRespondCount") == 0
+        and registration_daily_flow(first, branch, before["clubName"])
+        and all(
+            snap.get("ok") is True
+            and snap.get("transient") is False
+            and snap.get("stateEpoch") == epoch
+            and registration_daily_flow(snap.get("data"), branch, before["clubName"])
+            and snap["data"].get("activeDialog", True) is None
+            and snap["data"].get("activeConversationType", True) is None
+            for snap in (away[2], end[2])
+        )
+    ):
+        return None
+    outside, final = away[2]["data"], end[2]["data"]
+    day = outside.get("currentDate")
+    if not (
+        outside.get("activeScreen") in ("Portal", "Inbox")
+        and final.get("activeScreen") == "Registration"
+        and final.get("currentDate") == day
+        and leave[2].get("ok") is True
+    ):
+        return None
+    proof[2].append(edit[2]["requestId"])
+    # Never advance the game for this check. If normal play already advanced
+    # a day, require the same fully identified action and the observed date.
+    if leave[0] == "navigate_to_screen":
+        nav = leave[2].get("data")
+        if (
+            day == before["currentDate"]
+            and isinstance(nav, dict)
+            and nav.get("screen") == leave[1].get("screen") == "portal"
+            and nav.get("pageReady") is True
+            and nav.get("navigated") is True
+        ):
+            return proof
+    elif leave[0] == "advance_game":
+        rid = scoped_request(scope, leave[1])
+        receipt = leave[2]
+        try:
+            elapsed = date.fromisoformat(day) - date.fromisoformat(
+                before["currentDate"]
+            )
+        except (TypeError, ValueError):
+            return None
+        if (
+            elapsed.days == 1
+            and rid
+            and receipt.get("requestId") == rid
+            and receipt.get("requestSaveBranchKey") == branch
+            and receipt.get("status") == "Applied"
+            and receipt.get("submitted") is True
+            and receipt.get("daysElapsed") == 1
+            and registration_daily_flow(
+                receipt.get("flowState"), branch, before["clubName"]
+            )
+            and receipt["flowState"].get("currentDate") == day
+            and receipt["flowState"].get("activeScreen") == outside["activeScreen"]
+        ):
+            proof[2].append(rid)
+            return proof
 
 
 def revised_registration(trail, final_proof, scope, branch):
@@ -1675,6 +1805,7 @@ def missing(messages, *, request=None, branch=None):
             "respond_inbox_message",
             "respond_dialog",
             "get_registration_and_numbers",
+            "navigate_to_screen",
             "get_screen_snapshot",
         ):
             trail.clear()
@@ -1702,6 +1833,10 @@ def missing(messages, *, request=None, branch=None):
                     confirmed.append(proof)
             if tool == "get_inbox" and args.get("filter") == "must_respond":
                 proof = auto_closed_chat_receipt(trail, scope, branch)
+                if proof:
+                    confirmed.append(proof)
+            if tool == "get_game_flow_state":
+                proof = reopened_registration(trail, scope, branch)
                 if proof:
                     confirmed.append(proof)
             if tool == "get_registration_and_numbers":

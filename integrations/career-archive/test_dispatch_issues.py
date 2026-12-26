@@ -1670,6 +1670,136 @@ class Reports(unittest.TestCase):
         self.change_field(-1, "requestId", "a" * 32 + ".again")
         read(True)  # 33
 
+    def reopened_registration(self, next_day=False):
+        self.revised_registration(repeat=False)
+        # Re-emit just one edit, one confirm and the expected roster with fresh IDs.
+        rows = self.messages[10:16] + self.messages[18:]
+        self.messages = []
+        for call, reply in zip(rows[::2], rows[1::2], strict=True):
+            fn = json.loads(call["tool_calls"])[0]["function"]
+            self.call(
+                fn["name"].removeprefix(PREFIX),
+                json.loads(fn["arguments"]),
+                json.loads(json.loads(reply["content"])["result"]),
+            )
+        self.change_field(1, "data.canUndoChanges", True)
+        self.change_field(11, "data.mustRespondCount", 0)
+        self.change_field(11, "stateEpoch", "game")
+        self.change_field(11, "transient", False)
+        self.change_field(13, "flowState.blockers", [])
+        self.change_field(13, "flowState.isSaving", False)
+        self.change_field(13, "flowState.isProcessing", False)
+        self.change_field(15, "data.hasUnconfirmedChanges", True)
+        page = json.loads(json.loads(self.messages[15]["content"])["result"])["data"]
+        flow = {
+            "stage": "Daily",
+            "isLoaded": True,
+            "isSaving": False,
+            "isProcessing": False,
+            "isDuringMatch": False,
+            "saveBranchKey": "main",
+            "clubName": "A",
+            "currentDate": "2032-07-02" if next_day else "2032-07-01",
+            "activeScreen": "Portal",
+            "activeDialog": None,
+            "activeConversationType": None,
+            "canContinue": True,
+            "mustRespondCount": 0,
+            "blockers": [],
+        }
+
+        if next_day:
+            self.call(
+                "advance_game",
+                {"request_id": "next"},
+                {
+                    "ok": True,
+                    "requestId": "a" * 32 + ".next",
+                    "requestSaveBranchKey": "main",
+                    "status": "Applied",
+                    "submitted": True,
+                    "daysElapsed": 1,
+                    "flowState": flow,
+                },
+            )
+        else:
+            self.call(
+                "navigate_to_screen",
+                {"screen": "portal"},
+                {
+                    "ok": True,
+                    "data": {"screen": "portal", "navigated": True, "pageReady": True},
+                },
+            )
+
+        def observe():
+            self.call(
+                "get_game_flow_state",
+                {},
+                {"ok": True, "transient": False, "stateEpoch": "game", "data": flow},
+            )
+
+        observe()
+        self.call(
+            "get_registration_and_numbers",
+            {"section": "registration", "allow_navigation": True},
+            {
+                "ok": True,
+                "data": dict(page, hasUnconfirmedChanges=False, hasMadeChanges=False),
+            },
+        )
+        flow["activeScreen"] = "Registration"
+        observe()
+
+    def test_unknown_daily_draft_needs_a_new_clean_editor(self):
+        for next_day in (False, True):
+            self.reopened_registration(next_day)
+            self.assertFalse(missing(self.messages, **self.round_opts))
+            for stop in (16, 18, 20, 22):
+                self.assertTrue(missing(self.messages[:stop], **self.round_opts))
+        for row, key, value in (
+            (1, "data.canUndoChanges", False),
+            (1, "data.hasMadeChanges", True),
+            (2, "player_ids", "23,8"),
+            (5, "steps.0.readbackAfter", "wrong"),
+            (6, "expected_competition", "Cup"),
+            (11, "data.activeDialog.dialogKey", "bad"),
+            (11, "stateEpoch", "old"),
+            (12, "expected_dialog_key", "bad"),
+            (13, "flowState.blockers", ["Dialog"]),
+            (14, "allow_navigation", False),
+            (15, "data.hasMadeChanges", True),
+            (15, "data.players.1.name", "other"),
+            (17, "data.pageReady", False),
+            (19, "data.activeScreen", "Registration"),
+            (19, "data.activeDialog", {"isOpen": True}),
+            (19, "data.saveBranchKey", "other"),
+            (20, "allow_navigation", False),
+            (21, "data.hasMadeChanges", None),
+            (21, "data.hasMadeChanges", True),
+            (21, "data.hasUnconfirmedChanges", True),
+            (21, "data.rules", ["changed"]),
+            (21, "data.competitionName", "Cup"),
+            (21, "data.players.0.isRegistered", False),
+            (23, "data.mustRespondCount", 1),
+            (23, "data.activeScreen", "Portal"),
+            (23, "data.currentDate", "2032-07-02"),
+            (23, "stateEpoch", "other"),
+        ):
+            with self.subTest(row=row, key=key):
+                self.reopened_registration()
+                self.change_field(row, key, value)
+                self.assertTrue(missing(self.messages, **self.round_opts))
+        for key, value in (
+            ("submitted", False),
+            ("requestId", "wrong"),
+            ("daysElapsed", 2),
+            ("flowState.currentDate", "2032-07-01"),
+        ):
+            self.reopened_registration(next_day=True)
+            self.change_field(17, key, value)
+            self.assertTrue(missing(self.messages, **self.round_opts))
+
     def test_registration_final_controls_can_lock_after_submission(self):
         # The same dialog and list can end with Confirm enabled (league) or
         # disabled and no window flag (Champions League).
@@ -1943,6 +2073,7 @@ class Reports(unittest.TestCase):
             )
         for row, field, value in (
             (3, "data.hasUnconfirmedChanges", False),
+            (19, "data.hasMadeChanges", True),
             (3, "data.players.0.isRegistered", True),
             (3, "data.additionalRules", []),
             (3, "data.players.0.isEligible", False),

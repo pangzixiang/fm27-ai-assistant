@@ -106,6 +106,46 @@ public sealed class MentoringRulesTests
     }
 
     [Fact]
+    public async Task DeletionAllowsARecycledNameOnlyWithTheExactSurvivors()
+    {
+        var step = await Stage(Groups(A, B), "disband");
+        var renumbered = Groups(Group("A", 33, 32, 31));
+        Assert.True(MentoringRules.MatchesReadback(step, renumbered));
+        Assert.False(MentoringRules.MatchesReadback(step, Groups(Group("A", 31, 32, 21))));
+        step.Parameters["expectedMembers"] = "21,22,31";
+        Assert.False(MentoringRules.MatchesReadback(step, renumbered));
+        step.Parameters.Remove("expectedMembers");
+        Assert.False(MentoringRules.MatchesReadback(step, renumbered));
+    }
+
+    [Fact]
+    public void DraftRequiresOneNewEmptyGroupAndEveryOriginalMember()
+    {
+        var before = Groups(A, B);
+        var empty = Group("New");
+        Assert.Equal(1, MentoringRules.NewEmptyGroupIndex(before, Groups(B, empty, A)));
+        Assert.Equal(0, MentoringRules.NewEmptyGroupIndex(Groups(), Groups(empty)));
+        foreach (var current in new[] { Groups(B, A), Groups(A, B, Group("New", 7)), Groups(A, B, Group(" a ")),
+            Groups(A, B, Group("")), Groups(A, B, empty, Group("Other")), Groups(A, empty, Group("B", 31)),
+            Groups(A, B, empty) with { Error = "pending" } })
+            Assert.Equal(-1, MentoringRules.NewEmptyGroupIndex(before, current));
+    }
+
+    [Fact]
+    public void CandidateRowsMustMatchAllOfferedIdsAndTrackSorting()
+    {
+        int[] offered = [7, 8, 9, 10];
+        Assert.Equal(2, MentoringRules.CandidateIndex(offered, [9, 10, 7, 8], 7));
+        Assert.Equal(0, MentoringRules.CandidateIndex(offered, [7, 10, 8, 9], 7));
+        Assert.Equal(-1, MentoringRules.CandidateIndex(offered, [7, 8, 9, 0], 7));
+        Assert.Equal(-1, MentoringRules.CandidateIndex(offered, [7, 8, 9, 9], 7));
+        Assert.Equal(-1, MentoringRules.CandidateIndex(offered, [7, 8, 9, 11], 7));
+        Assert.Equal(-1, MentoringRules.CandidateIndex(offered, [7, 8, 9], 7));
+        Assert.Equal(-1, MentoringRules.CandidateIndex(offered, offered, 11));
+        Assert.Equal(-1, MentoringRules.CandidateIndex([7, 8, 7], [7, 8, 7], 7));
+    }
+
+    [Fact]
     public async Task UnknownOrConflictingIdsCannotBeReadAsProof()
     {
         var step = await Stage(Groups(), "create");

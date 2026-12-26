@@ -1,3 +1,5 @@
+using Fm27AiAssistant.Core.Models;
+
 namespace Fm27AiAssistant.Core.Domain;
 
 /// <summary>FM27 gives individual duties no ID. Names can repeat across teams and groups.</summary>
@@ -6,6 +8,14 @@ public static class StaffResponsibilityRules
     public readonly record struct Key(string Tab, string Group, string Team, string Duty);
 
     public sealed record Duty(Key Id, bool Human, string Holder, bool CanTake, bool CanDelegate);
+
+    // A missing control flag is not evidence that the manager delegated a task.
+    public static StaffResponsibilityEntry? ReadEntry(string category, string title, bool? human, string holder) =>
+        human is null || string.IsNullOrWhiteSpace(title) ? null : new StaffResponsibilityEntry
+        {
+            Category = category, Duty = title.Trim(), IsDelegated = !human.Value,
+            AssignedTo = human.Value ? "Human" : holder
+        };
 
     public static bool? RequestedControl(string? assignee) => assignee?.Trim().ToLowerInvariant() switch
     {

@@ -686,12 +686,16 @@ internal static class NativeV101Readers
 
     // ------------------------------------------------------------------ 6. Mentoring Groups
 
-    public static MentoringGroupsSnapshot ReadMentoringGroups(out bool newlyBound)
+    internal const string MentoringGroupRoot = "fm27ai.mentoring.groups";
+
+    public static MentoringGroupsSnapshot ReadMentoringGroups(out bool newlyBound, bool allowDraft = false)
     {
         newlyBound = false;
-        const string tempRoot = "fm27ai.mentoring.groups";
+        const string tempRoot = MentoringGroupRoot;
         int? count = null;
-        var rawGroups = BindingAccess.TryPullList("Human.Team.MentoringGroups", tempRoot, ["Name"],
+        var incomplete = false;
+        var ids = new HashSet<int>();
+        var rawGroups = BindingAccess.TryPullList("Human.Team.MentoringGroups", tempRoot, ["Name", "Count"],
             ref newlyBound, maxItems: 20, reportCount: n => count = n);
 
         var groups = new List<MentoringGroupSnapshot>();
@@ -713,6 +717,18 @@ internal static class NativeV101Readers
                     Personality = personality ?? string.Empty
                 });
             }
+            // Missing lazy player bindings must never be interpreted as a newly
+            // added empty row. Only the editor may inspect a proven empty draft.
+            var knownCount = int.TryParse(rawGroups[i].GetValueOrDefault("Count"), out var memberCount);
+            if (members.Count == 0)
+            {
+                if (!allowDraft || (knownCount ? memberCount != 0 :
+                    BindingAccess.TryGetValueList(BindingAccess.TryGetOrBindValue($"{rowPath}.Players", ref newlyBound))?.Count != 0))
+                    incomplete = true;
+            }
+            else if ((knownCount && memberCount != members.Count) ||
+                members.Any(m => m.PlayerId is not > 0 || !ids.Add(m.PlayerId.Value)))
+                incomplete = true;
             groups.Add(new MentoringGroupSnapshot
             {
                 Index = i,
@@ -759,7 +775,8 @@ internal static class NativeV101Readers
         {
             Groups = groups,
             Error = count != groups.Count || groups.Any(g => string.IsNullOrWhiteSpace(g.Name))
-                ? "师徒小组列表未完整读取，请在师徒指导页重新核实。" : null,
+                ? "师徒小组列表未完整读取，请在师徒指导页重新核实。"
+                : incomplete ? "师徒小组成员编号尚未完整读取或存在空组，请在师徒指导页核实。" : null,
             IsPageOpen = isPageOpen,
             CanAddGroup = canAddGroup,
             CanAutoAssign = canAutoAssign

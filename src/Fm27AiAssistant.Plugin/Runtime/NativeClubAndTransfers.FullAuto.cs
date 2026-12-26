@@ -32,10 +32,13 @@ internal static partial class NativeClubAndTransfers
     public static async Task<StaffResponsibilitiesSnapshot> QueryStaffResponsibilitiesAutoNavAsync(CancellationToken ct)
     {
         var snap = await MainThreadDispatcher.RunAsync(ReadStaffResponsibilitiesOnMainThread, ct);
-        if (snap.IsPageOpen) return snap;
-        await NativeScreenNavigation.NavigateAsync("responsibilities", null, ct);
-        await Task.Delay(500, ct);
-        return await MainThreadDispatcher.RunAsync(ReadStaffResponsibilitiesOnMainThread, ct);
+        if (!snap.IsPageOpen)
+        {
+            var nav = await NativeScreenNavigation.NavigateAsync("responsibilities", null, ct);
+            if (!nav.Navigated) return snap with { Note = nav.Message };
+        }
+        return await Fm27GameGateway.ReadWithBindingWarmupAsync<StaffResponsibilitiesSnapshot>(
+            ReadDutySnapshot, ct, warmupPasses: 8);
     }
 
     public static async Task<BoardAndVisionSnapshot> QueryBoardAndVisionAutoNavAsync(CancellationToken ct)

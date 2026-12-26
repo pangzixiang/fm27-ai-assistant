@@ -536,54 +536,66 @@ internal static partial class GameActionExecutor
         {
             if (!MentoringRules.PreservesGroups(step, beforeSnap))
                 return Failed("原师徒小组成员已变化，未新建小组。", beforeSummary);
-            for (var i = 1; i <= 3; i++)
-                if (!int.TryParse(step.Parameters.GetValueOrDefault($"player{i}"), out var id) || id <= 0 ||
-                    beforeSnap.Groups.Any(g => g.Members.Any(m => m.PlayerId == id)))
+            var targetIds = new int[3];
+            for (var i = 0; i < targetIds.Length; i++)
+                if (!int.TryParse(step.Parameters.GetValueOrDefault($"player{i + 1}"), out targetIds[i]) || targetIds[i] <= 0 ||
+                    beforeSnap.Groups.Any(g => g.Members.Any(m => m.PlayerId == targetIds[i])))
                     return Failed("须提供未加入师徒小组的一线队球员编号。", beforeSummary);
-            var p1 = await MainThreadDispatcher.RunAsync(() => ResolveSquadPlayer(step.Parameters.GetValueOrDefault("player1", string.Empty)), ct);
-            var p2 = await MainThreadDispatcher.RunAsync(() => ResolveSquadPlayer(step.Parameters.GetValueOrDefault("player2", string.Empty)), ct);
-            var p3 = await MainThreadDispatcher.RunAsync(() => ResolveSquadPlayer(step.Parameters.GetValueOrDefault("player3", string.Empty)), ct);
-            if (p1.PlayerId is not { } id1 || p2.PlayerId is not { } id2 || p3.PlayerId is not { } id3)
-                return Failed("创建师徒小组需要 3 名有效的一线队球员。", beforeSummary);
-            if (id1 == id2 || id2 == id3 || id1 == id3)
+            if (targetIds.Distinct().Count() != 3)
                 return Failed("3 名球员不能重复。", beforeSummary);
+            var customName = step.Parameters.GetValueOrDefault("groupName", string.Empty).Trim();
+            if (customName.Length > 0 && beforeSnap.Groups.Any(g => g.Name.Trim().Equals(customName, StringComparison.OrdinalIgnoreCase)))
+                return Failed("师徒小组名称已被使用。", beforeSummary);
+
+            // All three IDs come from the proposal. Warm one stable roster binding
+            // instead of resolving each player against a new, still cold path.
+            var roster = await Fm27GameGateway.ReadWithBindingWarmupAsync((out bool bound) =>
+                ReadMentoringIdsOnMainThread("Human.Team.Players", "fm27ai.mentroster", out bound), ct);
+            if (roster is null || !targetIds.All(roster.Contains))
+                return Failed("未能从当前一线队名单核实全部 3 人的编号，未创建师徒小组。", beforeSummary);
 
             var pressedAdd = await MainThreadDispatcher.RunAsync(() =>
                 PressEnabledButtonByEvent("EventFmxAddMentoringGroup", NativeV101Readers.MentoringPageGuid), ct);
             if (!pressedAdd) return Failed("未找到新建师徒小组按钮（EventFmxAddMentoringGroup）。", beforeSummary);
 
-            // Wait for editor cancel button & new empty group + checkable candidate table.
-            string? groupRowPath = null;
-            for (var i = 0; i < 20; i++)
+            MentoringEditor? editor = null;
+            string? reason = null;
+            for (var i = 0; i < 32 && editor is null; i++)
             {
-                await Task.Delay(300, ct);
-                groupRowPath = await MainThreadDispatcher.RunAsync(() => FindOpenMentoringEditorGroupRowOnMainThread(beforeSnap.Groups.Count), ct);
-                if (groupRowPath is not null) break;
+                await Task.Delay(250, ct);
+                (editor, reason) = await MainThreadDispatcher.RunAsync(() => FindMentoringEditorOnMainThread(beforeSnap, targetIds), ct);
             }
-            if (groupRowPath is null)
+            if (editor is null)
             {
                 await AbandonMentoringEditorAsync(beforeSnap, ct);
-                return Failed("师徒小组编辑器未打开。", beforeSummary);
+                return Failed($"{reason} 未提交选人，请回读师徒小组。", beforeSummary);
             }
 
-            var targetIds = new[] { id1, id2, id3 };
-            foreach (var targetId in targetIds)
+            var groupRowPath = editor.Row;
+            for (var i = 0; i < targetIds.Length; i++)
             {
+                var targetId = targetIds[i];
+                var dispatched = false;
                 var ticked = false;
-                for (var attempt = 0; attempt < 3 && !ticked; attempt++)
+                for (var poll = 0; poll < 18 && !ticked; poll++)
                 {
-                    var ok = await MainThreadDispatcher.RunAsync(() => TickMentoringCandidateOnMainThread(targetId), ct);
-                    if (!ok) break;
-                    for (var poll = 0; poll < 5 && !ticked; poll++)
+                    if (poll > 0) await Task.Delay(250, ct);
+                    var picked = await MainThreadDispatcher.RunAsync(() => ReadMentoringSelectionOnMainThread(groupRowPath), ct);
+                    if (picked is null) continue;
+                    if (picked.Length == i + 1 && targetIds.Take(i + 1).All(picked.Contains))
                     {
-                        await Task.Delay(250, ct);
-                        ticked = await MainThreadDispatcher.RunAsync(() => ReadMentoringSelectionOnMainThread(groupRowPath).Contains(targetId), ct);
+                        ticked = true;
+                        break;
                     }
+                    if (picked.Length != i || !targetIds.Take(i).All(picked.Contains)) break;
+                    if (!dispatched)
+                        dispatched = await MainThreadDispatcher.RunAsync(() =>
+                            MatchMentoringTableOnMainThread(editor.Offered, targetId, editor.Table) != IntPtr.Zero, ct);
                 }
                 if (!ticked)
                 {
                     await AbandonMentoringEditorAsync(beforeSnap, ct);
-                    return Failed($"无法在师徒候选表中勾选球员 #{targetId}，已取消创建。", beforeSummary);
+                    return Failed($"未核实师徒候选表中球员 #{targetId} 的勾选结果，请回读师徒小组。", beforeSummary);
                 }
             }
 
@@ -601,10 +613,9 @@ internal static partial class GameActionExecutor
             if (!valid)
             {
                 await AbandonMentoringEditorAsync(beforeSnap, ct);
-                return Failed("FM27 不允许这 3 名球员组成师徒小组（IsValid=false），已取消。", beforeSummary);
+                return Failed("未能确认这 3 人组成的小组有效（IsValid 未返回 true），请回读师徒小组。", beforeSummary);
             }
 
-            var customName = step.Parameters.GetValueOrDefault("groupName", string.Empty).Trim();
             if (customName.Length > 0)
             {
                 await MainThreadDispatcher.RunAsync(() => TrySetMentoringGroupNameOnMainThread(customName), ct);
@@ -614,13 +625,15 @@ internal static partial class GameActionExecutor
             var confirmed = await MainThreadDispatcher.RunAsync(() =>
             {
                 var selected = ReadMentoringSelectionOnMainThread(groupRowPath);
-                return selected.Length == targetIds.Length && targetIds.All(selected.Contains) &&
+                return selected?.Length == targetIds.Length && targetIds.All(selected.Contains) &&
+                    HasMentoringEditorOnMainThread() &&
+                    string.Equals(BindingAccess.TryReadString($"{groupRowPath}.IsValid"), "True", StringComparison.OrdinalIgnoreCase) &&
                     PressEnabledButtonByEvent("EventFmxEditMentoringGroup");
             }, ct);
             if (!confirmed)
             {
                 await AbandonMentoringEditorAsync(beforeSnap, ct);
-                return Failed("师徒小组选人发生变化或未找到确认按钮，已取消。", beforeSummary);
+                return Failed("师徒小组选人发生变化或未找到确认按钮，请回读师徒小组。", beforeSummary);
             }
 
             await Task.Delay(800, ct);
@@ -661,61 +674,88 @@ internal static partial class GameActionExecutor
         return null;
     }
 
-    private static string? FindOpenMentoringEditorGroupRowOnMainThread(int beforeCount)
-    {
-        var hasCancel = NativeUiTableHelper.AllElements().Any(e =>
-            NativeUiTableHelper.IsShown(e) &&
+    private sealed record MentoringEditor(string Row, int[] Offered, IntPtr Table);
+
+    private static bool HasMentoringEditorOnMainThread() =>
+        NativeUiTableHelper.AllElements().Any(e => NativeUiTableHelper.IsShown(e) &&
             NativeUiTableHelper.ElementHasEvent(e, "EventFmxRevertMentoringGroupChanges"));
-        if (!hasCancel) return null;
 
-        var dummy = false;
-        const string tempRoot = "fm27ai.mentedit";
-        var rawGroups = BindingAccess.TryPullList("Human.Team.MentoringGroups", tempRoot, ["Name"], ref dummy, maxItems: 20);
-        if (rawGroups.Count <= beforeCount) return null;
-
-        // Return the newest empty group row.
-        for (var i = rawGroups.Count - 1; i >= 0; i--)
-        {
-            var rowPath = rawGroups[i].GetValueOrDefault("_row", $"{tempRoot}.{i}");
-            var p1 = BindingAccess.TryReadOrBindString($"{rowPath}.MentoringGroupPlayerOne.UniqueId", ref dummy);
-            if (string.IsNullOrWhiteSpace(p1)) return rowPath;
-        }
-        return rawGroups[^1].GetValueOrDefault("_row");
+    private static (MentoringEditor? Editor, string? Reason) FindMentoringEditorOnMainThread(
+        MentoringGroupsSnapshot before, int[] targetIds)
+    {
+        if (!HasMentoringEditorOnMainThread()) return (null, "未找到师徒选人页的取消按钮。");
+        var now = NativeV101Readers.ReadMentoringGroups(out var bound, allowDraft: true);
+        var index = MentoringRules.NewEmptyGroupIndex(before, now);
+        if (bound || index < 0)
+            return (null, now.Error ?? $"未能唯一核实新增空组（原有 {before.Groups.Count} 组，现有 {now.Groups.Count} 组）。");
+        var row = $"{NativeV101Readers.MentoringGroupRoot}.{index}";
+        var offered = ReadMentoringIdsOnMainThread($"{row}.PlayersAvailableForMentoring", "fm27ai.mentoffered", out bound);
+        if (bound || offered is null) return (null, "候选球员编号尚未完整读取。");
+        var missing = targetIds.Except(offered).ToArray();
+        if (missing.Length > 0) return (null, $"当前师徒候选名单未包含编号 {string.Join(", ", missing)}。");
+        if (ReadMentoringSelectionOnMainThread(row) is not { Length: 0 }) return (null, "未能核实新增组的已选名单为空。");
+        var table = MatchMentoringTableOnMainThread(offered, targetIds[0], IntPtr.Zero);
+        if (table == IntPtr.Zero) return (null, $"无法唯一匹配 {offered.Length} 人的师徒候选表。");
+        return (new MentoringEditor(row, offered, table), null);
     }
 
-    private static bool TickMentoringCandidateOnMainThread(int playerId)
+    // A null result means we have no complete list yet. Only an observed count
+    // of zero can denote an empty selection.
+    private static int[]? ReadMentoringIdsOnMainThread(string path, string root, out bool bound)
     {
+        bound = false;
+        int? count = null;
+        var rows = BindingAccess.TryPullList(path, root, ["UniqueId"], ref bound, maxItems: 256, reportCount: n => count = n);
+        if (rows.Count != count) return null;
+        var ids = new int[rows.Count];
+        for (var i = 0; i < rows.Count; i++)
+            if (!int.TryParse(rows[i].GetValueOrDefault("UniqueId"), out ids[i]) || ids[i] <= 0) return null;
+        return ids.Distinct().Count() == ids.Length ? ids : null;
+    }
+
+    private static int[]? ReadMentoringSelectionOnMainThread(string row)
+    {
+        var ids = ReadMentoringIdsOnMainThread($"{row}.SelectedPlayers", "fm27ai.mentsel", out var bound);
+        return bound ? null : ids;
+    }
+
+    // Locate the editor's own checkable table by its entire roster. Once pinned,
+    // find the player again in the live sort order immediately before selecting.
+    private static IntPtr MatchMentoringTableOnMainThread(int[] offered, int playerId, IntPtr pinned)
+    {
+        if (!HasMentoringEditorOnMainThread()) return IntPtr.Zero;
         var tables = NativeUiTableHelper.FindCheckableTables();
-        const string tempRoot = "fm27ai.mentcand";
-        var dummy = false;
-        foreach (var table in tables)
+        var matched = IntPtr.Zero;
+        for (var t = 0; t < tables.Count; t++)
         {
+            var table = tables[t];
+            if (pinned != IntPtr.Zero && table.Pointer != pinned) continue;
             var selection = table.ListElement?.SelectionInternal;
-            if (selection is null) continue;
-            for (var i = 0; i < table.ItemCount; i++)
+            if (selection is null || table.ItemCount != offered.Length) continue;
+            var ids = new int[offered.Length];
+            var bound = false;
+            for (var i = 0; i < ids.Length; i++)
             {
                 TypedValue? item;
                 try { item = table.GetItemFromView(i)?.TryCast<TypedValue>(); }
                 catch { continue; }
                 if (item is null || item.IsNull) continue;
-                if (!NativeUiTableHelper.TryBindAndReadTempProps(item, $"{tempRoot}.{i}", ["UniqueId"], out var fields, ref dummy))
-                    continue;
-                if (int.TryParse(fields.GetValueOrDefault("UniqueId"), out var pid) && pid == playerId)
+                var row = $"fm27ai.mentcand.{t}.{i}";
+                if (BindingAccess.TryGetValue(row)?.Pointer != item.Pointer)
                 {
-                    if (!selection.Contains(i)) selection.SetSelected(i, true);
-                    return true;
+                    if (!BindingAccess.TrySetNode(row, item)) continue;
+                    bound = true;
                 }
+                int.TryParse(BindingAccess.TryReadOrBindString($"{row}.UniqueId", ref bound), out ids[i]);
             }
+            if (bound || ids.Any(id => id <= 0)) return IntPtr.Zero;
+            var index = MentoringRules.CandidateIndex(offered, ids, playerId);
+            if (index < 0) continue;
+            if (matched != IntPtr.Zero) return IntPtr.Zero;
+            matched = table.Pointer;
+            if (pinned != IntPtr.Zero && !selection.Contains(index)) selection.SetSelected(index, true);
         }
-        return false;
-    }
-
-    private static int[] ReadMentoringSelectionOnMainThread(string groupRowPath)
-    {
-        var dummy = false;
-        const string tempRoot = "fm27ai.mentsel";
-        var selected = BindingAccess.TryPullList($"{groupRowPath}.SelectedPlayers", tempRoot, ["UniqueId"], ref dummy, maxItems: 10);
-        return selected.Select(r => int.TryParse(r.GetValueOrDefault("UniqueId"), out var pid) ? pid : 0).ToArray();
+        return matched;
     }
 
     private static void TrySetMentoringGroupNameOnMainThread(string name)
@@ -744,16 +784,16 @@ internal static partial class GameActionExecutor
 
     private static async Task AbandonMentoringEditorAsync(MentoringGroupsSnapshot before, CancellationToken ct)
     {
-        await MainThreadDispatcher.RunAsync(() => PressEnabledButtonByEvent("EventFmxRevertMentoringGroupChanges"), ct);
-        await Task.Delay(500, ct);
-        var now = await ReadMentoringSettledAsync(ct);
-        // A cancelled editor can leave a new empty row. Never clean up an existing or ambiguous group.
-        if (now.Error is not null || now.Groups.Count != before.Groups.Count + 1) return;
-        var emptyIdx = now.Groups.FindIndex(g => g.Members.Count == 0);
-        if (emptyIdx < 0 || MentoringRules.UniqueIndex(now, now.Groups[emptyIdx].Name) != emptyIdx ||
-            before.Groups.Any(g => g.Name.Equals(now.Groups[emptyIdx].Name, StringComparison.OrdinalIgnoreCase)) ||
-            MentoringRules.Membership(now.Groups.Where((_, i) => i != emptyIdx)) != MentoringRules.Membership(before.Groups))
-            return;
+        if (!await MainThreadDispatcher.RunAsync(() => PressEnabledButtonByEvent("EventFmxRevertMentoringGroupChanges"), ct)) return;
+        for (var i = 0; i < 12; i++)
+        {
+            await Task.Delay(250, ct);
+            if (!await MainThreadDispatcher.RunAsync(HasMentoringEditorOnMainThread, ct)) break;
+        }
+        if (await MainThreadDispatcher.RunAsync(HasMentoringEditorOnMainThread, ct)) return;
+        var now = await ReadMentoringSettledAsync(ct, allowDraft: true);
+        var emptyIdx = MentoringRules.NewEmptyGroupIndex(before, now);
+        if (emptyIdx < 0) return;
         await DeleteMentoringGroupAsync(now, emptyIdx, ct);
     }
 
@@ -797,7 +837,8 @@ internal static partial class GameActionExecutor
 
         var pressed = await MainThreadDispatcher.RunAsync(() =>
         {
-            var now = NativeV101Readers.ReadMentoringGroups(out _);
+            var now = NativeV101Readers.ReadMentoringGroups(out var bound, allowDraft: target.Members.Count == 0);
+            if (bound || HasMentoringEditorOnMainThread()) return false;
             var current = MentoringRules.UniqueIndex(now, target.Name);
             return current >= 0 && now.Groups.Count == before.Groups.Count &&
                 MentoringRules.Membership([now.Groups[current]]) == MentoringRules.Membership([target]) &&
@@ -816,11 +857,24 @@ internal static partial class GameActionExecutor
         return true;
     }
 
-    private static async Task<MentoringGroupsSnapshot> ReadMentoringSettledAsync(CancellationToken ct)
+    private static async Task<MentoringGroupsSnapshot> ReadMentoringSettledAsync(CancellationToken ct, bool allowDraft = false)
     {
-        var snap = await MainThreadDispatcher.RunAsync(() => NativeV101Readers.ReadMentoringGroups(out _), ct);
-        await Task.Delay(250, ct);
-        return await MainThreadDispatcher.RunAsync(() => NativeV101Readers.ReadMentoringGroups(out _), ct);
+        MentoringGroupsSnapshot? previous = null;
+        for (var pass = 0; pass < 7; pass++)
+        {
+            if (pass > 0) await Task.Delay(220, ct);
+            var (snap, bound) = await MainThreadDispatcher.RunAsync(() =>
+            {
+                var current = NativeV101Readers.ReadMentoringGroups(out var pending, allowDraft);
+                return (current, pending);
+            }, ct);
+            if (!bound && snap.Error is null && previous is { Error: null } &&
+                snap.Groups.Select(g => g.Name).SequenceEqual(previous.Groups.Select(g => g.Name)) &&
+                MentoringRules.Membership(snap.Groups) == MentoringRules.Membership(previous.Groups))
+                return snap;
+            previous = snap;
+        }
+        return previous! with { Error = previous.Error ?? "师徒小组成员仍在加载，请重新读取。" };
     }
 
     private static async Task<GameActionApplyResult> ReadbackMentoringGroupsAsync(

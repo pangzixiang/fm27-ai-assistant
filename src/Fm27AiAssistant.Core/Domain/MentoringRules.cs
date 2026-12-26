@@ -41,6 +41,30 @@ public static class MentoringRules
             g.Members.All(m => m.PlayerId is > 0 && ids.Add(m.PlayerId.Value)));
     }
 
+    // The editor can insert the draft anywhere. Prove the old groups survived,
+    // the extra row is empty, and it is not a previously existing label.
+    public static int NewEmptyGroupIndex(MentoringGroupsSnapshot before, MentoringGroupsSnapshot now)
+    {
+        if (!IsReadable(before) || now.Error is not null || now.Groups.Count != before.Groups.Count + 1) return -1;
+        var index = now.Groups.FindIndex(g => g.Members.Count == 0);
+        if (index < 0) return -1;
+        var name = now.Groups[index].Name;
+        if (UniqueIndex(now, name) != index ||
+            before.Groups.Any(g => g.Name.Trim().Equals(name.Trim(), StringComparison.OrdinalIgnoreCase))) return -1;
+        var rest = now with { Groups = now.Groups.Where((_, i) => i != index).ToList() };
+        return IsReadable(rest) && Membership(rest.Groups) == Membership(before.Groups) ? index : -1;
+    }
+
+    // The editor re-sorts after opening. Use the current table order only when
+    // its complete, unique roster agrees with this group's offered players.
+    public static int CandidateIndex(int[] offered, int[] table, int playerId)
+    {
+        if (offered.Length == 0 || offered.Length != table.Length || offered.Any(id => id <= 0)) return -1;
+        var ids = offered.ToHashSet();
+        if (ids.Count != offered.Length || !ids.SetEquals(table)) return -1;
+        return Array.IndexOf(table, playerId);
+    }
+
     // Order and display names may change. An unchanged partition is not proof of auto-assignment.
     public static string Membership(IEnumerable<MentoringGroupSnapshot> groups) =>
         string.Join(";", groups.Select(g => string.Join(",", g.Members.Select(m => m.PlayerId).OrderBy(id => id)))
@@ -67,9 +91,13 @@ public static class MentoringRules
                 return PreservesGroups(step, snapshot) &&
                     snapshot.Groups.Any(g => g.Members.Count == 3 && g.Members.All(m => ids.Contains(m.PlayerId!.Value)));
             case "disband":
+                // FM can immediately recycle the deleted group's number and default name.
+                // Require the exact surviving partition and the absence of every removed ID.
                 return p.TryGetValue("expectedCurrent", out var name) && !string.IsNullOrWhiteSpace(name) &&
-                    snapshot.Groups.All(g => !string.Equals(g.Name.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase)) &&
-                    p.TryGetValue("remainingMembers", out var remaining) && Membership(snapshot.Groups) == remaining;
+                    p.TryGetValue("remainingMembers", out var remaining) && Membership(snapshot.Groups) == remaining &&
+                    p.TryGetValue("expectedMembers", out var removed) && removed.Split(',').All(value =>
+                        int.TryParse(value, out var id) && id > 0 &&
+                        snapshot.Groups.All(g => g.Members.All(m => m.PlayerId != id)));
             case "auto_assign":
                 return snapshot.Groups.Count > 0 && p.TryGetValue("previousMembers", out var previous) &&
                     Membership(snapshot.Groups) != previous;

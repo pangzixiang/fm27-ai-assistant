@@ -67,6 +67,14 @@ internal static partial class NativeClubAndTransfers
             }
 
             var visible = await MainThreadDispatcher.RunAsync(() => ReadVisibleRegistrationRowsOnMainThread(squadByName), ct);
+            // The first visit after loading a save may render names one frame
+            // before their person IDs. Retry the same viewport before scrolling.
+            if (visible.Any(p => p.PlayerId <= 0))
+            {
+                await Task.Delay(160, ct);
+                squadByName = await MainThreadDispatcher.RunAsync(BuildSquadIdLookupOnMainThread, ct);
+                visible = await MainThreadDispatcher.RunAsync(() => ReadVisibleRegistrationRowsOnMainThread(squadByName), ct);
+            }
             foreach (var entry in visible)
                 collected[RegistrationPlayerKey(entry.PlayerId, entry.Name)] = entry;
 

@@ -15,6 +15,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 - **预览确认与批量**：
   - 写入前先调 `propose_*` 生成预览，确认后带原 `proposalId` + `previewVersion` 调 `confirm_proposal`（`full_auto` 下自动确认）；未提交前可 `cancel_proposal`。
   - 同一次决策的多个独立改动用 `propose_batch`（`items[{tool, arguments}]` 裸工具名，≤ 30 项，禁嵌套、禁混比赛内外）；纯战术/首发/角色/对手指令批量可直接用 `propose_tactic_change(operation="batch", changes=[...])`。
+  - 若回执带 `recovery`，按 `code` 选择复查路径。`tool` 与 `arguments` 只提示下一步只读检查，先核对原存档、会话范围和提案。`resubmit=false` 时禁止重发。查不到结果也不能推定未执行。
   - 所有提案在自动或手动确认后都可能仍在执行。客户端超时先查同分支、同范围的原请求号并逐步核实，禁止重发。
   - 返回 `Processing`/`Queued` 时用 `check_proposal(proposal_id=..., timeout_seconds=25)` 等待结果；瞬时回读或断线恢复用 `check_proposal(proposal_id=... 或 request_id=..., timeout_seconds=0)`；`PartialStopped` 先回读再仅重提剩余步。
 - **保护当前界面** 后台读取先看工具参数。对支持 `allow_navigation` 的查询传 `false`，避免切页、选中邮件或打开菜单。返回缺数据时查看 `pageReady`、`isPageOpen` 和导航提示。需要时显式调 `navigate_to_screen`。默认查询可能切页，定位球向导的预览也可能打开设置页。
@@ -99,6 +100,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 - **报名与球衣号码**：`get_registration_and_numbers(section="registration"|"shirt_numbers")` 与 `propose_registration_and_numbers(section=..., operation="register"|"unregister"|"auto_select"|"confirm"|"assign"|"auto_assign")`。
   - 报名确认返回 `Unverified` 时，先查 `get_game_flow_state`。比赛日再查 `get_match_day_flow`，核对同一阵容名单确认框。只按原授权和当前弹窗编号操作一次，禁止重复报名。提交前后用 `allow_navigation=true` 回读同一赛事的完整名单，核对永久编号与草稿。撤销按钮在编辑前、确认后都可能可用，`hasUnconfirmedChanges=true` 时勾选名单仍待核。按实际比赛、场上阵容和赛后记录另核出场。不得为了验证而改变选人或推进，不能由个人出场推断整队满足全部规则。
   - `allRulesMet=false` 或「所有球员 (NOT MET)」单独出现时不能判定游戏拒绝。核对实际人数与青训要求、确认框、必回状态和最终完整名单。按执教计划决定是否补报球员，先核对离队和年龄豁免。确需新增时，保留原有球员，按编号核对本次新增项和最终名单，分别记录两版结果。原号重查只读原回执，不能代替提交后重新读取报名页。
+  - 若返回 `hasMadeChanges`，用它复核当前赛事草稿。`canUndoChanges` 单独不足以判断是否已提交。报名首读和提交后复查都用 `allow_navigation=true`。单人增补经弹窗确认、全量复查仍未判明草稿时，保留原回执。在无阻断的日常阶段打开 `portal`，查流程核已离页，再整页读取同一赛事并查流程。两次完整名单及编号须一致，重开后核实 `hasMadeChanges=false` 和 `hasUnconfirmedChanges=false`。仍不明时停手，不为核实过日，不重复确认。
   - 每项赛事单独报名。先读必回邮件核对赛事，提案带上实际的 `expected_competition`。弹窗确认后，`canConfirm` 只表示此刻能否再次提交，按钮变灰或不再提供 `isWindowOpen` 都不能单凭这一点判断失败。核对弹窗回执、同一赛事的完整球员编号、人数、规则和待提交状态，不因按钮变化重发。
 - **训练**：
   - 查：`get_training(section="overview"|"week_styles"|"coaches"|"mentoring"|"traits", player=...)`。

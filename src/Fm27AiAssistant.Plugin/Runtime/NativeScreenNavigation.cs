@@ -124,8 +124,7 @@ internal static class NativeScreenNavigation
             case "transfers":
                 return await OpenTransfersOutcomeAsync(ct);
             case "responsibilities":
-                return await OpenSimplePageOutcomeAsync(normalized, NativeClubAndTransfers.ResponsibilitiesPageGuid, ct,
-                    () => NativeClubAndTransfers.ReadStaffResponsibilitiesOnMainThread().IsPageOpen);
+                return await OpenResponsibilitiesAsync(ct);
             case "board":
                 return await OpenSecondaryPageAsync(normalized, NativeClubAndTransfers.ClubHomePageGuid, "俱乐部愿景", "Club Vision",
                     NativeClubAndTransfers.BoardPageGuid, () => NativeClubAndTransfers.FindMakeBoardRequestDropdownOnMainThread() is not null, ct);
@@ -504,6 +503,46 @@ internal static class NativeScreenNavigation
     private static bool TryClickPlayerDatabaseOnMainThread() =>
         NativeUiTableHelper.AllElements().Where(IsPlayerDatabaseTab).Any(element =>
             NativeUiTableHelper.ClickButton(element.TryCast<SIButton>()));
+
+    // Responsibilities is an ordinary SIButton in Club's secondary bar. A direct
+    // dropdown selection from the Portal can report success without leaving it.
+    private static async Task<NavigationOutcome> OpenResponsibilitiesAsync(CancellationToken ct)
+    {
+        static SIButton? Tab() => NativeUiTableHelper.AllElements()
+            .Where(e => NativeUiTableHelper.IsShown(e) && e.enabledInHierarchy)
+            .Select(e => e.TryCast<SIButton>())
+            .FirstOrDefault(b => b is not null && NativeGameFlow.ReadButtonText(b).Trim() is "职责" or "Responsibilities" &&
+                NativeGameFlow.DescribeButtonEvents(b).Contains("OpenSubtab", StringComparison.Ordinal));
+
+        var sent = false;
+        for (var i = 0; i < 30; i++)
+        {
+            if (i > 0) await Task.Delay(250, ct);
+            var result = await MainThreadDispatcher.RunAsync(() =>
+            {
+                var page = NativeClubAndTransfers.ReadStaffResponsibilitiesOnMainThread();
+                if (page.IsPageOpen) return page;
+                if (sent || NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true }) return page;
+                if (Tab() is { } tab) sent = NativeUiTableHelper.ClickButton(tab);
+                else if (i == 0)
+                {
+                    ClosePanelsForPortalOnMainThread();
+                    TryClickPrimaryTabOnMainThread(NativeClubAndTransfers.ClubHomePageGuid);
+                }
+                else if (i == 4) DismissTutorialIntroIfPresent();
+                else if (i == 10)
+                    sent = OpenBookmarkOnMainThread(NativeClubAndTransfers.ResponsibilitiesPageGuid,
+                        NativeClubAndTransfers.ClubHomePageGuid);
+                return page;
+            }, ct);
+            if (result.Duties.Count > 0)
+                return NavigationOutcome.Reached("subtab", true, "Club responsibilities are readable.");
+            if (i == 29 && result.IsPageOpen)
+                return NavigationOutcome.Reached("subtab", false, result.Note ?? "Waiting for individual duty bindings.");
+        }
+        return NavigationOutcome.Failed("Club did not expose the responsibilities editor.",
+            await MainThreadDispatcher.RunAsync(DescribeVisibleNavigationEntriesOnMainThread, ct));
+    }
 
     private static async Task<NavigationOutcome> OpenSimplePageOutcomeAsync(
         string screen, string guid, CancellationToken ct, Func<bool>? readyCheck = null, Func<bool>? openCheck = null)

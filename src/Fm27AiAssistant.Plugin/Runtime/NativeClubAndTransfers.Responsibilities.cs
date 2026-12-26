@@ -1,4 +1,5 @@
 using FM.GamePlugin;
+using FM.UI;
 using Fm27AiAssistant.Core.Actions;
 using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
@@ -15,12 +16,53 @@ internal static partial class NativeClubAndTransfers
     private sealed record DutyEditor(InteropReference Session, string SelectedTab, bool? CanRevert,
         List<Duty> Rows, Dictionary<DutyKey, (int TabIndex, InteropReference Target, string Category)> Targets);
 
-    // A group, a tab and a duty all expose ResponsibilityName. Only rows in the
-    // current editor's ResponsibilityList are individual assignable duties.
-    private static DutyEditor? ReadDutyEditor()
+    // Resolve a single editor from this page, never a global team-settings
+    // object. A partial read can still report verified rows but cannot be edited.
+    private static (DutyEditor? Editor, StaffResponsibilitiesSnapshot Snapshot, bool Bound) ScanDuties()
     {
         const string root = "fm27ai.staff.duties";
         var bound = false;
+        var entries = new List<StaffResponsibilityEntry>();
+        var elements = NativeUiTableHelper.AllElements();
+        var page = elements.Any(e => e.name == "StaffResponsibilitiesRadioGroup" &&
+            e.TryCast<SIRadioGroup>() is not null && NativeUiTableHelper.IsShown(e));
+        var sessions = new Dictionary<IntPtr, TypedValue>();
+        var visible = new Dictionary<IntPtr, TypedValue>();
+        var canConfirm = false;
+        var unresolvedConfirm = false;
+        foreach (var e in elements)
+        {
+            if (e.TryCast<SIButton>() is null) continue;
+            var shown = NativeUiTableHelper.IsShown(e);
+            if (!page && !shown) continue;
+            foreach (var ctx in NativeUiTableHelper.EnumerateEventContexts(e))
+            {
+                var ev = GameActionExecutor.ReadEventContextId(ctx);
+                if (ev is not (nameof(InteropEventIDs.EventFmxResponsibilitySettingsChangeConfirm) or
+                    nameof(InteropEventIDs.EventFmxConfirmTeamSettings) or
+                    nameof(InteropEventIDs.EventFmxResponsibilityTakeOrDelegateControl)) ||
+                    !string.Equals(NativeUiTableHelper.ReadEventPageGuid(ctx), ResponsibilitiesPageGuid,
+                        StringComparison.OrdinalIgnoreCase)) continue;
+                page = true;
+                var target = NativeUiTableHelper.ReadEventTargetHandlerValue(ctx);
+                if (ev == nameof(InteropEventIDs.EventFmxResponsibilityTakeOrDelegateControl))
+                {
+                    if (shown && target?.Get()?.TryCast<TeamSettingsEditSessionIndividualResponsibilityReference>() is { } row)
+                        visible.TryAdd(row.Pointer, target);
+                    continue;
+                }
+                // A general team-settings confirmation is evidence for reading
+                // only. Do not send it in place of the individual duty workflow.
+                var specific = ev == nameof(InteropEventIDs.EventFmxResponsibilitySettingsChangeConfirm);
+                if (target?.Get()?.TryCast<TeamSettingsEditSessionReference>() is { } session)
+                {
+                    sessions.TryAdd(session.Pointer, target);
+                    canConfirm |= specific;
+                }
+                else unresolvedConfirm |= specific;
+            }
+        }
+
         string Text(string path)
         {
             var value = BindingAccess.TryGetOrBindValue(path, ref bound);
@@ -33,91 +75,123 @@ internal static partial class NativeClubAndTransfers
             "1" => true, "0" => false,
             var text => bool.TryParse(text, out var value) ? value : null
         };
-        static bool Bind(string path, TypedValue entry) => entry is { IsNull: false } &&
-            (BindingAccess.TryGetValue(path)?.Pointer == entry.Pointer ||
-             BindingAccess.TrySetNode(path, entry) && BindingAccess.TryGetValue(path)?.Pointer == entry.Pointer);
-
-        TypedValue? session = null;
-        var elements = NativeUiTableHelper.AllElements();
-        // The confirmation control may only be displayed after the first edit.
-        // Resolve its target even then, but only while this screen is active.
-        var tabsShown = elements.Any(e => e.name == "StaffResponsibilitiesRadioGroup" &&
-            e.TryCast<SIRadioGroup>() is not null && NativeUiTableHelper.IsShown(e));
-        foreach (var e in elements)
+        bool Bind(string path, TypedValue? value)
         {
-            if (!tabsShown && (e.TryCast<SIButton>() is null || !NativeUiTableHelper.IsShown(e))) continue;
-            foreach (var ctx in NativeUiTableHelper.EnumerateEventContexts(e))
-            {
-                if (GameActionExecutor.ReadEventContextId(ctx) != nameof(InteropEventIDs.EventFmxResponsibilitySettingsChangeConfirm) ||
-                    !string.Equals(NativeUiTableHelper.ReadEventPageGuid(ctx), ResponsibilitiesPageGuid,
-                        StringComparison.OrdinalIgnoreCase)) continue;
-                var target = NativeUiTableHelper.ReadEventTargetHandlerValue(ctx);
-                if (target is null || session is not null && session.Get()?.Pointer != target.Get()?.Pointer) return null;
-                session = target;
-            }
+            if (value is not { IsNull: false }) return false;
+            if (BindingAccess.TryGetValue(path)?.Pointer == value.Pointer) return true;
+            if (!BindingAccess.TrySetNode(path, value)) return false;
+            bound = true;
+            return BindingAccess.TryGetValue(path)?.Pointer == value.Pointer;
         }
-        if (session?.Get()?.TryCast<InteropReference>() is not { } editor || !Bind(root, session)) return null;
+        StaffResponsibilityEntry? Entry(string path, string category) =>
+            StaffResponsibilityRules.ReadEntry(category, Text(path + ".ResponsibilityName"),
+                Flag(path + ".IsUserInControl"), Text(path + ".StaffMemberInCharge.Name"));
 
+        (DutyEditor?, StaffResponsibilitiesSnapshot, bool) Finish(string? issue, DutyEditor? editor = null)
+        {
+            if (page && entries.Count == 0 && visible.Count > 0 && visible.Count <= 256)
+            {
+                var i = 0;
+                foreach (var value in visible.Values)
+                {
+                    var path = $"{root}.visible.{i++}";
+                    if (Bind(path, value) && Entry(path, "") is { } entry) entries.Add(entry);
+                }
+                issue = "Visible individual duties only. " + issue;
+            }
+            return (issue is null ? editor : null, new StaffResponsibilitiesSnapshot
+            {
+                IsPageOpen = page,
+                Duties = entries,
+                NavigationHint = page ? null : "Open Club > Responsibilities.",
+                Note = issue is not null ? "Read only. " + issue :
+                    editor?.CanRevert is true ? "Unconfirmed responsibility edits. Do not overwrite them." :
+                    "Use the unique full duty name. assignee supports human or delegate."
+            }, bound);
+        }
+
+        if (!page) return Finish("The Club responsibilities tab is not visible.");
+        if (sessions.Count == 0)
+        {
+            foreach (var (path, node) in BindingAccess.WalkTree())
+                if (path.Contains(ResponsibilitiesPageGuid, StringComparison.OrdinalIgnoreCase) &&
+                    node.Value is { IsNull: false } value &&
+                    value.Get()?.TryCast<TeamSettingsEditSessionReference>() is { } session)
+                    sessions.TryAdd(session.Pointer, value);
+        }
+        if (sessions.Count != 1) return Finish($"Expected one team-settings editor on this page, found {sessions.Count}.");
+        var source = sessions.Values.Single();
+        if (source.Get()?.TryCast<InteropReference>() is not { } editor || !Bind(root, source))
+            return Finish("Failed to bind the team-settings editor.");
         var tabs = BindingAccess.TryGetValueList(BindingAccess.TryGetOrBindValue(root + ".ResponsibilityTabList", ref bound));
-        if (tabs is not { Count: > 0 and <= 32 }) return null;
+        if (tabs is not { Count: > 0 and <= 32 }) return Finish("ResponsibilityTabList is missing, empty or out of range.");
         var result = new DutyEditor(editor, Text(root + ".SelectedResponsibilityTab.ResponsibilityTabID"),
             Flag(root + ".CanRevert"), new(), new());
+        string? incomplete = null;
+        // Continue to bind siblings when the first group is cold. Child fields
+        // appear on later Unity frames, so no one missing field should hide all rows.
         for (var t = 0; t < tabs.Count; t++)
         {
             var tab = $"{root}.tabs.{t}";
-            if (!Bind(tab, tabs[t])) return null;
+            if (!Bind(tab, tabs[t])) { incomplete ??= $"Tab {t} not bound."; continue; }
             var area = Text(tab + ".ResponsibilityName");
             var tabId = Text(tab + ".ResponsibilityTabID");
             var groups = BindingAccess.TryGetValueList(BindingAccess.TryGetOrBindValue(tab + ".ResponsibilityGroupList", ref bound));
-            if (tabId.Length == 0 || groups is null || groups.Count > 128) return null;
+            if (groups is null || groups.Count > 128) { incomplete ??= $"Tab {t} groups unavailable."; continue; }
             for (var g = 0; g < groups.Count; g++)
             {
                 var group = $"{tab}.groups.{g}";
-                if (!Bind(group, groups[g])) return null;
+                if (!Bind(group, groups[g])) { incomplete ??= $"Group {t}/{g} not bound."; continue; }
                 var groupId = Text(group + ".ResponsibilityGroupID");
                 var team = Text(group + ".ResponsibilityGroupTeamType");
                 var category = $"{area} / {Text(group + ".ResponsibilityName")}";
                 var rows = BindingAccess.TryGetValueList(BindingAccess.TryGetOrBindValue(group + ".ResponsibilityList", ref bound));
-                if (groupId.Length == 0 || team.Length == 0 || rows is null || rows.Count > 256) return null;
+                if (rows is null || rows.Count > 256) { incomplete ??= $"Group {t}/{g} duty list unavailable."; continue; }
                 for (var i = 0; i < rows.Count; i++)
                 {
                     var path = $"{group}.duties.{i}";
-                    if (!Bind(path, rows[i]) || rows[i].Get()?.TryCast<InteropReference>() is not { } reference) return null;
-                    var id = new DutyKey(tabId, groupId, team, Text(path + ".ResponsibilityName"));
-                    if (id.Duty.Length == 0 || Flag(path + ".IsUserInControl") is not { } human ||
-                        !result.Targets.TryAdd(id, (t, reference, category))) return null;
-                    result.Rows.Add(new Duty(id, human, Text(path + ".StaffMemberInCharge.Name"),
-                        Flag(path + ".CanHumanTakeControl") is true, Flag(path + ".CanHumanChange") is true));
+                    if (!Bind(path, rows[i]) || rows[i].Get()?.TryCast<TeamSettingsEditSessionIndividualResponsibilityReference>() is not { } reference)
+                    { incomplete ??= $"Individual duty {t}/{g}/{i} not bound."; continue; }
+                    var entry = Entry(path, category);
+                    var take = Flag(path + ".CanHumanTakeControl");
+                    var change = Flag(path + ".CanHumanChange");
+                    if (entry is null) { incomplete ??= $"Duty {t}/{g}/{i} name or control not bound."; continue; }
+                    entries.Add(entry);
+                    var id = new DutyKey(tabId, groupId, team, entry.Duty);
+                    if (tabId.Length == 0 || groupId.Length == 0 || team.Length == 0 ||
+                        !result.Targets.TryAdd(id, (t, reference, category)))
+                    { incomplete ??= $"Duty {t}/{g}/{i} has a missing or duplicate identity."; continue; }
+                    result.Rows.Add(new Duty(id, !entry.IsDelegated, entry.IsDelegated ? entry.AssignedTo : "",
+                        take is true, change is true));
                 }
             }
         }
-        return result.Rows.Count == 0 ? null : result;
+        if (incomplete is not null) return Finish("Partial or unresolved duty list. " + incomplete);
+        if (result.Rows.Count == 0) return Finish("No individual duties were bound.");
+        if (!canConfirm || unresolvedConfirm) return Finish("The dedicated duty confirmation target is missing or ambiguous.");
+        if (result.SelectedTab.Length == 0) return Finish("SelectedResponsibilityTab is not bound.");
+        if (result.CanRevert is null) return Finish("CanRevert is unknown. An unconfirmed draft may exist.");
+        return Finish(null, result);
     }
 
-    public static StaffResponsibilitiesSnapshot ReadStaffResponsibilitiesOnMainThread()
+    private static DutyEditor? ReadDutyEditor() => ScanDuties().Editor;
+
+    public static StaffResponsibilitiesSnapshot ReadStaffResponsibilitiesOnMainThread() =>
+        ReadDutySnapshot(out _);
+
+    private static StaffResponsibilitiesSnapshot ReadDutySnapshot(out bool bound)
     {
-        DutyEditor? editor;
-        try { editor = ReadDutyEditor(); }
+        try
+        {
+            var scan = ScanDuties();
+            bound = scan.Bound;
+            return scan.Snapshot;
+        }
         catch (Exception ex)
         {
+            bound = false;
             return new StaffResponsibilitiesSnapshot { Note = "Could not inspect the responsibilities editor. " + ex.Message };
         }
-        return new StaffResponsibilitiesSnapshot
-        {
-            IsPageOpen = editor is not null,
-            Duties = editor?.Rows.Select(d => new StaffResponsibilityEntry
-            {
-                Duty = d.Id.Duty, Category = editor.Targets[d.Id].Category, IsDelegated = !d.Human,
-                AssignedTo = d.Human ? "Human" : d.Holder
-            }).ToList() ?? new(),
-            NavigationHint = editor is null ? "Open responsibilities and wait for complete individual duty bindings." : null,
-            Note = editor?.CanRevert switch
-            {
-                true => "Unconfirmed responsibility edits. Do not overwrite them.",
-                false => "Use the unique full duty name. assignee supports human or delegate.",
-                _ => "The editor or its pending state could not be verified. Do not infer who holds a duty."
-            }
-        };
     }
 
     private static bool SelectDutyTab(int index)
@@ -160,9 +234,10 @@ internal static partial class NativeClubAndTransfers
         {
             if (!await MainThreadDispatcher.RunAsync(DutyScreenSafe, ct))
                 return Reject("Resolve the active dialog or match before changing a duty.");
-            await QueryStaffResponsibilitiesAutoNavAsync(ct);
+            var snapshot = await QueryStaffResponsibilitiesAutoNavAsync(ct);
             var initial = await MainThreadDispatcher.RunAsync(ReadDutyEditor, ct);
-            if (initial is null || initial.CanRevert is not false ||
+            if (initial is null) return Reject("No edit sent. " + snapshot.Note);
+            if (initial.CanRevert is not false ||
                 StaffResponsibilityRules.UniqueDuty(initial.Rows, duty) is not { } target)
                 return Reject("A clean editor and a single, exact duty match are required. No changes sent.");
             before = $"{target.Id.Duty}: {(target.Human ? "human" : "delegate " + target.Holder)}";

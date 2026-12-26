@@ -20,6 +20,26 @@ public sealed class StaffResponsibilityRulesTests
     public void NeverTurnsNamedOrUnknownStaffIntoGenericDelegation(string? input, bool? expected) =>
         Assert.Equal(expected, StaffResponsibilityRules.RequestedControl(input));
 
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("  ", false)]
+    [InlineData("Training", null)]
+    public void DoNotInventMissingDutyOrOwnership(string title, bool? human) =>
+        Assert.Null(StaffResponsibilityRules.ReadEntry("Category", title, human, "Assistant"));
+
+    [Theory]
+    [InlineData(true, "Human")]
+    [InlineData(false, "Assistant")]
+    public void ReadAnIndividualDutyWithoutGrantingPermissionToToggle(bool human, string holder)
+    {
+        var row = StaffResponsibilityRules.ReadEntry("", " Training ", human, "Assistant");
+        Assert.NotNull(row);
+        Assert.Equal("Training", row.Duty);
+        Assert.Equal(holder, row.AssignedTo);
+        Assert.Equal(!human, row.IsDelegated);
+        Assert.Empty(row.Candidates);
+    }
+
     [Fact]
     public void ExactSingleDutyOnly()
     {

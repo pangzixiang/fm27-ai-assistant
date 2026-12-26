@@ -34,18 +34,27 @@ internal static partial class NativeClubAndTransfers
                     if (string.Equals(NativeUiTableHelper.ReadEventPageGuid(ctx), RegistrationPageGuid, StringComparison.OrdinalIgnoreCase))
                         Add(NativeUiTableHelper.ReadEventTargetHandlerValue(ctx));
             }
+            // A freshly opened registration page can mount its session under
+            // a generated path without the page GUID. Resolve the session
+            // via its live window binding, never via the next competition.
+            var roots = new HashSet<string>(StringComparer.Ordinal);
             if (targets.Count == 0)
             {
                 foreach (var (path, node) in BindingAccess.WalkTree())
                 {
-                    if (!path.Contains(RegistrationPageGuid, StringComparison.OrdinalIgnoreCase) ||
-                        node.Value?.DataType?.Name != nameof(SquadRegistrationEditSession)) continue;
-                    Add(node.Value);
+                    if (path.StartsWith("fm27ai.", StringComparison.Ordinal) ||
+                        path.Contains("NextSquadRegistration", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (path.EndsWith(".IsWindowOpen", StringComparison.Ordinal) &&
+                        path.Contains("SquadRegistration", StringComparison.OrdinalIgnoreCase))
+                        roots.Add(path[..^".IsWindowOpen".Length]);
+                    if (path.Contains(RegistrationPageGuid, StringComparison.OrdinalIgnoreCase) &&
+                        node.Value?.DataType?.Name == nameof(SquadRegistrationEditSession))
+                        Add(node.Value);
                 }
             }
-            if (targets.Count != 1) return null;
-
-            const string root = "fm27ai.registration.editor";
+            if (targets.Count > 1 || targets.Count == 0 && roots.Count != 1) return null;
+            const string temp = "fm27ai.registration.editor";
+            var root = targets.Count == 1 ? temp : roots.Single();
             var bound = false;
             static bool Bind(string path, TypedValue value) =>
                 BindingAccess.TryGetValue(path)?.Pointer == value.Pointer ||
@@ -57,26 +66,29 @@ internal static partial class NativeClubAndTransfers
                 "1" => true, "0" => false,
                 var text => bool.TryParse(text, out var value) ? value : null
             };
-            if (!Bind(root, targets.Values.Single())) return null;
+            if (root == temp && !Bind(root, targets.Values.Single())) return null;
             var name = Text("Competition.Name");
             var shortName = Text("Competition.ShortName");
             var changed = Flag("HasMadeChanges");
             var undo = Flag("CanUndoChanges");
             int? count = int.TryParse(Text("RegisteredPlayersCount"), out var total) ? total : null;
-            var list = BindingAccess.TryGetValueList(BindingAccess.TryGetOrBindValue(root + ".RegisteredPlayers", ref bound));
-            List<int>? ids = null;
-            if (list is { Count: <= 512 } && list.Count == count)
+            List<int>? ReadIds(string field)
             {
-                ids = new();
+                var list = BindingAccess.TryGetValueList(BindingAccess.TryGetOrBindValue(root + "." + field, ref bound));
+                if (list is not { Count: <= 512 } || list.Count != count) return null;
+                var ids = new List<int>();
                 for (var i = 0; i < list.Count; i++)
                 {
                     var row = list[i];
-                    var slot = $"registered.{i}";
-                    if (row is null || row.IsNull || !Bind($"{root}.{slot}", row)) break;
+                    var slot = $"fm27ai.registration.members.{field}.{i}";
+                    if (row is null || row.IsNull || !Bind(slot, row)) return null;
                     var person = row.Get()?.TryCast<PersonReference>() is not null ? slot : slot + ".Player";
-                    if (int.TryParse(Text(person + ".UniqueId"), out var id)) ids.Add(id);
+                    if (int.TryParse(BindingAccess.TryReadOrBindString(person + ".UniqueId", ref bound), out var id))
+                        ids.Add(id);
                 }
+                return ids.Count == count ? ids : null;
             }
+            var ids = ReadIds("RegisteredPlayers") ?? ReadIds("SelectedPlayers");
             return new Editor(name, shortName, changed, undo, count, ids);
         }
         catch { return null; }
