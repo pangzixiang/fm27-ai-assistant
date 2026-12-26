@@ -513,7 +513,13 @@ def matchday_registration(trail, scope, branch):
     new = full_registration_roster(read, competition, pending=True)
     if not old or not new or old.keys() != new.keys():
         return None
-    if any(entry[2]["data"].get("hasMadeChanges") is True for entry in (initial, read)):
+    # On a freshly loaded save FM27 can already report both draft flags.
+    # A new dirty signal is ambiguous. If it predates the edit, still require
+    # the same non-exempt player's verified appearance and final league result.
+    if (
+        read[2]["data"].get("hasMadeChanges") is True
+        and initial[2]["data"].get("hasMadeChanges") is not True
+    ):
         return None
     changed = [i for i in old if old[i]["isRegistered"] != new[i]["isRegistered"]]
     if len(changed) != 1:

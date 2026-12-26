@@ -2062,6 +2062,14 @@ class Reports(unittest.TestCase):
         self.change_field(19, "data.rules", ["different"])
         self.assertTrue(missing(self.messages, **self.round_opts))
 
+    def test_preexisting_native_draft_flags_still_need_match_evidence(self):
+        self.matchday_registration(batch=False)
+        self.change_field(19, "data.hasMadeChanges", True)
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.change_field(3, "data.hasMadeChanges", True)
+        self.assertTrue(missing(self.messages[:20], **self.round_opts))
+        self.assertFalse(missing(self.messages, **self.round_opts))
+
     def test_revert_enabled_requires_an_actual_same_league_appearance(self):
         for batch in (True, False):
             self.matchday_registration(batch=batch)
