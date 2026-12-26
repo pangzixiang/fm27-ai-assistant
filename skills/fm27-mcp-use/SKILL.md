@@ -98,10 +98,10 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 
 - **阵容与球员**：`get_squad`（含 `reserves`/`youth`/`loan`/`injured`/`expiring`）、`get_player_detail`（支持 `player_id`）、`get_schedule_and_standings`、`move_player_squad`。青年队、预备队默认首批 128 人。一队默认 28。以 hasMore 和 nextOffset 翻页传 offset，逐页核对 rosterKey、总数和不同编号数，变动重读。include_development=true 附租借球队等，数字编号查详情。名单中 `first_team`、`reserves` 和 `youth` 表示队籍。提拔返回 `Applied` 且 `submitted=false` 时，核对 `readbackAfter` 即可。
 - **报名与球衣号码**：`get_registration_and_numbers(section="registration"|"shirt_numbers")` 与 `propose_registration_and_numbers(section=..., operation="register"|"unregister"|"auto_select"|"confirm"|"assign"|"auto_assign")`。
-  - 报名确认返回 `Unverified` 时，先查 `get_game_flow_state`。比赛日再查 `get_match_day_flow`，核对同一阵容名单确认框。只按原授权和当前弹窗编号操作一次，禁止重复报名。提交前后用 `allow_navigation=true` 回读同一赛事的完整名单，核对永久编号与草稿。撤销按钮在编辑前、确认后都可能可用，`hasUnconfirmedChanges=true` 时勾选名单仍待核。按实际比赛、场上阵容和赛后记录另核出场。不得为了验证而改变选人或推进，不能由个人出场推断整队满足全部规则。
-  - `allRulesMet=false` 或「所有球员 (NOT MET)」单独出现时不能判定游戏拒绝。核对实际人数与青训要求、确认框、必回状态和最终完整名单。按执教计划决定是否补报球员，先核对离队和年龄豁免。确需新增时，保留原有球员，按编号核对本次新增项和最终名单，分别记录两版结果。原号重查只读原回执，不能代替提交后重新读取报名页。
-  - 若返回 `hasMadeChanges`，用它复核当前赛事草稿。`canUndoChanges` 单独不足以判断是否已提交。报名首读和提交后复查都用 `allow_navigation=true`。单人增补经弹窗确认、全量复查仍未判明草稿时，保留原回执。在无阻断的日常阶段打开 `portal`，查流程核已离页，再整页读取同一赛事并查流程。两次完整名单及编号须一致，重开后核实 `hasMadeChanges=false` 和 `hasUnconfirmedChanges=false`。仍不明时停手，不为核实过日，不重复确认。
-  - 每项赛事单独报名。先读必回邮件核对赛事，提案带上实际的 `expected_competition`。弹窗确认后，`canConfirm` 只表示此刻能否再次提交，按钮变灰或不再提供 `isWindowOpen` 都不能单凭这一点判断失败。核对弹窗回执、同一赛事的完整球员编号、人数、规则和待提交状态，不因按钮变化重发。
+  - **本次报名的同一份名单只提交一次**。每项赛事单独办理。先核必回邮件，用 `get_registration_and_numbers(section="registration", allow_navigation=true)` 读完整名单，提案带实读的 `expected_competition`。截止日确认原名单也一样。`confirm` 后遇到 `Unverified`、旧页仍有改动或按钮可用，禁止重复提交、换号重交或改点邮件「确定选择」。
+  - 按原提案号查 `check_proposal`。若为 `Unverified`，立即查 `get_game_flow_state`，比赛日再查 `get_match_day_flow`。仅在当前弹窗正文「提交这个阵容名单吗?」、标题和按钮均相符且已有授权时，用 `respond_dialog(action="primary", expected_dialog_key=..., expected_title=...)` 回答一次。核对弹窗已关闭、必回已解除，随即按上面的参数重读同一赛事完整名单。原回执不能代替复查。
+  - **旧页仍显示 `hasUnconfirmedChanges=true` 时只复查**。原名单确认和单人增补都适用。在无阻断的日常阶段依次执行 `navigate_to_screen(screen="portal")` → `get_game_flow_state` 核实已离页 → 按上面的参数重读完整报名页 → `get_game_flow_state` 核实已返回。确认分支、球队、日期和赛事未变。两次回读按永久编号逐人核对，包括未选中球员。核对总人数、已选编号和规则与提交的草稿一致。重开后须实读 `hasMadeChanges=false` 和 `hasUnconfirmedChanges=false`。仍不明就保留原回执，标待核并停手，工具故障立即 `report_issue`。
+  - `canUndoChanges`、`canConfirm`、按钮变灰或缺少 `isWindowOpen` 均不能独立判断结果。`allRulesMet=false` 或「所有球员 (NOT MET)」单独出现时不能判定游戏拒绝。核对实际人数与青训要求、离队和年龄豁免。确需新增时，保留原有球员，按编号核对新增项和最终名单，分别记录两版结果。按实际比赛、场上阵容和赛后记录另核出场。不得为了验证而改变选人或推进，不能由个人出场推断整队满足全部规则。
 - **训练**：
   - 查：`get_training(section="overview"|"week_styles"|"coaches"|"mentoring"|"traits", player=...)`。
   - 改：`propose_training_change(operation=...)`：

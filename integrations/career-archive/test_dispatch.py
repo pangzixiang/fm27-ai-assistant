@@ -458,6 +458,13 @@ class ProofTests(unittest.TestCase):
         self.assertIn("先核在途交易", text)
         self.assertIn("不能重复报价", text)
 
+    def test_registration_prompt_routes_stale_draft_to_readback(self):
+        text = relay.prompt("2035-02-02", START["branch"])
+        self.assertIn("同份名单只提交一次", text)
+        self.assertIn("旧页仍有草稿时勿重交", text)
+        self.assertIn("portal、查流程、重读名单、再查流程", text)
+        self.assertIn("hasMadeChanges=false 且 hasUnconfirmedChanges=false", text)
+
     def test_injury_prompt_checks_pending_draft_before_resuming(self):
         text = relay.prompt("2034-04-16", START["branch"])
         self.assertIn("mustSubOff 的 ID 和战术槽位", text)

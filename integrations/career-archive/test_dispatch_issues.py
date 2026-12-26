@@ -1800,6 +1800,204 @@ class Reports(unittest.TestCase):
             self.change_field(17, key, value)
             self.assertTrue(missing(self.messages, **self.round_opts))
 
+    def deadline_registration(self, *, repeated):
+        # Reuse the two independent confirmations without the intervening edit.
+        self.revised_registration(repeat=False)
+        rows, self.messages = self.messages, []
+
+        def result(i):
+            return json.loads(json.loads(rows[i]["content"])["result"])
+
+        def emit(i, **changes):
+            fn = json.loads(rows[i]["tool_calls"])[0]["function"]
+            self.call(
+                fn["name"].removeprefix(PREFIX),
+                json.loads(fn["arguments"]),
+                dict(result(i + 1), **changes),
+            )
+
+        page = result(1)["data"]
+        page.update(
+            registeredPlayersCount=1,
+            canUndoChanges=True,
+            hasMadeChanges=True,
+            additionalRules=["exemption"],
+        )
+        flow = result(9)["flowState"]
+        flow.update(
+            isSaving=False,
+            isProcessing=False,
+            blockers=[],
+            continueState="CanContinue",
+            mustRespondGrouping="0",
+        )
+        dialog = result(7)["data"]["activeDialog"]
+        dialog.update(
+            buttons=["确定", "取消"], secondaryLabel="取消", cancelLabel="取消"
+        )
+
+        def observe(rev, **changes):
+            state = dict(flow, activeDialog=None, activeConversationType=None)
+            state.update(changes)
+            emit(6, stateEpoch="game", transient=False, stateRev=rev, data=state)
+
+        emit(0, data=page)
+        if repeated:
+            # round_messages keeps all calls but filters non-FM tool responses.
+            calls = json.loads(self.messages[0]["tool_calls"])
+            guide = {
+                "name": "skill_view",
+                "arguments": json.dumps(
+                    {
+                        "name": "fm27-career-project",
+                        "file_path": "references/registration.md",
+                    }
+                ),
+            }
+            calls.insert(0, {"id": "guide", "function": guide})
+            self.messages[0]["tool_calls"] = json.dumps(calls)
+        page["players"].reverse()
+        for start in [2, 18] if repeated else [2]:
+            emit(start)
+            emit(start + 2, steps=result(5)["steps"])
+            blockers = [{"kind": "Dialog"}]
+            if start == 2:
+                blockers.append({"kind": "NativeResponseRequired", "groupingCode": "1"})
+            observe(
+                181 if start == 2 else 183,
+                stage="Dialog",
+                activeDialog=dialog,
+                canContinue=False,
+                mustRespondGrouping="1" if start == 2 else "0",
+                continueState="NeedAction" if start == 2 else "CanContinue",
+                blockers=blockers,
+            )
+            emit(start + 6, flowState=flow)
+            if start == 18:
+                del page["hasMadeChanges"]  # the old editor could not read back IDs
+            emit(0, data=page)
+        self.call(
+            "navigate_to_screen",
+            {"screen": "portal"},
+            {
+                "ok": True,
+                "data": {
+                    "screen": "portal",
+                    "navigated": True,
+                    "pageReady": True,
+                    "route": "primary-tab",
+                },
+            },
+        )
+        if not repeated:
+            observe(183, activeScreen="Portal")
+        page["players"].reverse()
+        emit(0, data=dict(page, hasMadeChanges=False, hasUnconfirmedChanges=False))
+        if not repeated:
+            observe(184)
+
+    def test_deadline_registration_requires_a_fresh_verified_list(self):
+        for repeated in (False, True):
+            self.deadline_registration(repeated=repeated)
+            self.assertFalse(missing(self.messages, **self.round_opts))
+            for end in range(22 if repeated else 12, len(self.messages), 2):
+                self.assertEqual(
+                    len(missing(self.messages[:end], **self.round_opts)),
+                    2 if repeated else 1,
+                )
+            self.assertTrue(
+                missing(self.messages, **dict(self.round_opts, branch="other"))
+            )
+            self.call(
+                "get_status",
+                {},
+                {"ok": True},
+                "【工具故障】propose_registration_and_numbers 名单异常",
+            )
+            self.assertIn(
+                ("propose_registration_and_numbers", "", "助教报告工具异常"),
+                missing(self.messages, **self.round_opts),
+            )
+
+    def test_deadline_registration_rejects_conflicting_evidence(self):
+        # Each row number is relative to its own serial or historical sequence.
+        single = [
+            (1, "data.hasMadeChanges", None),
+            (1, "data.canUndoChanges", False),
+            (3, "saveBranchKey", "other"),
+            (5, "steps.0.readbackAfter", ""),
+            (7, "data.activeDialog.buttons", ["取消", "确定"]),
+            (7, "data.blockers.1.groupingCode", "0"),
+            (7, "data.continueState", "CanContinue"),
+            (7, "data.mustRespondGrouping", "0"),
+            (7, "data.blockers", [{"kind": "Dialog"}]),
+            (8, "action", "secondary"),
+            (9, "flowState.blockers", [{"kind": "Dialog"}]),
+            (11, "data.players.1.name", "other"),
+            (13, "data.pageReady", False),
+            (15, "data.activeScreen", "Registration"),
+            (15, "data.currentDate", "2032-07-02"),
+            (16, "allow_navigation", False),
+            (17, "data.hasMadeChanges", None),
+            (17, "data.registeredPlayersCount", 2),
+            (19, "stateEpoch", "other"),
+            (19, "data.clubName", "B"),
+            (19, "data.activeScreen", "Portal"),
+            (19, "data.activeDialog", {"isOpen": True}),
+        ]
+        repeated = [
+            (1, "data.players.0.isRegistered", False),
+            (2, "expected_competition", "Cup"),
+            (4, "proposal_id", "3333333333"),
+            (5, "steps.0.submittedToGame", False),
+            (7, "data.activeDialog.body", "提交这个交易吗?"),
+            (9, "flowState.mustRespondGrouping", "1"),
+            (11, "data.rules", []),
+            (12, "operation", "register"),
+            (15, "steps.0.readbackBefore", "draft League [8]"),
+            (15, "requestId", "wrong"),
+            (17, "stateRev", 181),
+            (17, "stateEpoch", "other"),
+            (17, "transient", True),
+            (17, "data.continueState", "NeedAction"),
+            (17, "data.mustRespondGrouping", "1"),
+            (18, "expected_dialog_key", "other"),
+            (19, "readbackAfter", "Open"),
+            (19, "flowState.isSaving", True),
+            (21, "data.players.1.playerId", 9),
+            (23, "data.navigated", False),
+            (25, "data.competitionName", "Cup"),
+            (25, "data.additionalRules", []),
+            (25, "data.players.0.isRegistered", False),
+            (25, "data.hasMadeChanges", True),
+            (25, "data.hasUnconfirmedChanges", True),
+            (25, "data.note", "Cannot verify the editor"),
+        ]
+        for repeat, changes in ((False, single), (True, repeated)):
+            for row, key, value in changes:
+                with self.subTest(repeated=repeat, row=row, key=key):
+                    self.deadline_registration(repeated=repeat)
+                    self.change_field(row, key, value)
+                    self.assertEqual(
+                        len(missing(self.messages, **self.round_opts)),
+                        2 if repeat else 1,
+                    )
+
+    def test_deadline_registration_requires_independent_serial_proposals(self):
+        for name in ("terminal", PREFIX + "advance_game", PREFIX + "get_player_detail"):
+            self.deadline_registration(repeated=True)
+            calls = json.loads(self.messages[0]["tool_calls"])
+            calls[0]["function"]["name"] = name
+            self.messages[0]["tool_calls"] = json.dumps(calls)
+            self.assertEqual(len(missing(self.messages, **self.round_opts)), 2)
+        self.deadline_registration(repeated=True)
+        self.call("advance_game", {}, {"status": "Applied"})
+        self.messages = self.messages[:12] + self.messages[-2:] + self.messages[12:-2]
+        self.assertEqual(len(missing(self.messages, **self.round_opts)), 2)
+        self.deadline_registration(repeated=True)
+        self.call("respond_dialog", {"request_id": "yes"}, {"status": "Applied"})
+        self.assertEqual(len(missing(self.messages, **self.round_opts)), 2)
+
     def test_registration_final_controls_can_lock_after_submission(self):
         # The same dialog and list can end with Confirm enabled (league) or
         # disabled and no window flag (Champions League).
