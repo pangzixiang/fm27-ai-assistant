@@ -514,7 +514,7 @@ internal static class NativeScreenNavigation
             .FirstOrDefault(b => b is not null && NativeGameFlow.ReadButtonText(b).Trim() is "职责" or "Responsibilities" &&
                 NativeGameFlow.DescribeButtonEvents(b).Contains("OpenSubtab", StringComparison.Ordinal));
 
-        var sent = false;
+        var route = "none";
         for (var i = 0; i < 30; i++)
         {
             if (i > 0) await Task.Delay(250, ct);
@@ -522,23 +522,25 @@ internal static class NativeScreenNavigation
             {
                 var page = NativeClubAndTransfers.ReadStaffResponsibilitiesOnMainThread();
                 if (page.IsPageOpen) return page;
-                if (sent || NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true }) return page;
-                if (Tab() is { } tab) sent = NativeUiTableHelper.ClickButton(tab);
+                if (route != "none" || NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true }) return page;
+                if (Tab() is { } tab)
+                {
+                    if (NativeUiTableHelper.ClickButton(tab)) route = "subtab";
+                }
                 else if (i == 0)
                 {
                     ClosePanelsForPortalOnMainThread();
                     TryClickPrimaryTabOnMainThread(NativeClubAndTransfers.ClubHomePageGuid);
                 }
                 else if (i == 4) DismissTutorialIntroIfPresent();
-                else if (i == 10)
-                    sent = OpenBookmarkOnMainThread(NativeClubAndTransfers.ResponsibilitiesPageGuid,
-                        NativeClubAndTransfers.ClubHomePageGuid);
+                else if (i == 10 && OpenBookmarkOnMainThread(NativeClubAndTransfers.ResponsibilitiesPageGuid,
+                             NativeClubAndTransfers.ClubHomePageGuid)) route = "bookmark";
                 return page;
             }, ct);
             if (result.Duties.Count > 0)
-                return NavigationOutcome.Reached("subtab", true, "Club responsibilities are readable.");
+                return NavigationOutcome.Reached(route, true, "Club responsibilities are readable.");
             if (i == 29 && result.IsPageOpen)
-                return NavigationOutcome.Reached("subtab", false, result.Note ?? "Waiting for individual duty bindings.");
+                return NavigationOutcome.Reached(route, false, result.Note ?? "Waiting for individual duty bindings.");
         }
         return NavigationOutcome.Failed("Club did not expose the responsibilities editor.",
             await MainThreadDispatcher.RunAsync(DescribeVisibleNavigationEntriesOnMainThread, ct));

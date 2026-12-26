@@ -344,8 +344,8 @@ internal sealed partial class AgentToolExecutor
             ["operation"] = operation
         };
         var current = await CachedMentoringGroupsAsync(ct);
-        if (current is null || !MentoringRules.IsReadable(current))
-            throw new InvalidOperationException("Mentoring groups are incomplete. Open Mentoring and read again.");
+        if (current is null || !MentoringRules.IsReadable(current, operation == "disband" ? expectedCurrent : null))
+            throw new InvalidOperationException("Check mentoring groups first. A confirmed empty group can only be disbanded by its exact unique name.");
         string before = $"{current.Groups.Count} mentoring group(s)";
         string after;
 

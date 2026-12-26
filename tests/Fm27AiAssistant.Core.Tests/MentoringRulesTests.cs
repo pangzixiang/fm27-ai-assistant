@@ -122,13 +122,47 @@ public sealed class MentoringRulesTests
     public void DraftRequiresOneNewEmptyGroupAndEveryOriginalMember()
     {
         var before = Groups(A, B);
-        var empty = Group("New");
+        var empty = Group("New") with { EmptyConfirmed = true };
         Assert.Equal(1, MentoringRules.NewEmptyGroupIndex(before, Groups(B, empty, A)));
         Assert.Equal(0, MentoringRules.NewEmptyGroupIndex(Groups(), Groups(empty)));
-        foreach (var current in new[] { Groups(B, A), Groups(A, B, Group("New", 7)), Groups(A, B, Group(" a ")),
+        foreach (var current in new[] { Groups(B, A), Groups(A, B, Group("New", 7)), Groups(A, B, Group("New")),
+            Groups(A, B, Group(" a ") with { EmptyConfirmed = true }),
             Groups(A, B, Group("")), Groups(A, B, empty, Group("Other")), Groups(A, empty, Group("B", 31)),
             Groups(A, B, empty) with { Error = "pending" } })
             Assert.Equal(-1, MentoringRules.NewEmptyGroupIndex(before, current));
+    }
+
+    [Fact]
+    public async Task OnlyConfirmedEmptyGroupsCanBeRemovedByUniqueName()
+    {
+        var empty = Group("辅导小组2") with { EmptyConfirmed = true };
+        var current = Groups(A, empty);
+        var step = await Stage(current, "disband", expected: empty.Name);
+        Assert.Equal("empty", step.Parameters["expectedMembers"]);
+        Assert.False(MentoringRules.MatchesReadback(step, current));
+        Assert.True(MentoringRules.MatchesReadback(step, Groups(A)));
+        Assert.False(MentoringRules.MatchesReadback(step, Groups()));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Stage(current, "disband", expected: A.Name));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Stage(current, "create"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Stage(current, "auto_assign"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Stage(Groups(A, Group(empty.Name)), "disband", expected: empty.Name));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Stage(Groups(empty, empty), "disband", expected: empty.Name));
+        var last = await Stage(Groups(empty), "disband", expected: empty.Name);
+        Assert.False(MentoringRules.MatchesReadback(last, Groups(empty)));
+        Assert.True(MentoringRules.MatchesReadback(last, Groups()));
+    }
+
+    [Fact]
+    public void RebindingCanPreserveRowsButCannotSwapNamesOrLoseEmptyProof()
+    {
+        var second = Group("辅导小组2") with { EmptyConfirmed = true };
+        var first = Group("辅导小组1", 1, 2, 3);
+        var now = Groups(first, second);
+        Assert.True(MentoringRules.SameRows(now, Groups(Group(first.Name, 2, 3, 1), second)));
+        Assert.Equal(1, MentoringRules.NewEmptyGroupIndex(Groups(first), now));
+        Assert.False(MentoringRules.SameRows(now, Groups(first, Group(second.Name))));
+        Assert.False(MentoringRules.SameRows(now, Groups(first, second) with { Error = "pending" }));
+        Assert.False(MentoringRules.SameRows(now, Groups(first with { Name = second.Name }, second with { Name = first.Name })));
     }
 
     [Fact]

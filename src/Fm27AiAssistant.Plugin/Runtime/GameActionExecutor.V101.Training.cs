@@ -472,7 +472,8 @@ internal static partial class GameActionExecutor
         if (!nav.Navigated) return Failed(nav.Message);
 
         var beforeSnap = await ReadMentoringSettledAsync(ct);
-        if (!beforeSnap.IsPageOpen || !MentoringRules.IsReadable(beforeSnap))
+        if (!beforeSnap.IsPageOpen || !MentoringRules.IsReadable(beforeSnap,
+                operation == "disband" ? step.Parameters.GetValueOrDefault("expectedCurrent") : null))
             return Failed("师徒指导页或分组信息尚未完整读取，请重新核实。");
         var beforeSummary = $"{beforeSnap.Groups.Count} groups";
 
@@ -560,10 +561,17 @@ internal static partial class GameActionExecutor
 
             MentoringEditor? editor = null;
             string? reason = null;
+            MentoringGroupsSnapshot? previous = null;
             for (var i = 0; i < 32 && editor is null; i++)
             {
                 await Task.Delay(250, ct);
-                (editor, reason) = await MainThreadDispatcher.RunAsync(() => FindMentoringEditorOnMainThread(beforeSnap, targetIds), ct);
+                var now = await MainThreadDispatcher.RunAsync(() =>
+                    NativeV101Readers.ReadMentoringGroups(out _, includeControls: false), ct);
+                if (MentoringRules.SameRows(previous, now))
+                    (editor, reason) = await MainThreadDispatcher.RunAsync(() =>
+                        FindMentoringEditorOnMainThread(beforeSnap, now, targetIds), ct);
+                else reason = now.Error ?? "新建师徒小组的成员仍在变化。";
+                previous = now;
             }
             if (editor is null)
             {
@@ -681,15 +689,16 @@ internal static partial class GameActionExecutor
             NativeUiTableHelper.ElementHasEvent(e, "EventFmxRevertMentoringGroupChanges"));
 
     private static (MentoringEditor? Editor, string? Reason) FindMentoringEditorOnMainThread(
-        MentoringGroupsSnapshot before, int[] targetIds)
+        MentoringGroupsSnapshot before, MentoringGroupsSnapshot now, int[] targetIds)
     {
         if (!HasMentoringEditorOnMainThread()) return (null, "未找到师徒选人页的取消按钮。");
-        var now = NativeV101Readers.ReadMentoringGroups(out var bound, allowDraft: true);
         var index = MentoringRules.NewEmptyGroupIndex(before, now);
-        if (bound || index < 0)
-            return (null, now.Error ?? $"未能唯一核实新增空组（原有 {before.Groups.Count} 组，现有 {now.Groups.Count} 组）。");
+        if (index < 0)
+            return (null, $"未能唯一核实新增空组（原有 {before.Groups.Count} 组，现有 {now.Groups.Count} 组，" +
+                $"已证实空组 {now.Groups.Count(g => g.EmptyConfirmed)} 个，原分组是否保留 " +
+                $"{MentoringRules.Membership(now.Groups.Where(g => !g.EmptyConfirmed)) == MentoringRules.Membership(before.Groups)}）。");
         var row = $"{NativeV101Readers.MentoringGroupRoot}.{index}";
-        var offered = ReadMentoringIdsOnMainThread($"{row}.PlayersAvailableForMentoring", "fm27ai.mentoffered", out bound);
+        var offered = ReadMentoringIdsOnMainThread($"{row}.PlayersAvailableForMentoring", "fm27ai.mentoffered", out var bound);
         if (bound || offered is null) return (null, "候选球员编号尚未完整读取。");
         var missing = targetIds.Except(offered).ToArray();
         if (missing.Length > 0) return (null, $"当前师徒候选名单未包含编号 {string.Join(", ", missing)}。");
@@ -791,7 +800,7 @@ internal static partial class GameActionExecutor
             if (!await MainThreadDispatcher.RunAsync(HasMentoringEditorOnMainThread, ct)) break;
         }
         if (await MainThreadDispatcher.RunAsync(HasMentoringEditorOnMainThread, ct)) return;
-        var now = await ReadMentoringSettledAsync(ct, allowDraft: true);
+        var now = await ReadMentoringSettledAsync(ct);
         var emptyIdx = MentoringRules.NewEmptyGroupIndex(before, now);
         if (emptyIdx < 0) return;
         await DeleteMentoringGroupAsync(now, emptyIdx, ct);
@@ -800,8 +809,11 @@ internal static partial class GameActionExecutor
     private static async Task<bool> DeleteMentoringGroupAsync(MentoringGroupsSnapshot before, int index, CancellationToken ct)
     {
         var target = before.Groups[index];
+        if (!MentoringRules.IsReadable(before, target.Name) || MentoringRules.UniqueIndex(before, target.Name) != index)
+            return false;
         SIRadioButton? FindButton()
         {
+            SIRadioButton? match = null;
             foreach (var e in NativeUiTableHelper.AllElements())
             {
                 if (!NativeUiTableHelper.IsShown(e) || e.TryCast<SIRadioGroup>() is not { } radio) continue;
@@ -811,24 +823,25 @@ internal static partial class GameActionExecutor
                         continue;
                     var buttons = radio.m_radioButtons;
                     if (buttons is null || buttons.Count != before.Groups.Count) continue;
-                    var matches = new List<SIRadioButton>();
-                    for (var i = 0; i < buttons.Count; i++)
-                    {
-                        if (buttons[i]?.TryCast<SIRadioButton>() is not { enabledInHierarchy: true } button) continue;
-                        if (buttons.Count == 1 || FindElementsOfType<TextElement>(button).Any(label =>
-                            BindingAccess.CleanRichText(label.text ?? string.Empty).Trim().Equals(target.Name.Trim(), StringComparison.OrdinalIgnoreCase)))
-                            matches.Add(button);
-                    }
-                    return matches.Count == 1 ? matches[0] : null;
+                    if (buttons[index]?.TryCast<SIRadioButton>() is not { enabledInHierarchy: true } button) continue;
+                    // The native radio list is bound directly to team.MentoringGroups.
+                    // Some skins render a separate count beside the label or no text element.
+                    var direct = string.Equals(radio.ItemsBinding?.Path?.TrimStart('.'), "team.mentoringgroups",
+                        StringComparison.OrdinalIgnoreCase);
+                    var named = FindElementsOfType<TextElement>(button).Any(label =>
+                        BindingAccess.CleanRichText(label.text ?? string.Empty).Trim().Equals(target.Name.Trim(), StringComparison.OrdinalIgnoreCase));
+                    if (!direct && !named) continue;
+                    if (match is not null) return null;
+                    match = button;
                 }
                 catch { return null; }
             }
-            return null;
+            return match;
         }
 
         var selected = await MainThreadDispatcher.RunAsync(() =>
         {
-            if (FindButton() is not { } button) return false;
+            if (HasMentoringEditorOnMainThread() || FindButton() is not { } button) return false;
             if (!button.value) button.OnClickedOrSubmitted(button);
             return true;
         }, ct);
@@ -837,12 +850,9 @@ internal static partial class GameActionExecutor
 
         var pressed = await MainThreadDispatcher.RunAsync(() =>
         {
-            var now = NativeV101Readers.ReadMentoringGroups(out var bound, allowDraft: target.Members.Count == 0);
-            if (bound || HasMentoringEditorOnMainThread()) return false;
-            var current = MentoringRules.UniqueIndex(now, target.Name);
-            return current >= 0 && now.Groups.Count == before.Groups.Count &&
-                MentoringRules.Membership([now.Groups[current]]) == MentoringRules.Membership([target]) &&
-                MentoringRules.Membership(now.Groups) == MentoringRules.Membership(before.Groups) &&
+            var now = NativeV101Readers.ReadMentoringGroups(out _, includeControls: false);
+            return !HasMentoringEditorOnMainThread() && MentoringRules.SameRows(before, now) &&
+                MentoringRules.UniqueIndex(now, target.Name) == index &&
                 FindButton() is { value: true } && PressEnabledButtonByEvent("EventFmxDeleteMentoringGroup");
         }, ct);
         if (!pressed) return false;
@@ -857,21 +867,14 @@ internal static partial class GameActionExecutor
         return true;
     }
 
-    private static async Task<MentoringGroupsSnapshot> ReadMentoringSettledAsync(CancellationToken ct, bool allowDraft = false)
+    private static async Task<MentoringGroupsSnapshot> ReadMentoringSettledAsync(CancellationToken ct)
     {
         MentoringGroupsSnapshot? previous = null;
         for (var pass = 0; pass < 7; pass++)
         {
             if (pass > 0) await Task.Delay(220, ct);
-            var (snap, bound) = await MainThreadDispatcher.RunAsync(() =>
-            {
-                var current = NativeV101Readers.ReadMentoringGroups(out var pending, allowDraft);
-                return (current, pending);
-            }, ct);
-            if (!bound && snap.Error is null && previous is { Error: null } &&
-                snap.Groups.Select(g => g.Name).SequenceEqual(previous.Groups.Select(g => g.Name)) &&
-                MentoringRules.Membership(snap.Groups) == MentoringRules.Membership(previous.Groups))
-                return snap;
+            var snap = await MainThreadDispatcher.RunAsync(() => NativeV101Readers.ReadMentoringGroups(out _), ct);
+            if (MentoringRules.SameRows(previous, snap)) return snap;
             previous = snap;
         }
         return previous! with { Error = previous.Error ?? "师徒小组成员仍在加载，请重新读取。" };

@@ -78,10 +78,16 @@ internal static partial class NativeClubAndTransfers
         bool Bind(string path, TypedValue? value)
         {
             if (value is not { IsNull: false }) return false;
-            if (BindingAccess.TryGetValue(path)?.Pointer == value.Pointer) return true;
+            // TypedValue can be a fresh wrapper. Only the very same non-null
+            // interop object is an acceptable match across two wrappers.
+            bool Matches(TypedValue? mounted) => mounted is { IsNull: false } &&
+                (mounted.Pointer == value.Pointer ||
+                 value.Get()?.TryCast<InteropReference>() is { } wanted && wanted.Pointer != IntPtr.Zero &&
+                 mounted.Get()?.TryCast<InteropReference>()?.Pointer == wanted.Pointer);
+            if (Matches(BindingAccess.TryGetValue(path))) return true;
             if (!BindingAccess.TrySetNode(path, value)) return false;
             bound = true;
-            return BindingAccess.TryGetValue(path)?.Pointer == value.Pointer;
+            return Matches(BindingAccess.TryGetValue(path));
         }
         StaffResponsibilityEntry? Entry(string path, string category) =>
             StaffResponsibilityRules.ReadEntry(category, Text(path + ".ResponsibilityName"),
@@ -128,6 +134,12 @@ internal static partial class NativeClubAndTransfers
         var result = new DutyEditor(editor, Text(root + ".SelectedResponsibilityTab.ResponsibilityTabID"),
             Flag(root + ".CanRevert"), new(), new());
         string? incomplete = null;
+        var unresolved = new Dictionary<string, int>();
+        void RowIssue(string location, string reason)
+        {
+            incomplete ??= location;
+            unresolved[reason] = unresolved.GetValueOrDefault(reason) + 1;
+        }
         // Continue to bind siblings when the first group is cold. Child fields
         // appear on later Unity frames, so no one missing field should hide all rows.
         for (var t = 0; t < tabs.Count; t++)
@@ -150,23 +162,47 @@ internal static partial class NativeClubAndTransfers
                 for (var i = 0; i < rows.Count; i++)
                 {
                     var path = $"{group}.duties.{i}";
-                    if (!Bind(path, rows[i]) || rows[i].Get()?.TryCast<TeamSettingsEditSessionIndividualResponsibilityReference>() is not { } reference)
-                    { incomplete ??= $"Individual duty {t}/{g}/{i} not bound."; continue; }
-                    var entry = Entry(path, category);
+                    var value = rows[i];
+                    string Location() => $"Duty {t}/{g}/{i} ({category}).";
+                    if (value is null || value.IsNull)
+                    { RowIssue(Location(), value is null ? "null slot" : "null TypedValue"); continue; }
+                    var native = value.Get();
+                    if (native?.TryCast<TeamSettingsEditSessionIndividualResponsibilityReference>() is not { } reference)
+                    { RowIssue(Location(), "unexpected type " + (native?.GetIl2CppType()?.Name ?? value.DataType?.Name ?? "null")); continue; }
+                    if (!Bind(path, value))
+                    {
+                        // An old nested path may still own another object. Use an
+                        // independent slot and re-check its identity before reading.
+                        path = $"fm27ai.dutyRows.t{t}g{g}i{i}";
+                        if (!Bind(path, value)) { RowIssue(Location(), "unverified row binding"); continue; }
+                    }
+                    var title = Text(path + ".ResponsibilityName");
+                    var human = Flag(path + ".IsUserInControl");
+                    var holder = Text(path + ".StaffMemberInCharge.Name");
                     var take = Flag(path + ".CanHumanTakeControl");
                     var change = Flag(path + ".CanHumanChange");
-                    if (entry is null) { incomplete ??= $"Duty {t}/{g}/{i} name or control not bound."; continue; }
+                    var entry = StaffResponsibilityRules.ReadEntry(category, title, human, holder);
+                    if (entry is null)
+                    {
+                        RowIssue(Location(), title.Length == 0 ? "missing ResponsibilityName" : "missing IsUserInControl");
+                        continue;
+                    }
                     entries.Add(entry);
                     var id = new DutyKey(tabId, groupId, team, entry.Duty);
-                    if (tabId.Length == 0 || groupId.Length == 0 || team.Length == 0 ||
-                        !result.Targets.TryAdd(id, (t, reference, category)))
-                    { incomplete ??= $"Duty {t}/{g}/{i} has a missing or duplicate identity."; continue; }
+                    if (tabId.Length == 0 || groupId.Length == 0 || team.Length == 0)
+                    { RowIssue(Location(), "missing tab, group or team ID"); continue; }
+                    if (!result.Targets.TryAdd(id, (t, reference, category)))
+                    { RowIssue(Location(), "duplicate duty key"); continue; }
                     result.Rows.Add(new Duty(id, !entry.IsDelegated, entry.IsDelegated ? entry.AssignedTo : "",
                         take is true, change is true));
                 }
             }
         }
-        if (incomplete is not null) return Finish("Partial or unresolved duty list. " + incomplete);
+        if (incomplete is not null)
+        {
+            var detail = string.Join(", ", unresolved.Take(6).Select(x => $"{x.Key} x{x.Value}"));
+            return Finish($"Partial or unresolved duty list. {incomplete} {detail}".Trim());
+        }
         if (result.Rows.Count == 0) return Finish("No individual duties were bound.");
         if (!canConfirm || unresolvedConfirm) return Finish("The dedicated duty confirmation target is missing or ambiguous.");
         if (result.SelectedTab.Length == 0) return Finish("SelectedResponsibilityTab is not bound.");

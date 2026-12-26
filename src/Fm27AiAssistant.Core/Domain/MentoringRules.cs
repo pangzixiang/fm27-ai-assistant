@@ -33,13 +33,32 @@ public static class MentoringRules
         return index;
     }
 
-    public static bool IsReadable(MentoringGroupsSnapshot snapshot)
+    public static bool IsReadable(MentoringGroupsSnapshot snapshot, string? emptyTarget = null)
     {
         if (snapshot.Error is not null) return false;
         var ids = new HashSet<int>();
-        return snapshot.Groups.All(g => !string.IsNullOrWhiteSpace(g.Name) && g.Members.Count > 0 &&
-            g.Members.All(m => m.PlayerId is > 0 && ids.Add(m.PlayerId.Value)));
+        var permittedIndex = emptyTarget is null ? -1 : UniqueIndex(snapshot, emptyTarget);
+        for (var i = 0; i < snapshot.Groups.Count; i++)
+        {
+            var group = snapshot.Groups[i];
+            if (string.IsNullOrWhiteSpace(group.Name)) return false;
+            if (group.Members.Count == 0)
+            {
+                if (!group.EmptyConfirmed || i != permittedIndex) return false;
+            }
+            else if (group.EmptyConfirmed || group.Members.Any(m => m.PlayerId is not > 0 || !ids.Add(m.PlayerId.Value)))
+                return false;
+        }
+        return true;
     }
+
+    // FM may rebind unchanged rows each frame. Compare observed contents, including
+    // the association between names and IDs, rather than treating a bind as a change.
+    public static bool SameRows(MentoringGroupsSnapshot? previous, MentoringGroupsSnapshot current) =>
+        previous is { Error: null } && current.Error is null && previous.Groups.Count == current.Groups.Count &&
+        previous.Groups.Zip(current.Groups).All(pair =>
+            pair.First.Name == pair.Second.Name && pair.First.EmptyConfirmed == pair.Second.EmptyConfirmed &&
+            Membership([pair.First]) == Membership([pair.Second]));
 
     // The editor can insert the draft anywhere. Prove the old groups survived,
     // the extra row is empty, and it is not a previously existing label.
@@ -47,7 +66,7 @@ public static class MentoringRules
     {
         if (!IsReadable(before) || now.Error is not null || now.Groups.Count != before.Groups.Count + 1) return -1;
         var index = now.Groups.FindIndex(g => g.Members.Count == 0);
-        if (index < 0) return -1;
+        if (index < 0 || !now.Groups[index].EmptyConfirmed) return -1;
         var name = now.Groups[index].Name;
         if (UniqueIndex(now, name) != index ||
             before.Groups.Any(g => g.Name.Trim().Equals(name.Trim(), StringComparison.OrdinalIgnoreCase))) return -1;
@@ -67,7 +86,8 @@ public static class MentoringRules
 
     // Order and display names may change. An unchanged partition is not proof of auto-assignment.
     public static string Membership(IEnumerable<MentoringGroupSnapshot> groups) =>
-        string.Join(";", groups.Select(g => string.Join(",", g.Members.Select(m => m.PlayerId).OrderBy(id => id)))
+        string.Join(";", groups.Select(g => g.Members.Count == 0 ? (g.EmptyConfirmed ? "empty" : "unknown") :
+                string.Join(",", g.Members.Select(m => m.PlayerId).OrderBy(id => id)))
             .OrderBy(s => s, StringComparer.Ordinal));
 
     public static bool PreservesGroups(ActionStep step, MentoringGroupsSnapshot snapshot)
@@ -95,9 +115,9 @@ public static class MentoringRules
                 // Require the exact surviving partition and the absence of every removed ID.
                 return p.TryGetValue("expectedCurrent", out var name) && !string.IsNullOrWhiteSpace(name) &&
                     p.TryGetValue("remainingMembers", out var remaining) && Membership(snapshot.Groups) == remaining &&
-                    p.TryGetValue("expectedMembers", out var removed) && removed.Split(',').All(value =>
+                    p.TryGetValue("expectedMembers", out var removed) && (removed == "empty" || removed.Split(',').All(value =>
                         int.TryParse(value, out var id) && id > 0 &&
-                        snapshot.Groups.All(g => g.Members.All(m => m.PlayerId != id)));
+                        snapshot.Groups.All(g => g.Members.All(m => m.PlayerId != id))));
             case "auto_assign":
                 return snapshot.Groups.Count > 0 && p.TryGetValue("previousMembers", out var previous) &&
                     Membership(snapshot.Groups) != previous;

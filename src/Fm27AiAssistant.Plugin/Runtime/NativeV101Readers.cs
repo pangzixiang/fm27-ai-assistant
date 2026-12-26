@@ -688,7 +688,7 @@ internal static class NativeV101Readers
 
     internal const string MentoringGroupRoot = "fm27ai.mentoring.groups";
 
-    public static MentoringGroupsSnapshot ReadMentoringGroups(out bool newlyBound, bool allowDraft = false)
+    public static MentoringGroupsSnapshot ReadMentoringGroups(out bool newlyBound, bool includeControls = true)
     {
         newlyBound = false;
         const string tempRoot = MentoringGroupRoot;
@@ -717,14 +717,15 @@ internal static class NativeV101Readers
                     Personality = personality ?? string.Empty
                 });
             }
-            // Missing lazy player bindings must never be interpreted as a newly
-            // added empty row. Only the editor may inspect a proven empty draft.
+            // Cancel can leave an actual empty group behind. Expose it only if
+            // a zero count was observed independently of the three lazy slots.
             var knownCount = int.TryParse(rawGroups[i].GetValueOrDefault("Count"), out var memberCount);
+            var emptyConfirmed = false;
             if (members.Count == 0)
             {
-                if (!allowDraft || (knownCount ? memberCount != 0 :
-                    BindingAccess.TryGetValueList(BindingAccess.TryGetOrBindValue($"{rowPath}.Players", ref newlyBound))?.Count != 0))
-                    incomplete = true;
+                emptyConfirmed = knownCount ? memberCount == 0 :
+                    BindingAccess.TryGetValueList(BindingAccess.TryGetOrBindValue($"{rowPath}.Players", ref newlyBound))?.Count == 0;
+                if (!emptyConfirmed) incomplete = true;
             }
             else if ((knownCount && memberCount != members.Count) ||
                 members.Any(m => m.PlayerId is not > 0 || !ids.Add(m.PlayerId.Value)))
@@ -733,6 +734,7 @@ internal static class NativeV101Readers
             {
                 Index = i,
                 Name = groupName,
+                EmptyConfirmed = emptyConfirmed,
                 Members = members
             });
         }
@@ -741,7 +743,7 @@ internal static class NativeV101Readers
         var isPageOpen = false;
         var canAddGroup = false;
         var canAutoAssign = false;
-        foreach (var e in NativeUiTableHelper.AllElements())
+        foreach (var e in includeControls ? NativeUiTableHelper.AllElements() : [])
         {
             if (!NativeUiTableHelper.IsShown(e)) continue;
             if (e.TryCast<SIRadioGroup>() is { } radio)
@@ -776,7 +778,7 @@ internal static class NativeV101Readers
             Groups = groups,
             Error = count != groups.Count || groups.Any(g => string.IsNullOrWhiteSpace(g.Name))
                 ? "师徒小组列表未完整读取，请在师徒指导页重新核实。"
-                : incomplete ? "师徒小组成员编号尚未完整读取或存在空组，请在师徒指导页核实。" : null,
+                : incomplete ? "师徒小组成员编号或人数尚未完整读取，请在师徒指导页核实。" : null,
             IsPageOpen = isPageOpen,
             CanAddGroup = canAddGroup,
             CanAutoAssign = canAutoAssign

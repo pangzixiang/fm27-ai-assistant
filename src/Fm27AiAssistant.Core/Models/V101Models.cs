@@ -147,6 +147,7 @@ public sealed record MentoringGroupSnapshot
     public int Index { get; init; }
     public string Name { get; init; } = string.Empty;
     public List<MentoringMemberSnapshot> Members { get; init; } = new();
+    public bool EmptyConfirmed { get; init; }
 }
 
 public sealed record MentoringGroupsSnapshot
