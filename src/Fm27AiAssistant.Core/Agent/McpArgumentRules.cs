@@ -204,13 +204,7 @@ internal static class McpArgumentRules
                 }
                 break;
             case "propose_batch":
-                var indexInBatch = 0;
-                foreach (var item in args.GetProperty("items").EnumerateArray())
-                {
-                    try { AgentToolExecutor.ResolveBatchItem(item, Text("title")!, Text("rationale")!, indexInBatch); }
-                    catch (ArgumentException ex) { throw new ArgumentException($"Batch item {indexInBatch + 1}: {ex.Message}", ex); }
-                    indexInBatch++;
-                }
+                AgentToolExecutor.ResolveBatchItems(args, Text("title")!, Text("rationale")!);
                 break;
         }
     }

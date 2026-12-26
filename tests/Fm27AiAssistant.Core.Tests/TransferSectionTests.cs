@@ -11,6 +11,48 @@ public sealed class TransferSectionTests
     private static (string Target, JsonElement Arguments) Validate(object arguments) =>
         GameToolCatalog.ValidateCall(Transfer, JsonSerializer.SerializeToElement(arguments));
 
+    private static object Reply(string id, string player, string op = "reject") => new
+    {
+        tool = Transfer,
+        arguments = new { section = "respond_offer", operation = op, offer_id = id, expected_player = player }
+    };
+
+    private static JsonElement Batch(params object[] items) =>
+        JsonSerializer.SerializeToElement(new { title = "Window", rationale = "Review offers", items });
+
+    [Theory]
+    [InlineData("reject", "ta:p1:r1", "Player A")]
+    [InlineData("accept", "ta:p1:r0", "Player A")]
+    [InlineData("stall", "ta:p2:r0", "Player B")]
+    [InlineData("withdraw", "ui-offer-2", "Player C")]
+    [InlineData("negotiate", "TransferActivity.Offers.2", "Player D")]
+    public void TwoRepliesCannotUsePositionsFromOneSnapshot(string operation, string id, string player)
+    {
+        var args = Batch(Reply("ta:p1:r0", "Player A"), Reply(id, player, operation));
+        var error = Assert.Throws<ArgumentException>(() => GameToolCatalog.ValidateCall("propose_batch", args));
+        Assert.Contains("get_transfers_and_contracts", error.Message);
+    }
+
+    [Fact]
+    public void LegacyAndConsolidatedRepliesShareOneLimitEvenWithInterveningItems()
+    {
+        var args = Batch(
+            new { tool = "propose_transfer_offer_response", arguments = new { operation = "reject", offer_id = "ta:p2:r0", expected_player = "Player B" } },
+            new { tool = "propose_tactic_change", arguments = new { operation = "set_mentality", mentality = "Positive" } },
+            Reply("ta:p1:r0", "Player A"));
+        var error = Assert.Throws<ArgumentException>(() => GameToolCatalog.ValidateCall("propose_batch", args));
+        Assert.Contains("Batch item 3", error.Message);
+    }
+
+    [Fact]
+    public void BatchStillAcceptsAReplyWithIndependentChanges()
+    {
+        var args = Batch(Reply("ta:p1:r0", "Player A"),
+            new { tool = Transfer, arguments = new { section = "player_status", operation = "transfer_list", player_id = 42 } },
+            new { tool = Transfer, arguments = new { section = "bid", bid_type = "transfer", player_id = 51, player_name = "Player C" } });
+        Assert.Equal("propose_batch", GameToolCatalog.ValidateCall("propose_batch", args).Target);
+    }
+
     [Theory]
     [InlineData("transfer_list")]
     [InlineData("unlist")]

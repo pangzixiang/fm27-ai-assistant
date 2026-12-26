@@ -2,6 +2,15 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.29 的报价回复
+
+游戏可能在回复一笔报价后重排整张转会活动表，其他球员的行号也可能变化。`propose_batch` 每批最多包含一笔 `respond_offer`。若有多笔，整批在创建提案前返回 `Rejected`，没有提交任何步骤。旧工具名 `propose_transfer_offer_response` 计入同一限制。单笔回复仍可与独立改动一起提交。
+
+1. 用 `get_transfers_and_contracts(section="offers")` 读取当前列表。核对球员全名、对方俱乐部、方向、类型、金额、条款和可用动作。
+2. 对已授权的目标单独调用 `propose_transfer_action(section="respond_offer", offer_id=当前行编号, expected_player=当前行全名, operation=已确认动作, ...)`。若为 `Processing`，用原提案号查 `check_proposal`。
+3. 核实结果后重新读取报价，逐笔匹配剩余目标。勿沿用旧行号、靠倒序或只凭姓名重定位。同人多份报价无法唯一匹配时停手核实。
+4. 旧版批次若已返回 `PartialStopped`，先检查每一步的提交状态和最新报价。保留已生效步骤，未确认结果禁止重发。只处理明确未提交且仍待处理的目标。
+
 ## 2.3.28 的转会操作
 
 `propose_transfer_action` 根据交易意图选择一个 `section`。下表省略各分区共用的 `title`、`rationale` 和请求编号。批量提案逐项遵守相同规则。

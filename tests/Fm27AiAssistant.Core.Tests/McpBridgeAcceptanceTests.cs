@@ -657,6 +657,30 @@ public sealed class McpBridgeAcceptanceTests
             var client = new JsonRpcClient(http);
             await client.InitializeAsync();
 
+            // A response reorders the whole activity list, even for other players.
+            var staleBatch = new
+            {
+                request_id = "batch-req-001",
+                title = "Incoming offers",
+                rationale = "Keep these players",
+                items = new[] { ("ta:p1:r0", "A"), ("ta:p1:r1", "A"), ("ta:p2:r0", "B"),
+                    ("ta:p3:r0", "C"), ("ta:p3:r1", "C"), ("ta:p3:r2", "C") }
+                    .Select(row => new { tool = "propose_transfer_action", arguments = new
+                    {
+                        section = "respond_offer", operation = "reject", offer_id = row.Item1, expected_player = row.Item2
+                    } })
+            };
+            async Task RejectStaleBatch(string requestId)
+            {
+                var submissions = game.Submissions;
+                var rejected = await client.ToolAsync("propose_batch", staleBatch with { request_id = requestId });
+                Assert.Equal("Rejected", Status(rejected));
+                Assert.Contains("get_transfers_and_contracts", rejected.GetProperty("error").GetString());
+                Assert.False(rejected.TryGetProperty("proposalId", out _));
+                Assert.Equal(submissions, game.Submissions);
+            }
+            await RejectStaleBatch("batch-req-001");
+
             // 1. propose_batch with request_id stages a 2-step heterogeneous proposal
             var staged = await client.ToolAsync("propose_batch", new
             {
@@ -691,6 +715,7 @@ public sealed class McpBridgeAcceptanceTests
 
             // 2. propose_tactic_change(operation="batch") in full_auto auto-confirms and applies
             await client.ToolAsync("set_autonomy_policy", new { policy = "full_auto", auto_checkpoint_before_match = false });
+            await RejectStaleBatch("batch-auto");
             var tacticBatch = await client.ToolAsync("propose_tactic_change", new
             {
                 operation = "batch",

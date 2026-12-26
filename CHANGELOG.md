@@ -3,6 +3,10 @@
 All notable changes to **FM27 AI Assistant** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH` (Git tags `vX.Y.Z`, synchronized with `<Version>` in `Directory.Build.props` and `Plugin.Version`).
 
+## [2.3.29] - 2026-12-26
+
+- 修复批量回复转会报价后行号失效、执行部分步骤才停止的问题。提案校验和预览均在执行前拦截含多笔报价回复的批次，并提示逐笔刷新核对。
+
 ## [2.3.28] - 2026-12-26
 
 - 修复将本队球员挂牌、推荐等操作传给买入报价入口时丢弃操作名、误开买入报价表的问题。单笔和批量提案在访问游戏前检查操作与分区，冲突时拒绝并提示正确分区。

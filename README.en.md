@@ -4,6 +4,10 @@
 
 An MCP server for Football Manager 27 on Windows. Open the game from Steam and use your own agent session for game data and previews. After you confirm a change, the MCP submits it and reads back the result from FM27.
 
+## v2.3.29
+
+[Reply to transfer offers one at a time](docs/MCP-2.3.0.md#2329-的报价回复). FM27 can reorder the whole list after a reply. Batches with multiple replies are rejected before any step runs. Refresh offers after each reply.
+
 ## v2.3.28
 
 [Transfer actions](docs/MCP-2.3.0.md#2328-的转会操作) now check the section before creating a proposal. Use `player_status` to list your players or offer them to clubs. A listing sent to the purchase section returns a correction before the bid form opens.

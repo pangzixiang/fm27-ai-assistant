@@ -249,19 +249,9 @@ internal sealed partial class AgentToolExecutor
     {
         var title = Required(args, "title");
         var rationale = Required(args, "rationale");
-        if (!args.TryGetProperty("items", out var itemsElement) || itemsElement.ValueKind != JsonValueKind.Array)
-            throw new ArgumentException("items must be an array of {tool, arguments} objects.");
-        var items = itemsElement.EnumerateArray().ToList();
-        if (items.Count == 0) throw new ArgumentException("A batch needs at least one item.");
-        if (items.Count > MaxBatchItems) throw new ArgumentException($"A batch accepts at most {MaxBatchItems} items.");
-
         var subProposals = new List<ActionProposal>();
-        for (var index = 0; index < items.Count; index++)
-        {
-            var item = items[index];
-            var (itemTool, normalized) = ResolveBatchItem(item, title, rationale, index);
+        foreach (var (itemTool, normalized) in ResolveBatchItems(args, title, rationale))
             subProposals.Add(await BuildProposal(itemTool, normalized, live, cancellationToken));
-        }
 
         var steps = subProposals.SelectMany(proposal => proposal.Steps).ToList();
         if (steps.Count > MaxBatchItems) throw new ArgumentException($"A batch accepts at most {MaxBatchItems} steps.");
@@ -270,13 +260,47 @@ internal sealed partial class AgentToolExecutor
         return MergeBatchProposal(subProposals, steps, live, title, rationale);
     }
 
-    internal static (string Tool, JsonElement Arguments) ResolveBatchItem(JsonElement item, string title, string rationale, int index)
+    // Validate the entire batch before any item can perform staging reads or reserve a write.
+    internal static List<(string Tool, JsonElement Arguments)> ResolveBatchItems(JsonElement args, string title, string rationale)
+    {
+        if (!args.TryGetProperty("items", out var itemsElement) || itemsElement.ValueKind != JsonValueKind.Array)
+            throw new ArgumentException("items must be an array of {tool, arguments} objects.");
+        var count = itemsElement.GetArrayLength();
+        if (count == 0) throw new ArgumentException("A batch needs at least one item.");
+        if (count > MaxBatchItems) throw new ArgumentException($"A batch accepts at most {MaxBatchItems} items.");
+
+        var items = new List<(string Tool, JsonElement Arguments)>(count);
+        var hasOfferResponse = false;
+        foreach (var item in itemsElement.EnumerateArray())
+        {
+            try
+            {
+                var resolved = ResolveBatchItem(item, title, rationale, items.Count);
+                // Replying can reorder both player cards and offer rows, including other players.
+                if (resolved.Tool == "propose_transfer_offer_response")
+                {
+                    if (hasOfferResponse)
+                        throw new ArgumentException("Reply to one transfer offer at a time. After each reply, refresh " +
+                            "get_transfers_and_contracts(section=offers) and verify the player, club, terms and current offer_id.");
+                    hasOfferResponse = true;
+                }
+                items.Add(resolved);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new ArgumentException($"Batch item {items.Count + 1}: {ex.Message}", ex);
+            }
+        }
+        return items;
+    }
+
+    private static (string Tool, JsonElement Arguments) ResolveBatchItem(JsonElement item, string title, string rationale, int index)
     {
         if (item.ValueKind != JsonValueKind.Object)
-            throw new ArgumentException($"Batch item {index + 1} must be an object.");
+            throw new ArgumentException("Item must be an object.");
         if (!item.TryGetProperty("tool", out var toolElement) || toolElement.ValueKind != JsonValueKind.String ||
             string.IsNullOrWhiteSpace(toolElement.GetString()))
-            throw new ArgumentException($"Batch item {index + 1} needs a tool name.");
+            throw new ArgumentException("Item needs a tool name.");
         var itemTool = toolElement.GetString()!.Trim();
         if (itemTool == "propose_batch")
             throw new ArgumentException("A batch cannot contain another batch.");
@@ -285,7 +309,7 @@ internal sealed partial class AgentToolExecutor
         if (!consolidated && (!AgentToolRegistry.IsProposal(itemTool) || !AgentToolRegistry.Tools.Any(tool => tool.Name == itemTool)))
             throw new ArgumentException($"'{itemTool}' is not a proposal tool.");
         if (!item.TryGetProperty("arguments", out var itemArguments) || itemArguments.ValueKind != JsonValueKind.Object)
-            throw new ArgumentException($"Batch item {index + 1} needs an arguments object.");
+            throw new ArgumentException("Item needs an arguments object.");
         var normalized = NormalizeBatchItem(itemTool, itemArguments, title, rationale, index);
         if (consolidated)
         {
