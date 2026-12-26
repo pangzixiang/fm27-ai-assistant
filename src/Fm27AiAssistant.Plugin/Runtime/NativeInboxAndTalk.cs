@@ -19,20 +19,37 @@ internal static class NativeInboxAndTalk
         var items = new List<InboxMessageListItem>();
         var totalUnread = 0;
         var mustRespondCount = 0;
+        var unresolvedResponse = false;
+        // Flow supplies its own scan and reads the portal count separately.
+        var portal = paths is null ? ReadPortalOnMainThread() : null;
 
         try
         {
             var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var path in paths ?? BindingAccess.EnumeratePaths())
+            // The inbox may be virtualized. Prefer the current portal rows for unread
+            // queries even when the corresponding NewsItemButton has not mounted yet.
+            var news = paths ?? BindingAccess.EnumeratePaths();
+            if (normalizedFilter == "unread" && portal != null)
+                news = portal.Rows.Select(row => $"{row["_row"]}.NewsTitleString").Concat(news);
+            foreach (var path in news)
             {
                 if (!path.EndsWith(".NewsTitleString", StringComparison.Ordinal)) continue;
                 var prefix = path[..^".NewsTitleString".Length];
                 var subject = BindingAccess.CleanRichText(BindingAccess.TryReadString(path) ?? string.Empty);
                 if (string.IsNullOrWhiteSpace(subject)) continue;
 
-                var id = BindingAccess.TryReadString($"{prefix}.UniqueId")
-                         ?? BindingAccess.TryReadString($"{prefix}.NewsItemId")
-                         ?? prefix;
+                var id = BindingAccess.TryReadString($"{prefix}.UniqueId");
+                if (!InboxMessageReadRules.IsMessageId(id))
+                {
+                    // Header and news tiles also have titles. Their binding paths cannot
+                    // select an inbox message. Keep independent evidence of a blocker.
+                    if (IsPrefixAwaitingResponse(prefix))
+                    {
+                        unresolvedResponse = true;
+                        mustRespondCount++;
+                    }
+                    continue;
+                }
                 if (!seenIds.Add(id)) continue;
 
                 var hasBeenRead = ReadFlag(prefix, "NewsItemHasBeenRead", subject);
@@ -52,7 +69,7 @@ internal static class NativeInboxAndTalk
                     "tasks" => mustRespond || canRespond,
                     _ => true
                 };
-                if (!include) continue;
+                if (!include || items.Count >= Math.Clamp(limit, 1, 100)) continue;
 
                 var sender = BindingAccess.CleanRichText(BindingAccess.TryReadString($"{prefix}.NewsPersonSender.Name") ?? string.Empty);
                 var date = BindingAccess.CleanRichText(BindingAccess.TryReadString($"{prefix}.Date")
@@ -71,23 +88,28 @@ internal static class NativeInboxAndTalk
                     MustRespond = mustRespond,
                     HasActionButtons = canRespond
                 });
-
-                if (items.Count >= Math.Clamp(limit, 1, 100)) break;
             }
         }
         catch { }
 
+        var count = Math.Max(portal?.Count ?? 0, totalUnread);
         return new InboxListSnapshot
         {
             Filter = normalizedFilter,
-            TotalUnread = totalUnread,
+            TotalUnread = count,
             MustRespondCount = mustRespondCount,
+            Note = unresolvedResponse ? "A required response has no usable message ID yet. Check get_game_flow_state and get_inbox(mode=alerts)."
+                : normalizedFilter == "unread" && count > items.Count
+                    ? "Only part of the unread list is available. Check get_inbox(mode=alerts) and read numeric IDs with isUnread=true."
+                    : null,
             Messages = items
         };
     }
 
     public static async Task<InboxMessageDetailSnapshot> ReadInboxMessageAsync(string messageId, CancellationToken ct)
     {
+        if (!InboxMessageReadRules.IsMessageId(messageId))
+            return new InboxMessageDetailSnapshot { MessageId = messageId, Note = "Use a numeric message ID from get_inbox." };
         InboxMessageDetailSnapshot? lastFound = null;
         var interacted = false;
         // Portal news cards have a partial row list. Mount the full messages pane before
@@ -188,8 +210,8 @@ internal static class NativeInboxAndTalk
             if (subject.Length == 0 || !body.Contains(subject, StringComparison.OrdinalIgnoreCase) ||
                 !IsTrue($"{prefix}.CanRespond"))
                 continue;
-            var id = BindingAccess.TryReadString($"{prefix}.UniqueId") ?? BindingAccess.TryReadString($"{prefix}.NewsItemId");
-            if (!string.IsNullOrWhiteSpace(id))
+            var id = BindingAccess.TryReadString($"{prefix}.UniqueId");
+            if (InboxMessageReadRules.IsMessageId(id))
                 matchingIds.Add(id);
         }
 
@@ -203,10 +225,10 @@ internal static class NativeInboxAndTalk
     {
         if (bool.TryParse(step.Parameters.GetValueOrDefault("markAllRead"), out var markAll) && markAll)
         {
-            var beforeUnread = await MainThreadDispatcher.RunAsync(ReadHumanPortalUnreadCountOnMainThread, ct);
+            var beforeUnread = await MainThreadDispatcher.RunAsync(ReadPortalOnMainThread, ct);
             var marked = false;
             var afterUnread = beforeUnread;
-            for (var poll = 0; poll < 16 && afterUnread != 0; poll++)
+            for (var poll = 0; poll < 16 && afterUnread.Count != 0; poll++)
             {
                 if (poll == 1 && !marked)
                     await NativeScreenNavigation.NavigateAsync("inbox", null, ct);
@@ -215,21 +237,21 @@ internal static class NativeInboxAndTalk
                 // and the enabled control together. Once clicked, only observe, never click again.
                 (afterUnread, marked) = await MainThreadDispatcher.RunAsync(() =>
                 {
-                    var count = ReadHumanPortalUnreadCountOnMainThread();
-                    return (count, marked || count > 0 && TryMarkAllMessagesReadOnMainThread());
+                    var portal = ReadPortalOnMainThread();
+                    return (portal, marked || portal.Count > 0 && TryMarkAllMessagesReadOnMainThread());
                 }, ct);
             }
-            var cleared = afterUnread == 0;
+            var cleared = afterUnread.Count == 0;
             return new GameActionApplyResult
             {
                 Submitted = marked,
                 ObservedStatus = cleared ? VerificationStatus.Applied : marked ? VerificationStatus.Unverified : VerificationStatus.Failed,
-                ReadbackBefore = $"portalUnread={beforeUnread?.ToString() ?? "unknown"}",
-                ReadbackAfter = $"portalUnread={afterUnread?.ToString() ?? "unknown"}",
+                ReadbackBefore = beforeUnread.Describe(),
+                ReadbackAfter = afterUnread.Describe(),
                 Message = cleared
                     ? marked ? "Marked all inbox messages as read." : "FM27 reports zero unread portal messages."
                     : marked ? "FM27 did not confirm that all portal messages were read."
-                    : "Inbox did not expose a verified unread count and enabled mark-all-read control."
+                    : "No verified mark-all-read control and count. Nothing submitted. Check get_inbox(mode=alerts) for numeric IDs with isUnread=true and recheck get_game_flow_state."
             };
         }
 
@@ -437,15 +459,15 @@ internal static class NativeInboxAndTalk
     {
         if (bool.TryParse(step.Parameters.GetValueOrDefault("markAllRead"), out var markAll) && markAll)
         {
-            var unread = await MainThreadDispatcher.RunAsync(ReadHumanPortalUnreadCountOnMainThread, ct);
+            var unread = await MainThreadDispatcher.RunAsync(ReadPortalOnMainThread, ct);
             return new GameActionApplyResult
             {
                 Submitted = false,
-                ObservedStatus = unread == 0 ? VerificationStatus.Applied : VerificationStatus.Unverified,
-                Message = unread == 0
+                ObservedStatus = unread.Count == 0 ? VerificationStatus.Applied : VerificationStatus.Unverified,
+                Message = unread.Count == 0
                     ? "FM27 reports zero unread portal messages."
-                    : $"FM27 still reports {unread?.ToString() ?? "unknown"} unread portal messages.",
-                ReadbackAfter = $"portalUnread={unread?.ToString() ?? "unknown"}"
+                    : $"FM27 still reports {unread.Count?.ToString() ?? "unknown"} unread portal messages.",
+                ReadbackAfter = unread.Describe()
             };
         }
 
@@ -767,11 +789,10 @@ internal static class NativeInboxAndTalk
         };
     }
 
-    internal static int? ReadHumanPortalUnreadCountOnMainThread()
+    internal static GameStateReader.PortalUnread ReadPortalOnMainThread()
     {
         var newlyBound = false;
-        var messages = BindingAccess.TryGetOrBindValue("Human.HumanPortalUnreadMessages", ref newlyBound);
-        return BindingAccess.TryGetValueList(messages)?.Count;
+        return GameStateReader.ReadPortalUnreadOnMainThread(ref newlyBound);
     }
 
     internal static bool TryMarkAllMessagesReadOnMainThread()
@@ -1092,11 +1113,8 @@ internal static class NativeInboxAndTalk
         {
             if (!path.EndsWith(".NewsTitleString", StringComparison.Ordinal)) continue;
             var prefix = path[..^".NewsTitleString".Length];
-            var uid = BindingAccess.TryReadString($"{prefix}.UniqueId")
-                      ?? BindingAccess.TryReadString($"{prefix}.NewsItemId")
-                      ?? prefix;
-            if (string.Equals(uid, messageId, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(prefix, messageId, StringComparison.OrdinalIgnoreCase))
+            var uid = BindingAccess.TryReadString($"{prefix}.UniqueId");
+            if (InboxMessageReadRules.IsMessageId(uid) && uid == messageId)
                 return prefix;
         }
         return null;

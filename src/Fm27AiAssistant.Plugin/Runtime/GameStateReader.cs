@@ -3364,6 +3364,26 @@ internal static class GameStateReader
         }
     }
 
+    internal sealed record PortalUnread(int? Count, int? HumanCount, int? RowCount,
+        List<Dictionary<string, string>> Rows)
+    {
+        public string Describe() =>
+            $"portalUnread={Count?.ToString() ?? "unknown"}; humanUnread={HumanCount?.ToString() ?? "unknown"}; portalRows={RowCount?.ToString() ?? "unknown"}";
+    }
+
+    internal static PortalUnread ReadPortalUnreadOnMainThread(ref bool newlyBound)
+    {
+        var human = BindingAccess.ReadNumericValue(
+            BindingAccess.TryGetOrBindValue("Human.NumberUnreadMessages", ref newlyBound));
+        int? total = null;
+        var rows = PullDynamicRows("Human.HumanPortalUnreadMessages",
+            new[] { "UniqueId", "NewsItemHasBeenRead", "NewsTitleString", "CanRespond", "NewsItemIsPriority", "NewsHasResponded" },
+            ref newlyBound, maxItems: 100, reportCount: count => total = count);
+        var flags = rows.Select(row => (row.GetValueOrDefault("UniqueId"),
+            bool.TryParse(row.GetValueOrDefault("NewsItemHasBeenRead"), out var read) ? read : (bool?)null)).ToArray();
+        return new PortalUnread(InboxMessageReadRules.UnreadCount(human, total, flags), human, total, rows);
+    }
+
     internal static List<(string MessageId, string Subject, bool CanRespond)> ReadPendingHumanUnreadMessagesOnMainThread()
     {
         var pending = new List<(string, string, bool)>();
@@ -3378,7 +3398,7 @@ internal static class GameStateReader
                     if (string.Equals(row.GetValueOrDefault("NewsItemHasBeenRead"), "True", StringComparison.OrdinalIgnoreCase))
                         continue;
                     var id = row.GetValueOrDefault("UniqueId");
-                    if (string.IsNullOrWhiteSpace(id) ||
+                    if (!InboxMessageReadRules.IsMessageId(id) ||
                         pending.Any(entry => string.Equals(entry.Item1, id, StringComparison.OrdinalIgnoreCase)))
                         continue;
                     pending.Add((id, FirstNonEmpty(row, "NewsTitleString"),
@@ -3413,10 +3433,9 @@ internal static class GameStateReader
             return alerts;
         }
 
-        var unread = BindingAccess.ReadNumericValue(
-            BindingAccess.TryGetOrBindValue("Human.NumberUnreadMessages", ref newlyBound)) ?? 0;
-        var portalMessages = BindingAccess.TryGetOrBindValue("Human.HumanPortalUnreadMessages", ref newlyBound);
-        var portalUnread = BindingAccess.TryGetValueList(portalMessages)?.Count ?? 0;
+        var portal = ReadPortalUnreadOnMainThread(ref newlyBound);
+        var unread = portal.HumanCount ?? 0;
+        var portalUnread = portal.Count ?? 0;
         var daysUntilYouthIntake = BindingAccess.ReadNumericValue(
             BindingAccess.TryGetOrBindValue("Human.Club.DaysUntilYouthIntake", ref newlyBound)) ?? 0;
         var availableForTraining = BindingAccess.ReadNumericValue(
@@ -3685,10 +3704,10 @@ internal static class GameStateReader
     }
 
     private static List<Dictionary<string, string>> PullDynamicRows(string listPath, IReadOnlyList<string> props,
-        ref bool newlyBound, int maxItems)
+        ref bool newlyBound, int maxItems, System.Action<int>? reportCount = null)
     {
         var target = $"fm27ai.g{_pullGen}.alerts.{Math.Abs(listPath.GetHashCode())}";
-        return BindingAccess.TryPullList(listPath, target, props, ref newlyBound, maxItems: maxItems);
+        return BindingAccess.TryPullList(listPath, target, props, ref newlyBound, maxItems: maxItems, reportCount: reportCount);
     }
 
     private static bool? ReadInboxImportance(IReadOnlyDictionary<string, string> row)

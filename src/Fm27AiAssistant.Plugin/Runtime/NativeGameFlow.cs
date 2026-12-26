@@ -57,7 +57,7 @@ internal static class NativeGameFlow
         if (header.Save.IsLoaded)
         {
             var inbox = NativeInboxAndTalk.ReadInboxListOnMainThread("all", 50, paths.News);
-            unreadCount = NativeInboxAndTalk.ReadHumanPortalUnreadCountOnMainThread() ?? inbox.TotalUnread;
+            unreadCount = NativeInboxAndTalk.ReadPortalOnMainThread().Count ?? inbox.TotalUnread;
             mustRespondCount = inbox.MustRespondCount;
         }
 

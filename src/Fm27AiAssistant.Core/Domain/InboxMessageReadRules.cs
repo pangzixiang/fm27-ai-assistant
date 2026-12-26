@@ -19,6 +19,30 @@ public static class InboxMessageReadRules
     public const int MaxPollsPerAttempt = 20;
     public const int NonMustRespondMinPollsForBody = 4;
 
+    // NewsItemId identifies a kind of news. Only UniqueId identifies one message.
+    public static bool IsMessageId([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? id) =>
+        !string.IsNullOrEmpty(id) && id[0] != '0' && id.All(c => c is >= '0' and <= '9') &&
+        long.TryParse(id, System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture, out var value) && value > 0;
+
+    // FM can retain already-read messages in the portal collection. Lower its count only
+    // with a complete set of distinct, explicitly flagged rows and an independent count.
+    public static int? UnreadCount(int? humanCount, int? portalCount, IReadOnlyList<(string? Id, bool? Read)> rows)
+    {
+        if (portalCount is null or < 0) return null;
+        var conservative = Math.Max(portalCount.Value, humanCount ?? 0);
+        if (portalCount == 0 || humanCount is null or < 0 || rows.Count != portalCount) return conservative;
+
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var unread = 0;
+        foreach (var (id, read) in rows)
+        {
+            if (!IsMessageId(id) || !ids.Add(id) || read is null) return conservative;
+            if (!read.Value) unread++;
+        }
+        return humanCount == unread ? unread : conservative;
+    }
+
     public static bool IsMessagesTab(string? label)
     {
         var parts = label?.Split(' ', StringSplitOptions.RemoveEmptyEntries);
