@@ -1,5 +1,16 @@
 # 开发交接
 
+## 2026-12-26 本队挂牌与推荐误走买入报价，工单 29c9af808c
+
+- AS罗马第 200 轮，准入 649，generation 787。2034-12-28 冬窗，128496 在 `section=bid` 下请求挂牌吉滕斯，128497 提示缺少 bid_type。128498 补全买入参数后，旧版投影丢弃 `operation=transfer_list`，游戏尝试打开买入报价表。128506 用 player_status 查状态又漏传操作。128530、128534、128540 分别对德西蒙尼挂牌、吉滕斯再挂牌及推荐，同样走错入口。f9188fb80d、1424fd0ac8、b1a6beebe4、aa46cfcf4e 四个提案均 Rejected 且未提交，买入菜单读空不能说明出售菜单为空。128545 主动上报，128549、128551 核实正式保存与文件列表。事件 1178–1180 停派。费利奇续约此前已提交，维护没有重发。
+- [192a75e](https://github.com/pangzixiang/fm27-ai-assistant/commit/192a75e25156974311670c81ad8e206b8bdf54f7) 更新至 [2.3.28](docs/MCP-2.3.0.md#2328-的转会操作)。单笔及批量在裁剪参数前核对操作、分区和字段。买入与租入用 bid，回应已有报价用 respond_offer，本队挂牌等用 player_status。禁止把操作静默转成报价。支持按球员编号和提供的全名交叉核实，保留解约要求显式 expected_current 的限制。同步中英文说明与两处 Hermes 指引。
+- 新增 33 项测试，旧版失败 28 项。新版相关 202 项和 Release 1112 项通过，未连接真实 DGX。WSL 存档、深度和派发 83 项以及[代码 CI](https://github.com/pangzixiang/fm27-ai-assistant/actions/runs/51878000578) 通过。打包时 NuGet 审计源短暂不可达，使用现有代理强制还原后无警告。Windows 和 Hermes 两包通过 ZIP 与 SHA-256 校验。Steam 27314995，FM27 27.2.1.2536568，4 个程序集两次检查 225 个类型、515 个成员和 28 个枚举，缺失 0。Shawn 通过 Windows-MCP 安装，逐一对照 27 个文件并验证禁用和恢复加载器。旧版备份位于 BepInEx/fm27-backups/20261226-013410-795。
+- Steam 启动同日单机副本 FM27-REPORT91-QA，原六次参数均在创建提案前拒绝并指向 player_status。错配姓名 4423e6e1d4 未提交。杰米·吉滕斯 2000015300 挂牌 99ef68c4de、撤牌 1570926f86、推荐 270a784a6b 全部 Applied，前两步回读本人状态，第三步确认 TransferRoom 发送且编辑器关闭。未推进等待其他俱乐部回复。卡迈恩·德·西蒙尼 2002091837 的 92ba2e3d10 回读「转会 > 转会状态 > 列入转会名单」enabled=false，Rejected 且未提交，尚无法确定禁用原因。无弹窗、无必回、无活跃工单，副本未保存退出并移出游戏存档目录。
+- 维护时比对正式档 224900776 字节、共享覆盖备份 224557229 字节和 Shawn 上 %LOCALAPPDATA%/FM27-Career-Backups/fm27-report91 内两份副本的 SHA-256，正式文件的修改时间也未变。STATUS.before-archive-report91.json.bak 与 STATUS.before-resolve-report91.json.bak 可追溯，仅结清此单，保留 INDEX.jsonl、原报告与分支故障暂停。正式档在新进程重新载入，核实 12-28 Daily、上一场尤文图斯、无活动对话、无必回及无未结工单。没有在正式档重放交易。
+- 正式站 verify.py --steam-build 27314995 通过。独立读取、网页存档、Hermes 简报和实际深度查询均为 12-28。三套战术、11 名首发双阶段站位和 12 名替补与实机一致。简报更新时 require_depth 一度等待，重查 COACHING.md 散列、正式档标记、68 名球员和位置评分，再次核对深度查询后才继续。/opt/fm27-report91/hermes-before 备份两个指引、BUGS 和 STATE。清理该单，纠正两名球员的误判，保留其他待办、GOALS、BRAIN 和配置。游戏重启后原会话 FM27 客户端首次 reload.mcp 报 mcp_servers_unavailable，复核 fm27 50 个及 gamepc 7 个工具在线，传输与派发探测 ready。
+- 此前最近一次开关操作是事件 1164 恢复，暂停仅由本次故障触发。保留第 200 轮原始工单及准入，对照完整回执、正式档、游戏现场和原会话空闲状态。在停派事务中调用分发器的 finish 再验原回合，事件 1181–1182 结清第 200 轮，按原准入 649 排入第 201 轮。复核唯一准入、无活跃告警和同步深度后，09:41:18 经助教站恢复。09:41:32 第 201 轮 running，原会话唯一准入 650，generation 789。128580、128582、128588 验证新进程、原档、请求范围、full_auto 及关闭赛前自动检查点，实机黑屏保护 black1。
+- 正式档由原助教自主执行。128595、128596、128599 先核邮件、报价及阵容。128600 仅一次为吉滕斯提交 player_status + transfer_list、本人编号及全名，没有 bid_type 或 fee。q01 的 79b2f0aa31 在 128601 为 Processing，128603 核实同一请求 Applied、submittedToGame=true、readbackAfter=transfer_list，确认本人已挂牌。128605–128607 继续读球员和搜索。此时未发生新报障。本轮后续转会、正式保存和下一轮尚未核实。
+
 ## 2026-12-26 赛后采访自行关闭，工单 d71bdf2c8b
 
 - AS罗马第 197 轮，准入 646，generation 781。2034-12-16 客场天蓝 3–1 罗马。128066 退出比赛，128068、128071 读到 PlayerChat。128073、128075、128077 三题均已提交并生效。最后一题 q52 后仍有对话编号，选项为空且 `canEndTalk=true`。128079 用该编号结束时游戏已无对话，q53 内外层都为 `Failed`、`submitted=false` 和 `No active conversation in FM27.`。128081 在同一进程读到 stateRev 从 529 变成 530，回到当日 Daily，128082 必回列表为空。128088、128090、128092 核实正式保存、列表和流程。事件 1159–1162 自动补报并暂停。维护开始时第 198 轮尚未发送，1163 曾记录读取会话或项目失败，复查原会话可读且空闲。
