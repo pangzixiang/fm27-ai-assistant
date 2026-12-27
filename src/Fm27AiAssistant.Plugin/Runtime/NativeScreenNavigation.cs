@@ -510,11 +510,10 @@ internal static class NativeScreenNavigation
         for (var attempt = 0; attempt < 28; attempt++)
         {
             if (attempt > 0) await Task.Delay(250, ct);
-            var page = await MainThreadDispatcher.RunAsync(() =>
+            var open = await MainThreadDispatcher.RunAsync(() =>
             {
-                var view = NativeV101Readers.ReadCoachAssignments(out _);
-                if (view.IsPageOpen || sent is not null || NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true })
-                    return view;
+                if (NativeCoachAssignments.FindTable() is not null) return true;
+                if (sent is not null || NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true }) return false;
 
                 var tabs = NativeUiTableHelper.AllElements()
                     .Where(e => e.enabledInHierarchy && NativeUiTableHelper.IsShown(e))
@@ -536,8 +535,10 @@ internal static class NativeScreenNavigation
                         TryOpenPageGuidOnMainThread(NativeV101Readers.TrainingPageGuid);
                     }
                 }
-                return view;
+                return false;
             }, ct);
+            if (!open) continue;
+            var page = await NativeCoachAssignments.ReadAsync(ct);
             var route = sent is null ? "none" : "subtab";
             if (CoachAssignmentRules.IsReady(page))
                 return NavigationOutcome.Reached(route, true, sent is null

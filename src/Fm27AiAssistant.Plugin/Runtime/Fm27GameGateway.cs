@@ -296,9 +296,8 @@ internal sealed class Fm27GameGateway(bool passive = false) : IGameGateway
         ReadWithBindingWarmupAsync<TrainingWeekStylesSnapshot?>((out bool newlyBound) =>
             NativeV101Readers.ReadTrainingWeekStyles(out newlyBound), cancellationToken);
 
-    public Task<CoachAssignmentsSnapshot?> QueryCoachAssignmentsAsync(CancellationToken cancellationToken = default) =>
-        ReadWithBindingWarmupAsync<CoachAssignmentsSnapshot?>((out bool newlyBound) =>
-            NativeV101Readers.ReadCoachAssignments(out newlyBound), cancellationToken);
+    public async Task<CoachAssignmentsSnapshot?> QueryCoachAssignmentsAsync(CancellationToken cancellationToken = default) =>
+        await NativeCoachAssignments.ReadAsync(cancellationToken, passive);
 
     public Task<MentoringGroupsSnapshot?> QueryMentoringGroupsAsync(CancellationToken cancellationToken = default) =>
         ReadWithBindingWarmupAsync<MentoringGroupsSnapshot?>((out bool newlyBound) =>

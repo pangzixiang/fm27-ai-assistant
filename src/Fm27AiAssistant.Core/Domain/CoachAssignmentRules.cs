@@ -32,3 +32,26 @@ public static class CoachAssignmentRules
             !string.IsNullOrWhiteSpace(c.Name) && c.Areas.Count == Areas.Count &&
             AreaKeys.SetEquals(c.Areas.Select(a => a.AreaKey)));
 }
+
+/// <summary>Merge overlapping windows of one FM training table by native row index.</summary>
+public sealed class CoachAssignmentGrid(int count)
+{
+    private readonly SortedDictionary<int, CoachAssignmentRowSnapshot> rows = new();
+
+    public bool Complete => count > 0 && rows.Count == count;
+    public IReadOnlyList<CoachAssignmentRowSnapshot> Rows => rows.Values.ToList();
+
+    public bool TryMerge(IReadOnlyDictionary<int, CoachAssignmentRowSnapshot> window)
+    {
+        if (window.Count == 0 || (rows.Count > 0 && !window.Keys.Any(rows.ContainsKey))) return false;
+        foreach (var (index, row) in window)
+        {
+            if (index < 0 || index >= count) return false;
+            if (rows.TryGetValue(index, out var previous) &&
+                (previous.Name != row.Name || previous.Role != row.Role || !previous.Areas.SequenceEqual(row.Areas)))
+                return false;
+        }
+        foreach (var (index, row) in window) rows[index] = row;
+        return true;
+    }
+}

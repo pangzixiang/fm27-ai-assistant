@@ -306,7 +306,7 @@ internal static partial class GameActionExecutor
             for (var i = 0; i < 12; i++)
             {
                 await Task.Delay(300, ct);
-                var now = await MainThreadDispatcher.RunAsync(() => NativeV101Readers.ReadCoachAssignments(out _), ct);
+                var now = await NativeCoachAssignments.ReadAsync(ct);
                 var row = now.Coaches.FirstOrDefault(c => c.Name.Equals(result.CoachName, StringComparison.OrdinalIgnoreCase));
                 var cell = row?.Areas.FirstOrDefault(a => a.AreaKey == areaKey);
                 if (cell is not null && cell.Assigned == turnOn && (cell.Stars > 0) == turnOn) break;
@@ -320,7 +320,7 @@ internal static partial class GameActionExecutor
     private static (bool Ok, string? CoachName, string? Before, string? Error) ToggleCoachAreaCheckboxOnMainThread(
         string coachQuery, string recordName, bool turnOn)
     {
-        // Locate the same Person.Name anchor container used by ReadCoachAssignments.
+        // Locate the training grid by its Person.Name anchors and category checkboxes.
         VisualElement? bestRoot = null;
         var bestCount = 0;
         foreach (var e in NativeUiTableHelper.AllElements())
@@ -398,9 +398,8 @@ internal static partial class GameActionExecutor
 
     private static async Task<CoachAssignmentsSnapshot> ReadCoachesSettledAsync(CancellationToken ct)
     {
-        var snap = await MainThreadDispatcher.RunAsync(() => NativeV101Readers.ReadCoachAssignments(out _), ct);
         await Task.Delay(250, ct);
-        return await MainThreadDispatcher.RunAsync(() => NativeV101Readers.ReadCoachAssignments(out _), ct);
+        return await NativeCoachAssignments.ReadAsync(ct);
     }
 
     private static async Task<GameActionApplyResult> ReadbackCoachAssignmentsAsync(

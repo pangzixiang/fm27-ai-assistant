@@ -72,4 +72,43 @@ public sealed class CoachAssignmentRulesTests
         cells.Add(cells[0]);
         Assert.False(CoachAssignmentRules.IsReady(page));
     }
+
+    private static Dictionary<int, CoachAssignmentRowSnapshot> Rows(int start, int count) =>
+        Enumerable.Range(start, count).Reverse().ToDictionary(i => i,
+            i => Page().Coaches[0] with { Name = $"Coach {i}" });
+
+    [Fact]
+    public void OverlappingViewsRecoverAllTwelveCoachesInTableOrder()
+    {
+        var grid = new CoachAssignmentGrid(12);
+        Assert.True(grid.TryMerge(Rows(0, 10)));
+        Assert.False(grid.Complete);
+        Assert.True(grid.TryMerge(Rows(3, 9)));
+        Assert.True(grid.Complete);
+        Assert.Equal(Enumerable.Range(0, 12).Select(i => $"Coach {i}"), grid.Rows.Select(row => row.Name));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OverlapMustKeepBothCoachAndAssignments(bool renamed)
+    {
+        var grid = new CoachAssignmentGrid(12);
+        Assert.True(grid.TryMerge(Rows(0, 10)));
+        var next = Rows(3, 9);
+        if (renamed) next[5] = next[5] with { Name = "Replacement" };
+        else next[5].Areas[2] = next[5].Areas[2] with { Assigned = true };
+        Assert.False(grid.TryMerge(next));
+    }
+
+    [Theory]
+    [InlineData(10, 2)]
+    [InlineData(3, 10)]
+    [InlineData(-1, 5)]
+    public void RejectsDisjointOrOutOfRangeViews(int start, int count)
+    {
+        var grid = new CoachAssignmentGrid(12);
+        Assert.True(grid.TryMerge(Rows(0, 10)));
+        Assert.False(grid.TryMerge(Rows(start, count)));
+    }
 }
