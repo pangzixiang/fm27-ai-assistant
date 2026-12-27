@@ -531,6 +531,260 @@ class ProofTests(unittest.TestCase):
             with self.subTest(case=label), self.assertRaises(proof.Blocked):
                 verify(**changes)
 
+    def test_reconnect_requires_the_original_process_and_a_new_verified_grant(self):
+        request = "fm27-site-" + "a" * 32
+        scope = request[-32:]
+        before, after, _ = interrupted_renewals(request)
+        common = dict(
+            status(START),
+            stateEpoch="same-process",
+            canApplyWrites=True,
+            canConfirmProposals=True,
+            policyScope="mcp_session",
+            gameplayPaused=False,
+            autoCheckpointBeforeMatch=False,
+            busyTool=None,
+            blockingIssueId=None,
+            activeProposalId=None,
+        )
+        old = dict(
+            common,
+            autonomyPolicy="full_auto",
+            requestScope=scope,
+            directActionsEnabled=True,
+            policyRevision=3,
+        )
+        before[4:6] = pair("old", "get_status", **old)
+        fresh = dict(
+            common,
+            autonomyPolicy="assisted",
+            requestScope=None,
+            directActionsEnabled=False,
+            policyRevision=0,
+        )
+        args = {
+            "policy": "full_auto",
+            "request_scope": scope,
+            "auto_checkpoint_before_match": False,
+        }
+        grant = {
+            "policy": "full_auto",
+            "requestScope": scope,
+            "autoCheckpointBeforeMatch": False,
+            "policyScope": "mcp_session",
+            "policyRevision": 1,
+        }
+        restored = dict(old, policyRevision=1)
+
+        def reconnect(first=fresh, policy=grant, last=restored, settings=args):
+            return (
+                pair("fresh", "get_status", **first)
+                + pair("grant", "set_autonomy_policy", settings, **policy)
+                + pair("check", "get_status", **last)
+            )
+
+        def verify(original, follow):
+            proof.verify_continued_writes(
+                (original, follow), request, START["branch"], FILE
+            )
+
+        checked, save = after[:2], after[2:]
+        rows = reconnect()
+        verify(before, checked + rows + save)
+        for key, item, fields in (
+            (
+                "first",
+                fresh,
+                {
+                    "requestScope": "b" * 32,
+                    "policyRevision": 2,
+                    "autonomyPolicy": "full_auto",
+                    "stateEpoch": "restart",
+                    "canApplyWrites": False,
+                    "canConfirmProposals": False,
+                    "directActionsEnabled": True,
+                    "activeProposalId": "x",
+                    "gameplayPaused": True,
+                    "blockingIssueId": "bug",
+                    "saveBranchKey": "other",
+                },
+            ),
+            (
+                "settings",
+                args,
+                {
+                    "policy": "assisted",
+                    "request_scope": "b" * 32,
+                    "auto_checkpoint_before_match": True,
+                },
+            ),
+            (
+                "policy",
+                grant,
+                {"policyRevision": 2, "requestScope": "b" * 32, "policy": "supervised"},
+            ),
+            (
+                "last",
+                restored,
+                {
+                    "requestScope": None,
+                    "policyRevision": 2,
+                    "currentDate": "2032-06-28",
+                    "stateEpoch": "restart",
+                    "clubName": "another",
+                    "autoCheckpointBeforeMatch": True,
+                },
+            ),
+        ):
+            for field, value in fields.items():
+                change = {key: dict(item, **{field: value})}
+                with (
+                    self.subTest(key=key, field=field),
+                    self.assertRaises(proof.Blocked),
+                ):
+                    verify(before, checked + reconnect(**change) + save)
+        for bad in (
+            rows[2:],  # a revision reset cannot pass as a regular policy update
+            rows[:2],
+            rows[:4],
+            rows[:2] + rows[4:],
+            rows[:2] + save + rows[2:],
+        ):
+            with self.assertRaises(proof.Blocked):
+                verify(before, checked + bad + save)
+        with self.assertRaises(proof.Blocked):
+            verify(before + checked + rows, save)  # not at an interruption
+        with self.assertRaises(proof.Blocked):
+            verify(before, rows + checked + save)  # previous proposal still outstanding
+
+    def test_navigation_only_proves_the_requested_page(self):
+        request = "fm27-site-" + "a" * 32
+        before, after, _ = interrupted_match(request)
+        page = {"screen": "staff", "navigated": True, "pageReady": True}
+
+        def verify(reply):
+            nav = pair("nav", "navigate_to_screen", {"screen": "staff"}, **reply)
+            proof.verify_continued_writes(
+                (before, after[:2] + nav + after[2:]), request, START["branch"], FILE
+            )
+
+        verify({"data": page})
+        for reply in (
+            {"data": dict(page, screen="captains")},
+            {"data": dict(page, navigated=False)},
+            {"data": dict(page, pageReady=False)},
+            {"data": page, "submitted": True},
+            {"data": page, "proposalId": "p"},
+            {"data": page, "ok": False},
+        ):
+            with self.subTest(reply=reply), self.assertRaises(proof.Blocked):
+                verify(reply)
+
+    def test_numbered_timeout_requires_a_settled_read_at_the_requested_date(self):
+        request = "fm27-site-" + "a" * 32
+        before, after, end = interrupted_match(request)
+        before[4:6] = pair(
+            "verified",
+            "get_status",
+            **status(START),
+            policyRevision=3,
+            requestScope=request[-32:],
+            stateEpoch="same",
+        )
+        flow = dict(
+            status(START),
+            stage="Daily",
+            continueState="CanContinue",
+            isProcessing=False,
+            isSaving=False,
+        )
+        target = dict(flow, **status(end))
+        args = {
+            "mode": "until_date",
+            "target_date": target["currentDate"],
+            "request_id": "advance",
+        }
+        result = {
+            "requestId": request[-32:] + ".advance",
+            "requestSaveBranchKey": START["branch"],
+            "status": "PendingInGame",
+            "submitted": True,
+            "message": f"Time budget reached. Last verified date: {START['day']}; Continue presses submitted: 1.",
+            "readbackAfter": f"{START['day']} (Daily / CanContinue)",
+            "flowStateNeedsRefresh": True,
+            "flowState": flow,
+        }
+
+        def settled(read=target, **change):
+            value = {
+                "flowState": read,
+                "transient": False,
+                "reason": "settled",
+                "stateEpoch": "same",
+            }
+            return pair(
+                "wait",
+                "wait_for_state_change",
+                {"until": "settled"},
+                **dict(value, **change),
+            )
+
+        def verify(rows, reply=result, move=args):
+            advance = pair("step", "advance_game", move, **reply)
+            proof.verify_continued_writes(
+                (before, after[:2] + advance + rows + after[2:]),
+                request,
+                START["branch"],
+                FILE,
+            )
+
+        verify(settled())
+        verify(
+            pair(
+                "flow",
+                "get_game_flow_state",
+                data=target,
+                transient=False,
+                stateEpoch="same",
+            )
+        )
+        for bad in (
+            [],
+            settled(flow),
+            settled(dict(target, currentDate="2032-07-03")),
+            settled(dict(target, currentDate="2032-07-05")),
+            settled(dict(target, isProcessing=True)),
+            settled(dict(target, saveBranchKey="other")),
+            settled(dict(target, clubName="other")),
+            settled(transient=True),
+            settled(stateEpoch="restart"),
+            settled(reason="timeout"),
+            pair(
+                "write",
+                "respond_inbox_message",
+                flowState=flow,
+                submitted=True,
+                status="Applied",
+            )
+            + settled(),
+        ):
+            with self.subTest(rows=bad), self.assertRaises(proof.Blocked):
+                verify(bad)
+        for k, v in {
+            "requestId": None,
+            "requestSaveBranchKey": "other",
+            "submitted": False,
+            "flowStateNeedsRefresh": False,
+            "message": result["message"].replace("1.", "0."),
+            "readbackAfter": "other",
+            "targetReached": True,
+            "proposalId": "other",
+        }.items():
+            with self.subTest(field=k), self.assertRaises(proof.Blocked):
+                verify(settled(), dict(result, **{k: v}))
+        with self.assertRaises(proof.Blocked):
+            verify(settled(), move=dict(args, request_id="r1"))
+
     def test_continuation_requires_all_pairs_and_preserves_request_identity(self):
         request = "fm27-site-" + "a" * 32
         before, after, _ = interrupted_match(request)

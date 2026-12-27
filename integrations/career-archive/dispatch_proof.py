@@ -11,6 +11,7 @@ from itertools import pairwise
 from pathlib import Path
 
 from collector import MCP
+from dispatch_staff import staff_exit, staff_rejection
 
 PROFILE = Path("/profile")
 PROJECT = Path("/career")
@@ -386,8 +387,13 @@ def continued_calls(messages, seen):
         result = unpack(m["content"])
         require(
             result.get("ok") is True
-            # The verifier below must also match the pending proposal and player.
-            or (name == "check_proposal" and transfer_lock(result))
+            # Negative proposal results still have to match their pending request
+            # and the exact native refusal in verify_continued_writes.
+            or (
+                name == "check_proposal"
+                and result.get("ok") is False
+                and (transfer_lock(result) or result.get("status") == "Rejected")
+            )
             or (
                 name == "advance_game"
                 and "request_id" not in call[1]
@@ -410,9 +416,19 @@ def continuation_flow(flow, branch):
         and flow.get("isDuringMatch") is False
         and flow.get("clubName")
         and flow.get("currentDate"),
-        "无法从游戏回执核实这次未编号操作的存档和状态。",
+        "无法从游戏回执核实这次操作的存档和状态。",
     )
     return flow["clubName"], dt.date.fromisoformat(flow["currentDate"])
+
+
+def timed_advance(result):
+    return (
+        result.get("ok") is True
+        and result.get("status") == "PendingInGame"
+        and result.get("submitted") is True
+        and result.get("flowStateNeedsRefresh") is True
+        and str(result.get("message")).startswith("Time budget reached.")
+    )
 
 
 def direct_action(name, args, result, branch, waiting):
@@ -447,12 +463,7 @@ def direct_action(name, args, result, branch, waiting):
         name == "advance_game" and waiting is None and flow.get("stage") == "Daily",
         error,
     )
-    if (
-        status == "PendingInGame"
-        and result.get("ok") is True
-        and result.get("flowStateNeedsRefresh") is True
-        and str(result.get("message")).startswith("Time budget reached.")
-    ):
+    if timed_advance(result):
         return "advance", club, day
     require(
         status == "Rejected"
@@ -469,14 +480,115 @@ def direct_action(name, args, result, branch, waiting):
     return "messages", club, day
 
 
+def reconnected_policy(calls, previous, fresh, scope):
+    """A new MCP client starts unscoped. Require a fresh grant and separate readback."""
+    error = "游戏连接已更换，未核实原进程、本轮授权和独立回读。"
+    grant, args, reply = next(calls, (None, None, None))
+    check, _, current = next(calls, (None, None, None))
+    require(
+        grant == "set_autonomy_policy"
+        and check == "get_status"
+        and args.get("request_scope")
+        == reply.get("requestScope")
+        == current.get("requestScope")
+        == scope
+        and args.get("policy")
+        == reply.get("policy")
+        == current.get("autonomyPolicy")
+        == previous.get("autonomyPolicy")
+        == "full_auto"
+        and args.get("auto_checkpoint_before_match") is False
+        and reply.get("autoCheckpointBeforeMatch") is False
+        and reply.get("policyScope") == "mcp_session"
+        and type(reply.get("policyRevision")) is int
+        and reply["policyRevision"] == 1
+        and type(current.get("policyRevision")) is int
+        and current["policyRevision"] == 1
+        and previous.get("directActionsEnabled") is True
+        and current.get("directActionsEnabled") is True
+        and fresh.get("autonomyPolicy") == "assisted"
+        and fresh.get("directActionsEnabled") is False
+        and "requestScope" in fresh
+        and fresh["requestScope"] is None
+        and type(fresh.get("policyRevision")) is int
+        and fresh["policyRevision"] == 0
+        and previous.get("stateEpoch")
+        and fresh.get("currentDate") == current.get("currentDate"),
+        error,
+    )
+    for status in (previous, fresh, current):
+        require(
+            status.get("policyScope") == "mcp_session"
+            and status.get("stateEpoch") == previous["stateEpoch"]
+            and status.get("autoCheckpointBeforeMatch") is False
+            and status.get("isLoaded") is True
+            and status.get("canApplyWrites") is True
+            and status.get("canConfirmProposals") is True
+            and status.get("gameplayPaused") is False
+            and all(
+                k in status and status[k] is None
+                for k in ("activeProposalId", "blockingIssueId", "busyTool")
+            ),
+            error,
+        )
+    return current
+
+
+def pending_target(args, result, branch, epoch):
+    """A numbered timeout proves presses only. Bind the next read to the requested date."""
+    error = "限时推进未能核实原存档、点击次数或目标日期。"
+    flow = result.get("flowState")
+    club, day = continuation_flow(flow, branch)
+    require(
+        epoch
+        and args.get("mode") == "until_date"
+        and result.get("requestSaveBranchKey") == branch
+        and "proposalId" not in result
+        and result.get("targetReached", False) is False
+        and flow.get("stage") == "Daily"
+        and flow.get("continueState")
+        and result.get("readbackAfter") == f"{day} (Daily / {flow['continueState']})"
+        and re.match(
+            rf"Time budget reached\. Last verified date: {day}; Continue presses submitted: [1-9][0-9]*\.",
+            result["message"],
+        )
+        and isinstance(args.get("target_date"), str),
+        error,
+    )
+    try:
+        target = dt.date.fromisoformat(args["target_date"])
+    except ValueError as exc:
+        raise Blocked(error) from exc
+    require(target > day, error)
+    return "target", club, day, target, epoch
+
+
+def verified_navigation(args, result):
+    page = result.get("data")
+    return (
+        isinstance(page, dict)
+        and args.get("screen")
+        and page.get("screen") == args["screen"]
+        and page.get("navigated") is True
+        and page.get("pageReady") is True
+        and "request_id" not in args
+        and not any(
+            k in result
+            for k in ("requestId", "requestSaveBranchKey", "proposalId", "status")
+        )
+        and no_submission_flags(result)
+        and no_submission_flags(page)
+    )
+
+
 def verify_continued_writes(segments, request, branch, filename):
     """Follow one scope across interruptions. Only a verified latest save can close it."""
     error = "中断前后的游戏操作无法完整核实，已停止续接。"
     require(re.fullmatch("fm27-site-[a-f0-9]{32}", request), error)
     scope = request[-32:]
     seen, requests, proposals = set(), set(), {}
-    refused = set()
-    renewal = None
+    sealed = set()
+    origin = declined = last_policy = None
     authorized = False
     revision = pending = waiting = None
     bound_club = last_day = None
@@ -498,39 +610,92 @@ def verify_continued_writes(segments, request, branch, filename):
         bound_club, last_day = club, day
 
     for index, messages in enumerate(segments):
-        for name, args, result in continued_calls(messages, seen):
+        at_boundary = index > 0
+        calls = continued_calls(messages, seen)
+        for name, args, result in calls:
             if name in ("wait_for_state_change", "get_game_flow_state"):
-                if waiting and waiting[0] == "advance":
+                if waiting and waiting[0] in ("advance", "target"):
                     flow = result.get("flowState") or result.get("data")
                     club, day = continuation_flow(flow, branch)
                     track(flow)
                     require(club == waiting[1] and day >= waiting[2], error)
-                    if day > waiting[2]:
+                    if waiting[0] == "target":
+                        require(
+                            result.get("transient") is False
+                            and result.get("stateEpoch") == waiting[4]
+                            and (
+                                name == "get_game_flow_state"
+                                or args.get("until")
+                                == result.get("reason")
+                                == "settled"
+                            )
+                            and day <= waiting[3],
+                            "未核实限时推进后的游戏日，未恢复续接。",
+                        )
+                        if day == waiting[3]:
+                            waiting = None
+                    elif day > waiting[2]:
                         waiting = None
                 continue
             # Chronicle entries are separate from the loaded game and its save file.
             if name == "story_moment" and args.get("operation") in ("record", "query"):
                 continue
+            # A pending poll may precede the first status after an interruption.
+            reconnect = (
+                at_boundary
+                and name == "get_status"
+                and authorized
+                and not (pending or waiting or declined)
+            )
+            if name != "check_proposal" or not pending:
+                at_boundary = False
             if name == "set_autonomy_policy":
                 require(
                     not pending
                     and args.get("request_scope") == result.get("requestScope") == scope
-                    and result.get("policyRevision") is not None,
+                    and type(result.get("policyRevision")) is int
+                    and result["policyRevision"] > (revision or 0),
                     error,
                 )
                 revision, authorized = result["policyRevision"], False
                 continue
             if name == "get_status":
                 if revision is not None:
+                    track(result)
+                    if reconnect and result.get("requestScope") is None:
+                        result = reconnected_policy(calls, last_policy, result, scope)
+                        track(result)
+                        revision = result["policyRevision"]
                     require(
                         result.get("requestScope") == scope
-                        and result.get("policyRevision") == revision,
-                        error,
+                        and type(result.get("policyRevision")) is int
+                        and result["policyRevision"] == revision
+                        and (
+                            not last_policy
+                            or result.get("stateEpoch") == last_policy.get("stateEpoch")
+                        ),
+                        "游戏授权与本轮请求范围或版本不符，未恢复续接。",
                     )
-                    track(result)
+                    last_policy = result
                     authorized = True
                 continue
             require(authorized, error)
+            if declined:
+                require(
+                    (pending and name == "check_proposal")
+                    or (
+                        not pending
+                        and name == "propose_contract_offer"
+                        and args.get("operation") == "walk_away"
+                    ),
+                    "职员已拒谈，未核实同一职员的会谈已关闭。",
+                )
+            if name == "navigate_to_screen":
+                require(
+                    not pending and not waiting and verified_navigation(args, result),
+                    "未核实导航目标或页面就绪状态。",
+                )
+                continue
             if name == "manage_save_game" and args.get("operation") == "list":
                 stamp = current_file(result.get("data") or {}, filename)
                 if saved_at is not None and not listed:
@@ -557,7 +722,8 @@ def verify_continued_writes(segments, request, branch, filename):
             require(
                 not waiting
                 and (result.get("requestSaveBranchKey") or result.get("saveBranchKey"))
-                == branch,
+                == branch
+                and result.get("saveBranchKey", branch) == branch,
                 error,
             )
             rid, pid = result.get("requestId"), result.get("proposalId")
@@ -565,22 +731,47 @@ def verify_continued_writes(segments, request, branch, filename):
                 require(
                     pid
                     and args.get("proposal_id") == pid
-                    and pid not in refused
+                    and pid not in sealed
                     and rid == proposals.get(pid)
                     and rid in requests,
                     error,
                 )
-                if result.get("status") == "Failed":
+                if result.get("status") in ("Failed", "Rejected"):
                     require(
                         pending == pid
-                        and renewal is not None
+                        and origin
+                        and not declined
                         and "request_id" not in args
-                        and refused_renewal(renewal, result, branch, last_day),
+                        and result.get("saveBranchKey") == branch,
                         error,
                     )
-                    refused.add(pid)
-                    pending = renewal = None
+                    tool, original = origin
+                    if result["status"] == "Failed":
+                        require(
+                            tool == "propose_contract_offer"
+                            and refused_renewal(original, result, branch, last_day),
+                            error,
+                        )
+                    else:
+                        refusal = staff_rejection(tool, original, result)
+                        require(refusal, "提案被拒绝，无法核实提交结果或职员身份。")
+                        if refusal == "declined":
+                            declined = original
+                    sealed.add(pid)
+                    pending = origin = None
                     continue
+                if declined and result.get("status") != "Processing":
+                    require(
+                        pending == pid
+                        and origin
+                        and origin[0] == "propose_contract_offer"
+                        and "request_id" not in args
+                        and result.get("saveBranchKey") == branch
+                        and staff_exit(declined, origin[1], result),
+                        "职员已拒谈，未核实同一职员的会谈已关闭。",
+                    )
+                    sealed.add(pid)
+                    declined = None
             else:
                 require(
                     not pending
@@ -592,13 +783,25 @@ def verify_continued_writes(segments, request, branch, filename):
                 requests.add(rid)
                 if name.startswith("propose_"):
                     require(pid and pid not in proposals, error)
+                    if declined:
+                        require(result.get("status") == "Processing", error)
                     proposals[pid] = rid
+                elif name == "advance_game" and timed_advance(result):
+                    waiting = pending_target(
+                        args, result, branch, last_policy.get("stateEpoch")
+                    )
+                    track(result["flowState"])
+                    continue
                 else:
                     require(
                         result.get("submitted") is True
                         and result.get("status") == "Applied",
                         error,
                     )
+                    if name in ("advance_game", "respond_inbox_message") and result.get(
+                        "flowState"
+                    ):
+                        track(result["flowState"])
                     if name == "manage_save_game":
                         flow = result.get("flowState") or {}
                         track(flow)
@@ -620,23 +823,33 @@ def verify_continued_writes(segments, request, branch, filename):
                 error,
             )
             if result["status"] != "Processing":
-                pending = renewal = None
+                pending = origin = None
                 continue
             if name != "check_proposal":
                 pending = pid
-                renewal = args if name == "propose_contract_offer" else None
+                origin = name, args
             # Only an uninterrupted chain of single-step, unsubmitted polls
-            # can later settle as a transfer refusal. Never reopen a result.
+            # can later settle as a verified refusal. Never reopen a result.
             require(pending == pid, error)
             if not (
                 result.get("saveBranchKey") == branch
-                and result.get("totalSteps") == 1
+                and type(result.get("totalSteps")) is int
+                and result["totalSteps"] == 1
+                and result.get("completedSteps", 0) == 0
+                and result.get("firstFailedStep") is None
+                and not result.get("staleReason")
+                and not result.get("requiresRefreshAndRegenerate")
                 and not result.get("steps")
                 and no_submission_flags(result)
             ):
-                renewal = None
+                origin = None
     require(
-        authorized and saved_at is not None and listed and not pending and not waiting,
+        authorized
+        and saved_at is not None
+        and listed
+        and not pending
+        and not waiting
+        and not declined,
         error,
     )
 

@@ -267,6 +267,9 @@ python3 -m pip download --only-binary=:all: --platform manylinux2014_aarch64 --p
 
 - 原回合须为 `failed` 或 `interrupted`。核对每段准入记录和玩家原话，要求同一玩家、同一会话段、执行代数连续、上一段最后一条消息与下一段的边界吻合。最后一段仍在执行时等待，直到它以 `completed` 收尾。其他指令、结果未知、身份或回执不符时停下，不能用聊天结语判定成功。
 - 每段分别配对工具调用，沿用原任务的 `requestScope`。核对授权、独立回读和唯一写入编号。仍在处理的提案须先核对原提案。每次保存都要有当前文件列表。若玩家继续推进了另一场比赛，早先的存档不能覆盖之后的操作。单独记录生涯故事不改变游戏文件。
+- 中断后如果游戏连接已重建，先按原号核实未决提案。新连接首次读到默认辅助模式、无请求范围且版本为 0 时，须在同一游戏进程、球队和分支重新设置原请求范围，再单独读回版本 1、全自动模式和关闭赛前自动存档。普通授权更新不能倒退版本。导航只核对目标页面已就绪，不能充当游戏写入或进展。
+- 职员拒绝续约谈判时，须核对原请求、工具、提案号、职员编号、姓名和拒谈反馈，再由同一职员的退出提案确认面板已关闭。退出被游戏明确拒绝且未提交时只记录该次未点击，不能证明会谈已关闭、报价已接受或职员已到岗。
+- 带请求编号的按日期推进若耗尽等待时间，须核实已点击、最近游戏日和原请求，再由同一进程的独立游戏流程回读确认已到目标日且处理已结束。目标日之前的读数、其他进程、跨档、超出目标日或缺少回读都不能用于恢复。
 - 续约遇到已谈定的未来转会时，游戏可能返回 `Failed`。中断前后均须用 `check_proposal` 核对原 `start_renewal` 提案号。只接受同一请求、分支及游戏日，核对指定球员编号、姓名、提案标题、工具来源和原生菜单拒绝原因。仅有一步、零步完成、明确未提交且无相反证据，才将该提案作为已核实的拒绝收尾。不能据此认定续约成功、重发操作或省略本轮正式保存和文件回读。
 - 原本未指定请求编号的推进、邮件回复和保存必须逐条配对工具编号，核对已提交、原生状态、同一分支和球队，以及日期没有回退。带编号的调用缺少回执编号时不能按未编号处理。推进耗尽等待时间时，须独立读回同一存档的后续游戏日。未读邮件拦住进入比赛日时，须核实当日继续条件已恢复且后续操作确已进入比赛日。未知结果仍须停下。
 - 逐笔核实后，保留 Hermes 原始中断记录和助教站原任务编号，只按最新完成回合排队一次。派发前复核实机、正式存档和这次保存的阵容深度。玩家暂停、明确结束、活跃故障、未决提案或缺失证据仍会阻止派发。旧版已经关掉开关的中断任务仍可用「核实后恢复」重新核对。
@@ -381,7 +384,7 @@ systemctl list-timers fm27-career-alerts.timer server-phone.timer
 
 ### 接入原会话
 
-1. 备份数据库和旧部署，在现有档案库执行 `dispatch.sql`。安装 `Dockerfile.dispatch`、`dispatcher.py`、`dispatch_proof.py`、`dispatch_issues.py`、`relay.sh` 和 `relay.py` 至应用目录，文件归 root 所有。更新 Compose、网页构建和 Nginx 的受保护 POST 路由。网页与分发容器都不挂载 Docker 套接字。
+1. 备份数据库和旧部署，在现有档案库执行 `dispatch.sql`。安装 `Dockerfile.dispatch`、`dispatcher.py`、`dispatch_proof.py`、`dispatch_staff.py`、`dispatch_issues.py`、`relay.sh` 和 `relay.py` 至应用目录，文件归 root 所有。更新 Compose、网页构建和 Nginx 的受保护 POST 路由。网页与分发容器都不挂载 Docker 套接字。
 2. 在 `/etc/server-maintain/fm27-career/dispatch.env` 以 root 0600 设置 FM27_CHAT 为原聊天稳定标识，FM27_SAVE_NAME 为正式文件名，沿用采集器的前缀和地址。核对 Compose 只读挂载与实际工作区、profile 一致。将 `fm27-career-relay.socket` 与 `fm27-career-relay@.service` 装入 `/etc/systemd/system`，执行 `systemctl daemon-reload` 和 `systemctl enable --now fm27-career-relay.socket`。只有本机固定脚本可调用 Hermes。套接字由 systemd 启动，若运行时重建挂载目录须重建分发容器。
 3. 在网关空闲时备份并移出旧 `fm27-career-rotation` 钩子和旧交接文件。用 [新的会话指引](../hermes/fm27-career-context/SOUL.md) 替换 SOUL 中旧轮换段。如果安装过按 42 万 token 轮换的 hooks/fm27-career-context，也请移出该目录。新部署只使用网关原生接口，旧会话记录保留在对应的历史段。平稳重载网关并刷新原聊天提示。
 4. 执行 `docker compose build archive dispatcher`。用 `docker compose run --rm --no-deps dispatcher python -B dispatcher.py --help` 确认运行账户能加载全部模块。核对最近一次已完成且已存档的回合。首次接入使用 `docker compose run --rm --no-deps dispatcher python dispatcher.py --seed SEQ DAY BRANCH CLUB`，四项为该回合准入序号及回合开始时的游戏日、分支与俱乐部。导入会验证当轮首尾回执和当前实机，只能在空队列执行。暂停时通过 `docker compose run --rm --no-deps dispatcher python dispatcher.py --probe` 验证连接，不提交任务。
