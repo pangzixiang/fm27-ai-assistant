@@ -158,8 +158,7 @@ internal static class NativeScreenNavigation
                 return await OpenFirstTeamSubpageAsync(normalized, NativeV101Readers.CaptainsPageGuid,
                     NativeV101Readers.IsCaptainSelectorMounted, ct);
             case "coach_assignments":
-                return await OpenSubpageOutcomeAsync(normalized, NativeV101Readers.TrainingPageGuid, NativeV101Readers.CoachAssignmentsPageGuid, ct,
-                    () => NativeV101Readers.ReadCoachAssignments(out _).IsPageOpen);
+                return await OpenCoachAssignmentsAsync(ct);
             case "mentoring":
                 return await OpenSubpageOutcomeAsync(normalized, NativeV101Readers.TrainingPageGuid, NativeV101Readers.MentoringPageGuid, ct,
                     () => NativeV101Readers.ReadMentoringGroups(out _).IsPageOpen);
@@ -503,6 +502,52 @@ internal static class NativeScreenNavigation
     private static bool TryClickPlayerDatabaseOnMainThread() =>
         NativeUiTableHelper.AllElements().Where(IsPlayerDatabaseTab).Any(element =>
             NativeUiTableHelper.ClickButton(element.TryCast<SIButton>()));
+
+    // Training can expose Coach Assignments directly on the bar, outside every dropdown.
+    private static async Task<NavigationOutcome> OpenCoachAssignmentsAsync(CancellationToken ct)
+    {
+        string? sent = null;
+        for (var attempt = 0; attempt < 28; attempt++)
+        {
+            if (attempt > 0) await Task.Delay(250, ct);
+            var page = await MainThreadDispatcher.RunAsync(() =>
+            {
+                var view = NativeV101Readers.ReadCoachAssignments(out _);
+                if (view.IsPageOpen || sent is not null || NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true })
+                    return view;
+
+                var tabs = NativeUiTableHelper.AllElements()
+                    .Where(e => e.enabledInHierarchy && NativeUiTableHelper.IsShown(e))
+                    .Select(e => e.TryCast<SIButton>())
+                    .Where(b => b is not null && CoachAssignmentRules.IsSubtab(
+                        NativeGameFlow.ReadButtonText(b), NativeGameFlow.DescribeButtonEvents(b)))
+                    .Take(2).ToList();
+                if (tabs.Count == 1)
+                {
+                    if (NativeUiTableHelper.ClickButton(tabs[0])) sent = "button";
+                }
+                else if (tabs.Count == 0)
+                {
+                    if (TryOpenSubtabOnMainThread(NativeV101Readers.CoachAssignmentsPageGuid, barOnly: attempt == 0))
+                        sent = "dropdown";
+                    else if (attempt == 0)
+                    {
+                        ClosePanelsForPortalOnMainThread();
+                        TryOpenPageGuidOnMainThread(NativeV101Readers.TrainingPageGuid);
+                    }
+                }
+                return view;
+            }, ct);
+            var route = sent is null ? "none" : "subtab";
+            if (CoachAssignmentRules.IsReady(page))
+                return NavigationOutcome.Reached(route, true, sent is null
+                    ? "Already on Coach Assignments." : $"Opened Coach Assignments via the {sent}.");
+            if (attempt == 27 && page.IsPageOpen)
+                return NavigationOutcome.Reached(route, false, page.Error ?? "Waiting for the coach grid.");
+        }
+        return NavigationOutcome.Failed(sent is null ? "Training did not expose a unique Coach Assignments tab."
+            : "FM27 did not open Coach Assignments.", await MainThreadDispatcher.RunAsync(DescribeVisibleNavigationEntriesOnMainThread, ct));
+    }
 
     // Responsibilities is an ordinary SIButton in Club's secondary bar. A direct
     // dropdown selection from the Portal can report success without leaving it.

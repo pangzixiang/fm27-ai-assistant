@@ -12,19 +12,6 @@ internal static partial class GameActionExecutor
 {
     private const string MentoringAskActionId = "1882280514";
 
-    private static readonly (string Key, string RecordName)[] CoachAreaMap =
-    [
-        ("att_tact", "AttackingTacticalCategory"),
-        ("att_tech", "AttackingTechnicalCategory"),
-        ("def_tact", "DefendingTacticalCategory"),
-        ("def_tech", "DefendingTechnicalCategory"),
-        ("poss_tact", "PossessionTacticalCategory"),
-        ("poss_tech", "PossessionTechnicalCategory"),
-        ("gk", "GoalkeepingCategory"),
-        ("fitness", "FitnessCategory"),
-        ("set_pieces", "SetPiecesCategory")
-    ];
-
     // ------------------------------------------------------------------ 5. Training Week Style
 
     private static async Task<GameActionApplyResult> ExecuteSetTrainingWeekStyleAsync(ActionStep step, CancellationToken ct)
@@ -281,10 +268,10 @@ internal static partial class GameActionExecutor
     {
         var operation = step.Parameters.GetValueOrDefault("operation", string.Empty).Trim().ToLowerInvariant();
         var nav = await NativeScreenNavigation.NavigateAsync("coach_assignments", null, ct);
-        if (!nav.Navigated) return Failed(nav.Message);
+        if (!nav.Navigated || !nav.PageReady) return Failed(nav.Message);
 
         var beforeSnap = await ReadCoachesSettledAsync(ct);
-        if (!beforeSnap.IsPageOpen) return Failed("教练分工页面未就绪。");
+        if (!CoachAssignmentRules.IsReady(beforeSnap)) return Failed("教练分工页面未就绪。");
 
         if (operation == "auto_assign")
         {
@@ -308,7 +295,7 @@ internal static partial class GameActionExecutor
         {
             var coachQuery = step.Parameters.GetValueOrDefault("coach", string.Empty).Trim();
             var areaKey = step.Parameters.GetValueOrDefault("area", string.Empty).Trim().ToLowerInvariant();
-            var recordName = CoachAreaMap.FirstOrDefault(a => a.Key == areaKey).RecordName;
+            var recordName = CoachAssignmentRules.Areas.FirstOrDefault(a => a.Key == areaKey).RecordName;
             if (string.IsNullOrEmpty(recordName)) return Failed($"未知训练区：{areaKey}");
             var turnOn = operation == "assign";
 
@@ -421,8 +408,8 @@ internal static partial class GameActionExecutor
     {
         var operation = step.Parameters.GetValueOrDefault("operation", string.Empty).Trim().ToLowerInvariant();
         var snap = await ReadCoachesSettledAsync(ct);
-        if (!snap.IsPageOpen)
-            return new GameActionApplyResult { Submitted = submitted, ObservedStatus = VerificationStatus.Unverified, Message = "教练分工页面未打开，无法回读。", ReadbackBefore = beforeText };
+        if (!CoachAssignmentRules.IsReady(snap))
+            return new GameActionApplyResult { Submitted = submitted, ObservedStatus = VerificationStatus.Unverified, Message = "教练分工页面未就绪，无法回读。", ReadbackBefore = beforeText };
 
         if (operation is "assign" or "unassign")
         {

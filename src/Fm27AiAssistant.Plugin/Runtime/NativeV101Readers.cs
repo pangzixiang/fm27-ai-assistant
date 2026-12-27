@@ -27,19 +27,6 @@ internal static class NativeV101Readers
     public const string IndividualTrainingPageGuid = "41012275212b88b46957d71fc17c5876";
     public const string OppositionInstructionsPageGuid = "f3a5a1da7cb15294e8f54828aad36c42";
 
-    private static readonly (string Key, string RecordName, string Label)[] CoachAreaDefs =
-    [
-        ("att_tact", "AttackingTacticalCategory", "Attacking Tactical"),
-        ("att_tech", "AttackingTechnicalCategory", "Attacking Technical"),
-        ("def_tact", "DefendingTacticalCategory", "Defending Tactical"),
-        ("def_tech", "DefendingTechnicalCategory", "Defending Technical"),
-        ("poss_tact", "PossessionTacticalCategory", "Possession Tactical"),
-        ("poss_tech", "PossessionTechnicalCategory", "Possession Technical"),
-        ("gk", "GoalkeepingCategory", "Goalkeeping"),
-        ("fitness", "FitnessCategory", "Fitness"),
-        ("set_pieces", "SetPiecesCategory", "Set Pieces")
-    ];
-
     private static readonly (string Key, string BindingPath, string Label)[] PenaltyRuleDefs =
     [
         ("allow_two_goals", "setpiece.PenaltyAllowTwoGoalsScorers", "Allow player who has scored 2 goals to take penalty"),
@@ -610,7 +597,7 @@ internal static class NativeV101Readers
                     if (stars.Kind != "stars") break;
                     if (!string.IsNullOrWhiteSpace(box.HeldAs))
                     {
-                        var areaKey = CoachAreaDefs.FirstOrDefault(a =>
+                        var areaKey = CoachAssignmentRules.Areas.FirstOrDefault(a =>
                             a.RecordName.Equals(box.HeldAs, StringComparison.OrdinalIgnoreCase)).Key ?? box.HeldAs;
                         cellsByRecord[box.HeldAs] = new CoachAssignmentCellSnapshot
                         {
@@ -625,7 +612,7 @@ internal static class NativeV101Readers
 
                 if (cellsByRecord.Count > 0)
                 {
-                    var orderedCells = CoachAreaDefs
+                    var orderedCells = CoachAssignmentRules.Areas
                         .Where(a => cellsByRecord.ContainsKey(a.RecordName))
                         .Select(a => cellsByRecord[a.RecordName])
                         .ToList();
@@ -649,7 +636,7 @@ internal static class NativeV101Readers
             };
         }
 
-        var areas = CoachAreaDefs.Select(def =>
+        var areas = CoachAssignmentRules.Areas.Select(def =>
         {
             int? wCode = workloadByRecord.TryGetValue(def.RecordName, out var wRaw) && int.TryParse(wRaw, out var wn) ? wn : null;
             var wWord = wCode switch
@@ -674,7 +661,7 @@ internal static class NativeV101Readers
             };
         }).ToList();
 
-        return new CoachAssignmentsSnapshot
+        var page = new CoachAssignmentsSnapshot
         {
             Areas = areas,
             Coaches = coaches,
@@ -682,6 +669,10 @@ internal static class NativeV101Readers
             CanClearAll = canClearAll,
             IsPageOpen = true
         };
+        if (CoachAssignmentRules.IsReady(page)) return page;
+
+        newlyBound = true;
+        return page with { Error = "Coach Assignments is open, but its nine training areas or coach rows are incomplete." };
     }
 
     // ------------------------------------------------------------------ 6. Mentoring Groups
