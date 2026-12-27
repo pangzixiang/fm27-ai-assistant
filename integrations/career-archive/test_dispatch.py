@@ -81,6 +81,23 @@ SOURCE = {
 }
 
 
+def pair(n, name, args=None, **reply):
+    tool = "mcp__fm27__" + name
+    function = {"name": tool, "arguments": args or {}}
+    return [
+        {
+            "role": "assistant",
+            "tool_calls": json.dumps([{"id": n, "function": function}]),
+        },
+        {
+            "role": "tool",
+            "tool_call_id": n,
+            "tool_name": tool,
+            "content": json.dumps({"result": {"ok": True, **reply}}),
+        },
+    ]
+
+
 def interrupted_match(request):
     scope = request[-32:]
     end = {**START, "day": END["day"], "save_stamp": END["save_stamp"]}
@@ -93,48 +110,95 @@ def interrupted_match(request):
     }
     before, after = [], []
 
-    def pair(rows, tool, args, value):
-        name = "mcp__fm27__" + tool
+    def append(rows, tool, args, value):
         key = f"c{len(before) + len(after)}"
-        fn = {"name": name, "arguments": json.dumps(args)}
-        rows.append(
-            {
-                "role": "assistant",
-                "tool_calls": json.dumps([{"id": key, "function": fn}]),
-            }
-        )
-        rows.append(
-            {
-                "role": "tool",
-                "tool_call_id": key,
-                "tool_name": name,
-                "content": json.dumps({"result": {"ok": True, **value}}),
-            }
-        )
+        rows.extend(pair(key, tool, json.dumps(args), **value))
 
-    pair(before, "get_status", {}, status(START))
-    pair(before, "set_autonomy_policy", {"request_scope": scope}, policy)
-    pair(before, "get_status", {}, {**status(START), **policy})
-    pair(
+    append(before, "get_status", {}, status(START))
+    append(before, "set_autonomy_policy", {"request_scope": scope}, policy)
+    append(before, "get_status", {}, {**status(START), **policy})
+    append(
         before,
         "propose_match_tweak",
         {"request_id": "r1"},
         {**proposal, "status": "Processing"},
     )
-    pair(
+    append(
         after,
         "check_proposal",
         {"proposal_id": "p"},
         {**proposal, "status": "PendingInGame"},
     )
-    pair(
+    append(
         after,
         "manage_save_game",
         {"operation": "save", "request_id": "r2"},
         {**save, "submitted": True, "requestId": scope + ".r2"},
     )
-    pair(after, "manage_save_game", {"operation": "list"}, listing)
+    append(after, "manage_save_game", {"operation": "list"}, listing)
     return before, after, end
+
+
+def interrupted_renewals(request):
+    before, after, end = interrupted_match(request)
+    tool = "propose_contract_offer"
+
+    def renewal(n, player):
+        key = f"q{n:02d}"
+        pid = f"{n:010x}"
+        ids = {
+            "requestId": request[-32:] + "." + key,
+            "proposalId": pid,
+            "saveBranchKey": START["branch"],
+        }
+        args = {
+            "operation": "start_renewal",
+            "request_id": key,
+            "player_id": n,
+            "player_name": player,
+            "title": "续约" + player,
+        }
+        propose = pair(
+            key,
+            tool,
+            args,
+            **ids,
+            status="Processing",
+            totalSteps=1,
+            nextAction="check_proposal",
+        )
+        step = {
+            "stepId": f"{n + 10:08x}",
+            "title": args["title"],
+            "status": "Failed",
+            "submittedToGame": False,
+            "message": (
+                "FM27 did not expose an enabled renewal action in the requested player's verified menu for "
+                f"'{player}' on {START['day']} (CanContinue). FM27 shows an agreed future transfer for this player. "
+                "Check the transfer page for the destination and move date."
+            ),
+        }
+        check = pair(
+            key + "-check",
+            "check_proposal",
+            {"proposal_id": pid, "timeout_seconds": 25},
+            **ids,
+            ok=False,
+            status="Failed",
+            totalSteps=1,
+            completedSteps=0,
+            firstFailedStep=1,
+            summary=f"应用「{args['title']}」失败：{step['message']}",
+            timing={"name": tool, "proposalId": pid, "submitMs": 0},
+            steps=[step],
+        )
+        return propose, check
+
+    first, refused = renewal(1, "前锋甲")
+    second, checked = renewal(2, "队长乙")
+
+    # Only q01 is checked before the interruption. The player resumes with q02 pending.
+    return before[:6] + first + refused + second, checked + after[2:], end
 
 
 class ProofTests(unittest.TestCase):
@@ -265,22 +329,6 @@ class ProofTests(unittest.TestCase):
             "stage": "Daily",
         }
 
-        def pair(n, name, args=None, **reply):
-            tool = "mcp__fm27__" + name
-            function = {"name": tool, "arguments": args or {}}
-            return [
-                {
-                    "role": "assistant",
-                    "tool_calls": json.dumps([{"id": n, "function": function}]),
-                },
-                {
-                    "role": "tool",
-                    "tool_call_id": n,
-                    "tool_name": tool,
-                    "content": json.dumps({"result": {"ok": True, **reply}}),
-                },
-            ]
-
         def verify(old, new=(), save=None):
             proof.verify_continued_writes(
                 (opening + list(old), list(new) + (closing if save is None else save)),
@@ -371,6 +419,117 @@ class ProofTests(unittest.TestCase):
         ):
             with self.assertRaises(proof.Blocked):
                 verify(unread, bad)
+
+    def test_interrupted_renewals_require_verified_transfer_locks_and_a_fresh_save(
+        self,
+    ):
+        request = "fm27-site-" + "a" * 32
+        before, after, _ = interrupted_renewals(request)
+        opening, closing = before[:6], after[2:]
+        first, refused, second = before[6:8], before[8:10], before[10:]
+        checked = after[:2]
+
+        def verify(old=first + refused + second, new=checked, save=closing):
+            proof.verify_continued_writes(
+                (opening + old, new + save), request, START["branch"], FILE
+            )
+
+        with self.subTest(case="both transfer locks verified"):
+            verify()
+
+        def change_result(rows, **changes):
+            value = proof.unpack(rows[1]["content"])
+            content = json.dumps({"result": {**value, **changes}})
+            return [rows[0], dict(rows[1], content=content)]
+
+        for flag in ("submitted", "submittedToGame"):
+            with self.subTest(q01=flag), self.assertRaises(proof.Blocked):
+                verify(old=change_result(first, **{flag: True}) + refused + second)
+            with self.subTest(q02=flag), self.assertRaises(proof.Blocked):
+                verify(old=first + refused + change_result(second, **{flag: True}))
+
+        reply = proof.unpack(checked[1]["content"])
+        step = reply["steps"][0]
+        wrong_player = step["message"].replace("队长乙", "前锋甲")
+        wrong_day = step["message"].replace(str(START["day"]), str(END["day"]))
+        for change in (
+            {"requestId": request[-32:] + ".q01"},
+            {"proposalId": "0000000001"},
+            {"saveBranchKey": END["branch"]},
+            {"timing": dict(reply["timing"], name="propose_transfer_action")},
+            {"timing": dict(reply["timing"], proposalId="0000000001")},
+            {"timing": dict(reply["timing"], submitMs=1)},
+            {"status": "Unverified"},
+            {"submitted": True},
+            {"ok": True},
+            {"completedSteps": 1},
+            {"steps": [step, step]},
+            {"steps": [dict(step, title="另一提案")]},
+            {"steps": [dict(step, submittedToGame=True)]},
+            {"steps": [{k: v for k, v in step.items() if k != "submittedToGame"}]},
+            {"steps": [dict(step, message=wrong_player)]},
+            {"steps": [dict(step, message=wrong_day)]},
+            {"steps": [dict(step, message="No renewal action available.")]},
+        ):
+            with self.subTest(change=change), self.assertRaises(proof.Blocked):
+                verify(new=change_result(checked, **change))
+
+        def other_check(state):
+            return pair(
+                "other-" + state,
+                "check_proposal",
+                {"proposal_id": reply["proposalId"]},
+                status=state,
+                requestId=reply["requestId"],
+                proposalId=reply["proposalId"],
+                saveBranchKey=START["branch"],
+            )
+
+        def change_args(rows, **changes):
+            data = json.loads(rows[0]["tool_calls"])
+            data[0]["function"]["arguments"].update(changes)
+            return [dict(rows[0], tool_calls=json.dumps(data)), rows[1]]
+
+        applied = other_check("Applied")
+        polling = change_result(other_check("Processing"), totalSteps=1)
+        verify(new=polling + checked)
+        previous = first + refused
+        for label, changes in (
+            ("no originating proposal", {"old": previous}),
+            ("no q01 check", {"old": first + second}),
+            ("no q02 check", {"new": []}),
+            (
+                "call crosses interruption",
+                {"old": previous + second + checked[:1], "new": checked[1:]},
+            ),
+            (
+                "different operation",
+                {"old": previous + change_args(second, operation="submit_offer")},
+            ),
+            ("no player ID", {"old": previous + change_args(second, player_id=None)}),
+            ("ambiguous lookup", {"new": change_args(checked, request_id="q01")}),
+            (
+                "no title",
+                {
+                    "old": previous + change_args(second, title=None),
+                    "new": change_result(checked, steps=[dict(step, title=None)]),
+                },
+            ),
+            (
+                "submitted while polling",
+                {"new": change_result(polling, submitted=True) + checked},
+            ),
+            ("already applied", {"new": applied + checked}),
+            (
+                "reopened after applying",
+                {"new": applied + polling + checked},
+            ),
+            ("later applied", {"new": checked + applied}),
+            ("no save", {"save": []}),
+            ("save not listed", {"save": closing[:2]}),
+        ):
+            with self.subTest(case=label), self.assertRaises(proof.Blocked):
+                verify(**changes)
 
     def test_continuation_requires_all_pairs_and_preserves_request_identity(self):
         request = "fm27-site-" + "a" * 32
@@ -1056,11 +1215,13 @@ class QueueTests(unittest.TestCase):
         )
         self.db.commit()
 
-    def interrupt(self, outcome="failed", decision="continue"):
+    def interrupt(
+        self, outcome="failed", decision="continue", scenario=interrupted_match
+    ):
         self.enable()
         self.admit()
         self.assertEqual(self.tick()["phase"], "running")
-        before, after, end = interrupted_match(self.job["request_id"])
+        before, after, end = scenario(self.job["request_id"])
         self.db.executescript("""
             ALTER TABLE session_admissions ADD COLUMN principal_id DEFAULT 'local';
             ALTER TABLE session_admissions ADD COLUMN intent DEFAULT 'queue';
@@ -1128,6 +1289,16 @@ class QueueTests(unittest.TestCase):
         self.assertIn("6", old["reason"])
         # The reader still has the old save. The next turn must wait for depth.
         self.assertEqual(self.tick()["phase"], "waiting")
+        self.assertEqual(self.tick()["id"], new["id"])
+        self.send.assert_not_called()
+
+    def test_transfer_locks_wait_for_the_player_then_queue_only_their_save(self):
+        after = self.interrupt(scenario=interrupted_renewals)
+        self.assertEqual(self.tick()["phase"], "waiting")
+        self.assertTrue(self.w.control(self.c)["enabled"])
+        self.follow(after)
+        new = self.tick()
+        self.assertEqual((new["phase"], new["source_seq"]), ("queued", 6))
         self.assertEqual(self.tick()["id"], new["id"])
         self.send.assert_not_called()
 

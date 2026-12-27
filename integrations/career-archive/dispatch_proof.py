@@ -287,6 +287,67 @@ def scoped_request(scope, args):
         return f"{scope}.{short}"
 
 
+RENEWAL_MENU = "FM27 did not expose an enabled renewal action in the requested player's verified menu for "
+TRANSFER_LOCK = (
+    "FM27 shows an agreed future transfer for this player. "
+    "Check the transfer page for the destination and move date."
+)
+
+
+def transfer_lock(value):
+    """The native menu rejected the only step before any submission."""
+    if not (
+        value.get("status") == "Failed"
+        and value.get("totalSteps") == 1
+        and value.get("completedSteps") == 0
+        and value.get("firstFailedStep") == 1
+    ):
+        return False
+    steps = value.get("steps")
+    if not isinstance(steps, list) or len(steps) != 1 or not isinstance(steps[0], dict):
+        return False
+    step = steps[0]
+    reason = step.get("message")
+    return (
+        step.get("submittedToGame") is False
+        and step.get("status") == "Failed"
+        and isinstance(reason, str)
+        and reason.startswith(RENEWAL_MENU)
+        and reason.endswith(TRANSFER_LOCK)
+    )
+
+
+def no_submission_flags(item):
+    return (
+        item.get("submitted", False) is False
+        and item.get("submittedToGame", False) is False
+    )
+
+
+def refused_renewal(args, reply, branch, day):
+    """Only the original renewal's verified menu can settle its pending request."""
+    player, label, title = (args.get(k) for k in ("player_id", "player_name", "title"))
+    timing = reply.get("timing")
+    return (
+        args.get("operation") == "start_renewal"
+        and type(player) is int
+        and player > 0
+        and all(isinstance(v, str) and v.strip() for v in (label, title))
+        and reply.get("saveBranchKey") == branch
+        and reply.get("ok") is False
+        and isinstance(timing, dict)
+        and timing.get("name") == "propose_contract_offer"
+        and timing.get("proposalId") == reply["proposalId"]
+        and timing.get("submitMs") == 0
+        and transfer_lock(reply)
+        and no_submission_flags(reply)
+        and no_submission_flags(reply["steps"][0])
+        and reply["steps"][0].get("title") == title
+        and reply["steps"][0]["message"]
+        == f"{RENEWAL_MENU}'{label}' on {day} (CanContinue). {TRANSFER_LOCK}"
+    )
+
+
 def continued_calls(messages, seen):
     """Keep both sides of each FM call in one admission, even across the interruption."""
     calls = {}
@@ -325,6 +386,8 @@ def continued_calls(messages, seen):
         result = unpack(m["content"])
         require(
             result.get("ok") is True
+            # The verifier below must also match the pending proposal and player.
+            or (name == "check_proposal" and transfer_lock(result))
             or (
                 name == "advance_game"
                 and "request_id" not in call[1]
@@ -412,6 +475,8 @@ def verify_continued_writes(segments, request, branch, filename):
     require(re.fullmatch("fm27-site-[a-f0-9]{32}", request), error)
     scope = request[-32:]
     seen, requests, proposals = set(), set(), {}
+    refused = set()
+    renewal = None
     authorized = False
     revision = pending = waiting = None
     bound_club = last_day = None
@@ -500,10 +565,22 @@ def verify_continued_writes(segments, request, branch, filename):
                 require(
                     pid
                     and args.get("proposal_id") == pid
+                    and pid not in refused
                     and rid == proposals.get(pid)
                     and rid in requests,
                     error,
                 )
+                if result.get("status") == "Failed":
+                    require(
+                        pending == pid
+                        and renewal is not None
+                        and "request_id" not in args
+                        and refused_renewal(renewal, result, branch, last_day),
+                        error,
+                    )
+                    refused.add(pid)
+                    pending = renewal = None
+                    continue
             else:
                 require(
                     not pending
@@ -542,7 +619,22 @@ def verify_continued_writes(segments, request, branch, filename):
                 result.get("status") in ("Processing", "Applied", "PendingInGame"),
                 error,
             )
-            pending = pid if result["status"] == "Processing" else None
+            if result["status"] != "Processing":
+                pending = renewal = None
+                continue
+            if name != "check_proposal":
+                pending = pid
+                renewal = args if name == "propose_contract_offer" else None
+            # Only an uninterrupted chain of single-step, unsubmitted polls
+            # can later settle as a transfer refusal. Never reopen a result.
+            require(pending == pid, error)
+            if not (
+                result.get("saveBranchKey") == branch
+                and result.get("totalSteps") == 1
+                and not result.get("steps")
+                and no_submission_flags(result)
+            ):
+                renewal = None
     require(
         authorized and saved_at is not None and listed and not pending and not waiting,
         error,

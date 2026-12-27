@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from collector import MCP
-from dispatch_proof import Blocked, scoped_request, unpack, user_message
+from dispatch_proof import Blocked, scoped_request, transfer_lock, unpack, user_message
 
 PREFIX = "mcp__fm27__"
 TICKET = re.compile(r"[a-f0-9]{10}")
@@ -93,31 +93,7 @@ def agreed_transfer_refusal(tool, op, value):
         and isinstance(timing, dict)
         and timing.get("name") == "propose_contract_offer"
     )
-    if not (
-        (renewal or historical)
-        and value.get("status") == "Failed"
-        and value.get("totalSteps") == 1
-        and value.get("completedSteps") == 0
-        and value.get("firstFailedStep") == 1
-    ):
-        return False
-    steps = value.get("steps")
-    if not isinstance(steps, list) or len(steps) != 1 or not isinstance(steps[0], dict):
-        return False
-    step = steps[0]
-    reason = step.get("message")
-    return (
-        step.get("submittedToGame") is False
-        and step.get("status") == "Failed"
-        and isinstance(reason, str)
-        and reason.startswith(
-            "FM27 did not expose an enabled renewal action in the requested player's verified menu for "
-        )
-        and reason.endswith(
-            "FM27 shows an agreed future transfer for this player. "
-            "Check the transfer page for the destination and move date."
-        )
-    )
+    return (renewal or historical) and transfer_lock(value)
 
 
 def confirms_timeout(branch, tool, query, value, scope):
