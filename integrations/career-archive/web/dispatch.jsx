@@ -33,22 +33,22 @@ export function Dispatch({ d, gamePending, onControlChange }) {
   const [data, set] = useState(d),
     [busy, setBusy] = useState(false),
     [error, fail] = useState(""),
-    [note, say] = useState("");
+    [notice, setNotice] = useState(null);
   const active = useRef(null);
   const { job, enabled, online, events } = data;
   const executing = ["running", "sending"].includes(job?.phase);
-  const status =
-    job?.phase === "blocked" && enabled
-      ? "正在重新核对"
-      : terminal(job)
-        ? labels[job?.phase] || "尚未接入"
-        : !enabled
-          ? executing
-            ? "本轮结束后暂停"
-            : "已暂停"
-          : !online
-            ? "后台未更新"
-            : labels[job.phase];
+  const rechecking = job?.phase === "blocked" && enabled;
+  const status = rechecking
+    ? "正在重新核对"
+    : terminal(job)
+      ? labels[job?.phase] || "尚未接入"
+      : !enabled
+        ? executing
+          ? "本轮结束后暂停"
+          : "已暂停"
+        : !online
+          ? "后台未更新"
+          : labels[job.phase];
   async function update(command) {
     if (!command && active.current) return;
     active.current?.abort();
@@ -56,7 +56,7 @@ export function Dispatch({ d, gamePending, onControlChange }) {
     active.current = controller;
     if (command) {
       setBusy(true);
-      say("");
+      setNotice(null);
     }
     try {
       const r = await fetch(command ? "./dispatch" : "./api?view=dispatch", {
@@ -82,9 +82,10 @@ export function Dispatch({ d, gamePending, onControlChange }) {
       if (active.current !== controller) return;
       set(latest);
       fail("");
-      if (command) onControlChange(latest.revision);
-      if (command)
-        say(latest.enabled ? "已恢复自动续接。" : "已暂停发放新回合。");
+      if (command) {
+        onControlChange(latest.revision);
+        setNotice({ revision: latest.revision, enabled: latest.enabled });
+      }
     } catch (e) {
       if (e.name !== "AbortError")
         fail(
@@ -139,7 +140,11 @@ export function Dispatch({ d, gamePending, onControlChange }) {
               />
               {status}
             </h2>
-            <p>{job?.reason || "等待导入已核对的正式存档。"}</p>
+            <p>
+              {rechecking
+                ? "已提交复核。核实原会话和正式存档后，后台会自动续接。"
+                : job?.reason || "等待导入已核对的正式存档。"}
+            </p>
           </div>
           {job && (!terminal(job) || enabled || data.action === "recheck") && (
             <button
@@ -169,7 +174,10 @@ export function Dispatch({ d, gamePending, onControlChange }) {
           </p>
         )}
         <span className="dispatchNotice" role="status">
-          {note}
+          {!rechecking &&
+            notice?.revision === data.revision &&
+            notice?.enabled === enabled &&
+            (enabled ? "已允许后台续接。" : "已暂停发放新回合。")}
         </span>
         <div className="dispatchRules">
           <ShieldCheck size={18} />

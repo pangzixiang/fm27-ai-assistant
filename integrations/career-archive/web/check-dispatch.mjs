@@ -144,6 +144,15 @@ try {
           action: data.action,
         });
         calls++;
+        if (post.action === "recheck") {
+          data = {
+            ...data,
+            enabled: true,
+            action: "pause",
+            revision: data.revision + 1,
+          };
+          return route.fulfill({ json: data });
+        }
         data = {
           ...data,
           enabled: !data.enabled,
@@ -322,6 +331,32 @@ try {
     await p.getByRole("button", { name: "核实后恢复" }).waitFor();
     await p.getByText(/超过 90 秒/).waitFor();
     assert.equal(calls, 2);
+    data.online = true;
+    const poll = () =>
+      p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await button("核实后恢复").click();
+    await check("正在重新核对");
+    await p.getByText(/已提交复核/).waitFor();
+    const notice = p.locator(".dispatchNotice");
+    assert.equal(await notice.textContent(), "");
+    // The same rejection can disable dispatch without incrementing the revision.
+    data = { ...data, enabled: false, action: "recheck" };
+    await poll();
+    await check("需要处理");
+    await p.getByText(data.job.reason, { exact: true }).waitFor();
+    assert.equal(await notice.textContent(), "");
+    await button("核实后恢复").click();
+    await check("正在重新核对");
+    data = {
+      ...data,
+      revision: data.revision + 1,
+      job: { ...job, id: 2, phase: "queued", reason: "已核实最新正式存档。" },
+    };
+    await poll();
+    await check("已排队");
+    await p.getByText("已核实最新正式存档。").waitFor();
+    assert.equal(await notice.textContent(), "");
+    assert.equal(calls, 4);
     await p.close();
     console.log(width, "OK");
   }
