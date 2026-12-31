@@ -69,7 +69,9 @@ class Management(unittest.TestCase):
             ],
         )
         r = calendar(self.state, *self.scope)
-        self.assertEqual(r["due"], ["mentoring", "training", "set_pieces"])
+        self.assertEqual(
+            r["due"], ["mentoring", "training", "set_pieces", "registration"]
+        )
         self.assertEqual(r["dueItems"], [1, 2])
         self.assertEqual(r["nextDay"], "2035-01-16")
         self.assertEqual(r["undated"], [3])
@@ -78,10 +80,10 @@ class Management(unittest.TestCase):
         self.state["open_items"].append("[导师 2035-01-15] 导师离队")
         self.assertEqual(
             set(calendar(self.state, *self.scope)["due"]),
-            {"training", "mentoring", "set_pieces"},
+            {"training", "mentoring", "set_pieces", "registration"},
         )
         last["branch"] = "other"
-        self.assertEqual(len(calendar(self.state, *self.scope)["due"]), 5)
+        self.assertEqual(len(calendar(self.state, *self.scope)["due"]), 6)
         self.state["club"] = "Unemployed"
         self.assertFalse(calendar(self.state, "main", "Unemployed", self.day)["due"])
 
@@ -99,6 +101,28 @@ class Management(unittest.TestCase):
         self.assertIn("coach_assignments", hints["training"])
         self.assertIn("set_piece_takers", hints["set_pieces"])
         self.assertIn("penalties", hints["set_pieces"])
+
+    def test_registration_review_does_not_assume_accepted_or_overwrite_draft(self):
+        self.state["open_items"] = [
+            "【报名 2035-01-15】联赛核对私有甲",
+            "[报名 2035-01-21] 杯赛",
+            "[报名] 旧项",
+            "【面试 2035-01-18】私有乙｜面试 2035-01-15",
+        ]
+        r = calendar(self.state, *self.scope)
+        self.assertEqual(r["registrationItems"], [1, 3])
+        self.assertEqual(r["interviewItems"], [])
+        self.assertEqual(r["upcoming"]["#2"], "2035-01-21")
+        self.assertNotIn("私有", str(r))
+        self.assertIn("只读核对", r["hints"]["registration"])
+        self.assertIn("已选不证明", r["hints"]["registration"])
+        self.assertIn("同赛事必回", relay.prompt(self.day, "main"))
+        self.assertIn("提交后仍不明立即报障停手", relay.prompt(self.day, "main"))
+        self.state["club"] = "Unemployed"
+        self.assertEqual(
+            calendar(self.state, "main", "Unemployed", self.day)["registrationItems"],
+            [],
+        )
 
     def test_interview_reminder_only_passes_current_item_numbers_and_bounded_dates(
         self,

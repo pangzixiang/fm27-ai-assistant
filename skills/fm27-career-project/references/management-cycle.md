@@ -15,7 +15,7 @@ python3 scripts/management.py --project "$PROJECT" --branch "$BRANCH" --club "$C
 ## 按事件处理
 
 - **邮件、谈话和承诺**。用 `get_inbox` 查任务、提醒、编号、正文和期限。用 `get_active_conversation` 逐题核对象和选项，按玩家要求亲自参加发布会。跟进反馈和承诺。
-- **临近报名、签入或离队**。用 `get_registration_and_numbers` 查各赛事名单和球衣号码，核名额、青训、豁免、工作证与实际可上场日。用 `propose_registration_and_numbers` 按需补缺，核确认框并重读同一赛事全部球员编号及待提交状态。
+- **临近报名、签入或离队**。用 `get_registration_and_numbers` 查各赛事名单和球衣号码，核名额、青训、豁免、工作证与实际可上场日。逐条核 `registrationItems`。先按 `fm27-mcp-use` 分清只读检查和本次确需报名。新援到队不自动触发提交。可延期且首读已有草稿时只核实，不动已有选择。保留 `【报名 YYYY-MM-DD】赛事 球员编号 已知状态 复核依据和下一步`，日期不得晚于实际截止和下次相关比赛前的最后安全日，有新必回或资格变化立即查。确需办理时按授权核确认框，重读同一赛事全部球员编号及待提交状态。
 - **赛前**。按 `fm27-tactical-coaching` 查对手、实际首发与替补、医疗限制、两阶段位置与职责。用 `get_tactics` 核球队、个人和对手指令，按真实威胁用 `propose_tactic_change` 调整，遵守指定阵型和选人限制。
 - **比赛与赛后**。按比赛技能读 `get_match_day_flow`，用 `wait_for_match_event` 续传光标，结合 `get_live_match_state` 核场面、伤退、人数和换人窗口。按需换人、微调或变更战术，核生效分钟及效果。离场前留证，赛后核赛果、停赛、伤病和下一场验证点。
 - **转会窗、合同或人员变化**。按 `fm27-squad-planning` 核同批离队后的覆盖、梯队、外租与接班人。逐笔跟进报价、考察、续约和补强。外租核实际出场、买断与召回条件。入营、提拔、外租回归和导师变动即时复查。

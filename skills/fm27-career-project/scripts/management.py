@@ -20,6 +20,10 @@ ROUTE_HINTS = {
         "propose_training_change 同传 operation=mentoring、sub_operation=create 和"
         " player_1、player_2、player_3 三个不同的一队编号。按实际回读核成员，不重复提交。"
     ),
+    "registration": (
+        "先核本赛事的报名必回、真实截止日和下一场资格要求。首读已带草稿或状态未知且可延期，只读核对，"
+        "勿改动、撤销或重交。逐人记编号和下一复查日。已选不证明报名生效或具备资格。"
+    ),
     "interview": (
         "旧合并项拆开，保留原管理期限。按 interviewItems 逐家核邮件、get_club_management(section=job_centre) 的 vacancies 和 security。"
         "缺行或传闻不能定案。核实面试后另聘、拒信或聘约及条款，向玩家报告。"
@@ -110,6 +114,7 @@ def calendar(state, branch, club, day):
     pending = state.get("open_items")
     interviews = interview_schedule(state, today)
     interview_items = []
+    registration_items = []
     for number, text in enumerate(pending if isinstance(pending, list) else [], 1):
         if number in interviews:
             target = interviews[number]
@@ -133,6 +138,8 @@ def calendar(state, branch, club, day):
         if not match:
             continue
         target = parse(match[2])
+        if match[1] == "报名" and (not target or target <= today):
+            registration_items.append(number)
         if not target:
             undated.append(number)
         elif target <= today:
@@ -142,10 +149,13 @@ def calendar(state, branch, club, day):
                 later.pop("mentoring", None)
         else:
             later["#" + str(number)] = target.isoformat()
+    if registration_items:
+        due.append("registration")
     if interview_items:
         due.append("interview")
     return {
         "day": day,
+        "registrationItems": registration_items,
         "interviewItems": interview_items,
         "interviewNextDay": min(
             (v.isoformat() for v in interviews.values() if v and v > today),
