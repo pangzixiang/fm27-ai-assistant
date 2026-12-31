@@ -141,6 +141,22 @@ class Management(unittest.TestCase):
                 path.symlink_to(Path(d) / "other")
                 self.assertFalse(relay.pending_interviews(self.day, "main"))
 
+    def test_split_legacy_interview_from_board_item_without_losing_board_date(self):
+        self.state["open_items"] = [
+            "【管理 2035-01-20】董事会/职员复核；面试(甲/乙)已答待回复",
+            "【管理 2035-01-21】守门员教练招聘面试待回复",
+        ]
+        r = calendar(self.state, *self.scope)
+        self.assertEqual(r["interviewItems"], [1])
+        self.assertEqual(r["dueItems"], [1])
+        self.assertEqual(r["upcoming"], {"#1": "2035-01-20", "#2": "2035-01-21"})
+        self.assertNotIn("甲", str(r))
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "STATE.json"
+            path.write_text(json.dumps(self.state))
+            with patch.object(relay, "PROJECT_STATE", path):
+                self.assertEqual(relay.pending_interviews(self.day, "main"), (1,))
+
     def test_interviews_follow_each_club_by_actual_game_day(self):
         self.state["open_items"] = [
             "[引援 2035-01-15] 处理报价",

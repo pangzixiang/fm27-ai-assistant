@@ -21,7 +21,7 @@ ROUTE_HINTS = {
         " player_1、player_2、player_3 三个不同的一队编号。按实际回读核成员，不重复提交。"
     ),
     "interview": (
-        "按 interviewItems 逐家核邮件、get_club_management(section=job_centre) 的 vacancies 和 security。"
+        "旧合并项拆开，保留原管理期限。按 interviewItems 逐家核邮件、get_club_management(section=job_centre) 的 vacancies 和 security。"
         "缺行或传闻不能定案。核实面试后另聘、拒信或聘约及条款，向玩家报告。"
         "未决按实查日更新上查，3 个游戏日内再核。"
     ),
@@ -35,6 +35,10 @@ MARK = re.compile(
     r"^\s*(?:\[|【)(导师|管理|青训|引援|冬窗|夏窗|报名|承诺|复查|更衣室)(?:\s+(\d{4}-\d\d-\d\d))?[\]】]"
 )
 INTERVIEW_MARK = re.compile(r"^\s*[\[【]面试([^\]】]*)[\]】]")
+# Some old handoffs put several clubs after an unrelated board deadline.
+BUNDLED_INTERVIEW = re.compile(
+    r"^\s*[\[【]管理[^\]】]*[\]】].*(?:主帅面试|执教面试|面试[（(][^）)]+[）)]已答).*待回复"
+)
 INTERVIEW_PERIOD = timedelta(days=3)
 
 
@@ -53,6 +57,8 @@ def interview_schedule(state, today):
     for number, text in enumerate(pending if isinstance(pending, list) else [], 1):
         tag = INTERVIEW_MARK.match(text) if isinstance(text, str) else None
         if not tag:
+            if isinstance(text, str) and BUNDLED_INTERVIEW.match(text):
+                schedule[number] = None
             continue
         # Only trust a dated single-club entry. Legacy combined reminders must be split.
         schedule[number] = None
@@ -112,6 +118,12 @@ def calendar(state, branch, club, day):
                 items.append(number)
                 if not target:
                     undated.append(number)
+                    # Leave the independent board date visible until the entry is split.
+                    board = MARK.match(text)
+                    if club != "Unemployed" and board and board[1] == "管理":
+                        board_day = parse(board[2])
+                        if board_day and board_day > today:
+                            later["#" + str(number)] = board_day.isoformat()
             else:
                 later["#" + str(number)] = target.isoformat()
             continue

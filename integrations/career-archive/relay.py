@@ -34,7 +34,14 @@ def pending_interviews(day, branch):
     return tuple(
         i
         for i, item in enumerate(state["open_items"], 1)
-        if isinstance(item, str) and re.match(r"^\s*[\[【]面试(?:\s|[\]】])", item)
+        if isinstance(item, str)
+        and (
+            re.match(r"^\s*[\[【]面试(?:\s|[\]】])", item)
+            or re.match(
+                r"^\s*[\[【]管理[^\]】]*[\]】].*(?:主帅面试|执教面试|面试[（(][^）)]+[）)]已答).*待回复",
+                item,
+            )
+        )
     )
 
 
