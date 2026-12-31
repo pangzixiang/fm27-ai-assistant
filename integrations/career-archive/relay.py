@@ -9,8 +9,36 @@ import sqlite3
 import sys
 from pathlib import Path
 
+PROJECT_STATE = Path("/opt/data/workspace/fm/STATE.json")
 
-def prompt(day, branch, notices=(), request=None):
+
+def pending_interviews(day, branch):
+    """Only item numbers may cross the session reset. The skill checks actual deadlines."""
+    try:
+        if (
+            not PROJECT_STATE.is_file()
+            or PROJECT_STATE.is_symlink()
+            or PROJECT_STATE.stat().st_size > 4_000_000
+        ):
+            return ()
+        state = json.loads(PROJECT_STATE.read_bytes())
+    except (OSError, ValueError, RecursionError):
+        return ()
+    if (
+        not isinstance(state, dict)
+        or state.get("save_branch_key") != branch
+        or state.get("game_date") != day
+        or not isinstance(state.get("open_items"), list)
+    ):
+        return ()
+    return tuple(
+        i
+        for i, item in enumerate(state["open_items"], 1)
+        if isinstance(item, str) and re.match(r"^\s*[\[【]面试(?:\s|[\]】])", item)
+    )
+
+
+def prompt(day, branch, notices=(), request=None, *, interviews=()):
     notice = ""
     if notices:
         notice = (
@@ -27,7 +55,16 @@ def prompt(day, branch, notices=(), request=None):
         if request
         else "在同一连接先单独只读 get_status，核实后按原授权设置并回读自治模式和备份。"
     )
-    cutoff = datetime.date.fromisoformat(day) + datetime.timedelta(days=7)
+    today = datetime.date.fromisoformat(day)
+    cutoff = today + datetime.timedelta(days=7)
+    follow_up = ""
+    if interviews:
+        numbers = "、".join(f"#{i}" for i in interviews[:20])
+        follow_up = (
+            f"交班有主帅面试待办（open_items {numbers}），先按日历逐家核，旧格式立即核。"
+            f"首段推进最迟到 {today + datetime.timedelta(days=3)}，更早的复查日优先。"
+            "未决项到日先复查再推进，同轮跨过多个复查日须分段。交班逐家报告证据、结果或下次日期。\n"
+        )
     return (
         f"【FM27 助教站续接】正式分支 {branch}，交班游戏日 {day}。新上下文继续同一生涯。只用文字和原生工具，不截图、不读图。\n"
         "接班先加载 fm27-career-project，读 GOALS.md、STATE.json、BRAIN.md、BUGS.md。玩家插话先回应调整，同轮继续。"
@@ -46,7 +83,12 @@ def prompt(day, branch, notices=(), request=None):
         "发布会逐题核对最新 conversationKey 串行回答，结束再读流程。对话仅 canEndTalk=true 时用 end_talk。"
         "可用回复“结束聊天”走 action=reply 和原 option_index，核 ConversationEnded。options 为空，先单独重读 get_active_conversation，已关就查流程，不再 end_talk。"
         "明确未提交并提示 No active conversation in FM27. 时不重试，依次核对 get_game_flow_state 和 get_inbox(filter=must_respond)。\n"
-        "在职接班读 ACADEMY.md 和 references/management-cycle.md，用 scripts/management.py 核到期。首个安全 Daily 核导师小组。"
+        "在职和无业接班都读 references/management-cycle.md，用 scripts/management.py 核到期。"
+        "主帅面试按实际选项逐题答，重视稳定性、实绩、反思与可兑现的目标。逐家记【面试 YYYY-MM-DD】。"
+        "首个安全 Daily 处理 interviewItems，查邮件与 job_centre 的 vacancies、security，缺行不判落选。"
+        "未决每 3 个游戏日复查，推进不越过 interviewNextDay，新面试从当日算。有聘约先核条款和授权。\n"
+        f"{follow_up}"
+        "在职接班读 ACADEMY.md。首个安全 Daily 核导师小组。"
         '缺检查日、满14个游戏日或人员变化时按 references/academy.md 查 --topic mentors、get_training(section="mentoring")。'
         "亲自选人建组或调整，逐组核三人编号。合适就保留，无合适组合说明依据，不交助教重排。训练和阵容7天，定位球、队长、职员及董事会30天复核。变化提前办，按实读更新 management_checks 和带日期待办。\n"
         "在职读 COACHING.md，按 references/position-depth.md 查 scripts/review.py --topic depth。赛前 --shape --xi --bench 核双阶段熟练度、伤停报名和兼任冲突，"
@@ -300,7 +342,11 @@ async def deliver(client, chat, data, verdict, *, verify_transport=True):
             session_id=chat,
             submission_id=data["request"],
             text=prompt(
-                data["day"], data["branch"], data.get("notices", ()), data["request"]
+                data["day"],
+                data["branch"],
+                data.get("notices", ()),
+                data["request"],
+                interviews=pending_interviews(data["day"], data["branch"]),
             ),
         )
     except (OSError, ValueError, RuntimeError, TimeoutError):

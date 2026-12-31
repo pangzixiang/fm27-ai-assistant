@@ -20,6 +20,11 @@ ROUTE_HINTS = {
         "propose_training_change 同传 operation=mentoring、sub_operation=create 和"
         " player_1、player_2、player_3 三个不同的一队编号。按实际回读核成员，不重复提交。"
     ),
+    "interview": (
+        "按 interviewItems 逐家核邮件、get_club_management(section=job_centre) 的 vacancies 和 security。"
+        "缺行或传闻不能定案。核实面试后另聘、拒信或聘约及条款，向玩家报告。"
+        "未决按实查日更新上查，3 个游戏日内再核。"
+    ),
     "training": "查九区教练前先开 coach_assignments，确认 pageReady 后读 get_training(section=coaches)。",
     "set_pieces": (
         "主罚名单和点球分属 set_piece_takers 与 penalties。"
@@ -29,6 +34,8 @@ ROUTE_HINTS = {
 MARK = re.compile(
     r"^\s*(?:\[|【)(导师|管理|青训|引援|冬窗|夏窗|报名|承诺|复查|更衣室)(?:\s+(\d{4}-\d\d-\d\d))?[\]】]"
 )
+INTERVIEW_MARK = re.compile(r"^\s*[\[【]面试([^\]】]*)[\]】]")
+INTERVIEW_PERIOD = timedelta(days=3)
 
 
 def parse(value):
@@ -37,6 +44,37 @@ def parse(value):
         return result if result.isoformat() == value else None
     except (TypeError, ValueError):
         return None
+
+
+def interview_schedule(state, today):
+    """Map open item numbers to deadlines. None means verify the entry immediately."""
+    pending = state.get("open_items")
+    schedule = {}
+    for number, text in enumerate(pending if isinstance(pending, list) else [], 1):
+        tag = INTERVIEW_MARK.match(text) if isinstance(text, str) else None
+        if not tag:
+            continue
+        # Only trust a dated single-club entry. Legacy combined reminders must be split.
+        schedule[number] = None
+        target = parse(tag[1].strip())
+        fields = [v.strip() for v in re.split("[｜|]", text[tag.end() :])]
+        if (
+            not target
+            or len(fields) < 2
+            or not fields[0]
+            or not fields[1].startswith("面试 ")
+        ):
+            continue
+        first = parse(fields[1].removeprefix("面试 ").strip())
+        checks = [v for v in fields[2:] if v.startswith("上查")]
+        if len(checks) > 1 or any(v.startswith("面试 ") for v in fields[2:]):
+            continue
+        last = parse(checks[0].removeprefix("上查 ").strip()) if checks else first
+        if first and last and first <= last <= today:
+            schedule[number] = (
+                target if target - last <= INTERVIEW_PERIOD else last + INTERVIEW_PERIOD
+            )
+    return schedule
 
 
 def calendar(state, branch, club, day):
@@ -49,8 +87,6 @@ def calendar(state, branch, club, day):
         != (branch, club, day)
     ):
         raise ValueError("需核对交班存档、球队和游戏日")
-    if club == "Unemployed":
-        return {"day": day, "due": [], "nextDay": None}
     previous = state.get("management_checks")
     if not isinstance(previous, dict) or (
         previous.get("branch"),
@@ -58,14 +94,29 @@ def calendar(state, branch, club, day):
     ) != (branch, club):
         previous = {}
     due, later, items, undated = [], {}, [], []
-    for key, period in PERIODS.items():
+    periods = {} if club == "Unemployed" else PERIODS
+    for key, period in periods.items():
         last = parse(previous.get(key))
         if not last or last > today or (today - last).days >= period:
             due.append(key)
         else:
             later[key] = (last + timedelta(days=period)).isoformat()
     pending = state.get("open_items")
+    interviews = interview_schedule(state, today)
+    interview_items = []
     for number, text in enumerate(pending if isinstance(pending, list) else [], 1):
+        if number in interviews:
+            target = interviews[number]
+            if not target or target <= today:
+                interview_items.append(number)
+                items.append(number)
+                if not target:
+                    undated.append(number)
+            else:
+                later["#" + str(number)] = target.isoformat()
+            continue
+        if club == "Unemployed":
+            continue
         match = MARK.match(text) if isinstance(text, str) else None
         if not match:
             continue
@@ -79,8 +130,15 @@ def calendar(state, branch, club, day):
                 later.pop("mentoring", None)
         else:
             later["#" + str(number)] = target.isoformat()
+    if interview_items:
+        due.append("interview")
     return {
         "day": day,
+        "interviewItems": interview_items,
+        "interviewNextDay": min(
+            (v.isoformat() for v in interviews.values() if v and v > today),
+            default=None,
+        ),
         "due": due,
         "hints": {key: ROUTE_HINTS[key] for key in due if key in ROUTE_HINTS},
         "dueItems": items,

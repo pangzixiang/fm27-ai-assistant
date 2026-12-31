@@ -4,7 +4,9 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
+from datetime import date
 from pathlib import Path
+from unittest.mock import patch
 
 import relay
 from capability_audit import audit
@@ -97,6 +99,127 @@ class Management(unittest.TestCase):
         self.assertIn("coach_assignments", hints["training"])
         self.assertIn("set_piece_takers", hints["set_pieces"])
         self.assertIn("penalties", hints["set_pieces"])
+
+    def test_interview_reminder_only_passes_current_item_numbers_and_bounded_dates(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "STATE.json"
+            with patch.object(relay, "PROJECT_STATE", path):
+                self.assertEqual(relay.pending_interviews(self.day, "main"), ())
+                self.state["open_items"] = [
+                    "职员招聘面试",
+                    "【面试 2035-01-22】私人甲和乙",
+                    None,
+                    " [面试]私人丙",
+                ]
+                path.write_text(json.dumps(self.state))
+                self.assertFalse(relay.pending_interviews("2035-01-14", "main"))
+                self.assertFalse(relay.pending_interviews(self.day, "other"))
+                numbers = relay.pending_interviews(self.day, "main")
+                self.assertEqual(numbers, (2, 4))
+                text = relay.prompt(self.day, "main", interviews=numbers)
+                self.assertNotIn("私人", text)
+                self.assertIn("#2、#4", text)
+                self.assertIn("首段推进最迟到 2035-01-18", text)
+                self.assertIn("2035-01-22", text)
+                normal = relay.prompt(self.day, "main")
+                self.assertNotIn("首段推进", normal)
+                for word in (
+                    "interviewItems",
+                    "interviewNextDay",
+                    "实际选项",
+                    "逐题",
+                    "无业",
+                    "聘约",
+                ):
+                    self.assertIn(word, normal)
+                for data in ("bad", "[]", '{"open_items":null}'):
+                    path.write_text(data)
+                    self.assertFalse(relay.pending_interviews(self.day, "main"))
+                path.unlink()
+                path.symlink_to(Path(d) / "other")
+                self.assertFalse(relay.pending_interviews(self.day, "main"))
+
+    def test_interviews_follow_each_club_by_actual_game_day(self):
+        self.state["open_items"] = [
+            "[引援 2035-01-15] 处理报价",
+            "【面试 2035-01-22】私有甲｜面试 2035-01-12｜查聘约",
+            "[面试 2035-01-22]私有乙 | 面试 2035-01-03 | 上查 2035-01-14 | 待回复",
+            "【面试 2035-01-16】私有丙｜面试 2035-01-14｜上查 2035-01-15｜待回复",
+            "【面试 2035-01-22】私有丁｜面试 2035-01-02｜上查 2035-01-11｜待回复",
+        ]
+        before = json.dumps(self.state)
+        r = calendar(self.state, *self.scope)
+        self.assertEqual(r["interviewItems"], [2, 5])
+        self.assertEqual(r["dueItems"], [1, 2, 5])
+        self.assertEqual(r["due"].count("interview"), 1)
+        for word in (
+            "邮件",
+            "job_centre",
+            "vacancies",
+            "security",
+            "缺行",
+            "3 个游戏日",
+        ):
+            self.assertIn(word, r["hints"]["interview"])
+        self.assertEqual(r["upcoming"], {"#3": "2035-01-17", "#4": "2035-01-16"})
+        self.assertEqual(r["interviewNextDay"], "2035-01-16")
+        self.assertEqual(r["nextDay"], "2035-01-16")
+        self.assertNotIn("私有", str(r))
+        self.assertEqual(json.dumps(self.state), before)
+        # One outcome was confirmed. A late check of the other resets only its timer.
+        self.state["open_items"] = [
+            self.state["open_items"][2],
+            "【面试 2035-01-22】私有丁｜面试 2035-01-02｜上查 2035-01-15｜待回复",
+        ]
+        r = calendar(self.state, *self.scope)
+        self.assertEqual(r["interviewItems"], [])
+        self.assertNotIn("interview", r["hints"])
+        self.assertEqual(r["upcoming"], {"#1": "2035-01-17", "#2": "2035-01-18"})
+
+    def test_legacy_and_invalid_interview_dates_require_immediate_review(self):
+        self.state["open_items"] = [
+            "【面试 2035-01-22】私有甲(01-02)、私有乙(01-03)面试已答待回复",
+            "[面试]私有甲｜面试 2035-01-15",
+            "【面试 2035-02-30】私有甲｜面试 2035-01-15",
+            "【面试 01-22】私有甲｜面试 2035-01-15",
+            "【面试 2035-01-22】私有甲｜面试 2035-01-16",
+            "【面试 2035-01-22】私有甲｜面试 2035-01-14｜上查 2035-01-16",
+            "【面试 2035-01-22】私有甲｜面试 2035-01-15｜上查 2035-01-14",
+            "【面试 2035-01-22】私有甲｜面试 2035-01-15｜上查 待核",
+            "【面试 2035-01-22】私有甲｜面试 2035-01-14｜上查 2035-01-14｜上查 2035-01-15",
+            "【岗位 2035-01-15】预约职员面试",
+        ]
+        r = calendar(self.state, *self.scope)
+        self.assertEqual(r["interviewItems"], list(range(1, 10)))
+        self.assertEqual(r["dueItems"], r["interviewItems"])
+        self.assertEqual(r["undated"], r["interviewItems"])
+        self.assertIsNone(r["interviewNextDay"])
+        self.assertNotIn("私有", str(r))
+
+    def test_unemployed_only_tracks_interviews_and_honors_year_rollover(self):
+        self.state.update(
+            club="Unemployed",
+            game_date="2034-12-31",
+            open_items=[
+                "[导师 2034-12-28] 旧队",
+                "【面试 2035-01-05】私有甲｜面试 2034-12-30｜待回复",
+                "[管理 2035-01-01] 旧队",
+            ],
+        )
+        self.assertEqual(
+            management["interview_schedule"](self.state, date(2034, 12, 31)),
+            {2: date(2035, 1, 2)},
+        )
+        r = calendar(self.state, "main", "Unemployed", "2034-12-31")
+        self.assertEqual(r["due"], [])
+        self.assertEqual(r["nextDay"], "2035-01-02")
+        self.state["game_date"] = "2035-01-02"
+        r = calendar(self.state, "main", "Unemployed", "2035-01-02")
+        self.assertEqual(r["due"], ["interview"])
+        self.assertEqual(r["dueItems"], [2])
+        self.assertIsNone(r["nextDay"])
 
     def test_counts_only_paired_calls_and_separates_batch_steps(self):
         catalog = [
