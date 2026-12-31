@@ -47,6 +47,23 @@ class Management(unittest.TestCase):
             self.assertIn(word, prompt)
         self.assertTrue((SKILL / "references/management-cycle.md").is_file())
 
+    def test_interview_preserves_feasible_board_expectations_before_any_invitation(
+        self,
+    ):
+        # New offers can arrive mid-round, even without any outstanding interviews.
+        for pending in ((), (9,)):
+            text = relay.prompt(self.day, "main", interviews=pending)
+            for word in (
+                "拒信明示原因",
+                "沿用董事会原目标",
+                "不改预期",
+                "all 和 tasks",
+            ):
+                self.assertIn(word, text)
+        guide = (SKILL / "references/management-cycle.md").read_text()
+        for word in ("比预期好", "只表达信心", "目标不可行", "明示原因", "固定评分"):
+            self.assertIn(word, guide)
+
     def test_boundaries_rewind_and_open_items(self):
         last = {
             "club": "Roma",
