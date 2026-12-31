@@ -16,6 +16,7 @@ try {
       day: "2032-07-04",
       club: "Unemployed",
       phase: "queued",
+      updated: at,
       reason: "已核实正式存档和本轮保存回执，等待恢复。",
     };
     let data = {
@@ -29,6 +30,13 @@ try {
       events: [
         { kind: "queued", at, job: 1, day: job.day, reason: job.reason },
       ],
+    };
+    const home = {
+      connection: { day: "2032-07-12" },
+      board: { day: "2032-07-05", club: "测试队" },
+      history: [],
+      matches: [],
+      timeline: [],
     };
     let calls = 0;
     let controls = 0;
@@ -72,11 +80,13 @@ try {
     await p.route("**/*", async (route) => {
       const req = route.request(),
         file = new URL(req.url()).pathname.split("/").at(-1);
-      if (
-        file === "api" &&
-        new URL(req.url()).searchParams.get("view") === "game"
-      )
-        return route.fulfill({ json: game });
+      if (file === "api") {
+        const view = new URL(req.url()).searchParams.get("view");
+        if (view === "game") return route.fulfill({ json: game });
+        if (view === "home") return route.fulfill({ json: home });
+        assert.equal(view, "dispatch");
+        return route.fulfill({ json: data });
+      }
       if (file === "live") {
         assert.equal(req.method(), "POST");
         const post = Object.fromEntries(new URLSearchParams(req.postData()));
@@ -134,7 +144,6 @@ try {
         };
         return route.fulfill({ json: game });
       }
-      if (file === "api") return route.fulfill({ json: data });
       if (file === "dispatch") {
         const post = Object.fromEntries(new URLSearchParams(req.postData()));
         assert.equal(req.method(), "POST");
@@ -181,8 +190,24 @@ try {
       );
       assert.equal(await p.locator(".dispatchLog li").count(), 1);
     };
-    await p.goto("https://test.invalid/fm-career/?view=dispatch");
-    await check("已暂停");
+    await p.goto("https://test.invalid/fm-career/?view=home");
+    await p.getByText("采集游戏日 2032-07-12").waitFor();
+    await p.getByText("载入正式档后，自动续接保持暂停。").waitFor();
+    await assertWidth();
+    home.connection = null;
+    await p.reload();
+    await p.getByText("档案游戏日 2032-07-05").waitFor();
+    await assertWidth();
+    await p.locator('main a[href="?view=dispatch"]').click();
+    await check("自动续接已暂停");
+    const current = p.locator(".dispatchCurrent");
+    const scope = current.locator(".dispatchScope");
+    await scope.getByText("起始游戏日 2032-07-04").waitFor();
+    await scope.getByText("任务 1", { exact: true }).waitFor();
+    assert.equal(await scope.getByText(/Hermes/).count(), 0);
+    await p
+      .locator(".dispatchLog small", { hasText: "任务 1 · 起始日 2032-07-04" })
+      .waitFor();
     const delay = p.getByRole("combobox", { name: "自动屏保等待时间" });
     await delay.waitFor();
     assert.equal(await button("开始观看").count(), 0);
@@ -236,9 +261,11 @@ try {
       csrf: "start-3",
     };
     await p.reload();
-    await check("已暂停");
+    await check("自动续接已暂停");
     await p.getByRole("button", { name: "恢复续接" }).click();
     await check("执行中");
+    await scope.getByText("Hermes 第 373 轮").waitFor();
+    assert.equal(await current.getByText("上次任务记录").count(), 0);
     game = {
       ...game,
       action: "exit",
@@ -323,11 +350,16 @@ try {
       job: {
         ...job,
         phase: "blocked",
+        generation: 373,
+        updated: "2026-12-11T15:27:00Z",
         reason: "正在核对存档，回执缺失。".repeat(8),
       },
     };
     await p.reload();
-    await check("需要处理");
+    await check("自动续接已暂停");
+    await current.getByText(/上次核对未通过.*23:27:00/).waitFor();
+    await current.getByText(/手动进度以 Hermes 原会话为准/).waitFor();
+    await p.getByText(/服务心跳.*09:23:45/).waitFor();
     await p.getByRole("button", { name: "核实后恢复" }).waitFor();
     await p.getByText(/超过 90 秒/).waitFor();
     assert.equal(calls, 2);
@@ -337,13 +369,15 @@ try {
     await button("核实后恢复").click();
     await check("正在重新核对");
     await p.getByText(/已提交复核/).waitFor();
+    assert.equal(await current.getByText(/上次核对未通过|回执缺失/).count(), 0);
     const notice = p.locator(".dispatchNotice");
     assert.equal(await notice.textContent(), "");
     // The same rejection can disable dispatch without incrementing the revision.
     data = { ...data, enabled: false, action: "recheck" };
     await poll();
-    await check("需要处理");
-    await p.getByText(data.job.reason, { exact: true }).waitFor();
+    await check("自动续接已暂停");
+    await current.getByText(data.job.reason, { exact: true }).waitFor();
+    await current.getByText(/上次核对未通过/).waitFor();
     assert.equal(await notice.textContent(), "");
     await button("核实后恢复").click();
     await check("正在重新核对");

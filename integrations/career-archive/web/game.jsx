@@ -190,7 +190,9 @@ export function GameControl({ view, setPending, refresh }) {
     game?.block ||
     game?.reason ||
     (game &&
-      (running ? "退出前会核对正式存档。" : "载入正式档，Hermes 保持暂停。"));
+      (running
+        ? "退出前会核对正式存档。"
+        : "载入正式档后，自动续接保持暂停。"));
   return (
     <section className="gameControl" aria-label="游戏控制">
       <div className="gameText" role="status">

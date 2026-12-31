@@ -1,4 +1,7 @@
+import hashlib
+import json
 import unittest
+from copy import deepcopy
 from datetime import date
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -68,7 +71,7 @@ class TestGame(unittest.TestCase):
         self.job.poll = Mock(return_value={"instance": "1-2"})
 
     def check(self):
-        game.verify_exit(self.client, JOB, "career.fm")
+        game.verify_exit(self.client, self.job)
 
     def test_confirm_saved_file(self):
         self.check()
@@ -243,6 +246,188 @@ class TestGame(unittest.TestCase):
         self.assertEqual(
             sum(1 for _, a in self.calls if a and a.get("operation") == "load"), 1
         )
+
+    def stopped_round(self):
+        self.job.worker.chat = "chat"
+        ids = {
+            "admission_id": "id",
+            "generation": 9,
+            "request_id": "fm27-site-" + "a" * 32,
+        }
+        self.job.job = dict(JOB, phase="blocked", source_seq=4, last_match="||", **ids)
+        self.row = dict(seq=5, status="terminal", outcome="completed", **ids)
+        day = "2033-05-30"
+        self.flow.update(currentDate=day, isDuringMatch=False)
+        self.status.update(currentDate=day)
+        stamp = "2026-01-01T00:00:00.1234567+00:00"
+        self.listing["saves"][0]["lastModifiedUtc"] = stamp
+        self.saved = {
+            "save_name": "career.fm",
+            "game_date": day,
+            "branch_after": "b",
+            "saved_at_utc": stamp,
+            "size_bytes": 12,
+        }
+        self.snap = {
+            "save_file": "career.fm",
+            "club": JOB["club"],
+            "save_branch_key": "b",
+            "game_date": day,
+            "last_confirmed_save": self.saved,
+            "dispatch": "pause",
+        }
+        self.proof = [
+            ("get_status", LIVE),
+            (
+                "save",
+                {
+                    "ok": True,
+                    "status": "Applied",
+                    "flowState": dict(self.flow),
+                    "requestSaveBranchKey": "b",
+                },
+            ),
+            ("list", {"data": deepcopy(self.listing)}),
+        ]
+        self.enterContext(patch("game.state", return_value=self.snap))
+        self.enterContext(patch("game.ledger"))
+        self.enterContext(patch("game.latest", return_value=self.row))
+        self.enterContext(patch("game.idle", return_value=(5, {})))
+        self.enterContext(patch("game.receipts", return_value=self.proof))
+        ticks = (date(2026, 1, 1) - date.min).days * 864000000000 + 1234567
+        source = {"file": "career.fm", "stamp": f"1/{ticks}/12", "revision": "v1"}
+        self.job.c.execute.return_value.fetchone.return_value = {"source": source}
+        brief = b"roster"
+        snap = {
+            "branch": "b",
+            "day": day,
+            "club": JOB["club"],
+            "depthBrief": "brief",
+            "briefSha256": hashlib.sha256(brief).hexdigest(),
+            "depth": {
+                "source": source,
+                "savedDay": day,
+                "truncated": False,
+                "players": [{"first": True, "ratings": {"GK": 20}}],
+            },
+        }
+        files = {
+            "COACHING.md": brief,
+            "COACHING.json": json.dumps(
+                {"generatedBy": "fm27-career-archive", "snapshot": snap}
+            ),
+        }
+        self.enterContext(
+            patch("dispatch_proof.brief_file", side_effect=files.__getitem__)
+        )
+
+    def main_menu(self):
+        self.answers["get_status"] = {"activeScreen": "MainMenu", "isLoaded": False}
+        self.listing.update(isSaveLoaded=False)
+        rpc = self.client.read.side_effect
+
+        def read(name, args=None):
+            result = rpc(name, args)
+            if args and args.get("operation") == "load":
+                self.answers["get_status"] = self.status
+                self.listing.update(isSaveLoaded=True)
+            return result
+
+        self.client.read.side_effect = read
+
+    def test_stopped_turn_can_load_only_its_verified_end_without_rewriting_start(self):
+        self.stopped_round()
+        self.main_menu()
+        before = self.job.job.copy()
+        self.assertIn("2033-05-30", self.job.start())
+        self.assertEqual(before, self.job.job)
+        self.assertEqual(
+            [a["operation"] for n, a in self.calls if n == "manage_save_game"],
+            ["list", "load", "list"],
+        )
+
+    def test_stopped_turn_rejects_unproven_or_later_progress_before_load(self):
+        self.stopped_round()
+        self.main_menu()
+        for obj, changes in [
+            (self.job.job, {"phase": "queued"}),
+            (self.row, {"status": "started"}),
+            (self.row, {"outcome": "failed"}),
+            (self.row, {"generation": 10}),
+            (self.row, {"admission_id": "another"}),
+            (self.row, {"request_id": "manual"}),
+            (self.snap, {"club": "other"}),
+            (self.snap, {"save_file": "other.fm"}),
+            (self.saved, {"branch_after": "other"}),
+            (self.saved, {"game_date": "2033-05-31"}),
+            (self.saved, {"saved_at_utc": "2026-01-01T00:00:00.1234568+00:00"}),
+            (self.saved, {"size_bytes": 13}),
+            (self.proof[1][1], {"status": "Failed"}),
+            (self.proof[2][1]["data"]["saves"][0], {"sizeBytes": 11}),
+            (self.listing, {"saves": self.listing["saves"] * 2}),
+        ]:
+            with (
+                self.subTest(changes=changes),
+                patch.dict(obj, changes),
+                self.assertRaises(Blocked),
+            ):
+                self.job.start()
+        self.job.c.execute.return_value.fetchone.return_value = None
+        with self.assertRaisesRegex(Blocked, "深度"):
+            self.job.start()
+        self.assertFalse(
+            any(
+                n == "set_autonomy_policy" or (a and a.get("operation") == "load")
+                for n, a in self.calls
+            )
+        )
+
+    def test_stopped_turn_rejects_reverted_start_when_handoff_has_advanced(self):
+        self.stopped_round()
+        self.main_menu()
+        self.listing["saves"] = [dict(FILE)]
+        with self.assertRaisesRegex(Blocked, "交班"):
+            self.job.start()
+        self.saved["saved_at_utc"] = FILE["lastModifiedUtc"]
+        with self.assertRaisesRegex(Blocked, "交班"):
+            self.job.start()
+        self.assertFalse(
+            any(
+                n == "set_autonomy_policy" or (a and a.get("operation") == "load")
+                for n, a in self.calls
+            )
+        )
+        self.saved["game_date"] = self.snap["game_date"] = LIVE["currentDate"]
+        self.assertIs(self.job.target(self.listing), self.job.job)
+
+    def test_queued_turn_only_uses_original_file(self):
+        self.job.job = dict(JOB, phase="queued")
+        self.main_menu()
+        with patch("game.state") as state:
+            with (
+                patch.dict(self.listing["saves"][0], sizeBytes=13),
+                self.assertRaises(Blocked),
+            ):
+                self.job.start()
+            self.assertIn("2033-05-29", self.job.start())
+            state.assert_not_called()
+
+    def test_stopped_turn_cannot_switch_back_to_old_file_during_exit(self):
+        self.stopped_round()
+        self.check()
+        self.flow.update(activeDialog=DIALOG)
+        self.assertEqual(
+            game.verify_exit(self.client, self.job, confirming=True)[
+                "expected_dialog_key"
+            ],
+            "current",
+        )
+        self.listing["saves"] = [dict(FILE)]
+        self.flow.update(LIVE)
+        self.status.update(LIVE)
+        with self.assertRaisesRegex(Blocked, "正式存档已变化"):
+            self.job.close(self.client)
+        self.assertFalse(any(n == "respond_dialog" for n, _ in self.calls))
 
     def test_other_save_or_changed_time_is_not_safe(self):
         for k in ("fileName", "sizeBytes", "lastModifiedUtc", "isCurrent"):

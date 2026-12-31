@@ -177,6 +177,9 @@ class Dispatcher:
         if not reports:
             return ""
         reason = "已暂停执教。" + "、".join(dict.fromkeys(r for _, r in reports))
+        # A terminal recheck must not copy an old report back into the active
+        # list after maintenance. Keep the original stop and its event history.
+        historical = job["phase"] == "blocked" and row["outcome"] == "completed"
         with self.conn.transaction():
             control(self.conn)
             for kind, detail in reports:
@@ -185,6 +188,11 @@ class Dispatcher:
                     (job["id"], kind, detail),
                 ).fetchone():
                     event(self.conn, job, kind, detail)
+                    historical = False
+                if kind != "issue":
+                    historical = False
+            if historical:
+                return "原任务曾上报工单。核对本轮存档后仍保持暂停，请确认后恢复。"
             self.conn.execute(
                 "UPDATE dispatch_control SET enabled=false WHERE singleton"
             )
@@ -411,6 +419,16 @@ class Dispatcher:
                             if reports:
                                 self.pause_issues(job, row, reports)
                                 return
+                if job["phase"] == "blocked" and row["outcome"] == "completed":
+                    # Only reconcile this turn after ruling out a newer game
+                    # write. Never replay its ticket sync over a manual handoff.
+                    with ledger() as db:
+                        try:
+                            idle(db, self.chat, row["seq"])
+                        except Waiting as exc:
+                            raise Blocked(
+                                "原会话仍在执行，请等它交班后再核对。"
+                            ) from exc
                 fault = self.reconcile_issues(job, row)
                 try:
                     self.finish(job, row, fault)

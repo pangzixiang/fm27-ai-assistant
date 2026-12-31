@@ -1407,6 +1407,58 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.exchange.call_args.args[0]["notices"], ["012345abcd"])
         self.send.assert_not_called()
 
+    def stopped_report(self):
+        self.admit()
+        self.complete()
+        self.report()
+        self.enable()
+        self.live.side_effect = proof.Waiting("等待载入")
+        self.assertEqual(self.tick()["phase"], "blocked")
+        self.exchange.assert_called_once()
+        self.exchange.reset_mock()
+        self.live.side_effect = None
+
+    def test_completed_recheck_keeps_historical_ticket_out_of_active_notes(self):
+        self.stopped_report()
+        self.assertEqual(self.recheck()["phase"], "queued")
+        self.assertFalse(self.w.control(self.c)["enabled"])
+        self.assertEqual(
+            self.c.execute(
+                "SELECT count(*) AS n FROM dispatch_events WHERE kind='issue'"
+            ).fetchone()["n"],
+            1,
+        )
+        self.exchange.assert_not_called()
+        self.send.assert_not_called()
+
+    def test_completed_recheck_checks_manual_activity_before_old_reports(self):
+        self.stopped_report()
+        self.db.execute(
+            "INSERT INTO session_admissions VALUES (6,'started',NULL,'player','manual',3,'chat')"
+        )
+        self.db.commit()
+        self.assertIn("仍在执行", self.recheck()["reason"])
+        self.db.execute(
+            "UPDATE session_admissions SET status='terminal',outcome='completed' WHERE seq=6"
+        )
+        self.db.execute(
+            "INSERT INTO messages(role,platform_message_id) VALUES ('user','player')"
+        )
+        self.db.execute(
+            "INSERT INTO messages(role,tool_calls) VALUES ('assistant',?)",
+            (pair("load", "manage_save_game", {"operation": "load"})[0]["tool_calls"],),
+        )
+        self.db.commit()
+        with patch.object(self.w.Dispatcher, "reconcile_issues") as sync:
+            job = self.recheck()
+            sync.assert_not_called()
+        self.assertEqual(job["phase"], "blocked")
+        self.assertIn("另有游戏操作", job["reason"])
+        self.assertFalse(self.w.control(self.c)["enabled"])
+        self.assertEqual(job["id"], self.job["id"])
+        self.exchange.assert_not_called()
+        self.send.assert_not_called()
+
     def test_closed_or_feature_ticket_does_not_pause_or_sync(self):
         self.admit()
         self.complete()

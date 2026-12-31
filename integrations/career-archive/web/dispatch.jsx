@@ -8,7 +8,10 @@ const labels = {
   waiting: "等待核对",
   sending: "正在分发",
   running: "执行中",
-  blocked: "需要处理",
+  blocked: "核对未通过",
+  issue: "已报障",
+  issue_pending: "待核实工单",
+  maintenance: "维护",
   finished: "已存档",
   done: "已结束",
   pause: "暂停",
@@ -38,17 +41,21 @@ export function Dispatch({ d, gamePending, onControlChange }) {
   const { job, enabled, online, events } = data;
   const executing = ["running", "sending"].includes(job?.phase);
   const rechecking = job?.phase === "blocked" && enabled;
-  const status = rechecking
-    ? "正在重新核对"
-    : terminal(job)
-      ? labels[job?.phase] || "尚未接入"
+  const historical =
+    job && !rechecking && (!online || (!enabled && !executing));
+  const status = !job
+    ? "尚未接入"
+    : ["done", "finished"].includes(job.phase)
+      ? labels[job.phase]
       : !enabled
         ? executing
           ? "本轮结束后暂停"
-          : "已暂停"
+          : "自动续接已暂停"
         : !online
           ? "后台未更新"
-          : labels[job.phase];
+          : rechecking
+            ? "正在重新核对"
+            : labels[job.phase];
   async function update(command) {
     if (!command && active.current) return;
     active.current?.abort();
@@ -120,9 +127,14 @@ export function Dispatch({ d, gamePending, onControlChange }) {
             <p className="dispatchScope">
               {job ? (
                 <>
-                  <CalendarDays size={16} /> {job.day}　
-                  {job.club === "Unemployed" ? "自由身" : job.club}{" "}
-                  {job.generation && " · 第 " + job.generation + " 轮"}
+                  <span>
+                    <CalendarDays size={16} /> 起始游戏日 {job.day}
+                  </span>
+                  <span>{job.club === "Unemployed" ? "自由身" : job.club}</span>
+                  <span>任务 {job.id}</span>
+                  {job.generation != null && (
+                    <span>Hermes 第 {job.generation} 轮</span>
+                  )}
                 </>
               ) : (
                 "生涯进度"
@@ -140,9 +152,17 @@ export function Dispatch({ d, gamePending, onControlChange }) {
               />
               {status}
             </h2>
+            {historical && (
+              <p className="dispatchClock">
+                {job.phase === "blocked" ? "上次核对未通过" : "上次任务记录"}
+                {job.updated && (
+                  <time dateTime={job.updated}>{time(job.updated)}</time>
+                )}
+              </p>
+            )}
             <p>
               {rechecking
-                ? "已提交复核。核实原会话和正式存档后，后台会自动续接。"
+                ? "已提交复核。后台将核对原会话和正式存档。"
                 : job?.reason || "等待导入已核对的正式存档。"}
             </p>
           </div>
@@ -165,7 +185,7 @@ export function Dispatch({ d, gamePending, onControlChange }) {
         </div>
         {!online && (
           <p className="dispatchWarning">
-            分发服务尚未上报或已超过 90 秒没有更新。恢复后会重新核对存档。
+            分发服务尚未上报或已超过 90 秒没有更新。
           </p>
         )}
         {error && (
@@ -182,7 +202,8 @@ export function Dispatch({ d, gamePending, onControlChange }) {
         <div className="dispatchRules">
           <ShieldCheck size={18} />
           <span>
-            暂停后，本轮会正常收尾。恢复时会先核对正式存档和原会话，再按
+            暂停后不再派发新任务，已接收的任务会收尾。手动进度以 Hermes
+            原会话为准。恢复时先核对正式存档和原会话，再按
             <Link to="goals">执教目标</Link>继续。
           </span>
         </div>
@@ -191,7 +212,7 @@ export function Dispatch({ d, gamePending, onControlChange }) {
         title="续接记录"
         aside={
           <span className="dispatchClock">
-            <History size={15} /> 后台更新 {time(data.heartbeat)}
+            <History size={15} /> 服务心跳 {time(data.heartbeat)}
           </span>
         }
       >
@@ -203,8 +224,8 @@ export function Dispatch({ d, gamePending, onControlChange }) {
                 <strong data-kind={e.kind}>{labels[e.kind] || e.kind}</strong>
                 <span>{e.reason}</span>
                 <small>
-                  {e.day || ""}
-                  {e.job && " · 任务 " + e.job}
+                  {e.job && "任务 " + e.job}
+                  {e.day && " · 起始日 " + e.day}
                 </small>
               </li>
             ))}

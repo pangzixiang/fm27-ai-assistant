@@ -23,6 +23,18 @@
 .dispatchControl p {
   overflow-wrap: anywhere;
 }
+.dispatchScope {
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+.dispatchScope span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.dispatchControl .dispatchClock {
+  margin-bottom: 4px;
+}
 .dispatchControl h2 {
   font-size: clamp(23px, 3vw, 32px);
   line-height: 1.3;
@@ -141,9 +153,6 @@
     align-items: stretch;
     flex-direction: column;
     gap: 14px;
-  }
-  .dispatchScope {
-    flex-wrap: wrap;
   }
   .dispatchClock {
     font-size: 12px;

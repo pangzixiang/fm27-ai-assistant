@@ -9,9 +9,24 @@ import re
 import socket
 import time
 import uuid
+from datetime import date
 
 from collector import MCP
-from dispatch_proof import Blocked, current_file, ledger, require, stamp
+from dispatch_proof import (
+    Blocked,
+    Waiting,
+    current_file,
+    idle,
+    latest,
+    ledger,
+    match_key,
+    receipts,
+    require,
+    require_depth,
+    stamp,
+    state,
+    verify_round,
+)
 
 LOG = logging.getLogger("fm27.game")
 ACTIVATION = "FM27 正在等待 Denuvo 激活，请在游戏机上按提示完成。"
@@ -137,6 +152,73 @@ def check_idle():
         )
 
 
+def saved_round(worker, job, file):
+    """Prove the end of a stopped turn without advancing the queue or changing its start."""
+    error = "正式存档与原任务或交班记录不一致，请核实本轮保存回执。"
+    require(
+        job.get("phase") == "blocked" and file.get("fileName") == worker.filename, error
+    )
+    try:
+        snap = state()
+        saved = snap.get("last_confirmed_save")
+        require(
+            isinstance(saved, dict)
+            and snap.get("save_file") == saved.get("save_name") == worker.filename
+            and snap.get("save_branch_key")
+            == saved.get("branch_after")
+            == job["branch"]
+            and snap.get("club") == job["club"]
+            and snap.get("game_date") == saved.get("game_date")
+            and saved.get("saved_at_utc") == file.get("lastModifiedUtc")
+            and saved.get("size_bytes") == file.get("sizeBytes"),
+            error,
+        )
+        target = dict(
+            job,
+            day=date.fromisoformat(snap["game_date"]),
+            save_stamp=stamp(file),
+            last_match=match_key(snap),
+        )
+        # A restored start file cannot override a newer confirmed handoff.
+        if target["save_stamp"] == job["save_stamp"]:
+            require(target["day"] == job["day"], error)
+            return job
+        # New progress needs an independent roster proof, unavailable while unemployed.
+        require(
+            job.get("admission_id")
+            and job.get("generation") is not None
+            and job["club"] != "Unemployed",
+            error,
+        )
+        with ledger() as db:
+            row = latest(db, worker.chat)
+            require(
+                row["seq"] > job["source_seq"]
+                and row["status"] == "terminal"
+                and row["outcome"] == "completed"
+                and all(
+                    row[k] == job[k]
+                    for k in ("request_id", "admission_id", "generation")
+                ),
+                error,
+            )
+            idle(db, worker.chat, row["seq"])
+            verify_round(job, target, receipts(db, row), worker.filename)
+        require_depth(worker.conn, target, worker.filename)
+    except Waiting as exc:
+        raise Blocked("原会话或正式存档的阵容深度尚未核实，请稍后重试。") from exc
+    except (
+        OSError,
+        KeyError,
+        TypeError,
+        ValueError,
+        AttributeError,
+        IndexError,
+    ) as exc:
+        raise Blocked(error) from exc
+    return target
+
+
 def check_file(job, filename, status, flow, listing):
     require(
         all(
@@ -151,7 +233,7 @@ def check_file(job, filename, status, flow, listing):
     )
 
 
-def verify_exit(client, job, filename, confirming=False):
+def verify_exit(client, game, confirming=False):
     # Background archive reads can briefly own MCP. Wait for reads only.
     for _ in range(9):
         status = client.read("get_status")
@@ -187,13 +269,8 @@ def verify_exit(client, job, filename, confirming=False):
         "比赛、谈话、处理或存档中，请等游戏空闲后再退出。",
     )
     if status.get("isLoaded"):
-        check_file(
-            job,
-            filename,
-            status,
-            flow,
-            client.read("manage_save_game", {"operation": "list"})["data"],
-        )
+        listing = client.read("manage_save_game", {"operation": "list"})["data"]
+        check_file(game.target(listing), game.filename, status, flow, listing)
     else:
         require(
             status.get("isLoaded") is False
@@ -245,6 +322,25 @@ class Game:
     def __init__(self, worker, job, request):
         self.c, self.job, self.request = worker.conn, job, request
         self.url, self.filename = worker.url, worker.filename
+        self.worker = worker
+        self.bound = None
+
+    def target(self, listing):
+        # Pin the first proof across load/readback and both exit checks.
+        files = [s for s in listing["saves"] if s.get("fileName") == self.filename]
+        require(len(files) == 1, "未找到唯一正式存档。")
+        observed = stamp(files[0])
+        if self.bound is None:
+            if self.job.get("phase") == "blocked":
+                self.bound = saved_round(self.worker, self.job, files[0])
+            else:
+                require(
+                    observed == self.job["save_stamp"],
+                    "正式存档与最近核实的记录不一致。",
+                )
+                self.bound = self.job
+        require(observed == self.bound["save_stamp"], "核对期间正式存档已变化。")
+        return self.bound
 
     def poll(self):
         self.c.execute("UPDATE dispatch_control SET heartbeat=now() WHERE singleton")
@@ -276,7 +372,7 @@ class Game:
         check_idle()
         client = MCP(self.url)
         if not launch:
-            verify_exit(client, self.job, self.filename)
+            verify_exit(client, self)
             check_idle()
         # The remote end checks the expected process in the interactive
         # session as well. Losing the desktop response must never replay the action.
@@ -323,14 +419,13 @@ class Game:
                         # FM can publish isLoaded before binding the club, date
                         # and file. Never issue a second load while they settle.
                         try:
+                            flow = client.read("get_game_flow_state")["data"]
+                            listing = client.read(
+                                "manage_save_game", {"operation": "list"}
+                            )["data"]
+                            target_save = self.target(listing)
                             check_file(
-                                self.job,
-                                self.filename,
-                                status,
-                                client.read("get_game_flow_state")["data"],
-                                client.read("manage_save_game", {"operation": "list"})[
-                                    "data"
-                                ],
+                                target_save, self.filename, status, flow, listing
                             )
                         except Blocked:
                             if not sent or mismatches >= 6:
@@ -340,7 +435,7 @@ class Game:
                             time.sleep(2)
                             continue
                         require(self.poll()["instance"] == target, "游戏进程已变化。")
-                        return f"已载入 {self.job['club']} · {self.job['day']}，自动续接保持暂停。"
+                        return f"已载入 {target_save['club']} · {target_save['day']}，自动续接保持暂停。"
                     if (
                         not sent
                         and not status.get("isLoaded")
@@ -349,15 +444,11 @@ class Game:
                         data = client.read("manage_save_game", {"operation": "list"})[
                             "data"
                         ]
-                        matches = [
-                            s for s in data["saves"] if s["fileName"] == self.filename
-                        ]
                         require(
-                            not data.get("isSaveLoaded")
-                            and len(matches) == 1
-                            and stamp(matches[0]) == self.job["save_stamp"],
-                            "FM27 已启动，正式存档与记录不一致，未自动载入。",
+                            not data.get("isSaveLoaded"),
+                            "FM27 已打开存档，未自动切换。",
                         )
+                        self.target(data)
                         check_idle()
                         supervised(client)
                         require(self.poll()["instance"] == target, "游戏进程已变化。")
@@ -410,7 +501,7 @@ class Game:
             if confirmed:
                 continue
             try:
-                args = verify_exit(client, self.job, self.filename, confirming=True)
+                args = verify_exit(client, self, confirming=True)
                 if not args:
                     continue
                 check_idle()

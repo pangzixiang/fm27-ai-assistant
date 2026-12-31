@@ -228,7 +228,7 @@ function Screen({ query, p, view, refresh, menuOpen }) {
           {home && gameDay && (
             <span>
               <CalendarDays size={16} />
-              游戏日 {gameDay}
+              {d.connection?.day ? "采集游戏日" : "档案游戏日"} {gameDay}
             </span>
           )}
           {view !== "goals" && (
