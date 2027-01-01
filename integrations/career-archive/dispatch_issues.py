@@ -2191,8 +2191,25 @@ def missing(messages, *, request=None, branch=None):
         if agreed_transfer_refusal(tool, op, value):
             problems.pop((tool, op, "Unverified", pid), None)
             continue
+        # Direct squad actions have no proposal. A lookup of their cached
+        # receipt is read-only and must not create a second incident.
+        unverified_move = (
+            tool == "move_player_squad"
+            and not pid
+            and status == "Unverified"
+            and value.get("submitted") is True
+            and args.get("operation")
+            in (
+                "available_youth",
+                "available_reserves",
+                "move_youth",
+                "move_reserves",
+                "promote_first_team",
+            )
+        )
         if (
             status in ("Failed", "TransportError", "UnknownOutcome", "PartialStopped")
+            or unverified_move
             or status == "Unverified"
             and pid
         ):
@@ -2245,7 +2262,13 @@ def missing(messages, *, request=None, branch=None):
             ):
                 req = None
             marker = pid or (req, player)
+            if unverified_move:
+                # A short ID and its scoped replay identify one write. Without an
+                # ID two separate submissions cannot be equated by player alone.
+                marker = (scoped_request(scope, args) or req or row["id"], player)
             key = (tool, op, symptom, marker)
+            if unverified_move and key in problems:
+                continue
             if (
                 isinstance(marker, tuple)
                 and len(marker) == 5

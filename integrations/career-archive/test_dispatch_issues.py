@@ -1172,6 +1172,94 @@ class Reports(unittest.TestCase):
             )
         self.assertFalse(missing(self.messages))
 
+    def test_squad_direct_writes_require_verified_results_after_submission(self):
+        tool = "move_player_squad"
+        receipt = {"ok": False, "status": "Unverified", "submitted": True}
+        for op in (
+            "available_youth",
+            "available_reserves",
+            "move_youth",
+            "move_reserves",
+            "promote_first_team",
+        ):
+            self.messages.clear()
+            args = {"operation": op, "player_id": 42}
+            if op.startswith("available_"):
+                args["availability_path"] = "Squad>Availability>45 minutes"
+            self.call(tool, args, receipt)
+            self.assertEqual(
+                list(missing(self.messages, **self.round_opts)),
+                [(tool, op, "Unverified")],
+            )
+            self.call(tool, args, receipt)
+            self.assertEqual(len(missing(self.messages, **self.round_opts)), 2)
+
+    def test_squad_rejections_and_reads_do_not_file_or_hide_menu_failures(self):
+        tool = "move_player_squad"
+        args = {"operation": "available_youth", "player_id": 42, "request_id": "q24"}
+        receipt = {"ok": False, "status": "Unverified"}
+        for submitted in (False, None, 1, "true"):
+            self.call(tool, args, dict(receipt, submitted=submitted))
+        self.call(tool, args, receipt)
+        self.call(tool, args, {"status": "Rejected", "submitted": False})
+        self.call(
+            "check_proposal", {"request_id": "q24"}, dict(receipt, submitted=True)
+        )
+        self.call("get_squad", {}, dict(receipt, submitted=True))
+        self.call(tool, dict(args, operation="list"), dict(receipt, submitted=True))
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        self.call(
+            tool,
+            args,
+            {
+                "ok": False,
+                "status": "Failed",
+                "submitted": False,
+                "message": "Could not execute 'available_youth': Action not found in menu.",
+            },
+        )
+        self.assertEqual(
+            list(missing(self.messages, **self.round_opts)),
+            [(tool, "available_youth", "Failed")],
+        )
+
+    def test_unverified_squad_writes_count_each_request_once(self):
+        tool = "move_player_squad"
+        args = {
+            "operation": "available_youth",
+            "player_id": 42,
+            "request_id": "q24",
+            "availability_path": "Squad>Youth>45 minutes",
+        }
+        rid = "a" * 32 + ".q24"
+        receipt = {
+            "ok": False,
+            "status": "Unverified",
+            "submitted": True,
+            "requestId": rid,
+            "requestSaveBranchKey": "main",
+        }
+        self.call(tool, args, receipt)
+        self.call("check_proposal", {"request_id": "q24"}, receipt)
+        self.call(tool, dict(args, request_id=rid), dict(receipt, journalReplay=True))
+        self.call(tool, dict(args, request_id="q25"), {"status": "Applied"})
+        ((message, info),) = missing(self.messages, **self.round_opts).values()
+        self.assertEqual(message, 1)
+        self.assertIn("player_id=42 request_id=q24", info)
+        self.call(
+            tool,
+            dict(args, request_id="q26"),
+            dict(receipt, requestId="a" * 32 + ".q26"),
+        )
+        self.assertEqual(len(missing(self.messages, **self.round_opts)), 2)
+        self.call(
+            "report_issue",
+            {"tool_name": tool, "title": "available_youth 42 q24"},
+            {"ok": True, "issueId": "abcdef0123"},
+        )
+        ((_, info),) = missing(self.messages, **self.round_opts).values()
+        self.assertIn("request_id=q26", info)
+
     def test_unavailable_contract_length_does_not_depend_on_a_later_offer(self):
         tool = "propose_contract_offer"
 
