@@ -173,6 +173,188 @@ def handled_messages(args, result, following, scope, branch):
     return False
 
 
+def same_json(observed, expected):
+    """A numbered option is not a boolean, even where Python compares them equal."""
+    return json.dumps(observed, sort_keys=True) == json.dumps(expected, sort_keys=True)
+
+
+def press_answer(action, scope, branch, *, applied):
+    """Return the visible choices for a fresh reply with a matching native result."""
+    tool, args, receipt = action
+    rid = scoped_request(scope, args)
+    chat = receipt.get("conversation")
+    if not (
+        tool == "respond_conversation"
+        and set(args)
+        == {"action", "option_index", "expected_conversation_key", "request_id"}
+        and args["action"] == "reply"
+        and type(args["option_index"]) is int
+        and 0 <= args["option_index"] < 5
+        and isinstance(args["expected_conversation_key"], str)
+        and re.fullmatch("[0-9A-F]{24}", args["expected_conversation_key"])
+        and rid
+        and isinstance(chat, dict)
+        and chat.get("saveBranchKey", branch) == branch
+        and chat.get("isActive") is True
+        and chat.get("conversationType") == chat.get("title") == "PlayerChat"
+        and isinstance(chat.get("conversationKey"), str)
+        and re.fullmatch("[0-9A-F]{24}", chat["conversationKey"])
+        and isinstance(chat.get("speaker"), str)
+        and chat["speaker"].strip()
+        and chat.get("promptText") == ""
+        and chat.get("transcriptTail") == []
+        and chat.get("canEndTalk") is True
+        and chat.get("canDelegateToAssistant") is False
+        and chat.get("availableGestures") == chat.get("targetGroups") == []
+        and isinstance(chat.get("options"), list)
+        and len(chat["options"]) == 5
+        and all(
+            isinstance(option, dict)
+            and type(option.get("index")) is int
+            and option["index"] == i
+            and option.get("isEnabled") is True
+            and isinstance(option.get("text"), str)
+            and option["text"].strip()
+            for i, option in enumerate(chat["options"])
+        )
+    ):
+        return None
+
+    # Match both layers of this native result. Extra recovery, replay or conflict
+    # metadata must not be mistaken for a fresh execution.
+    result = {
+        "ok": applied,
+        "status": "Applied" if applied else "Unverified",
+        "submitted": True,
+        "readbackUnsupported": False,
+        "message": (
+            "Submitted 'reply'; conversation continues (5 options)."
+            if applied
+            else "Submitted 'reply' but FM27 did not change the conversation state (5 options)."
+        ),
+    }
+    expected = {
+        **result,
+        "result": dict(result, readbackBefore="", readbackAfter=""),
+        "conversation": chat,
+        "requestId": rid,
+        "requestTool": tool,
+        "requestSaveBranchKey": branch,
+        "receiptSource": "execution",
+        "canRecheck": False,
+    }
+    if not applied:
+        expected["nextAction"] = "get_active_conversation"
+        expected["recovery"] = {
+            "code": "verify_in_game",
+            "tool": "get_active_conversation",
+            "arguments": {},
+            "resubmit": False,
+        }
+    texts = {option["text"].strip() for option in chat["options"]}
+    if len(texts) == 5 and same_json(receipt, expected):
+        return texts
+
+
+def explicit_press_followup(action, speaker, branch):
+    """Bind the prompt to the current speaker, not the list of other journalists."""
+    name, args, reply = action
+    screen = reply.get("data")
+    if not (
+        name == "get_screen_snapshot"
+        and args.get("section") == "text"
+        and set(args) <= {"section", "limit"}
+        and set(reply) == {"ok", "data"}
+        and reply["ok"] is True
+        and isinstance(screen, dict)
+        and screen.get("activeScreen") == "Messages"
+        and screen.get("saveBranchKey", branch) == branch
+        and screen.get("requestSaveBranchKey", branch) == branch
+        and screen.get("scope") == "screen"
+        and screen.get("scanTruncated") is False
+        and isinstance(screen.get("items"), list)
+        and all(
+            isinstance(row, dict)
+            and row.get("role") == "text"
+            and isinstance(row.get("text"), str)
+            for row in screen["items"]
+        )
+    ):
+        return False
+    rows = screen["items"]
+
+    def named(label):
+        return [row["text"] for row in rows if row.get("name") == label]
+
+    progress = named("FinishedText")
+    if (
+        named("MainTabText") != ["新闻发布会"]
+        or named("continue-text") != ["离开发布会"]
+        or len(progress) != 1
+    ):
+        return False
+    counts = re.fullmatch(r"媒体问题([1-9][0-9]?) ?\(共([1-9][0-9]?)条\)", progress[0])
+    if not counts or int(counts[1]) >= int(counts[2]):
+        return False
+    positions = [i for i, row in enumerate(rows) if row["text"] == "肢体语言"]
+    if len(positions) != 1 or positions[0] + 2 >= len(rows):
+        return False
+    label, mood, prompt = rows[positions[0] : positions[0] + 3]
+    return (
+        label.get("name") == mood.get("name") == prompt.get("name") == "text"
+        and mood["text"] == speaker
+        and type(prompt.get("tableId")) is int
+        and prompt["tableId"] > 0
+        and type(prompt.get("rowIndex")) is int
+        and prompt["rowIndex"] == 0
+        and sum(
+            row.get("tableId") == prompt["tableId"] and row.get("rowIndex") == 0
+            for row in rows
+        )
+        == 1
+        and re.fullmatch(r"公众希望你做出一个明确的回答。\s*\S.+[？?]", prompt["text"])
+        is not None
+    )
+
+
+def answered_press_followup(actions, index, scope, branch):
+    """Prove the follow-up was handled. The first reply remains Unverified."""
+    previous, uncertain, read, screen, answered = actions[index - 1 : index + 4]
+    before = press_answer(previous, scope, branch, applied=True)
+    current = press_answer(uncertain, scope, branch, applied=False)
+    after = press_answer(answered, scope, branch, applied=True)
+    if not (before and before == current and after and after.isdisjoint(before)):
+        return False
+
+    replies = previous, uncertain, answered
+    old, chat, new = (receipt["conversation"] for _, _, receipt in replies)
+    keys = [args["expected_conversation_key"] for _, args, _ in replies]
+    ids = [receipt["requestId"] for _, _, receipt in replies]
+    if not (
+        len(set(ids)) == 3
+        and len({*keys, new["conversationKey"]}) == 4
+        and keys[1:] == [old["conversationKey"], chat["conversationKey"]]
+        and old["speaker"] != chat["speaker"]
+        and same_json(chat, dict(old, speaker=chat["speaker"], conversationKey=keys[2]))
+        and uncertain[1]["option_index"] != answered[1]["option_index"]
+        and read[0] == "get_active_conversation"
+        and read[1] == {}
+        and same_json(read[2], {"ok": True, "data": chat})
+        and explicit_press_followup(screen, chat["speaker"], branch)
+    ):
+        return False
+    return not any(
+        scoped_request(scope, args) in ids
+        or receipt.get("requestId") in ids
+        or (
+            tool == "respond_conversation"
+            and args.get("expected_conversation_key") in keys
+        )
+        for i, (tool, args, receipt) in enumerate(actions)
+        if i not in (index - 1, index, index + 3)
+    )
+
+
 def dialog_execution(args, reply, scope, branch, *, submitted):
     """Only a fresh direct receipt can establish whether the button was pressed."""
     rid = scoped_request(scope, args)
@@ -338,9 +520,28 @@ def schema_refusal(tool, args, result):
 def paired_actions(messages):
     """Keep write boundaries even when Hermes compacted unrelated observation text."""
     calls, seen = {}, set()
+    actions, serial_runs = [], []
+    single = False
+    run = 0
     for row in messages:
         if row["role"] == "assistant":
-            for item in json.loads(row["tool_calls"] or "[]"):
+            items = json.loads(row["tool_calls"] or "[]")
+            # Reading the manual between observations does not touch FM27.
+            if (
+                not calls
+                and len(items) == 1
+                and items[0]["function"]["name"] == "skill_view"
+            ):
+                continue
+            # In-order returns alone do not show the answer was chosen after both reads.
+            single = (
+                len(items) == 1
+                and not calls
+                and items[0]["function"]["name"].startswith(PREFIX)
+            )
+            if not single:
+                run = 0
+            for item in items:
                 fn = item["function"]
                 if not fn["name"].startswith(PREFIX):
                     continue
@@ -367,6 +568,15 @@ def paired_actions(messages):
             continue
         pair = calls.pop(row["tool_call_id"], None)
         if not pair:
+            run = 0
+            single = False
+            if row["tool_name"] in (
+                PREFIX + "get_active_conversation",
+                PREFIX + "get_screen_snapshot",
+            ):
+                require(
+                    row["tool_call_id"] not in seen, "游戏观察回执重复，须查原请求。"
+                )
             # Status and save provenance are independently checked by verify_round.
             tool = row["tool_name"].removeprefix(PREFIX)
             require(
@@ -376,7 +586,12 @@ def paired_actions(messages):
         tool, args, important = pair
         require(row["tool_name"] == PREFIX + tool, "游戏调用与回执工具不符。")
         result = {}
-        if important or tool in ("check_proposal", "get_game_flow_state"):
+        if (
+            important
+            or tool
+            in ("check_proposal", "get_game_flow_state", "get_active_conversation")
+            or (tool == "get_screen_snapshot" and args.get("section") == "text")
+        ):
             try:
                 result = unpack(row["content"] or "")
             except (ValueError, TypeError, AttributeError, IndexError):
@@ -384,9 +599,13 @@ def paired_actions(messages):
             if not isinstance(result, dict):
                 result = {}
             require(result or not important, f"{tool} 回执不完整，须查原请求。")
-        yield tool, args, result
+        run = run + 1 if single else 0
+        serial_runs.append(run)
+        single = False
+        actions.append((tool, args, result))
     for tool, _, important in calls.values():
         require(not important, f"{tool} 尚无回执，禁止重发。")
+    return actions, serial_runs
 
 
 def verified_timeout(tool, rid, scope, branch, following):
@@ -441,7 +660,7 @@ def verify_completed_writes(messages, request, branch, final_branch):
     )
     pending = {}
     requests = {}
-    actions = list(paired_actions(messages))
+    actions, serial_runs = paired_actions(messages)
     last_save = max(
         (
             i
@@ -604,7 +823,7 @@ def verify_completed_writes(messages, request, branch, final_branch):
         if (
             status == "Unverified"
             and not proposal
-            and result.get("submitted") is not False
+            and (result.get("submitted") is not False or tool == "respond_conversation")
         ):
             require(
                 rid
@@ -618,6 +837,15 @@ def verify_completed_writes(messages, request, branch, final_branch):
                             scope,
                             actual,
                         )
+                    )
+                    or (
+                        tool == "respond_conversation"
+                        and actual
+                        and actual == branch == final_branch
+                        and 0 < index
+                        and index + 3 < last_save < len(actions)
+                        and serial_runs[index + 3] >= 5
+                        and answered_press_followup(actions, index, scope, actual)
                     )
                     or (
                         tool == "advance_game"

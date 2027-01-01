@@ -287,6 +287,248 @@ class ProofTests(unittest.TestCase):
             messages, "fm27-site-" + "a" * 32, START["branch"], START["branch"]
         )
 
+    def test_press_follow_up_requires_distinct_ordered_evidence(self):
+        tool = "respond_conversation"
+        scope = "a" * 32 + "."
+        a, b, c, d = (letter * 24 for letter in "ABCD")
+
+        def state(key, speaker, question):
+            return {
+                "conversationKey": key,
+                "isActive": True,
+                "conversationType": "PlayerChat",
+                "title": "PlayerChat",
+                "speaker": speaker,
+                "promptText": "",
+                "transcriptTail": [],
+                "availableGestures": [],
+                "targetGroups": [],
+                "canDelegateToAssistant": False,
+                "canEndTalk": True,
+                "options": [
+                    {"index": i, "text": f"{question}回答{i}", "isEnabled": True}
+                    for i in range(5)
+                ],
+            }
+
+        before = state(b, "积极", "原题")
+        follow_up = state(c, "略微积极", "原题")
+        after = state(d, "略微积极", "新题")
+
+        def reply(n, expected, slot, current, applied=True, *, rid=None, **changes):
+            rid = rid or f"q{n}"
+            args = {
+                "request_id": rid,
+                "expected_conversation_key": expected,
+                "action": "reply",
+                "option_index": slot,
+            }
+            result = {
+                "ok": applied,
+                "status": "Applied" if applied else "Unverified",
+                "submitted": True,
+                "readbackUnsupported": False,
+                "message": (
+                    "Submitted 'reply'; conversation continues (5 options)."
+                    if applied
+                    else "Submitted 'reply' but FM27 did not change the conversation state (5 options)."
+                ),
+            }
+            receipt = dict(
+                result,
+                result=dict(result, readbackBefore="", readbackAfter=""),
+                requestId=scope + rid,
+                requestSaveBranchKey=START["branch"],
+                requestTool=tool,
+                receiptSource="execution",
+                canRecheck=False,
+                conversation=current,
+            )
+            if not applied:
+                receipt.update(
+                    nextAction="get_active_conversation",
+                    recovery={
+                        "code": "verify_in_game",
+                        "tool": "get_active_conversation",
+                        "arguments": {},
+                        "resubmit": False,
+                    },
+                )
+            return pair(n, tool, args, **(receipt | changes))
+
+        def screen(rows, *, table=2, index=0, duplicate=False, **extra):
+            items = [
+                {"name": name, "role": "text", "text": text} for name, text in rows
+            ]
+            items[-1].update(tableId=table, rowIndex=index)
+            if duplicate:
+                items.append(dict(items[-1], text="你期待下场比赛吗？"))
+            return pair(
+                4,
+                "get_screen_snapshot",
+                {"section": "text", "limit": 60},
+                data={
+                    "activeScreen": "Messages",
+                    "scope": "screen",
+                    "items": items,
+                    "matched": len(items),
+                    "nextOffset": None,
+                    "scanTruncated": False,
+                    **extra,
+                },
+            )
+
+        rows = [
+            (None, "新闻发布会"),
+            (None, "新闻发布室"),
+            (None, "新闻记者"),
+            ("FinishedText", "媒体问题3 (共6条)"),
+            ("continue-text", "离开发布会"),
+            ("MainTabText", "新闻发布会"),
+            ("text", "肢体语言"),
+            ("text", follow_up["speaker"]),
+            ("text", "公众希望你做出一个明确的回答。 你觉得进攻更重要吗？"),
+        ]
+        initial = reply(1, a, 1, before)
+        pending = reply(2, b, 2, follow_up, False)
+        observed = pair(3, "get_active_conversation", data=follow_up)
+        text = screen(rows)
+        answer = reply(5, c, 1, after)
+        save = pair(
+            6,
+            "manage_save_game",
+            {"operation": "save", "request_id": "save"},
+            status="Applied",
+            submitted=True,
+            requestId=scope + "save",
+        )
+        start = initial + pending
+        reads = observed + text
+        prefix = start + reads
+        self.verify_writes(prefix + answer + save)
+
+        # round_messages includes the request to read a manual, but no non-FM results.
+        def external(n, name):
+            return [
+                {
+                    "role": "assistant",
+                    "tool_calls": json.dumps([{"id": n, "function": {"name": name}}]),
+                }
+            ]
+
+        self.verify_writes(
+            start
+            + observed
+            + external(7, "skill_view")
+            + text
+            + external(8, "skill_view")
+            + answer
+            + save
+        )
+        with self.assertRaises(proof.Blocked):
+            self.verify_writes(prefix + answer)
+        with self.assertRaises(proof.Blocked):
+            verify_completed_writes(
+                prefix + answer + save,
+                "fm27-site-" + "a" * 32,
+                START["branch"],
+                END["branch"],
+            )
+
+        # Interleaved calls can return in the right order without proving causality.
+        def parallel(left, right):
+            return left[:1] + right[:1] + left[1:] + right[1:]
+
+        wrong = pair(
+            3, "get_active_conversation", data=dict(follow_up, options=after["options"])
+        )
+        invalid = pair(3, "get_active_conversation", data=dict(follow_up, isActive=1))
+        recovery = dict(proof.unpack(pending[1]["content"])["recovery"], resubmit=0)
+        bad_flag = reply(2, b, 2, follow_up, False, recovery=recovery)
+        same_reaction = dict(before, speaker=follow_up["speaker"])
+        other_options = dict(before, options=after["options"])
+        same_options = dict(after, options=before["options"])
+        tail = reads + answer
+        for label, chain in (
+            ("no prior state", pending + tail),
+            ("no readback", start + text + answer),
+            ("no screen", start + observed + answer),
+            ("no answer", prefix),
+            ("wrong order", start + text + observed + answer),
+            ("overlapping reads", start + parallel(observed, text) + answer),
+            ("answer already issued", start + observed + parallel(text, answer)),
+            ("wrong readback", start + wrong + text + answer),
+            ("duplicate read", prefix + answer + wrong[1:]),
+            ("duplicate text", prefix + answer + text[1:]),
+            (
+                "other operation",
+                start + observed + external(7, "terminal") + text + answer,
+            ),
+            (
+                "missing native receipt",
+                initial
+                + reply(2, b, 2, follow_up, False, submitted=False, result=None)
+                + tail,
+            ),
+            ("invalid readback flag", start + invalid + text + answer),
+            ("invalid recovery flag", initial + bad_flag + tail),
+            ("unchanged reaction", reply(1, a, 1, same_reaction) + pending + tail),
+            ("different options", reply(1, a, 1, other_options) + pending + tail),
+            ("wrong initial key", initial + reply(2, a, 2, follow_up, False) + tail),
+            (
+                "foreign scope",
+                initial
+                + reply(2, b, 2, follow_up, False, requestId="b" * 32 + ".q2")
+                + tail,
+            ),
+            ("old answer key", prefix + reply(5, b, 1, after)),
+            ("same slot", prefix + reply(5, c, 2, after)),
+            ("noninteger slot", prefix + reply(5, c, True, after)),
+            ("unknown slot", prefix + reply(5, c, 6, after)),
+            ("still same options", prefix + reply(5, c, 1, same_options)),
+            ("no new key", prefix + reply(5, c, 1, dict(after, conversationKey=c))),
+            ("reused request", prefix + reply(5, c, 1, after, rid="q2")),
+            ("executed twice", prefix + answer + reply(7, c, 1, after, rid="q5")),
+        ):
+            with self.subTest(label=label), self.assertRaises(proof.Blocked):
+                self.verify_writes(chain + save)
+
+        # A changed reaction, a different answer and a later save alone prove nothing.
+        for label, snapshot in (
+            ("no question", screen(rows[:-1])),
+            ("no follow-up", screen(rows[:-1] + [("text", "你觉得进攻更重要吗？")])),
+            ("no progress", screen(rows[:3] + rows[4:])),
+            ("no exit", screen(rows[:4] + rows[5:])),
+            ("no press tab", screen(rows[:5] + rows[6:])),
+            ("missing reaction", screen(rows[:-2] + rows[-1:])),
+            ("no question table", screen(rows, table=None)),
+            ("wrong question row", screen(rows, index=1)),
+            ("conflicting question", screen(rows, duplicate=True)),
+            ("foreign branch", screen(rows, saveBranchKey="other")),
+        ):
+            with self.subTest(screen=label), self.assertRaises(proof.Blocked):
+                self.verify_writes(start + observed + snapshot + answer + save)
+
+        for change in (
+            {"receiptSource": "cached"},
+            {"journalReplay": True},
+            {"requestSaveBranchKey": "foreign"},
+            {"requestTool": "respond_dialog"},
+            {"submitted": False},
+            {"result": {"submitted": False}},
+            {"readbackUnsupported": True},
+        ):
+            for n, chain in (
+                (1, reply(1, a, 1, before, **change) + pending + tail),
+                (2, initial + reply(2, b, 2, follow_up, False, **change) + tail),
+                (5, prefix + reply(5, c, 1, after, **change)),
+            ):
+                with (
+                    self.subTest(call=n, change=change),
+                    self.assertRaises(proof.Blocked),
+                ):
+                    self.verify_writes(chain + save)
+
     def test_refreshed_dialog_needs_its_own_confirmed_answer(self):
         tool = "respond_dialog"
         old, new = "A" * 24, "B" * 24
