@@ -10,6 +10,7 @@
 - [归档 CI](https://github.com/pangzixiang/fm27-ai-assistant/actions/runs/53061478872) 通过。Shawn 的 %LOCALAPPDATA%/FM27-Career-Backups/fm27-report104 留有两份备份和移出游戏目录的 QA 副本。工单仅新增本单 resolved，原报告、索引与分支 pauseOnFault 保留。徐杰所在 Hermes 容器实读新版技能、BRAIN 与 BUGS，纠正先前的“正常菜单拒绝”，移除对应活跃项，保留 STATE、GOALS、配置和其他定制。旧文件在 /opt/fm27-report104/hermes-before。
 - Steam 重载正式档，进程 20764，Portal、Daily、无必回、活动工单或提案，OLED black0。最近比赛仍为 08-04 客场 1–0 塞维利亚。两份原件时间、大小及与备份的四个 SHA-256 已核实，正式档 41 人，戈米斯仍在一线队。网页、游戏、Hermes 实际深度查询和简报均为本次正式保存，三套战术、首发 11 人编号及双阶段位置、替补 12 人顺序一致。未在正式档更改参赛设置、推进或代为保存。
 - 重启后网页游戏状态一度滞后，随后 running、online 均真。徐杰原聊天显示 fm27 0 个工具、failed。仅对空闲原会话调用一次 reload.mcp，返回 mcp_servers_unavailable。随后独立实读 fm27 50、gamepc 7、DeepSeek-Flash、transport ready，dispatcher --probe 返回 gateway ready、2035-08-18。保留接手时的自动停派，enabled=false、revision 1148，原第 247 轮 queued，来源 697，无代次或新准入。原交班 continue 未改，没有代发消息或恢复派发。下次获准后从助教站恢复原队列，再查戈米斯资格与负荷，不重放旧 q24。
+- 玩家随后明确要求恢复。重新核实正式档与覆盖备份的四个哈希、原进程 20764、三套战术、11 人双阶段位置和编号、12 人替补顺序及同次深度简报。原聊天 fm27 50、gamepc 7、transport ready，派发探测 ready。北京时间 08:40:26 助教站仅恢复一次，事件 1459。08:40:35 事件 1462 进入第 247 轮，revision 1152，原请求唯一准入 698、代次 883。140045 不含旧工单，沿用 DeepSeek-Flash。140055、140057、140059、140061 核对同一进程、原档 AS罗马 2035-08-18、本轮范围、full_auto、赛前自动检查点关闭及 Daily。140065、140067、140068 已读收件箱、转会与合同及报名。08:41 仍在执行，OLED black1，未核这轮结束和下一次正式保存。
 
 ## 2027-01-01 主帅面试逐队复查、意甲报名工单 ec70cab9d2 与第 241 轮
 
