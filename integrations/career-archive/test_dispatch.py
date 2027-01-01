@@ -208,6 +208,136 @@ class ProofTests(unittest.TestCase):
             messages, "fm27-site-" + "a" * 32, START["branch"], START["branch"]
         )
 
+    def test_refreshed_dialog_needs_its_own_confirmed_answer(self):
+        tool = "respond_dialog"
+        old, new = "A" * 24, "B" * 24
+        modal = {
+            "isOpen": True,
+            "title": "确认微调",
+            "body": "继续执行微调吗？",
+            "dialogKey": new,
+            "buttons": ["是", "否"],
+            "primaryLabel": "是",
+            "secondaryLabel": "否",
+        }
+        flow = dict(
+            status(START),
+            isDuringMatch=True,
+            matchId="game-1",
+            stage="Dialog",
+            activeDialog=modal,
+            isProcessing=False,
+            isSaving=False,
+        )
+        closed = dict(flow, stage="MatchDay", activeDialog=None)
+        scope = "a" * 32 + "."
+        initial = {
+            "request_id": "first",
+            "expected_dialog_key": old,
+            "action": "primary",
+            "expected_title": modal["title"],
+        }
+        fresh = dict(initial, request_id="second", expected_dialog_key=new)
+        direct = {
+            "requestTool": tool,
+            "requestSaveBranchKey": START["branch"],
+            "receiptSource": "execution",
+            "canRecheck": False,
+            "readbackUnsupported": False,
+        }
+        refusal = dict(
+            direct,
+            requestId=scope + "first",
+            status="Stale",
+            ok=False,
+            submitted=False,
+            flowState=flow,
+        )
+        success = dict(
+            direct,
+            requestId=scope + "second",
+            status="Applied",
+            ok=True,
+            submitted=True,
+            flowState=closed,
+            readbackAfter="Closed",
+            readbackBefore="确认微调 (body=继续执行微调吗？, buttons=是/否)",
+        )
+        refused = pair(1, tool, initial, **refusal)
+        answered = pair(2, tool, fresh, **success)
+        observed = pair(3, "get_game_flow_state", transient=False, data=flow)
+        save = pair(4, "manage_save_game", {"operation": "save"})
+        self.verify_writes(refused + answered + save)
+        self.verify_writes(refused + observed + answered + save)
+        self.verify_writes(
+            refused
+            + pair(2, tool, dict(fresh, request_id=scope + "second"), **success)
+            + save
+        )
+        for change in (
+            {"submitted": True},
+            {"submitted": None},
+            {"submitted": 0},
+            {"ok": True},
+            {"steps": [{"submittedToGame": True}]},
+            {"receiptSource": "cached"},
+            {"journalReplay": True},
+            {"result": {"submitted": True}},
+            {"requestId": "b" * 32 + ".first"},
+            {"requestSaveBranchKey": "foreign"},
+            {"requestTool": "respond_conversation"},
+            {"flowState": None},
+            {"flowState": dict(flow, activeDialog=dict(modal, dialogKey=old))},
+            {"flowState": dict(flow, activeDialog=dict(modal, primaryLabel="取消"))},
+        ):
+            with self.subTest(refusal=change), self.assertRaises(proof.Blocked):
+                self.verify_writes(
+                    pair(1, tool, initial, **(refusal | change)) + answered + save
+                )
+        for change in (
+            {"submitted": False},
+            {"readbackAfter": "Open"},
+            {"readbackBefore": "other"},
+            {"flowState": dict(closed, matchId="another")},
+            {"flowState": flow},
+            {"requestId": scope + "first"},
+            {"receiptSource": "journal"},
+            {"status": "Unverified"},
+        ):
+            with self.subTest(answer=change), self.assertRaises(proof.Blocked):
+                self.verify_writes(
+                    refused + pair(2, tool, fresh, **(success | change)) + save
+                )
+        for rows in (
+            refused + save,
+            refused + answered[:1] + save,
+            refused + save + answered,
+            refused
+            + pair(5, "get_game_flow_state", transient=False, data=closed)
+            + answered
+            + save,
+            refused
+            + pair(5, "advance_game", status="Applied", submitted=True)
+            + answered
+            + save,
+            refused + pair(5, tool, fresh, **success) + answered + save,
+            refused
+            + pair(2, tool, dict(fresh, expected_dialog_key=old), **success)
+            + save,
+            refused + pair(2, tool, dict(fresh, action="secondary"), **success) + save,
+            refused + answered + save + pair(6, tool, status="Applied", submitted=True),
+            pair(
+                1,
+                "propose_batch",
+                initial,
+                **dict(refusal, requestTool="propose_batch"),
+            )
+            + answered
+            + save,
+        ):
+            with self.assertRaises(proof.Blocked):
+                self.verify_writes(rows)
+
     def test_query_and_intermediate_wait_cannot_replace_final_receipt(self):
         tool = "propose_batch"
         branch = START["branch"]

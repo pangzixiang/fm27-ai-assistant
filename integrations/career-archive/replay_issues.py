@@ -1,4 +1,4 @@
-"""Compare dispatcher decisions on a fixed range of closed jobs, without contacting FM27."""
+"""Compare dispatcher decisions on a fixed range of terminal admissions, without contacting FM27."""
 
 import argparse
 import json
@@ -223,7 +223,14 @@ def main():
         action="store_true",
         help="Check write receipts before handoff, separately from automatic bug reports.",
     )
+    parser.add_argument(
+        "--include-blocked",
+        action="store_true",
+        help="Also audit the final blocked job if its original admission has ended.",
+    )
     args = parser.parse_args()
+    if args.include_blocked and not args.audit_writes:
+        parser.error("--include-blocked requires --audit-writes")
     if not 1 <= args.first <= args.last:
         parser.error("expected 1 <= first <= last")
     with psycopg.connect(row_factory=dict_row, connect_timeout=6) as conn:
@@ -234,9 +241,10 @@ def main():
                       count(e.id) AS issues
                FROM dispatch_jobs j LEFT JOIN dispatch_events e
                     ON e.job=j.id AND e.kind='issue'
-               WHERE j.id BETWEEN %s AND %s AND j.phase IN ('finished','done')
+               WHERE j.id BETWEEN %s AND %s
+                 AND (j.phase IN ('finished','done') OR (j.phase='blocked' AND j.id=%s))
                GROUP BY j.id ORDER BY j.id""",
-            (args.first, args.last),
+            (args.first, args.last, args.last if args.include_blocked else None),
         ).fetchall()
     require(len(jobs) == args.last - args.first + 1, "范围内有缺失或未结束的轮次。")
     with ledger() as db:

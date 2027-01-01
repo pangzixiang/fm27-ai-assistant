@@ -173,6 +173,141 @@ def handled_messages(args, result, following, scope, branch):
     return False
 
 
+def dialog_execution(args, reply, scope, branch, *, submitted):
+    """Only a fresh direct receipt can establish whether the button was pressed."""
+    rid = scoped_request(scope, args)
+    flow = reply.get("flowState")
+    if (
+        rid
+        and rid == reply.get("requestId")
+        and reply.get("requestTool") == "respond_dialog"
+        and reply.get("receiptSource") == "execution"
+        and reply.get("canRecheck") is False
+        and reply.get("submitted") is submitted
+        and reply.get("ok") is submitted
+        and reply.get("status") == ("Applied" if submitted else "Stale")
+        and reply.get("readbackUnsupported") is False
+        and not any(
+            reply.get(k)
+            for k in (
+                "proposalId",
+                "steps",
+                "journalReplay",
+                "flowStateNeedsRefresh",
+                "submittedToGame",
+                "transient",
+                "reopened",
+                "result",
+                "alreadyConfigured",
+                "error",
+                "reason",
+            )
+        )
+        and isinstance(flow, dict)
+        and branch
+        and reply.get("requestSaveBranchKey") == flow.get("saveBranchKey") == branch
+        and reply.get("saveBranchKey", branch) == branch
+    ):
+        return flow
+
+
+def refreshed_dialog(args, stale, following, scope, branch):
+    """A rejected old key and a separately verified answer to the refreshed dialog."""
+    before = dialog_execution(args, stale, scope, branch, submitted=False)
+    dialog = before and before.get("activeDialog")
+    old_key = args.get("expected_dialog_key")
+    if not (
+        isinstance(dialog, dict)
+        and before.get("stage") == "Dialog"
+        and dialog.get("isOpen") is True
+        and isinstance(old_key, str)
+        and re.fullmatch(r"[0-9A-F]{24}", old_key)
+        and isinstance(dialog.get("dialogKey"), str)
+        and re.fullmatch(r"[0-9A-F]{24}", dialog["dialogKey"])
+        and old_key != dialog["dialogKey"]
+        and isinstance(dialog.get("title"), str)
+        and dialog["title"].strip()
+        and args.get("expected_title") == dialog["title"]
+        and isinstance(dialog.get("body"), str)
+        and isinstance(dialog.get("buttons"), list)
+        and dialog["buttons"]
+        and all(isinstance(b, str) and b for b in dialog["buttons"])
+        and stale.get("readbackBefore") is None
+        and stale.get("readbackAfter") is None
+    ):
+        return False
+
+    action = args.get("action")
+    if action == "button_label":
+        label = args.get("button_label")
+    elif action in ("primary", "secondary", "cancel") and "button_label" not in args:
+        label = dialog.get(action + "Label")
+    else:
+        return False
+    if (
+        not isinstance(label, str)
+        or not label.strip()
+        or dialog["buttons"].count(label) != 1
+    ):
+        return False
+
+    def same_context(flow):
+        return (
+            isinstance(flow, dict)
+            and flow.get("isLoaded") is True
+            and flow.get("isSaving") is False
+            and flow.get("isProcessing") is False
+            and flow.get("saveBranchKey") == branch
+            and type(flow.get("isDuringMatch")) is bool
+            and flow["isDuringMatch"] is before.get("isDuringMatch")
+            and all(
+                isinstance(flow.get(k), str) and flow[k].strip()
+                for k in ("currentDate", "clubName")
+            )
+            and (
+                not flow["isDuringMatch"]
+                or (isinstance(flow.get("matchId"), str) and flow["matchId"].strip())
+            )
+            and all(
+                flow.get(k) == before.get(k)
+                for k in ("currentDate", "clubName", "matchId", "matchPeriod")
+            )
+        )
+
+    if not same_context(before):
+        return False
+    for name, params, reply in following:
+        if name == "get_game_flow_state":
+            current = reply.get("data")
+            if not (
+                reply.get("ok") is True
+                and reply.get("transient") is False
+                and same_context(current)
+                and current.get("stage") == "Dialog"
+                and current.get("activeDialog") == dialog
+            ):
+                return False
+            continue
+        if name != "respond_dialog":
+            return False
+        after = dialog_execution(params, reply, scope, branch, submitted=True)
+        return (
+            same_context(after)
+            and reply["requestId"] != stale["requestId"]
+            and params.get("expected_dialog_key") == dialog["dialogKey"]
+            and params.get("expected_title") == dialog["title"]
+            and action == params.get("action")
+            and args.get("button_label") == params.get("button_label")
+            and reply.get("readbackBefore")
+            == f"{dialog['title']} (body={dialog['body']}, buttons={'/'.join(dialog['buttons'])})"
+            and reply.get("readbackAfter") == "Closed"
+            and isinstance(after.get("stage"), str)
+            and after["stage"] not in ("", "Dialog")
+            and after.get("activeDialog") is None
+        )
+    return False
+
+
 def no_match_effect(result):
     return (
         result.get("ok") is False
@@ -401,11 +536,24 @@ def verify_completed_writes(messages, request, branch, final_branch):
                 recorded not in requests or requests[recorded] == (tool, args),
                 "同一请求号对应不同游戏操作。",
             )
+            if tool == "respond_dialog" and result.get("receiptSource") == "execution":
+                require(recorded not in requests, "同一弹窗请求出现重复执行回执。")
             requests[recorded] = (tool, args)
         require(
             result.get("reason") != "RequestIdConflict",
             "游戏请求号发生冲突，请核对原操作。",
         )
+        if status == "Stale" and tool == "respond_dialog":
+            # This accounts only for the original non-click. The new request still
+            # goes through all ordinary write, identity and final save checks.
+            require(
+                index < last_save
+                and refreshed_dialog(
+                    args, result, actions[index + 1 : last_save], scope, actual
+                ),
+                "弹窗已变化，未核实原操作未提交及新弹窗已关闭，请查原号。",
+            )
+            continue
         if status in ("Processing", "Queued"):
             require(
                 proposal
