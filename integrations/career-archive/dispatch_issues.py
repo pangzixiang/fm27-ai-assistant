@@ -758,6 +758,67 @@ def locked_registration_rules(step, initial, final, roster):
     )
 
 
+def editable_registration_after_portal(trail, scope, branch):
+    """A mandatory list returns to Inbox, then reopens via the manager portal."""
+    if len(trail) < 8:
+        return None
+    edit, applied, start, check, seen, answer, navigation, read = list(trail)[-8:]
+    competition = edit[1].get("expected_competition")
+    requested = edit[1].get("player_ids")
+    if not (
+        portal_navigation(navigation)
+        and seen[0] == "get_game_flow_state"
+        and seen[2].get("transient") is False
+        and isinstance(seen[2].get("stateEpoch"), str)
+        and seen[2]["stateEpoch"]
+        and edit[1].get("operation") == "register"
+        and isinstance(competition, str)
+        and competition
+        and isinstance(requested, str)
+    ):
+        return None
+
+    change = registration_step(edit, applied, scope, branch, "Applied")
+    proof = registration_receipt([start, check, seen, answer, read], scope, branch)
+    roster = full_registration_roster(read, competition, pending=False)
+    if not change or not proof or not roster:
+        return None
+    page = read[2]["data"]
+    if not (
+        edit[2]["proposalId"] != start[2]["proposalId"]
+        and change.get("readbackAfter")
+        and change["readbackAfter"] == check[2]["steps"][0].get("readbackAfter")
+        and deadline_flow(
+            seen[2]["data"],
+            answer[2]["flowState"],
+            branch,
+            blocker="MustRespondMessage",
+        )
+        and page.get("isWindowOpen") is True
+        and page.get("canConfirm") is True
+        and page.get("hasMadeChanges") is False
+        and page.get("rules")
+        and not page.get("note")
+    ):
+        return None
+
+    # Both snapshots match the complete reopened selection. Removing exactly
+    # the requested additions must reproduce the unedited draft, in ID order.
+    selected = [str(i) for i in sorted(roster) if roster[i]["isRegistered"]]
+    additions = requested.split(",")
+    added = set(additions)
+    original = ",".join(i for i in selected if i not in added)
+    if (
+        len(added) == len(additions)
+        and added.issubset(selected)
+        and type(page.get("registeredPlayersCount")) is int
+        and page["registeredPlayersCount"] == len(selected)
+        and change.get("readbackBefore") == f"draft {competition} [{original}]"
+    ):
+        key, message, ids = proof
+        return key, message, [*ids, edit[2]["requestId"]]
+
+
 def locked_registration(trail, scope, branch):
     """The mandatory message closed the editor after an explicit addition."""
     if len(trail) < 8:
@@ -2100,7 +2161,9 @@ def missing(messages, *, request=None, branch=None):
                     if previous:
                         confirmed.append(previous)
                 elif args.get("section") == "registration":
-                    proof = locked_registration(trail, scope, branch)
+                    proof = locked_registration(
+                        trail, scope, branch
+                    ) or editable_registration_after_portal(trail, scope, branch)
                     if proof:
                         confirmed.append(proof)
                     else:

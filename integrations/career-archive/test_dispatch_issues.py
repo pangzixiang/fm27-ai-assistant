@@ -2230,6 +2230,154 @@ class Reports(unittest.TestCase):
             missing(self.messages, **self.round_opts),
         )
 
+    def edited_deadline_registration(self):
+        # The mandatory reply returns to Inbox. The league editor remains
+        # open for changes after a trip to Portal, unlike a locked cup list.
+        self.locked_registration()
+        rows, self.messages = self.messages[2:], []  # No contiguous initial read.
+        competition = "意大利足球甲级联赛"
+        added = [25, 3, 20, 10, 22, 7]
+        selected = range(1, 26)
+        old = ",".join(str(i) for i in selected if i not in added)
+        draft = f"draft {competition} [{','.join(map(str, selected))}]"
+        rules = [
+            "报名人数下限: 25/15 最少 (OK)",
+            "报名人数上限: 25/25 最多 (OK)",
+            "国内培养青训: 8/8 最少 (OK)",
+            "俱乐部青训: 7/4 最少 (OK)",
+            "所有球员:  (NOT MET)",
+        ]
+        snapshot = (
+            f"{draft}, allRulesMet=False, canConfirm=True, "
+            f"selected=25/41, rules=[{'; '.join(rules)}]"
+        )
+        for call, reply in zip(rows[::2], rows[1::2], strict=True):
+            fn = json.loads(call["tool_calls"])[0]["function"]
+            name = fn["name"].removeprefix(PREFIX)
+            args = json.loads(fn["arguments"])
+            result = json.loads(json.loads(reply["content"])["result"])
+            if args.get("operation") == "register":
+                args.update(
+                    player_ids=",".join(map(str, added)),
+                    expected_competition=competition,
+                )
+            elif args.get("operation") == "confirm":
+                del args["expected_competition"]
+            elif name == "check_proposal":
+                result["steps"][0].update(
+                    readbackBefore=f"draft {competition} [{old}]"
+                    if result["status"] == "Applied"
+                    else draft,
+                    readbackAfter=snapshot,
+                )
+            elif name == "get_registration_and_numbers":
+                page = result["data"]
+                page.update(
+                    competitionName=competition,
+                    registeredPlayersCount=25,
+                    canConfirm=True,
+                    isWindowOpen=True,
+                    rules=rules,
+                    additionalRules=[
+                        "在2035-1-1时年龄未超过21岁的球员无需注册即可参赛。",
+                        "如果无法达到最低要求，就要在球队选择中留出空位。",
+                        "还能再选入0名球员。",
+                        "自由转会球员可以在任何时候注册。",
+                    ],
+                )
+                for player in page["players"]:
+                    registered = player["playerId"] in selected
+                    player.update(isRegistered=registered, isEligible=registered)
+            self.call(name, args, result)
+
+    def test_edited_deadline_registration_matches_reopened_editable_roster(self):
+        self.edited_deadline_registration()
+        for end in (8, 10, 12, 14):
+            self.assertTrue(missing(self.messages[:end], **self.round_opts))
+        self.assertTrue(missing(self.messages[4:], **self.round_opts))
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        self.change_field(4, "expected_competition", "意大利足球甲级联赛")
+        self.assertFalse(missing(self.messages, **self.round_opts))
+
+    def test_edited_deadline_registration_rejects_conflicting_evidence(self):
+        for row, field, value in (
+            (0, "operation", "unregister"),
+            (0, "expected_competition", "Cup"),
+            (0, "player_ids", "25,3,20,10,22,7,3"),
+            (0, "player_ids", "25,3,20,10,22,7,26"),
+            (0, "player_ids", "25,3,20,10,22,8"),
+            (0, "player_ids", ""),
+            (1, "saveBranchKey", "other"),
+            (3, "steps.0.submittedToGame", False),
+            (3, "steps.0.readbackBefore", "draft 意大利足球甲级联赛 [1,2]"),
+            (3, "steps.0.readbackAfter", "different"),
+            (4, "expected_competition", "Cup"),
+            (7, "requestId", "wrong"),
+            (7, "steps.0.readbackAfter", ""),
+            (9, "data.mustRespondCount", 0),
+            (9, "data.blockers.1.kind", "TransferOffer"),
+            (9, "transient", True),
+            (9, "stateEpoch", ""),
+            (10, "expected_dialog_key", "other"),
+            (11, "flowState.mustRespondCount", 1),
+            (11, "flowState.activeScreen", "Registration"),
+            (12, "screen", "squad"),
+            (13, "data.pageReady", False),
+            (13, "data.navigated", False),
+            (14, "allow_navigation", False),
+            (15, "data.hasMadeChanges", None),
+            (15, "data.hasMadeChanges", True),
+            (15, "data.hasUnconfirmedChanges", None),
+            (15, "data.hasUnconfirmedChanges", True),
+            (15, "data.canConfirm", False),
+            (15, "data.isWindowOpen", False),
+            (15, "data.registeredPlayersCount", 24),
+            (15, "data.competitionName", "Cup"),
+            (15, "data.players.24.isRegistered", False),
+            (15, "data.players.25.playerId", 25),
+            (15, "data.rules.2", "国内培养青训: 7/8 最少 (OK)"),
+            (15, "data.allRulesMet", True),
+            (15, "data.note", "Incomplete roster"),
+        ):
+            with self.subTest(row=row, field=field, value=value):
+                self.edited_deadline_registration()
+                self.change_field(row, field, value)
+                self.assertTrue(missing(self.messages, **self.round_opts))
+        self.edited_deadline_registration()
+        for row in (3, 7):
+            self.change_field(row, "steps.0.readbackAfter", "")
+        self.assertTrue(missing(self.messages, **self.round_opts))
+
+    def test_edited_deadline_registration_requires_serial_unique_actions(self):
+        self.edited_deadline_registration()
+        self.call("advance_game", {}, {"status": "Applied"})
+        self.messages = self.messages[:12] + self.messages[-2:] + self.messages[12:-2]
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        for req in ("edit", "final", "again"):
+            self.edited_deadline_registration()
+            self.call("respond_dialog", {"request_id": req}, {"status": "Applied"})
+            self.assertTrue(missing(self.messages, **self.round_opts), req)
+        self.edited_deadline_registration()
+        for row, key in (
+            (1, "proposalId"),
+            (2, "proposal_id"),
+            (3, "proposalId"),
+            (3, "timing.proposalId"),
+        ):
+            self.change_field(row, key, "3333333333")
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.edited_deadline_registration()
+        self.call(
+            "get_status",
+            {},
+            {"ok": True},
+            "【工具故障】propose_registration_and_numbers 名单异常",
+        )
+        self.assertIn(
+            ("propose_registration_and_numbers", "", "助教报告工具异常"),
+            missing(self.messages, **self.round_opts),
+        )
+
     def test_registration_final_controls_can_lock_after_submission(self):
         # The same dialog and list can end with Confirm enabled (league) or
         # disabled and no window flag (Champions League).
