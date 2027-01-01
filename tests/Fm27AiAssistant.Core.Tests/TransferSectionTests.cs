@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Fm27AiAssistant.Core.Agent;
+using Fm27AiAssistant.Core.Domain;
+using Fm27AiAssistant.Core.Models;
 using Xunit;
 
 namespace Fm27AiAssistant.Core.Tests;
@@ -143,6 +145,48 @@ public sealed class TransferSectionTests
         Assert.Equal(42, args.GetProperty("player_id").GetInt32());
         Assert.Equal("A", args.GetProperty("expected_current").GetString());
         Assert.Equal(operation, args.GetProperty("operation").GetString());
+    }
+
+    [Theory]
+    [InlineData("release_free")]
+    [InlineData("mutual_termination")]
+    public void ReleaseRequiresExplicitNameEvenWhenOptionalPlayerNameIsProvided(string operation)
+    {
+        var args = new { section = "player_status", operation, player_id = 42, player_name = "A", title = "t", rationale = "r" };
+        Assert.Throws<ArgumentException>(() => Validate(args));
+        var valid = new { args.section, operation, args.player_id, args.player_name, args.title, args.rationale, expected_current = "A" };
+        Assert.Equal("A", Validate(valid).Arguments.GetProperty("expected_current").GetString());
+        Assert.Throws<ArgumentException>(() => Validate(valid with { expected_current = "B" }));
+        Assert.Equal("A", Validate(new { args.section, operation, args.player_id, args.title, args.rationale,
+            expected_current = "A" }).Arguments.GetProperty("expected_current").GetString());
+        var description = GameToolCatalog.McpDefinitions.Single(d => d.Name == Transfer).Description;
+        Assert.Contains(operation, description);
+        Assert.Contains("expected_current", description);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReleaseSeparatesTheObservedDialogsFromConfirmationAndContractStatus(bool? invoked)
+    {
+        var before = new ActiveDialogSnapshot { IsOpen = true, Title = "Release?", Body = "A" };
+        var after = before with { Body = "B" };
+        var result = ActionReceiptEvidence.PlayerRelease(42, "A", false,
+            [new() { PlayerId = 42, Name = "B", IsFreeAgent = true },
+                new() { PlayerId = 41, Name = "A", IsFreeAgent = true },
+                new() { PlayerId = 42, Name = "A", IsFreeAgent = false }], after, before, invoked);
+        Assert.Equal(VerificationStatus.PendingInGame, result.ObservedStatus);
+        Assert.Equal("Release?: A", result.ReadbackBefore);
+        Assert.Equal("Dialog open", result.ReadbackAfter);
+        var evidence = result.Evidence!.Value;
+        Assert.Equal(before.DialogKey, evidence.GetProperty("beforeDialogKey").GetString());
+        Assert.Equal(after.DialogKey, evidence.GetProperty("activeDialogKey").GetString());
+        Assert.Equal(invoked.HasValue, evidence.GetProperty("primaryAttempted").GetBoolean());
+        Assert.Equal(invoked, evidence.GetProperty("primaryInvoked").Deserialize<bool?>());
+        Assert.False(evidence.GetProperty("freeAgentVerified").GetBoolean());
+        Assert.Equal(VerificationStatus.PendingInGame, ActionReceiptEvidence.PlayerRelease(42, "A", true,
+            [new() { PlayerId = 42, Name = "A", IsFreeAgent = true }], null).ObservedStatus);
     }
 
     [Fact]

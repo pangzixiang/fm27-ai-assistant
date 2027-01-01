@@ -2,6 +2,15 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.40 的解约与弹窗
+
+用 `propose_transfer_action(section="player_status")` 解约时，按球员编号核对姓名，`expected_current` 填完整姓名。`release_free` 和 `mutual_termination` 会在点击前复查弹窗编号及球员。操作前所见的确认文字只作历史记录。
+
+- `primaryAttempted` 表示尝试调用按钮，`primaryInvoked` 表示调用返回成功。二者都不能证明球员已离队。
+- `PendingInGame` 时先读 `get_game_flow_state`。没有 `activeDialog` 就不点，仍有弹窗时先核实对象和按钮，再使用当前的 `expected_dialog_key`。不要用旧标题、`initialReadbackAfter` 或历史编号重试。
+- 用原提案号或请求号调用 `check_proposal`。球员离开名单且同一编号和姓名的球员已成为自由球员，才返回 `Applied`。证据不够时保留待核状态，不重复提交解约。
+- `respond_dialog` 执行前确认为空窗，返回 `Rejected`、`submitted=false` 和 `verification=notApplied`，下一步只读游戏流程。实际调用按钮失败仍要检查故障。
+
 ## 2.3.39 的个人训练
 
 先读 `get_training(section="overview", include_individual=true)`，用 `individualFields` 按编号定位球员。分别核对专项、控球和无球角色、强度与自动标记，跳过已满足项。清专项用 `individual_clear` 和 `part="focus"`。切换球员时，旧菜单可能还在显示，插件只对绑定目标球员与目标字段的菜单操作。

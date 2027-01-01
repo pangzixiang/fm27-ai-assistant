@@ -64,6 +64,11 @@ internal sealed partial class GameToolSession
             ReadString(step, "status") == "Rejected" && !ReadBool(step, "submittedToGame", true);
     }
 
+    private static bool CheckPlayerStatusDialog(JsonElement data) =>
+        data.TryGetProperty("steps", out var steps) && steps.ValueKind == JsonValueKind.Array &&
+        steps.GetArrayLength() == 1 && ReadString(steps[0], "kind") == "ManagePlayerTransferStatus" &&
+        ReadBool(steps[0], "submittedToGame", false) && ReadString(steps[0], "nextAction") == "get_game_flow_state";
+
     private static Recovery ObserveDomain(string name, JsonElement data)
     {
         static Recovery Read(string tool, object? args = null) => new("verify_in_game", tool, args ?? new { });
@@ -137,6 +142,9 @@ internal sealed partial class GameToolSession
                 data.TryGetProperty("steps", out var changes) && changes.ValueKind == JsonValueKind.Array &&
                 changes.EnumerateArray().Any(s => ReadString(s, "kind") == "MakeMatchSubstitution")) =>
                 new("verify_in_game", "get_match_day_flow", new { }),
+            // A release may already have answered its native confirmation. Check live flow before any other action.
+            "PendingInGame" or "Unverified" when CheckPlayerStatusDialog(data) =>
+                new("verify_in_game", "get_game_flow_state", new { }),
             "PendingInGame" or "Unverified" or "PartialStopped" when !lookup && !replay && !string.IsNullOrWhiteSpace(proposal) &&
                 ReadBool(data, "canRecheck", false) && ReadString(data, "receiptSource") == "execution" &&
                 (!data.TryGetProperty("timing", out var timing) || ReadString(timing, "name") != "propose_match_substitution") =>

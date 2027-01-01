@@ -8,7 +8,13 @@ from dataclasses import dataclass
 from datetime import date
 
 from collector import MCP
-from dispatch_proof import Blocked, transfer_lock, unpack, user_message
+from dispatch_proof import (
+    Blocked,
+    original_observation,
+    transfer_lock,
+    unpack,
+    user_message,
+)
 from dispatch_receipts import (
     Actions,
     full_batch_recheck,
@@ -39,6 +45,12 @@ def round_messages(db, admission):
             if row["display_kind"] != "steer":
                 break
             continue
+        if row["role"] == "tool":
+            raw = original_observation(
+                db, start["session_id"], row["id"], row["tool_name"], row["content"]
+            )
+            if raw != row["content"]:
+                row = {**row, "content": raw}
         yield row
 
 
@@ -217,7 +229,7 @@ def submitted_step(start, check, scope, branch, kind, status):
 TRAINING = "propose_training_change"
 
 
-def training_read(entry, branch):
+def read_data(entry, branch):
     result = entry[2]
     data = result.get("data")
     if (
@@ -235,7 +247,7 @@ def training_read(entry, branch):
 
 
 def player_training_page(entry, plans, player, branch):
-    page = training_read(entry, branch)
+    page = read_data(entry, branch)
     name = plans[player][1]
     return (
         entry[1].keys() == {"screen", "player"}
@@ -250,7 +262,7 @@ def player_training_page(entry, plans, player, branch):
 
 def training_plans(entry, branch):
     """Only a full, unambiguous set of player IDs can confirm a new focus."""
-    data = training_read(entry, branch)
+    data = read_data(entry, branch)
     if not (
         entry[1].get("include_individual", True) is True
         and data.get("squadTruncated") is False
@@ -263,9 +275,14 @@ def training_plans(entry, branch):
         == len(data["individualPlans"])
     ):
         return
-    width = len(data["individualFields"].split(","))
+    return named_players(
+        data["individualPlans"], len(data["individualFields"].split(","))
+    )
+
+
+def named_players(rows, width):
     players = {}
-    for row in data["individualPlans"]:
+    for row in rows:
         if not (
             isinstance(row, list)
             and len(row) == width
@@ -278,6 +295,184 @@ def training_plans(entry, branch):
             return
         players[row[0]] = row
     return players
+
+
+def full_squad(entry, branch):
+    """Only an unfiltered, single-page squad can establish a player's absence."""
+    data = read_data(entry, branch)
+    fields = data.get("fields")
+    rows = data.get("players")
+    if (
+        entry[1].get("filter", "all") == "all"
+        and type(entry[1].get("offset", 0)) is type(data.get("offset")) is int
+        and entry[1].get("offset", 0) == data["offset"] == 0
+        and data.get("hasMore") is False
+        and data.get("squadTruncated") is False
+        and data.get("unresolvedNames") == []
+        and isinstance(fields, str)
+        and fields.split(",")[:2] == ["id", "name"]
+        and isinstance(rows, list)
+        and type(data.get("total")) is type(data.get("squadSourceCount")) is int
+        and data["total"] == data["squadSourceCount"] == len(rows)
+        and (players := named_players(rows, len(fields.split(","))))
+    ):
+        return {pid: row[1] for pid, row in players.items()}
+
+
+TRANSFER = "propose_transfer_action"
+
+
+def absent_dialog(answer, scope, branch):
+    """The old plugin's exact pre-click failure. No readback or nested write."""
+    _, args, reply, _ = answer
+    rid = scoped_request(scope, args)
+    flags = ("ok", "submitted", "readbackUnsupported", "canRecheck")
+    flow = reply.get("flowState")
+    if (
+        rid
+        and args.keys() == {"request_id", "action", "expected_title"}
+        and args["action"] == "primary"
+        and isinstance(args["expected_title"], str)
+        and args["expected_title"].strip()
+        and all(reply.get(k) is False for k in flags)
+        and {k: v for k, v in reply.items() if k not in flags}
+        == {
+            "status": "Failed",
+            "message": "No native modal dialog is currently open in FM27.",
+            "flowState": flow,
+            "requestId": rid,
+            "requestTool": "respond_dialog",
+            "receiptSource": "execution",
+            "requestSaveBranchKey": branch,
+        }
+        and isinstance(flow, dict)
+        and flow.get("clubName")
+        and flow.get("currentDate")
+        and idle_daily_flow(flow, branch, flow["clubName"])
+    ):
+        return flow
+
+
+def release_dialog(trail, observations, actions):
+    """A release recheck repeats the historical title even after dismissal."""
+    if len(trail) < 4 or trail[0][0] != TRANSFER:
+        return
+    start, *reads, answer = trail
+    _, args, first, opened = start
+    scope, branch = actions.scope, actions.branch
+    flow = absent_dialog(answer, scope, branch)
+    if not flow:
+        return
+    _, call, reply, message = answer
+    title = call["expected_title"]
+    player, name = args.get("player_id"), args.get("player_name")
+    pid, rid = first.get("proposalId"), first.get("requestId")
+    step = submitted_step(start, reads[0], scope, branch, TRANSFER, "PendingInGame")
+    if not (
+        step
+        and pid not in actions.disputed
+        and wait_hint(first, scope, pid, rid)
+        and not first.get("steps")
+        and not first.get("submitted")
+        and args.get("section") == "player_status"
+        and args.get("operation") in ("release_free", "mutual_termination")
+        and type(player) is int
+        and player > 0
+        and isinstance(name, str)
+        and name.strip()
+        and name == args.get("expected_current")
+        and step.get("kind") == "ManagePlayerTransferStatus"
+        and step.get("stepId")
+        and step.get("readbackUnsupported") is False
+        and step.get("readbackAfter") is None
+        and str(step.get("message")).startswith(f"Release of {name} ({player}) ")
+        and isinstance(step.get("initialReadbackAfter"), str)
+        and step["initialReadbackAfter"].startswith(title + ": ")
+        and name in step["initialReadbackAfter"][len(title) + 2 :]
+    ):
+        return
+    # Only the same pending step and an independent, unchanged idle flow
+    # may intervene. The direct receipt omits null fields in the flow.
+    epoch = None
+    for item in reads:
+        tool, query, result, _ = item
+        if tool == "get_game_flow_state":
+            epoch = epoch or result.get("stateEpoch")
+            if not (
+                epoch
+                and daily_flow_read(item, epoch, branch, flow["clubName"])
+                and same_flow(read_data(item, branch), flow)
+            ):
+                return
+        elif tool != "check_proposal" or not lookup_matches(
+            query, result, scope, branch, TRANSFER, pid, rid
+        ):
+            return
+    if not epoch:
+        return
+
+    # Examine even cached copies before the normal lookup de-duplication.
+    # A complete squad proves departure only, never free-agent status.
+    before = after = None
+    applied = False
+    for item, serial in observations:
+        tool, other, value, mid = item
+        if tool == "get_squad" and serial and (roster := full_squad(item, branch)):
+            if mid < opened:
+                before = roster
+            elif mid > message:
+                after = roster
+        elif tool == "check_proposal" and (
+            pid in (value.get("proposalId"), other.get("proposal_id"))
+            or rid in (value.get("requestId"), scoped_request(scope, other))
+        ):
+            status = value.get("status")
+            checked = submitted_step(start, item, scope, branch, TRANSFER, status)
+            if not (
+                serial
+                and checked
+                and mid > opened
+                and value.get("receiptSource") == "recheck"
+                and not value.get("journalReplay")
+                and value.get("canRecheck") is (status == "PendingInGame")
+            ):
+                return
+            if checked == step and not applied:
+                continue
+            if not (
+                mid > message
+                and status == "Applied"
+                and checked.get("stepId") == step["stepId"]
+                and checked.get("kind") == step["kind"]
+                and checked.get("readbackAfter") == "Free agent"
+                and checked.get("readbackUnsupported") is False
+                and checked.get("message")
+                == f"FM27 confirms {name} ({player}) left the squad and is a free agent."
+            ):
+                return
+            applied = True
+        elif mid > message and (
+            tool == "manage_save_game"
+            and other.get("operation") not in ("save", "list")
+            or tool in (TRANSFER, "move_player_squad")
+            and other.get("player_id") == player
+            or tool == "respond_dialog"
+            and other.get("expected_title") == title
+        ):
+            return
+    if applied:
+        if after and player in after:
+            return
+    elif not before or before.pop(player, None) != name or before != after:
+        return
+    key = ("respond_dialog", "primary", "Failed", (reply["requestId"], None))
+    return key, message, [rid, reply["requestId"]]
+
+
+def same_flow(before, after):
+    return {k: v for k, v in before.items() if v is not None} == {
+        k: v for k, v in after.items() if v is not None
+    }
 
 
 def focus_proposal(start, check, scope, branch):
@@ -951,7 +1146,7 @@ def only_requested_additions(previous, current, requested):
     return bool(added) and registration_ids(requested) == set(added)
 
 
-def registration_daily_flow(flow, branch, club):
+def idle_daily_flow(flow, branch, club):
     return (
         isinstance(flow, dict)
         and flow.get("isLoaded") is True
@@ -983,7 +1178,7 @@ def unchanged_registration_status(trail, status, scope, branch):
         seen[0] == "get_game_flow_state"
         and answer[0] == "respond_dialog"
         and isinstance(flow, dict)
-        and registration_daily_flow(flow, branch, flow.get("clubName"))
+        and idle_daily_flow(flow, branch, flow.get("clubName"))
         and scope
         and branch
         and status.get("ok") is True
@@ -1020,14 +1215,14 @@ def portal_navigation(entry):
     )
 
 
-def registration_flow_read(entry, epoch, branch, club):
+def daily_flow_read(entry, epoch, branch, club):
     tool, _, snap, _ = entry
     return (
         tool == "get_game_flow_state"
         and snap.get("ok") is True
         and snap.get("transient") is False
         and snap.get("stateEpoch") == epoch
-        and registration_daily_flow(snap.get("data"), branch, club)
+        and idle_daily_flow(snap.get("data"), branch, club)
         and snap["data"].get("activeDialog", True) is None
         and snap["data"].get("activeConversationType", True) is None
     )
@@ -1054,7 +1249,7 @@ def deadline_flow(before, after, branch, *, blocker, state="CanContinue"):
         and before.get("mustRespondCount") == int(inbox)
         and before.get("continueState") == ("NeedAction" if mandatory else state)
         and before.get("mustRespondGrouping") == ("1" if mandatory else "0")
-        and registration_daily_flow(after, branch, before["clubName"])
+        and idle_daily_flow(after, branch, before["clubName"])
         and after.get("mustRespondGrouping") == "0"
         and after.get("continueState") == state
     )
@@ -1337,7 +1532,7 @@ def deadline_registration(trail, scope, branch):
 
     for entry, screen in observations:
         if not (
-            registration_flow_read(entry, epoch, branch, after["clubName"])
+            daily_flow_read(entry, epoch, branch, after["clubName"])
             and entry[2]["data"].get("activeScreen") == screen
             and entry[2]["data"].get("currentDate") == after["currentDate"]
         ):
@@ -1443,7 +1638,7 @@ def reopened_edited_registration(trail, scope, branch):
         and state in ("Messages", "CanContinue")
         and deadline_flow(before, after, branch, blocker=None, state=state)
         and all(
-            registration_flow_read(entry, epoch, branch, club)
+            daily_flow_read(entry, epoch, branch, club)
             and entry[2]["data"].get("currentDate") == before["currentDate"]
             and entry[2]["data"].get("continueState") == state
             and entry[2]["data"].get("activeScreen") == screen
@@ -1565,9 +1760,9 @@ def reopened_registration(trail, scope, branch):
         and seen[2].get("transient") is False
         and before.get("activeScreen") == first.get("activeScreen") == "Registration"
         and before.get("mustRespondCount") == 0
-        and registration_daily_flow(first, branch, before["clubName"])
-        and registration_flow_read(away, epoch, branch, before["clubName"])
-        and registration_flow_read(end, epoch, branch, before["clubName"])
+        and idle_daily_flow(first, branch, before["clubName"])
+        and daily_flow_read(away, epoch, branch, before["clubName"])
+        and daily_flow_read(end, epoch, branch, before["clubName"])
     ):
         return None
     outside, final = away[2]["data"], end[2]["data"]
@@ -1602,9 +1797,7 @@ def reopened_registration(trail, scope, branch):
             and receipt.get("status") == "Applied"
             and receipt.get("submitted") is True
             and receipt.get("daysElapsed") == 1
-            and registration_daily_flow(
-                receipt.get("flowState"), branch, before["clubName"]
-            )
+            and idle_daily_flow(receipt.get("flowState"), branch, before["clubName"])
             and receipt["flowState"].get("currentDate") == day
             and receipt["flowState"].get("activeScreen") == outside["activeScreen"]
         ):
@@ -2549,6 +2742,7 @@ def missing(messages, *, request=None, branch=None):
     # Only contiguous paired calls can confirm how a failed action was resolved.
     trail, confirmed = deque(maxlen=24), []
     training_proofs = []
+    release_windows, observations = [], []
     pending = deque()
     matchday = None
     for row, items in rows:
@@ -2654,6 +2848,12 @@ def missing(messages, *, request=None, branch=None):
         if not isinstance(value, dict):
             trail.clear()
             continue
+        if tool in ("get_squad", "check_proposal") or (
+            release_windows
+            and tool
+            in (TRANSFER, "respond_dialog", "move_player_squad", "manage_save_game")
+        ):
+            observations.append(((tool, args, value, row["id"]), serial))
         unique = row["tool_call_id"] not in ambiguous
         if not unique:
             matchday = None
@@ -2697,6 +2897,10 @@ def missing(messages, *, request=None, branch=None):
             trail.clear()
             if serial:
                 trail.append(entry)
+        elif tool == TRANSFER:
+            trail.clear()
+            if serial:
+                trail.append((tool, args, value, row["id"]))
         elif tool in (TRAINING, "propose_batch"):
             if serial and trail and trail[0][0] == "get_training":
                 trail.append((tool, args, value, row["id"]))
@@ -2740,6 +2944,8 @@ def missing(messages, *, request=None, branch=None):
                 proof = forced_exit_receipt(trail, scope, branch)
                 if proof:
                     confirmed.append(proof)
+            if tool == "respond_dialog" and value.get("status") == "Failed":
+                release_windows.append(list(trail))
             if tool == "respond_conversation" and args.get("action") == "reply":
                 proof = chat_close_receipt(trail, scope, branch)
                 if proof:
@@ -2984,6 +3190,9 @@ def missing(messages, *, request=None, branch=None):
     confirmed.extend(
         proof for proof, pids in training_proofs if not pids & actions.disputed
     )
+    for window in release_windows:
+        if proof := release_dialog(window, observations, actions):
+            confirmed.append(proof)
     for key, message, ids in confirmed:
         if (
             key in problems

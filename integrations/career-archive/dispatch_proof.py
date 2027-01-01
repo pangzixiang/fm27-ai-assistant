@@ -265,6 +265,49 @@ def observe(url, prefix, filename):
     }, snap
 
 
+def original_observation(db, session, message, tool, raw):
+    """Read the archived copy of a deduplicated read, never a different call or a file."""
+    if tool not in (
+        "mcp__fm27__get_status",
+        "mcp__fm27__get_game_flow_state",
+        "mcp__fm27__get_squad",
+        "mcp__fm27__check_proposal",
+    ) or not (isinstance(raw, str) and raw.startswith("[Duplicate tool output")):
+        return raw
+    marker = re.fullmatch(
+        r"\[Duplicate tool output — same content as a more recent call\] — full result: "
+        r"~/profiles/fm27/cache/pruned/([0-9a-f]{32})_[0-9]{8}T[0-9]{6}Z_"
+        + re.escape(tool)
+        + r"_[0-9a-f]{8}_([0-9a-f]{16})\.txt",
+        raw,
+    )
+    if not marker or marker[1] != session:
+        return raw
+    try:
+        candidates = db.execute(
+            """SELECT b.content FROM messages a JOIN messages b
+                 ON b.session_id=a.session_id AND b.tool_name=a.tool_name
+                AND b.tool_call_id=a.tool_call_id AND b.tool_call_uid=a.tool_call_uid
+                AND b.message_uid=a.message_uid AND b.role=a.role
+               WHERE a.id=? AND a.session_id=? AND a.role='tool' AND a.tool_name=?
+                 AND a.content=? AND a.active=1 AND a.compacted=0
+                 AND a.tool_call_id<>'' AND a.message_uid<>'' AND a.tool_call_uid<>''
+                 AND b.active=0 AND b.compacted=1 LIMIT 2""",
+            (message, session, tool, raw),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        # Older Hermes databases do not carry durable message and call IDs.
+        return raw
+    if len(candidates) == 1:
+        content = candidates[0][0]
+        if (
+            isinstance(content, str)
+            and hashlib.sha256(content.encode()).hexdigest()[:16] == marker[2]
+        ):
+            return content
+    return raw
+
+
 def unpack(raw):
     value = json.JSONDecoder().raw_decode(raw[raw.index("{") :])[0]
     value = value.get("result", value)
@@ -987,7 +1030,7 @@ def receipts(db, row, boundaries=None, *, continued_by=None):
     require(end > message["id"], "会话回执顺序异常。")
     saves = {}
     for m in db.execute(
-        """SELECT role, display_kind, platform_message_id, tool_name, tool_call_id, tool_calls,
+        """SELECT id, role, display_kind, platform_message_id, tool_name, tool_call_id, tool_calls,
                   CASE WHEN role='tool' THEN content END AS result FROM messages
            WHERE session_id=? AND id>? AND id<? AND active=1 AND
            (role='user' OR (role='assistant' AND tool_calls LIKE '%mcp__fm27__manage_save_game%')
@@ -1018,7 +1061,10 @@ def receipts(db, row, boundaries=None, *, continued_by=None):
                     saves[call["id"]] = (op, args.get("request_id"))
             continue
         name = m["tool_name"].removeprefix("mcp__fm27__")
-        result = unpack(m["result"])
+        raw = original_observation(
+            db, message["session_id"], m["id"], m["tool_name"], m["result"]
+        )
+        result = unpack(raw)
         if name == "manage_save_game":
             pending = saves.pop(m["tool_call_id"], None)
             require(pending, "存档回执无法关联到本轮操作。")

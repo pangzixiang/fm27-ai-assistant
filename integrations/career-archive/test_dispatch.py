@@ -203,6 +203,85 @@ def interrupted_renewals(request):
 
 
 class ProofTests(unittest.TestCase):
+    def test_only_restore_the_archived_copy_of_a_deduplicated_read(self):
+        from dispatch_issues import round_messages
+
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        session = "a" * 32
+        tool = "mcp__fm27__get_game_flow_state"
+        raw = json.dumps({"ok": True, "data": {"stage": "Daily"}})
+        digest = hashlib.sha256(raw.encode()).hexdigest()[:16]
+        marker = (
+            "[Duplicate tool output — same content as a more recent call] — full result: "
+            f"~/profiles/fm27/cache/pruned/{session}_20270101T000000Z_{tool}_11223344_{digest}.txt"
+        )
+        db.execute("""CREATE TABLE messages(
+            id INTEGER PRIMARY KEY, session_id,role,tool_name,tool_call_id,content,
+            active,compacted,tool_call_uid,message_uid,tool_calls,platform_message_id,display_kind)""")
+        db.execute(
+            "INSERT INTO messages(id,session_id,role,active,platform_message_id) VALUES (1,?,'user',1,'admission')",
+            (session,),
+        )
+        db.executemany(
+            """INSERT INTO messages VALUES (?,?,'tool',?,'call',?,?,?,'uid','msg',NULL,NULL,NULL)""",
+            [(2, session, tool, marker, 1, 0), (3, session, tool, raw, 0, 1)],
+        )
+        r = {"admission_id": "admission", "request_id": "request"}
+        self.assertEqual(next(round_messages(db, r))["content"], raw)
+        self.assertEqual(
+            list(proof.receipts(db, r)), [("get_game_flow_state", json.loads(raw))]
+        )
+        self.assertEqual(
+            db.execute("SELECT content FROM messages WHERE id=2").fetchone()[0], marker
+        )
+        for column, value in (
+            ("content", raw + " "),
+            ("tool_call_uid", "other"),
+            ("message_uid", "other"),
+            ("tool_call_id", "different"),
+            ("session_id", "b" * 32),
+            ("tool_name", "mcp__fm27__get_status"),
+            ("role", "assistant"),
+            ("compacted", 0),
+            ("active", 1),
+        ):
+            with self.subTest(column=column):
+                db.execute("SAVEPOINT sample")
+                db.execute(f"UPDATE messages SET {column}=? WHERE id=3", (value,))
+                self.assertEqual(next(round_messages(db, r))["content"], marker)
+                db.execute("ROLLBACK TO sample")
+                db.execute("RELEASE sample")
+        for invalid in (
+            marker.replace(session, "b" * 32),
+            marker.replace(digest, "0" * 16),
+            marker.replace("_" + digest, ""),
+            marker.replace("cache/pruned", "cache/../pruned"),
+        ):
+            self.assertEqual(
+                proof.original_observation(db, session, 2, tool, invalid), invalid
+            )
+        db.execute(
+            "INSERT INTO messages SELECT 4,session_id,role,tool_name,tool_call_id,content,active,compacted,tool_call_uid,message_uid,tool_calls,platform_message_id,display_kind FROM messages WHERE id=3"
+        )
+        self.assertEqual(next(round_messages(db, r))["content"], marker)
+        db.execute("DELETE FROM messages WHERE id=4")
+        for name in ("get_squad", "check_proposal", "get_status"):
+            read = "mcp__fm27__" + name
+            db.execute("UPDATE messages SET tool_name=? WHERE role='tool'", (read,))
+            db.execute(
+                "UPDATE messages SET content=? WHERE id=2",
+                (marker.replace(tool, read),),
+            )
+            self.assertEqual(next(round_messages(db, r))["content"], raw)
+        for name in ("respond_dialog", "propose_transfer_action", "manage_save_game"):
+            write = "mcp__fm27__" + name
+            updated = marker.replace(tool, write)
+            db.execute("UPDATE messages SET tool_name=? WHERE role='tool'", (write,))
+            db.execute("UPDATE messages SET content=? WHERE id=2", (updated,))
+            self.assertEqual(next(round_messages(db, r))["content"], updated)
+
     def verify_writes(self, messages):
         verify_completed_writes(
             messages, "fm27-site-" + "a" * 32, START["branch"], START["branch"]
@@ -1314,6 +1393,15 @@ class ProofTests(unittest.TestCase):
             self.assertIn(condition, recovery)
         self.assertEqual(1, text.count(request[-32:]))
         self.assertNotIn("恢复授权", relay.prompt("2033-06-11", START["branch"]))
+
+    def test_dispatch_separates_live_dialog_from_release_history(self):
+        text = relay.prompt(
+            "2033-06-11", START["branch"], request="fm27-site-" + "a" * 32
+        )
+        self.assertIn("传 expected_dialog_key", text)
+        self.assertIn("无弹窗不点击", text)
+        self.assertIn("initialReadbackAfter 是历史记录", text)
+        self.assertIn("按原号核实离队与自由身", text)
 
     def test_dispatch_identity_and_active_log(self):
         a = "fm27-site-" + "a" * 32

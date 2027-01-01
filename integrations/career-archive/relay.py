@@ -91,6 +91,8 @@ def prompt(day, branch, notices=(), request=None, *, interviews=()):
         "确认工具故障、必要字段持续缺失、错人、卡死或回执矛盾立即停手。先在原聊天说「【工具故障】工具名 具体异常」，逐项 report_issue，传 tool_name 和稳定 issue_key。"
         "禁止与游戏写入并行。仅可暂停比赛、查原回执、上报和安全保存。核 ok=true 和 issueId，告知玩家，BUGS.md 仅同步活跃单及待补报，勿复活历史单。"
         "故障、结果未知、授权冲突、审批受阻或需玩家决定时写 dispatch=pause 和 dispatch_reason，报告结束，禁止绕行。\n"
+        "弹窗仅按当前 activeDialog 的标题、正文、按钮和 dialogKey 回答，传 expected_dialog_key。无弹窗不点击，initialReadbackAfter 是历史记录。"
+        "解约可能已自动确认。PendingInGame 先查 get_game_flow_state，再按原号核实离队与自由身，勿重发或依据旧标题点确认。"
         "先处理比赛、弹窗、会谈和必回。换人核 mustSubOff 的 ID 和战术槽位。换人 PendingInGame 先查面板，草稿用 close_panel 确认，勿先 resume。"
         "核已生效、剩余名额和原请求，查原提案。结果不明禁止重发。leave_match 成功后先读 get_game_flow_state。"
         "必回查 must_respond 列表，列表空则查 alerts 的 unreadMessageItems，按 message_id 读 message 详情，勿用 advance_game 试探。"

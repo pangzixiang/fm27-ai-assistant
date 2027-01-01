@@ -54,6 +54,221 @@ class Reports(unittest.TestCase):
             ]
         )
 
+    def released_player(self, *, recheck=False):
+        self.messages.clear()
+        request = "a" * 32 + "."
+        tool, pid = "propose_transfer_action", "b" * 10
+        player = {
+            "player_id": 18,
+            "player_name": "Alex Lee",
+            "expected_current": "Alex Lee",
+        }
+        ref = {
+            "requestId": request + "release",
+            "saveBranchKey": "main",
+            "proposalId": pid,
+            "totalSteps": 1,
+        }
+        daily = {
+            "isLoaded": True,
+            "currentDate": "2035-01-04",
+            "stage": "Daily",
+            "saveBranchKey": "main",
+            "clubName": "City",
+            "isSaving": False,
+            "isProcessing": False,
+            "isDuringMatch": False,
+            "canContinue": True,
+            "mustRespondCount": 0,
+            "blockers": [],
+        }
+        team = [[18, "Alex Lee"], [21, "Bo"], [32, "Ema"]]
+
+        def roster(rows):
+            data = {
+                "fields": "id,name",
+                "players": rows,
+                "hasMore": False,
+                "offset": 0,
+                "total": len(rows),
+                "squadSourceCount": len(rows),
+                "unresolvedNames": [],
+                "squadTruncated": False,
+            }
+            self.call("get_squad", {"filter": "all"}, {"ok": True, "data": data})
+
+        def lookup(applied=False):
+            status = "Applied" if applied else "PendingInGame"
+            result = "Free agent" if applied else None
+            step = {
+                "kind": "ManagePlayerTransferStatus",
+                "stepId": "123",
+                "status": status,
+                "submittedToGame": True,
+                "readbackUnsupported": False,
+                "message": "FM27 confirms Alex Lee (18) left the squad and is a free agent."
+                if applied
+                else "Release of Alex Lee (18) is awaiting confirmation.",
+                "initialReadbackAfter": "Release Lee?: Release Alex Lee?",
+                "readbackAfter": result,
+            }
+            self.call(
+                "check_proposal",
+                {"request_id": "release"},
+                dict(
+                    **ref,
+                    ok=True,
+                    status=status,
+                    completedSteps=1,
+                    steps=[step],
+                    timing={"name": tool, "proposalId": pid},
+                    receiptSource="recheck",
+                    canRecheck=not applied,
+                ),
+            )
+
+        roster(team)
+        self.call(
+            tool,
+            dict(
+                **player,
+                section="player_status",
+                operation="release_free",
+                request_id="release",
+            ),
+            dict(**ref, ok=True, status="Processing"),
+        )
+        lookup()
+        self.call(
+            "get_game_flow_state",
+            {},
+            {
+                "ok": True,
+                "transient": False,
+                "stateEpoch": "game",
+                "data": dict(daily, activeDialog=None, activeConversationType=None),
+            },
+        )
+        lookup()
+        self.call(
+            "respond_dialog",
+            {
+                "action": "primary",
+                "request_id": "answer",
+                "expected_title": "Release Lee?",
+            },
+            {
+                "ok": False,
+                "status": "Failed",
+                "submitted": False,
+                "readbackUnsupported": False,
+                "message": "No native modal dialog is currently open in FM27.",
+                "flowState": daily,
+                "requestId": request + "answer",
+                "requestTool": "respond_dialog",
+                "receiptSource": "execution",
+                "canRecheck": False,
+                "requestSaveBranchKey": "main",
+            },
+        )
+        if recheck:
+            lookup(True)
+        else:
+            lookup()
+            roster(team)
+            roster(team[1:])
+
+    def test_no_dialog_after_release_needs_independent_evidence(self):
+        self.released_player()
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        for rows in (
+            self.messages[2:],
+            self.messages[10:],
+            self.messages[:-2],
+            self.messages[:-1],
+        ):
+            self.assertTrue(missing(rows, **self.round_opts))
+        self.assertTrue(missing(self.messages))
+        self.call("get_squad", {"filter": "starters"}, {"ok": True, "data": {}})
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        self.call("get_status", {}, {"ok": True}, "【工具故障】respond_dialog failed")
+        self.assertIn(
+            ("respond_dialog", "", "助教报告工具异常"),
+            missing(self.messages, **self.round_opts),
+        )
+
+        self.released_player(recheck=True)
+        self.assertFalse(missing(self.messages[2:], **self.round_opts))
+        self.change_field(12, "request_id", "a" * 32 + ".release")
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        self.change_field(13, "steps.0.readbackAfter", "No active dialog")
+        self.assertTrue(missing(self.messages, **self.round_opts))
+
+    def test_no_dialog_release_rejects_incomplete_or_conflicting_evidence(self):
+        for row, key, value in (
+            (1, "data.players.0.1", "Other"),
+            (2, "operation", "loan_list"),
+            (2, "player_id", 99),
+            (2, "expected_current", "Other"),
+            (3, "requestId", "foreign"),
+            (5, "timing.name", "propose_contract_offer"),
+            (5, "steps.0.submittedToGame", False),
+            (7, "data.activeDialog", {"isOpen": True}),
+            (7, "transient", True),
+            (7, "data.isProcessing", True),
+            (8, "request_id", "other"),
+            (9, "steps.0.initialReadbackAfter", "Release Lee?: Release someone else?"),
+            (5, "receiptSource", "cached"),
+            (9, "receiptSource", "cached"),
+            (9, "journalReplay", True),
+            (13, "receiptSource", "journal"),
+            (13, "journalReplay", True),
+            (10, "action", "secondary"),
+            (10, "expected_title", "Delete?"),
+            (11, "ok", True),
+            (11, "submitted", 0),
+            (11, "submitted", True),
+            (11, "message", "Could not invoke dialog action"),
+            (11, "requestSaveBranchKey", "elsewhere"),
+            (11, "requestTool", "control_match_flow"),
+            (11, "requestId", "other"),
+            (11, "journalReplay", True),
+            (11, "readbackAfter", "Closed"),
+            (11, "flowState.currentDate", "2035-01-05"),
+            (13, "steps.0.stepId", "other"),
+            (13, "proposalId", "c" * 10),
+            (16, "filter", "starters"),
+            (17, "data.squadTruncated", True),
+            (17, "data.hasMore", True),
+            (17, "data.total", 4),
+            (17, "data.unresolvedNames", ["Unknown"]),
+            (17, "data.players.0.0", 18),
+            (17, "data.players.1.0", 21),
+            (17, "data.players.1.1", "Other"),
+        ):
+            with self.subTest(row=row, key=key):
+                self.released_player()
+                self.change_field(row, key, value)
+                self.assertTrue(missing(self.messages, **self.round_opts))
+        for args in (
+            {"request_id": "answer"},
+            {"request_id": "release"},
+            {"player_id": 18},
+        ):
+            self.released_player()
+            self.call(
+                "propose_transfer_action", args, {"ok": False, "status": "Rejected"}
+            )
+            self.assertTrue(missing(self.messages, **self.round_opts))
+        self.released_player()
+        self.call(
+            "report_issue", {"tool_name": "respond_dialog", "title": "failed"}, {}
+        )
+        self.assertIn(
+            ("respond_dialog", "", "上报未获回执"),
+            missing(self.messages, **self.round_opts),
+        )
+
     def forced_exit(self):
         self.messages.clear()
         tool = "propose_match_substitution"

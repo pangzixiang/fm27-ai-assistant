@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Fm27AiAssistant.Core.Actions;
 using Fm27AiAssistant.Core.Agent;
+using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 using Xunit;
 
@@ -205,6 +206,65 @@ public sealed partial class McpBridgeAcceptanceTests
                 var cached = await client.ToolAsync("check_proposal", new { request_id = full, timeout_seconds = 25 });
                 Assert.True(cached.GetProperty("journalReplay").GetBoolean());
                 Check(cached, "journal");
+            });
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("release_free")]
+    [InlineData("mutual_termination")]
+    public async Task ReleaseConfirmationIsHistoricalAndRechecksNeverOfferAnotherClick(string operation)
+    {
+        var directory = Directory.CreateTempSubdirectory("fm27-recovery-release-");
+        var dialog = new ActiveDialogSnapshot
+        {
+            IsOpen = true, Title = operation == "release_free" ? "Release?" : "Mutual termination?",
+            Body = "Confirm for Test Player?", PrimaryLabel = "Yes", Buttons = ["Yes", "No"]
+        };
+        var game = new FakeGame
+        {
+            WriteResult = ActionReceiptEvidence.PlayerRelease(7, "Test Player", true, [], null, dialog, true)
+                with { Submitted = true },
+            ReadbackResult = ActionReceiptEvidence.PlayerRelease(7, "Test Player", false, [], null)
+        };
+        game.LeaveMatch();
+        game.SetTrainingPlayer(7);
+        try
+        {
+            await RecoverySession(game, directory.FullName, async client =>
+            {
+                await client.ToolAsync("set_autonomy_policy", new { policy = "full_auto" });
+                var original = await client.ToolAsync("propose_transfer_action", new
+                {
+                    section = "player_status", operation, player_id = 7, expected_current = "Test Player",
+                    title = "Release", rationale = "Fixture", request_id = "release"
+                });
+                var byRequest = new { request_id = "release", timeout_seconds = 25 };
+                var byProposal = new { proposal_id = original.GetProperty("proposalId").GetString(), timeout_seconds = 25 };
+                foreach (var reply in new[] { original, await client.ToolAsync("check_proposal", byRequest),
+                    await client.ToolAsync("check_proposal", byProposal) })
+                {
+                    Assert.Empty(RecoveryRead(reply, "PendingInGame", "verify_in_game", "get_game_flow_state").EnumerateObject());
+                    var step = reply.GetProperty("steps")[0];
+                    Assert.True(step.GetProperty("submittedToGame").GetBoolean());
+                    Assert.Equal($"{dialog.Title}: {dialog.Body}", step.GetProperty("readbackBefore").GetString());
+                    Assert.Equal("No active dialog", step.GetProperty("readbackAfter").GetString());
+                    Assert.Contains("check_proposal", step.GetProperty("message").GetString());
+                    var initial = step.GetProperty(reply.GetProperty("receiptSource").GetString() == "execution"
+                        ? "evidence" : "initialEvidence");
+                    Assert.True(initial.GetProperty("primaryInvoked").GetBoolean());
+                    Assert.Equal(dialog.DialogKey, initial.GetProperty("beforeDialogKey").GetString());
+                    Assert.Equal(JsonValueKind.Null, step.GetProperty("evidence").GetProperty("activeDialogKey").ValueKind);
+                }
+                game.ReadbackResult = ActionReceiptEvidence.PlayerRelease(7, "Test Player", false,
+                    [new() { PlayerId = 7, Name = "Test Player", IsFreeAgent = true }], null);
+                var settled = await client.ToolAsync("check_proposal", byRequest);
+                Assert.Equal("Applied", Status(settled));
+                Assert.False(settled.GetProperty("canRecheck").GetBoolean());
+                Assert.False(settled.TryGetProperty("recovery", out _));
+                Assert.Equal(3, game.Readbacks);
+                Assert.Equal(1, game.Submissions);
             });
         }
         finally { directory.Delete(recursive: true); }

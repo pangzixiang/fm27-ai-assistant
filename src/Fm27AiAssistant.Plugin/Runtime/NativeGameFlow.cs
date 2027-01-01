@@ -970,7 +970,16 @@ internal static class NativeGameFlow
 
         var before = await MainThreadDispatcher.RunAsync(ReadActiveDialogOnMainThread, ct);
         if (before is not { IsOpen: true })
-            return Fail("No native modal dialog is currently open in FM27.");
+            return new GameActionApplyResult
+            {
+                // No button was invoked. This says nothing about the operation that opened the dialog.
+                ObservedStatus = VerificationStatus.Rejected,
+                Submitted = false,
+                Verification = "notApplied",
+                NextAction = "get_game_flow_state",
+                Message = "No native modal dialog is currently open in FM27. No button was pressed. " +
+                    "Read get_game_flow_state and verify the original action. Do not replay the click."
+            };
 
         if (!string.IsNullOrWhiteSpace(expectedTitle) &&
             !before.Title.Equals(expectedTitle, StringComparison.OrdinalIgnoreCase))

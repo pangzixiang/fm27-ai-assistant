@@ -25,6 +25,36 @@ public static class ActionReceiptEvidence
         });
     }
 
+    // A primary-button invocation and an empty dialog stack are independent of the player's contract.
+    public static GameActionApplyResult PlayerRelease(int playerId, string name, bool stillInSquad,
+        IEnumerable<PlayerSearchResultEntry> matches, ActiveDialogSnapshot? after,
+        ActiveDialogSnapshot? before = null, bool? primaryInvoked = null)
+    {
+        var free = !stillInSquad && playerId > 0 && !string.IsNullOrWhiteSpace(name) &&
+            matches.Any(p => p.PlayerId == playerId && p.IsFreeAgent == true &&
+                name.Equals(p.Name, StringComparison.OrdinalIgnoreCase));
+        var open = after is { IsOpen: true };
+        return new GameActionApplyResult
+        {
+            ObservedStatus = free ? VerificationStatus.Applied : VerificationStatus.PendingInGame,
+            Message = free
+                ? $"FM27 confirms {name} ({playerId}) left the squad and is a free agent."
+                : $"Release of {name} ({playerId}) is unverified. Read get_game_flow_state. " +
+                  "Only a currently open, matching dialog can be answered. Never reuse an earlier dialog. " +
+                  "Check the squad and contract, then recheck the original request with check_proposal. Do not resubmit.",
+            ReadbackBefore = before is { IsOpen: true } ? $"{before.Title}: {before.Body}" : null,
+            ReadbackAfter = free ? "Free agent" : open ? "Dialog open" : "No active dialog",
+            NextAction = free ? null : "get_game_flow_state",
+            Evidence = JsonSerializer.SerializeToElement(new
+            {
+                requestedPlayerId = playerId, stillInSquad, freeAgentVerified = free,
+                beforeDialogKey = before is { IsOpen: true } ? before.DialogKey : null,
+                primaryAttempted = primaryInvoked.HasValue, primaryInvoked,
+                activeDialogKey = open ? after!.DialogKey : null
+            })
+        };
+    }
+
     public static JsonElement Contract(ActionStep step, ContractNegotiationSnapshot? observed = null,
         string? dialogKey = null, string? reason = null, bool? termsMatch = null)
     {
