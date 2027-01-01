@@ -297,6 +297,14 @@ internal static class McpArgumentRules
                 if (op == "start_free_agent") Need("player_id", "player_name");
                 if (op is "start_renewal" or "ask_agent" && !Has("player_name")) Need("player_id");
                 break;
+            case "move_player_squad" when args.TryGetProperty("availability_path", out var path):
+                if (op is not ("available_youth" or "available_reserves"))
+                    throw new ArgumentException("availability_path only applies to available_youth or available_reserves.");
+                Need("player_id", "availability_path");
+                var menuPath = path.GetString()!;
+                if (!menuPath.Contains('>') || menuPath != menuPath.Trim() || menuPath.Split('>').Any(string.IsNullOrWhiteSpace))
+                    throw new ArgumentException("Copy the exact full availability_path from this player's options.");
+                break;
             case "move_player_squad":
             case "manage_shortlist_and_scouting" when op != "list_shortlist":
                 if (!Has("player_name")) Need("player_id");

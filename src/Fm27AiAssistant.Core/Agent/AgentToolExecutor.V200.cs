@@ -310,6 +310,7 @@ internal sealed partial class AgentToolExecutor
                 if (args.TryGetProperty("player_id", out var pid) && pid.ValueKind == JsonValueKind.Number)
                     parameters["playerId"] = pid.GetInt32().ToString();
                 if (Read(args, "player_name") is { Length: > 0 } pname) parameters["playerName"] = pname;
+                if (args.TryGetProperty("availability_path", out var path)) parameters["availabilityPath"] = path.GetString()!;
                 return await ExecuteDirectStepAsync(AssistantActionKind.MovePlayerSquad, $"Move squad: {op}", parameters, ct, returnFlowState: false);
             }
             default:

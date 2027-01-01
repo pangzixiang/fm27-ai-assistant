@@ -2243,6 +2243,11 @@ internal static partial class NativeClubAndTransfers
         if (player is null)
             return Fail($"Could not verify player '{playerName ?? playerId?.ToString()}'. Provide the player ID and exact profile name.");
 
+        if (op is "available_youth" or "available_reserves" && !string.IsNullOrWhiteSpace(playerName) &&
+            !string.Equals(player.Name, playerName, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(player.EnglishName, playerName, StringComparison.OrdinalIgnoreCase))
+            return RejectRecruitment("The player name does not match this ID. Check the current squad.");
+
         if (op == "promote_first_team" && firstTeam.Any(p => p.PlayerId == player.PlayerId))
             return new GameActionApplyResult { ObservedStatus = VerificationStatus.Applied, Submitted = false,
                 Message = $"FM27 already lists {player.Name} in the first team.", ReadbackAfter = "first_team" };
@@ -2252,51 +2257,37 @@ internal static partial class NativeClubAndTransfers
         if (!await NativeFormAndPersonHelper.OpenPersonProfileAsync(player.PlayerId, player.Name, ct))
             return Fail($"Could not open the verified profile for '{player.Name}'.");
 
+        if (op is "available_youth" or "available_reserves")
+            return await NativeSquadAvailability.ExecuteAsync(player.PlayerId, player.Name,
+                step.Parameters.GetValueOrDefault("availabilityPath"), ct);
+
         var destination = op switch
         {
             "promote_first_team" => new[] { "移至一线队", "一线队", "Move to Senior Squad", "Senior Squad", "First Team" },
-            "move_youth" or "available_youth" => new[] { "移至青年队", "青年队", "U19", "U18", "U-19", "U-18", "Youth" },
-            "move_reserves" or "available_reserves" => new[] { "移至预备队", "预备队", "B队", "Move to Reserves", "Reserves", "U21", "U-21" },
+            "move_youth" => new[] { "移至青年队", "青年队", "U19", "U18", "U-19", "U-18", "Youth" },
+            "move_reserves" => new[] { "移至预备队", "预备队", "B队", "Move to Reserves", "Reserves", "U21", "U-21" },
             _ => []
         };
-        var availability = op is "available_youth" or "available_reserves";
         bool Matches(NativeMenuEntry entry) =>
-            (availability
-                ? entry.Action.Equals("PersonMakePlayersAvailableForReserves", StringComparison.Ordinal)
-                : entry.Action.Equals("PersonChangePlayersClubSquad", StringComparison.Ordinal)) &&
+            entry.Action.Equals("PersonChangePlayersClubSquad", StringComparison.Ordinal) &&
             destination.Any(label => entry.Name.Equals(label, StringComparison.OrdinalIgnoreCase) ||
                 entry.Name.EndsWith(" " + label, StringComparison.OrdinalIgnoreCase) ||
                 entry.Name.Equals("转到" + label, StringComparison.OrdinalIgnoreCase) ||
                 entry.Name.Equals("移至" + label, StringComparison.OrdinalIgnoreCase));
-        Task<PersonMenuResult> Check() => NativeFormAndPersonHelper.InvokePersonContextActionAsync([], [], ct,
-            personId: player.PlayerId, matchEntry: Matches, readSelectedOnly: true);
-        if (availability && (await Check()).Ok)
-            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Applied, Message = "Availability already selected." };
         var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync([], [], ct, personId: player.PlayerId, matchEntry: Matches);
-        if (ok && availability)
-        {
-            await Task.Delay(400, ct);
-            var selection = await Check();
-            if (selection.Ok) return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied,
-                Message = $"Confirmed availability for {player.Name}.", ReadbackAfter = selection.MatchedEntry };
-        }
-
         if (!ok) return Fail($"Could not execute '{op}': {matched}");
-        if (!availability)
+        for (var attempt = 0; attempt < 8; attempt++)
         {
-            for (var attempt = 0; attempt < 8; attempt++)
-            {
-                await Task.Delay(250, ct);
-                var roster = op == "promote_first_team"
-                    ? await MainThreadDispatcher.RunAsync(GameStateReader.ReadSquadListOnMainThread, ct)
-                    : await gateway.QueryDevelopmentSquadAsync(op == "move_youth" ? "youth" : "reserves", ct);
-                if (roster.Any(member => member.PlayerId == player.PlayerId))
-                    return new GameActionApplyResult
-                    {
-                        Submitted = true, ObservedStatus = VerificationStatus.Applied,
-                        Message = $"FM27 confirmed {player.Name} in the destination squad.", ReadbackAfter = matched
-                    };
-            }
+            await Task.Delay(250, ct);
+            var roster = op == "promote_first_team"
+                ? await MainThreadDispatcher.RunAsync(GameStateReader.ReadSquadListOnMainThread, ct)
+                : await gateway.QueryDevelopmentSquadAsync(op == "move_youth" ? "youth" : "reserves", ct);
+            if (roster.Any(member => member.PlayerId == player.PlayerId))
+                return new GameActionApplyResult
+                {
+                    Submitted = true, ObservedStatus = VerificationStatus.Applied,
+                    Message = $"FM27 confirmed {player.Name} in the destination squad.", ReadbackAfter = matched
+                };
         }
         return new GameActionApplyResult
         {

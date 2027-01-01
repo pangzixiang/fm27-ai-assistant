@@ -179,23 +179,29 @@ internal static class NativeContextMenuHelper
 
     public static List<NativeMenuEntry> ReadOpenMenuEntries()
     {
-        var entries = new List<NativeMenuEntry>();
-        try
-        {
-            var subsystem = GetSubsystem();
-            var description = subsystem?.m_popupContext?.Description;
-            if (description?.m_root is null) return entries;
-            Walk(description.m_root, string.Empty, entries, 0);
-        }
-        catch { }
+        TryReadOpenMenuEntries(out var entries);
         return entries;
     }
 
-    private static void Walk(MenuDescription.Entry? parent, string path, List<NativeMenuEntry> entries, int depth)
+    // Existing diagnostics can use a partial list. An exact path write needs the entire menu.
+    public static bool TryReadOpenMenuEntries(out List<NativeMenuEntry> entries)
     {
-        if (parent is null || depth > 5) return;
-        for (var child = parent.FirstChild; child is not null && entries.Count < 400; child = child.Next)
+        entries = new();
+        try
         {
+            var root = GetSubsystem()?.m_popupContext?.Description?.m_root;
+            return root is not null && Walk(root, string.Empty, entries, 0);
+        }
+        catch { return false; }
+    }
+
+    private static bool Walk(MenuDescription.Entry? parent, string path, List<NativeMenuEntry> entries, int depth)
+    {
+        if (parent is null || depth > 5) return false;
+        var complete = true;
+        for (var child = parent.FirstChild; child is not null; child = child.Next)
+        {
+            if (entries.Count >= 400) return false;
             var flags = child.Flags;
             if ((flags & MenuDescription.EntryFlags.Visible) == 0) continue;
             var shown = BindingAccess.CleanRichText(child.Name ?? string.Empty);
@@ -204,8 +210,9 @@ internal static class NativeContextMenuHelper
             var enabled = (flags & MenuDescription.EntryFlags.Enabled) != 0;
             var action = ReadActionName(child) ?? string.Empty;
             entries.Add(new NativeMenuEntry(fullPath, shown, shown, action, isFolder, enabled, child));
-            if (isFolder) Walk(child, fullPath, entries, depth + 1);
+            if (isFolder) complete &= Walk(child, fullPath, entries, depth + 1);
         }
+        return complete;
     }
 
     public static bool TryInvokeEntry(MenuDescription.Entry entry, bool closeAfter = true)
