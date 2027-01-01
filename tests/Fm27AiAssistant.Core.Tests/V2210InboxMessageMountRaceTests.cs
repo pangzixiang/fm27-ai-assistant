@@ -7,6 +7,48 @@ namespace Fm27AiAssistant.Core.Tests;
 public sealed class V2210InboxMessageMountRaceTests
 {
     [Theory]
+    [InlineData("立即出售")]
+    [InlineData(" Sell Now ")]
+    [InlineData("sell immediately")]
+    [InlineData("转会: 立即出售")]
+    public void OptionalEarlySaleRetainsTheNewsAndOtherResponses(string action)
+    {
+        var original = new InboxMessageDetailSnapshot
+        {
+            Found = true, MessageId = "42", Subject = "蓝队准备签入球员",
+            Body = "转会将在7月1日进行。 待回应信息 立即出售", MustRespond = false,
+            Actions = [new() { ActionId = action, Label = action }, new() { ActionId = "查看报价" }],
+            Note = "Existing note."
+        };
+        var detail = InboxMessageReadRules.ForAutomation(original);
+        Assert.True(original.Actions[0].IsEnabled);
+        Assert.Equal(original.Body, detail.Body);
+        Assert.Equal(original.MessageId, detail.MessageId);
+        Assert.False(detail.MustRespond);
+        Assert.Equal(original.Actions[0] with { IsEnabled = false }, detail.Actions[0]);
+        Assert.StartsWith(original.Note, detail.Note);
+        Assert.Contains("Sell Now", detail.Note);
+        Assert.Null(InboxMessageReadRules.ResolveEnabledAction(original, action));
+        Assert.Null(InboxMessageReadRules.ResolveEnabledAction(detail, "立即出售"));
+        Assert.Equal("查看报价", InboxMessageReadRules.ResolveEnabledAction(detail, "查看报价"));
+    }
+
+    [Theory]
+    [InlineData("拒绝立即出售")]
+    [InlineData("Sell now for 100")]
+    [InlineData("查看报价")]
+    [InlineData("同意")]
+    public void OtherResponsesStillUseTheOriginalControl(string label)
+    {
+        var detail = new InboxMessageDetailSnapshot
+        {
+            Found = true, Subject = "立即出售", Actions = [new() { ActionId = label }]
+        };
+        Assert.Same(detail, InboxMessageReadRules.ForAutomation(detail));
+        Assert.Equal(label, InboxMessageReadRules.ResolveEnabledAction(detail, label));
+    }
+
+    [Theory]
     [InlineData("消息", true)]
     [InlineData("消息 18", true)]
     [InlineData("消息 9+", true)]

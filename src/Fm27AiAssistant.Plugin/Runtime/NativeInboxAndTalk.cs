@@ -257,6 +257,9 @@ internal static class NativeInboxAndTalk
 
         var messageId = step.Parameters.GetValueOrDefault("messageId", string.Empty);
         var actionId = step.Parameters.GetValueOrDefault("actionId", string.Empty);
+        if (InboxMessageReadRules.IsImmediateSale(actionId))
+            return InboxMessageReadRules.SaleUnavailable();
+
         var expectedSubject = step.Parameters.GetValueOrDefault("expectedSubject");
 
         var detail = await ReadInboxMessageAsync(messageId, ct);
@@ -479,6 +482,10 @@ internal static class NativeInboxAndTalk
                 ObservedStatus = VerificationStatus.Unverified,
                 Message = "The step carries no messageId, so the inbox response cannot be read back."
             };
+
+        // An optional early sale never required a reply, even before the original click.
+        if (InboxMessageReadRules.IsImmediateSale(step.Parameters.GetValueOrDefault("actionId")))
+            return InboxMessageReadRules.SaleUnavailable(readback: true);
 
         var (known, awaiting, state) = await MainThreadDispatcher.RunAsync(() =>
         {
@@ -929,7 +936,7 @@ internal static class NativeInboxAndTalk
                 mustRespond = isUnread = false;
                 actions.Clear();
             }
-            return new InboxMessageDetailSnapshot
+            return InboxMessageReadRules.ForAutomation(new InboxMessageDetailSnapshot
             {
                 Found = true, Selected = IsNewsItemSelectedInHandlerOnMainThread(messageId),
                 MessageId = messageId,
@@ -941,7 +948,7 @@ internal static class NativeInboxAndTalk
                 MustRespond = mustRespond,
                 Attachments = attachments,
                 Actions = actions
-            };
+            });
         }
         catch (Exception ex)
         {

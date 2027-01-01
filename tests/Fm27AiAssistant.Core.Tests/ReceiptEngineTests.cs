@@ -207,6 +207,23 @@ public sealed class ReceiptEngineTests
     }
 
     [Fact]
+    public void RecheckingAnOldSalePreservesTheOriginalUnverifiedSubmission()
+    {
+        var step = new ActionStep { Kind = AssistantActionKind.RespondInboxMessage };
+        var prior = ActionReceiptRules.Observe(step, new()
+        {
+            Submitted = true, ObservedStatus = VerificationStatus.Unverified,
+            Verification = "appliedButUnconfirmed", ReadbackAfter = "mustRespondCount=0"
+        });
+        var result = ActionReceiptRules.Observe(step, InboxMessageReadRules.SaleUnavailable(readback: true), prior, readOnly: true);
+        Assert.True(result.SubmittedToGame);
+        Assert.True(result.ReadbackUnsupported);
+        Assert.Equal(VerificationStatus.Unverified, result.Status);
+        Assert.Equal(prior.Verification, result.Verification);
+        Assert.Equal(prior.ReadbackAfter, result.ReadbackAfter);
+    }
+
+    [Fact]
     public async Task DirectReceiptCarriesVerification()
     {
         var gateway = new Gateway(new()

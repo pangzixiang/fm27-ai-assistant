@@ -422,6 +422,39 @@ public sealed partial class McpBridgeAcceptanceTests
     }
 
     [Fact]
+    public async Task SellNowRejectsStaleInboxClientsWithoutSubmittingOrReplaying()
+    {
+        var directory = Directory.CreateTempSubdirectory("fm27-sale-");
+        var game = new FakeGame();
+        game.LeaveMatch();
+        try
+        {
+            await RecoverySession(game, directory.FullName, async client =>
+            {
+                await client.ToolAsync("set_autonomy_policy", new { policy = "full_auto" });
+                var args = new { request_id = "q37", message_id = "42", action_id = "立即出售", expected_subject = "蓝队准备签入球员" };
+                var first = await client.ToolAsync("respond_inbox_message", args);
+                var cached = await client.ToolAsync("check_proposal", new { request_id = "q37" });
+                var repeat = await client.ToolAsync("respond_inbox_message", args);
+                Assert.Equal("execution", first.GetProperty("receiptSource").GetString());
+                Assert.Equal("cached", cached.GetProperty("receiptSource").GetString());
+                foreach (var reply in new[] { first, cached, repeat })
+                {
+                    Assert.Equal("Rejected", Status(reply));
+                    Assert.False(reply.GetProperty("ok").GetBoolean());
+                    Assert.False(reply.GetProperty("submitted").GetBoolean());
+                    Assert.Equal("42", reply.GetProperty("messageId").GetString());
+                    Assert.Equal("notApplied", reply.GetProperty("verification").GetString());
+                    Assert.Contains("Sell Now", reply.GetProperty("message").GetString());
+                }
+                Assert.Equal(0, game.Submissions);
+                Assert.Equal(0, game.Readbacks);
+            });
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task ADirectActionLookupIsHistoryAndNeverReplaysAnUnverifiedCommand()
     {
         var directory = Directory.CreateTempSubdirectory("fm27-recovery-direct-");
