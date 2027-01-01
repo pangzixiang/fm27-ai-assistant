@@ -1024,6 +1024,96 @@ public sealed partial class McpBridgeAcceptanceTests
         Assert.Equal(VerificationStatus.Applied, ConversationOptionRules.EvaluateResponse("reply", cash, before, null).Status);
     }
 
+    [Theory]
+    [InlineData("available_youth")]
+    [InlineData("available_reserves")]
+    public async Task SquadAvailabilityInspectionsStayFreshWhileWritesRequireConsentAndRespectFaults(string operation)
+    {
+        const string tool = "move_player_squad";
+        const string path = "阵容>可入选19岁以下...>下场U19比赛可用>45分钟";
+        var directory = Directory.CreateTempSubdirectory("fm27-availability-");
+        var game = new FakeGame();
+        game.LeaveMatch();
+        try
+        {
+            await RecoverySession(game, directory.FullName, async client =>
+            {
+                var inspect = new { operation, player_id = 7, request_id = "q01" };
+                var write = new { operation, player_id = 7, availability_path = path, request_id = "q01" };
+                async Task Inspect(int expected)
+                {
+                    var result = await client.ToolAsync(tool, inspect);
+                    Assert.Equal("Applied", Status(result));
+                    Assert.False(result.GetProperty("submitted").GetBoolean());
+                    Assert.False(result.TryGetProperty("requestId", out _));
+                    Assert.Equal(expected, game.AvailabilityReads);
+                }
+
+                await Inspect(1);
+                await Inspect(2);
+                Assert.Equal("NotFound", Status(await client.ToolAsync("check_proposal", new { request_id = "q01" })));
+                var denied = await client.ToolAsync(tool, write);
+                Assert.Equal("Rejected", Status(denied));
+                Assert.Contains("Assisted mode", denied.GetProperty("error").GetString());
+                Assert.Equal("Rejected", Status(await client.ToolAsync(tool, inspect with { operation = "move_youth" })));
+                Assert.Equal(0, game.Submissions);
+
+                var scope = new string('a', 32);
+                await client.ToolAsync("set_autonomy_policy", new { policy = "supervised", request_scope = scope });
+                var receipt = await client.ToolAsync(tool, write);
+                Assert.True(receipt.GetProperty("submitted").GetBoolean());
+                Assert.Equal(scope + ".q01", receipt.GetProperty("requestId").GetString());
+                await Inspect(3);
+                Assert.Equal(scope + ".q01", (await client.ToolAsync(tool, write)).GetProperty("requestId").GetString());
+                Assert.Equal(1, game.Submissions);
+
+                var branch = (await client.ToolAsync("get_status", new { })).GetProperty("saveBranchKey").GetString()!;
+                var issues = Directory.CreateDirectory(Path.Combine(directory.FullName, "issues")).FullName;
+                File.WriteAllText(Path.Combine(issues, "STATUS.json"), JsonSerializer.Serialize(new { pauseOnFault = new[] { branch } }));
+                var ticket = await client.ToolAsync("report_issue", new { category = "bug", title = "Fixture", description = "Stop" });
+                Assert.True(ticket.GetProperty("gameplayPaused").GetBoolean());
+                await Inspect(4);
+                var blocked = await client.ToolAsync(tool, write with { request_id = "q02" });
+                Assert.Equal("IssuePause", blocked.GetProperty("reason").GetString());
+                Assert.False(blocked.GetProperty("submitted").GetBoolean());
+                Assert.Equal(1, game.Submissions);
+            });
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task MalformedAvailabilityArgumentsNeverReachTheGameAsInspections()
+    {
+        var directory = Directory.CreateTempSubdirectory("fm27-availability-invalid-");
+        var game = new FakeGame();
+        game.LeaveMatch();
+        try
+        {
+            await RecoverySession(game, directory.FullName, async client =>
+            {
+                foreach (var json in new[]
+                {
+                    """{"operation":"AVAILABLE_YOUTH","player_id":7}""",
+                    """{"operation":"available_reserves","player_id":7,"Availability_Path":"Team>45"}""",
+                    """{"operation":"available_youth","player_id":7,"availability_path":null}""",
+                    """{"operation":"available_youth","player_id":7,"availability_path":"  "}""",
+                    """{"operation":"available_youth","player_id":7,"availability_path":"","availability_path":"Team>45"}""",
+                    """{"operation":"available_reserves","operation":"move_reserves","player_id":7}"""
+                })
+                {
+                    var args = JsonSerializer.Deserialize<JsonElement>(json);
+                    Assert.Throws<ArgumentException>(() => GameToolCatalog.ValidateCall("move_player_squad", args));
+                    var result = await client.ToolAsync("move_player_squad", args);
+                    Assert.Equal("Rejected", Status(result));
+                }
+                Assert.Equal(0, game.AvailabilityReads);
+                Assert.Equal(0, game.Submissions);
+            });
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Fact]
     public async Task RequestScopesPreserveRetriesAndFaultStopsNewActionsAcrossConnections()
     {
@@ -1225,6 +1315,7 @@ public sealed partial class McpBridgeAcceptanceTests
         public bool IncompleteScreenshot { get; set; }
         public string? LastScreenshotPath { get; private set; }
         public int CompetitionTableReads { get; private set; }
+        public int AvailabilityReads { get; private set; }
         public IGameGateway ForPassiveReads() => this;
         public ActionStep? StaffOffer { get; private set; }
         public Task<ContractNegotiationSnapshot> QueryContractNegotiationAsync(string? query, CancellationToken ct = default) =>
@@ -1513,7 +1604,16 @@ public sealed partial class McpBridgeAcceptanceTests
         public async Task<GameActionApplyResult> ExecuteStepAsync(ActionStep step, GameSnapshot currentSnapshot,
             CancellationToken cancellationToken = default)
         {
+            if (step.Kind == AssistantActionKind.MovePlayerSquad &&
+                step.Parameters["operation"] is ("available_youth" or "available_reserves") &&
+                !step.Parameters.ContainsKey("availabilityPath"))
+            {
+                AvailabilityReads++;
+                return new GameActionApplyResult { ObservedStatus = VerificationStatus.Applied };
+            }
             Interlocked.Increment(ref _submissions);
+            if (step.Kind == AssistantActionKind.MovePlayerSquad)
+                return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied };
             if (step.Kind == AssistantActionKind.ManageStaffAction)
                 return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Unverified };
             if (step.Kind == AssistantActionKind.ManageContractOffer)

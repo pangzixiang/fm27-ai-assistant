@@ -90,9 +90,15 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             gateHeld = true;
             queueWaitMs = sw.ElapsedMilliseconds;
             _busyTool = name;
-            var listing = name == "manage_save_game" && ReadString(arguments, "operation") == "list";
-            var reading = listing || name == "manage_shortlist_and_scouting" &&
-                ReadString(arguments, "operation") is "list_shortlist" or "get_scout_report";
+            var reading = name switch
+            {
+                "manage_save_game" => ReadString(arguments, "operation") == "list",
+                "manage_shortlist_and_scouting" => ReadString(arguments, "operation") is "list_shortlist" or "get_scout_report",
+                // Only an omitted path means inspection. A supplied value always goes through write validation.
+                "move_player_squad" => ReadString(arguments, "operation") is ("available_youth" or "available_reserves")
+                    && !arguments.TryGetProperty("availability_path", out _),
+                _ => false
+            };
             if (!reading && SupportsRequestId(name)) arguments = ScopeRequest(arguments);
             var identity = reading ? null : ReadRequestIdentity(name, arguments);
             if (identity is not null && FindRequest(identity) is { } previous)

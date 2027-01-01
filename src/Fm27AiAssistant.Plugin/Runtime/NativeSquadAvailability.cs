@@ -75,13 +75,20 @@ internal static class NativeSquadAvailability
         Menu? empty = null;
         for (var index = 0; index < 6; index++)
         {
-            var target = await MainThreadDispatcher.RunAsync(() =>
+            IntPtr? target = null;
+            // Navigation may finish before the new profile binds its first person menu.
+            for (var wait = 0; wait < (index == 0 ? 12 : 1); wait++)
             {
-                NativeContextMenuHelper.CloseMenu();
-                var menu = NativeContextMenuHelper.FindPersonMenusOnMainThread(playerId).ElementAtOrDefault(index);
-                if (menu is null) return (IntPtr?)null;
-                return NativeContextMenuHelper.TryOpenMenu(menu, verifiedRecord: true) ? menu.Pointer : IntPtr.Zero;
-            }, ct);
+                if (wait > 0) await Task.Delay(250, ct);
+                target = await MainThreadDispatcher.RunAsync(() =>
+                {
+                    var menu = NativeContextMenuHelper.FindPersonMenusOnMainThread(playerId).ElementAtOrDefault(index);
+                    if (menu is null) return (IntPtr?)null;
+                    NativeContextMenuHelper.CloseMenu();
+                    return NativeContextMenuHelper.TryOpenMenu(menu, verifiedRecord: true) ? menu.Pointer : IntPtr.Zero;
+                }, ct);
+                if (target.HasValue) break;
+            }
             if (target is null) break;
             if (target == IntPtr.Zero) continue;
             try
@@ -98,16 +105,15 @@ internal static class NativeSquadAvailability
                             e.RawEntry.Kind == MenuDescription.EntryKind.Item).ToArray();
                         if (items.Length == 0 && !entries.Any(e => e.Action == "PersonChangePlayersClubSquad"))
                             return null;
+                        // A recycled UI element can still have the same pointer. Require the current
+                        // person binding on inspection and readback as well as immediately before a click.
+                        if (!NativeContextMenuHelper.FindPersonMenusOnMainThread(playerId).Any(m => m.Pointer == target))
+                            return null;
                         var options = items.Select(e => new AvailabilityOption(e.Path, e.Enabled,
                             (e.RawEntry.Flags & MenuDescription.EntryFlags.Selected) != 0)).ToArray();
                         var decision = SquadAvailabilityRules.Decide(options, path);
                         if (decision == AvailabilityDecision.Select && invoke is not null)
-                        {
-                            // Validate the binding again in the same frame as selection and invocation.
-                            if (!NativeContextMenuHelper.FindPersonMenusOnMainThread(playerId).Any(m => m.Pointer == target))
-                                return null;
                             invoke(items.Single(e => e.Path == path).RawEntry);
-                        }
                         return new Menu(options, decision);
                     }, ct);
                     if (result is null) continue;

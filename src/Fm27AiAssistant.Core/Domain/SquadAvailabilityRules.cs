@@ -9,10 +9,13 @@ public static class SquadAvailabilityRules
 {
     public const string Action = "PersonMakePlayersAvailableForReserves";
 
+    public static bool IsFullPath(string path) =>
+        path.Contains('>') && path == path.Trim() && !path.Split('>').Any(string.IsNullOrWhiteSpace);
+
     public static AvailabilityDecision Decide(IReadOnlyList<AvailabilityOption> options, string? path)
     {
         if (path is null) return AvailabilityDecision.List;
-        if (!path.Contains('>') || path.Split('>').Any(string.IsNullOrWhiteSpace))
+        if (!IsFullPath(path))
             return AvailabilityDecision.Reject;
         var matches = options.Where(o => o.Path == path).Take(2).ToArray();
         if (matches.Length != 1) return AvailabilityDecision.Reject;

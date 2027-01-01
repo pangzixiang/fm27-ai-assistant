@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Fm27AiAssistant.Core.Domain;
 
 namespace Fm27AiAssistant.Core.Agent;
 
@@ -301,8 +302,7 @@ internal static class McpArgumentRules
                 if (op is not ("available_youth" or "available_reserves"))
                     throw new ArgumentException("availability_path only applies to available_youth or available_reserves.");
                 Need("player_id", "availability_path");
-                var menuPath = path.GetString()!;
-                if (!menuPath.Contains('>') || menuPath != menuPath.Trim() || menuPath.Split('>').Any(string.IsNullOrWhiteSpace))
+                if (!SquadAvailabilityRules.IsFullPath(path.GetString()!))
                     throw new ArgumentException("Copy the exact full availability_path from this player's options.");
                 break;
             case "move_player_squad":
