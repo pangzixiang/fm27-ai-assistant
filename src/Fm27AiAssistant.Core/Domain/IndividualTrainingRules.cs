@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Fm27AiAssistant.Core.Actions;
 using Fm27AiAssistant.Core.Models;
 
 namespace Fm27AiAssistant.Core.Domain;
@@ -47,7 +49,7 @@ public static class IndividualTrainingRules
         return text is "无" or "None" or "-" or "—";
     }
 
-    /// <summary>True when a label means "nothing selected / cleared". Blank values count as cleared.</summary>
+    /// <summary>Legacy display hint only. Writes and verification require IsExplicitClearLabel.</summary>
     public static bool IsNoneOrClearLabel(string? label)
     {
         var text = (label ?? string.Empty).Trim();
@@ -57,7 +59,7 @@ public static class IndividualTrainingRules
                text.Contains("None", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>True when a list row represents the none / clear option.</summary>
+    /// <summary>Legacy display hint only. FM27 training choices can use different codes per field.</summary>
     public static bool IsNoneChoice(int? code, string? label)
     {
         if (code == 0) return true;
@@ -71,8 +73,8 @@ public static class IndividualTrainingRules
         return NormalizePart(part) switch
         {
             Intensity => plan.IsIntensityAutomatic == true ? "Automatic" : plan.Intensity ?? string.Empty,
-            Role => SplitRoleFocus(plan.PositionRoleFocus).Role,
-            Oop => SplitRoleFocus(plan.PositionRoleFocus).Oop,
+            Role => plan.InPossessionRole?.Trim() ?? SplitRoleFocus(plan.PositionRoleFocus).Role,
+            Oop => plan.OutOfPossessionRole?.Trim() ?? SplitRoleFocus(plan.PositionRoleFocus).Oop,
             _ => plan.AdditionalFocus ?? string.Empty
         };
     }
@@ -84,7 +86,86 @@ public static class IndividualTrainingRules
         var normalized = NormalizePart(part);
         return normalized == Intensity
             ? plan.IsIntensityAutomatic == true
-            : IsNoneOrClearLabel(ExtractPartValue(plan, normalized));
+            : IsExplicitClearLabel(ExtractPartValue(plan, normalized));
+    }
+
+    // A missing field, a placeholder, a numeric code, or a label such as 无球跑动 is not evidence of a clear.
+    public static bool IsExplicitClearLabel(string? value) =>
+        value?.Trim() is "无" or "无 (None selected)" || MatchesChoiceLabel(value, "None");
+
+    public static bool HasSingleTargetMenu(int? target, IEnumerable<int?> boundIds) =>
+        target is > 0 && boundIds.Count(id => id == target) == 1;
+
+    public static string RequestedValue(ActionStep step)
+    {
+        if (step.Kind == AssistantActionKind.ClearIndividualTraining)
+            return NormalizePart(step.Parameters.GetValueOrDefault("part")) == Intensity ? "-1" : "None";
+        return (step.Parameters.GetValueOrDefault("additionalFocus") ?? step.Parameters.GetValueOrDefault("focus") ??
+                step.Parameters.GetValueOrDefault("value") ?? string.Empty).Trim();
+    }
+
+    public static bool MatchesStep(ActionStep step, IndividualTrainingRecord? plan)
+    {
+        if (plan is null || step.TargetPlayerId is not > 0 || step.TargetPlayerId != plan.PlayerId) return false;
+        var part = step.Parameters.GetValueOrDefault("part", Focus).Trim().ToLowerInvariant();
+        if (part is not (Focus or Role or "position" or Oop or Intensity)) return false;
+        if (step.Kind == AssistantActionKind.ClearIndividualTraining) return IsAlreadyCleared(plan, part);
+        if (step.Kind != AssistantActionKind.ApplyIndividualTraining) return false;
+        var wanted = RequestedValue(step);
+        if (part != Intensity) return MatchesChoiceLabel(ExtractPartValue(plan, part), wanted);
+        return int.TryParse(wanted, out var code) && (code == -1
+            ? plan.IsIntensityAutomatic == true
+            : code is >= 0 and <= 2 && plan.IntensityCode == code && plan.IsIntensityAutomatic == false);
+    }
+
+    private static JsonElement Evidence(ActionStep step, IndividualTrainingRecord? plan, int? boundPlayerId)
+    {
+        var part = NormalizePart(step.Parameters.GetValueOrDefault("part"));
+        return JsonSerializer.SerializeToElement(new
+        {
+            operation = step.Kind == AssistantActionKind.ClearIndividualTraining ? "individual_clear" : "individual_set",
+            requestedPlayerId = step.TargetPlayerId, part, observedPlayerId = plan?.PlayerId, boundPlayerId,
+            requestedValue = RequestedValue(step), actualValue = plan == null ? null : ExtractPartValue(plan, part)
+        });
+    }
+
+    public static GameActionApplyResult Unsubmitted(ActionStep step, string? before, int? boundPlayerId,
+        bool unavailable, string diagnostic)
+    {
+        var part = NormalizePart(step.Parameters.GetValueOrDefault("part"));
+        var expected = $"球员 #{step.TargetPlayerId} 的个人训练 {part}";
+        var reason = unavailable
+            ? $"{expected} 没有可选的「{RequestedValue(step)}」。请核对启用的完整名称。"
+            : $"无法唯一核对{expected}的下拉菜单和选项。请通过 get_training 核对目标及当前值。";
+        return new GameActionApplyResult
+        {
+            Submitted = false, ObservedStatus = VerificationStatus.Rejected, ReadbackBefore = before,
+            Verification = unavailable ? "trainingChoiceUnavailable" : "trainingTargetNotBound",
+            Evidence = Evidence(step, null, boundPlayerId), NextAction = "get_training",
+            Message = $"未提交。{reason}{diagnostic}"
+        };
+    }
+
+    public static GameActionApplyResult Verify(ActionStep step, IndividualTrainingRecord? plan, string? before,
+        bool submitted, int? boundPlayerId = null, bool readOnly = false)
+    {
+        var part = NormalizePart(step.Parameters.GetValueOrDefault("part"));
+        var actual = plan?.PlayerId == step.TargetPlayerId ? ExtractPartValue(plan, part) : null;
+        var matched = MatchesStep(step, plan) && (boundPlayerId == step.TargetPlayerId ||
+            boundPlayerId is null && (!submitted || part == Intensity));
+        var already = matched && !submitted && !readOnly;
+        var target = $"球员 #{step.TargetPlayerId} 的个人训练 {part}";
+        return new GameActionApplyResult
+        {
+            Submitted = submitted, AlreadyConfigured = readOnly ? null : already,
+            ObservedStatus = matched ? VerificationStatus.Applied : VerificationStatus.Unverified,
+            Message = already ? $"{target} 已是「{actual}」，未重复提交。" :
+                matched ? $"已回读确认{target}为「{actual}」。" :
+                $"{target} 尚未确认，当前为「{(string.IsNullOrWhiteSpace(actual) ? "未读到" : actual)}」。请核对原提案，勿重复提交。",
+            NextAction = matched ? null : "get_training",
+            Evidence = Evidence(step, plan, boundPlayerId),
+            ReadbackBefore = before, ReadbackAfter = actual
+        };
     }
 
     /// <summary>Ordered candidate binding paths (relative to <c>PlayerTraining</c>) for the part's option list.</summary>

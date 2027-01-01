@@ -1341,6 +1341,11 @@ public sealed partial class McpBridgeAcceptanceTests
         public TaskCompletionSource ReleaseTacticWrite { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public void DropSaveBinding() => _snapshot = _snapshot with { Save = new() };
+        public void SetTrainingPlayer(int id) => _snapshot = _snapshot with
+        {
+            Squad = [new PlayerSnapshot { PlayerId = id, Name = "Test Player" }],
+            Training = new() { IndividualPlans = [new IndividualTrainingRecord { PlayerId = id, PlayerName = "Test Player", AdditionalFocus = "Speed" }] }
+        };
         public void LeaveMatch() => _snapshot = _snapshot with { Match = new(), Tactic = new() { InPossessionFormation = "4-3-3" } };
 
         public async Task<ScreenshotResultSnapshot> CaptureScreenshotAsync(string filePath, CancellationToken cancellationToken = default)

@@ -2,6 +2,19 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.39 的个人训练
+
+先读 `get_training(section="overview", include_individual=true)`，用 `individualFields` 按编号定位球员。分别核对专项、控球和无球角色、强度与自动标记，跳过已满足项。清专项用 `individual_clear` 和 `part="focus"`。切换球员时，旧菜单可能还在显示，插件只对绑定目标球员与目标字段的菜单操作。
+
+| 回执 | 处理方式 |
+| --- | --- |
+| `trainingTargetNotBound` | 核对球员、项目、可编辑性和菜单归属。若首步明确未提交，先按只读指引查看训练表。需要时用 `navigate_to_screen(screen="player_training",player="准确姓名")` 重新定位。不能确认同一人就停下。 |
+| `trainingChoiceUnavailable` | 已核对目标菜单，但选项不存在或不可用。用原文核实可选项，其他专项需独立决定。 |
+| `alreadyConfigured=true` | 当前计划已满足，不再点击。批次要检查是否有后续步骤没有执行。 |
+| `Unverified`、`PartialStopped` | 先按原号查询，核对哪些步骤已经提交，再读全表。不要重新提交整批。 |
+
+单步回执的 `evidence` 包括目标编号、字段和目标值。菜单操作核对 `boundPlayerId`，计划读回核对 `observedPlayerId`、`actualValue`。明确未提交、无需点击及菜单外的强度操作可能没有菜单编号。空白读值不能证明已清空。
+
 ## 2.3.38 的执行回执和只读复核
 
 写入前用 `set_autonomy_policy` 设定本轮 `request_scope`。每个决定使用独立短号，保留回执上的完整 `requestId`、分支和 `proposalId`。换会话后可以用完整号取回既有结果。未登记的其他轮次编号会被拒绝。相同编号配不同参数不会发起第二次写入。遇到 `Busy`，提案号指向阻挡者，先用 `get_status` 确认空闲。

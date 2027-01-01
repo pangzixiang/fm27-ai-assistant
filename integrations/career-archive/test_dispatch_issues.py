@@ -3242,6 +3242,230 @@ class Reports(unittest.TestCase):
             )
             del self.messages[-2:]
 
+    def focus_recovery(self, other_changes=True):
+        self.messages.clear()
+        training = "propose_training_change"
+
+        def snapshot(first, second):
+            plans = [[1, "One", "AM", first], [2, "Two", "ST", second]]
+            self.call(
+                "get_training",
+                {},
+                {
+                    "ok": True,
+                    "data": {
+                        "weekLabel": "2035-10-08",
+                        "individualFields": "id,name,role,focus",
+                        "individualPlans": plans,
+                        "individualCount": 2,
+                        "squadSourceCount": 2,
+                        "squadTruncated": False,
+                    },
+                },
+            )
+
+        def navigate(name):
+            self.call(
+                "navigate_to_screen",
+                {"screen": "player_training", "player": name},
+                {
+                    "ok": True,
+                    "data": {
+                        "screen": "player_training",
+                        "target": name,
+                        "pageReady": True,
+                        "navigated": True,
+                    },
+                },
+            )
+
+        def act(number, targets, status, *, batch=False):
+            tool = "propose_batch" if batch else training
+            pid = str(number) * 10
+            key = "q" + str(number)
+            args = (
+                {"items": [{"tool": training, "arguments": a} for a in targets]}
+                if batch
+                else targets[0]
+            )
+            common = {
+                "requestId": "a" * 32 + "." + key,
+                "proposalId": pid,
+                "saveBranchKey": "main",
+                "totalSteps": len(targets),
+            }
+            self.call(
+                tool,
+                dict(args, request_id=key),
+                dict(common, ok=True, status="Processing"),
+            )
+            done = status == "Applied"
+            clear = targets[0]["operation"] == "individual_clear"
+            step = {
+                "kind": "ClearIndividualTraining"
+                if clear
+                else "ApplyIndividualTraining",
+                "status": status,
+                "submittedToGame": done,
+                "message": "未找到「无 / None」选项；请检查页面。"
+                if status == "Failed"
+                else "",
+                "readbackBefore": "AM | 控球" if clear else "ST | 无",
+                "readbackAfter": targets[0].get("additional_focus", "无")
+                if done
+                else None,
+            }
+            self.call(
+                "check_proposal",
+                {"proposal_id": pid},
+                dict(
+                    common,
+                    ok=done,
+                    status=status,
+                    completedSteps=int(done),
+                    firstFailedStep=None if done else 1,
+                    steps=[step],
+                    receiptSource="cached",
+                    timing={"name": tool, "proposalId": pid},
+                ),
+            )
+
+        clear = {
+            "operation": "individual_clear",
+            "part": "focus",
+            "target_player_id": 1,
+        }
+        other = {
+            "operation": "individual_set",
+            "part": "focus",
+            "target_player_id": 2,
+            "additional_focus": "护球",
+        }
+        snapshot("控球", "无")
+        calls = json.loads(self.messages[0]["tool_calls"])
+        calls.insert(
+            0, {"id": "docs", "function": {"name": "skill_view", "arguments": "{}"}}
+        )
+        self.messages[0]["tool_calls"] = json.dumps(calls)
+        act(1, [clear, other], "Failed", batch=True)
+        navigate("One")
+        act(2, [clear], "Applied")
+        if other_changes:
+            navigate("Two")
+            act(3, [other], "Rejected")
+            act(4, [dict(other, additional_focus="控球")], "Applied", batch=True)
+        snapshot("无", "控球" if other_changes else "无")
+
+    def test_first_unsubmitted_focus_failure_can_be_resolved_independently(self):
+        for others in (True, False):
+            self.focus_recovery(others)
+            self.assertFalse(missing(self.messages, **self.round_opts))
+            self.assertTrue(missing(self.messages[:-2], **self.round_opts))
+            self.assertTrue(
+                missing(self.messages, **dict(self.round_opts, branch="other"))
+            )
+            self.assertTrue(missing(self.messages))
+            calls = json.loads(self.messages[10]["tool_calls"])
+            calls[0]["function"]["arguments"] = json.dumps({"request_id": "q2"})
+            self.messages[10]["tool_calls"] = json.dumps(calls)
+            self.assertFalse(missing(self.messages, **self.round_opts))
+        self.messages[10]["content"] = "【工具故障】propose_batch 明确报告"
+        self.assertIn(
+            ("propose_batch", "", "助教报告工具异常"),
+            missing(self.messages, **self.round_opts),
+        )
+
+    def test_focus_repair_needs_same_player_clean_navigation_and_independent_readback(
+        self,
+    ):
+        for row, field, value in [
+            (22, "include_individual", False),
+            (1, "data.individualPlans.0.3", "无"),
+            (2, "items.0.arguments.target_player_id", 2),
+            (2, "items.0.arguments.part", "role"),
+            (2, "items.1.tool", "propose_tactic_change"),
+            (3, "totalSteps", 1),
+            (4, "proposal_id", "2" * 10),
+            (5, "firstFailedStep", 2),
+            (5, "completedSteps", 1),
+            (5, "steps.0.message", "调用异常"),
+            (5, "steps.0.submittedToGame", True),
+            (5, "steps.0.status", "Unverified"),
+            (5, "steps.0.readbackBefore", "ST | 控球"),
+            (5, "journalReplay", True),
+            (6, "player", "Two"),
+            (6, "player_id", 2),
+            (7, "data.target", "Two"),
+            (7, "data.saveBranchKey", "other"),
+            (7, "journalReplay", True),
+            (7, "data.pageReady", False),
+            (8, "target_player_id", 2),
+            (8, "target_player_ids", [1, 2]),
+            (8, "part", "intensity"),
+            (9, "requestId", "b" * 32 + ".q2"),
+            (10, "proposal_id", "1" * 10),
+            (11, "receiptSource", "journal"),
+            (11, "timing.name", "propose_batch"),
+            (11, "saveBranchKey", "other"),
+            (11, "submitted", False),
+            (11, "steps.0.readbackUnsupported", True),
+            (11, "steps.0.submittedToGame", False),
+            (11, "steps.0.readbackAfter", None),
+            (11, "steps.0.readbackBefore", "AM | 速度"),
+            (11, "steps.0.alreadyConfigured", True),
+            (13, "data.target", "One"),
+            (14, "target_player_id", 1),
+            (17, "steps.0.submittedToGame", True),
+            (18, "items.0.arguments.target_player_id", 1),
+            (21, "steps.0.readbackAfter", "护球"),
+            (21, "steps.0.submittedToGame", False),
+            (23, "data.individualPlans.0.0", 2),
+            (23, "data.individualPlans.0.3", "控球"),
+            (23, "data.individualPlans.1.3", "护球"),
+            (23, "data.squadTruncated", True),
+            (23, "receiptSource", "journal"),
+            (23, "data.weekLabel", "2035-10-15"),
+            (23, "data.individualFields", "id,focus,name,role"),
+        ]:
+            with self.subTest(row=row, field=field):
+                self.focus_recovery()
+                self.change_field(row, field, value)
+                self.assertIn(
+                    ("propose_batch", "", "Failed"),
+                    missing(self.messages, **self.round_opts),
+                )
+
+    def test_focus_repair_preserves_partial_stops_ambiguous_writes_and_other_issues(
+        self,
+    ):
+        self.focus_recovery()
+        self.change_field(5, "status", "PartialStopped")
+        self.assertIn(
+            ("propose_batch", "", "PartialStopped"),
+            missing(self.messages, **self.round_opts),
+        )
+        self.focus_recovery()
+        self.call("propose_training_change", {"request_id": "q2"}, {"status": "Busy"})
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.focus_recovery()
+        self.call(
+            "advance_game", {"request_id": "go"}, {"status": "Applied", "ok": True}
+        )
+        self.messages[-4:] = self.messages[-2:] + self.messages[-4:-2]
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.focus_recovery()
+        self.call(
+            "propose_batch",
+            {"request_id": "independent"},
+            {"status": "Failed", "proposalId": "8" * 10},
+        )
+        self.assertEqual(
+            missing(self.messages, **self.round_opts)[("propose_batch", "", "Failed")][
+                0
+            ],
+            self.messages[-1]["id"],
+        )
+
     def test_partial_batch_needs_the_original_submitted_steps_in_order(self):
         pid = "abcde12345"
         a = {"stepId": "a", "status": "Applied", "submittedToGame": True}

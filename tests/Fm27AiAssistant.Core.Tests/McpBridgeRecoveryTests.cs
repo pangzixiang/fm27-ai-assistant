@@ -259,6 +259,53 @@ public sealed partial class McpBridgeAcceptanceTests
         finally { directory.Delete(recursive: true); }
     }
 
+    [Theory]
+    [InlineData(false, "trainingTargetNotBound")]
+    [InlineData(true, "trainingChoiceUnavailable")]
+    public async Task RejectedIndividualTrainingOffersOnlyARosterRead(bool batch, string reason)
+    {
+        var directory = Directory.CreateTempSubdirectory("fm27-recovery-training-");
+        var game = new FakeGame
+        {
+            WriteResult = new GameActionApplyResult
+            {
+                Submitted = false, ObservedStatus = VerificationStatus.Rejected,
+                Verification = reason, NextAction = "get_training"
+            }
+        };
+        game.LeaveMatch();
+        game.SetTrainingPlayer(7);
+        try
+        {
+            await RecoverySession(game, directory.FullName, async client =>
+            {
+                await client.ToolAsync("set_autonomy_policy", new { policy = "full_auto" });
+                var clear = new { operation = "individual_clear", part = "focus", target_player_id = 7 };
+                var receipt = batch
+                    ? await client.ToolAsync("propose_batch", new
+                    {
+                        request_id = "training", title = "Training", rationale = "Check binding",
+                        items = new[] { new { tool = "propose_training_change", arguments = clear } }
+                    })
+                    : await client.ToolAsync("propose_training_change", new
+                    {
+                        clear.operation, clear.part, clear.target_player_id, request_id = "training",
+                        title = "Clear", rationale = "Check binding"
+                    });
+                var settled = await client.ToolAsync("check_proposal", new { request_id = "training", timeout_seconds = 25 });
+                Assert.True(receipt.TryGetProperty("proposalId", out _), receipt.GetRawText() + settled.GetRawText());
+                if (Status(receipt) != "Processing")
+                    RecoveryRead(receipt, "Rejected", "verify_in_game", "get_training");
+                var args = RecoveryRead(settled, "Rejected", "verify_in_game", "get_training");
+                Assert.Equal("overview", args.GetProperty("section").GetString());
+                Assert.True(args.GetProperty("include_individual").GetBoolean());
+                Assert.Equal(0, settled.GetProperty("completedSteps").GetInt32());
+                Assert.Equal(1, game.Submissions);
+            });
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Fact]
     public async Task BlockedOrPartiallyAppliedWritesDoNotPromptAutomaticContinuation()
     {

@@ -16,6 +16,7 @@ from dispatch_receipts import (
     lookup_matches,
     same_wait,
     scoped_request,
+    wait_hint,
     wholly_applied,
 )
 
@@ -211,6 +212,291 @@ def submitted_step(start, check, scope, branch, kind, status):
         and steps[0].get("submittedToGame") is True
     ):
         return steps[0]
+
+
+TRAINING = "propose_training_change"
+
+
+def training_read(entry, branch):
+    result = entry[2]
+    data = result.get("data")
+    if (
+        result.get("ok") is True
+        and isinstance(data, dict)
+        and all(
+            layer.get("saveBranchKey", branch) == branch
+            and not layer.get("journalReplay")
+            and layer.get("receiptSource") != "journal"
+            for layer in (result, data)
+        )
+    ):
+        return data
+    return {}
+
+
+def player_training_page(entry, plans, player, branch):
+    page = training_read(entry, branch)
+    name = plans[player][1]
+    return (
+        entry[1].keys() == {"screen", "player"}
+        and entry[1]["screen"] == page.get("screen") == "player_training"
+        and entry[1]["player"] in (name, str(player))
+        and sum(row[1] == name for row in plans.values()) == 1
+        and page.get("target") == name
+        and page.get("navigated") is True
+        and page.get("pageReady") is True
+    )
+
+
+def training_plans(entry, branch):
+    """Only a full, unambiguous set of player IDs can confirm a new focus."""
+    data = training_read(entry, branch)
+    if not (
+        entry[1].get("include_individual", True) is True
+        and data.get("squadTruncated") is False
+        and data.get("weekLabel")
+        and isinstance(data.get("individualFields"), str)
+        and data["individualFields"].split(",")[:4] == ["id", "name", "role", "focus"]
+        and isinstance(data.get("individualPlans"), list)
+        and data.get("individualCount")
+        == data.get("squadSourceCount")
+        == len(data["individualPlans"])
+    ):
+        return
+    width = len(data["individualFields"].split(","))
+    players = {}
+    for row in data["individualPlans"]:
+        if not (
+            isinstance(row, list)
+            and len(row) == width
+            and type(row[0]) is int
+            and row[0] > 0
+            and row[0] not in players
+            and isinstance(row[1], str)
+            and row[1]
+        ):
+            return
+        players[row[0]] = row
+    return players
+
+
+def focus_proposal(start, check, scope, branch):
+    """Pair one training proposal with its own first terminal observation."""
+    tool, args, initial, _ = start
+    name, query, reply, _ = check
+    pid = initial.get("proposalId")
+    rid = scoped_request(scope, args)
+    items = (
+        args.get("items")
+        if tool == "propose_batch"
+        else [{"tool": tool, "arguments": args}]
+    )
+    if not (
+        isinstance(items, list)
+        and items
+        and rid
+        and initial.get("requestId") == rid
+        and initial.get("ok") is True
+        and initial.get("status") in ("Processing", "Queued")
+        and wait_hint(initial, scope, pid, rid)
+        and initial.get("saveBranchKey")
+        == initial.get("requestSaveBranchKey", branch)
+        == branch
+        and initial.get("requestTool", tool) == tool
+        and not initial.get("steps")
+        and not initial.get("submitted")
+        and not initial.get("submittedToGame")
+        and not initial.get("completedSteps")
+        and not initial.get("firstFailedStep")
+        and not initial.get("staleReason")
+        and name == "check_proposal"
+        and lookup_matches(query, reply, scope, branch, tool, pid, rid)
+        and not reply.get("journalReplay")
+        and reply.get("receiptSource") in (None, "cached", "execution", "recheck")
+        and type(initial.get("totalSteps")) is type(reply.get("totalSteps")) is int
+        and initial["totalSteps"] == reply["totalSteps"] == len(items)
+        and isinstance(reply.get("steps"), list)
+    ):
+        return
+    if reply.get("status") == "Applied" and not (
+        wholly_applied(reply)
+        and reply.get("submitted", True) is True
+        and reply.get("submittedToGame", True) is True
+        and not any(
+            step.get("readbackUnsupported") or step.get("alreadyConfigured")
+            for step in reply["steps"]
+        )
+    ):
+        return
+    if tool == "propose_batch" and args.keys() - {
+        "items",
+        "title",
+        "rationale",
+        "request_id",
+    }:
+        return
+    targets = {}
+    for item in items:
+        if (
+            not isinstance(item, dict)
+            or item.keys() != {"tool", "arguments"}
+            or item["tool"] != TRAINING
+        ):
+            return
+        change = item.get("arguments")
+        if not (
+            isinstance(change, dict)
+            and change.get("part") == "focus"
+            and type(change.get("target_player_id")) is int
+            and change["target_player_id"] > 0
+            and change["target_player_id"] not in targets
+            and not change.keys()
+            - {
+                "operation",
+                "part",
+                "target_player_id",
+                "additional_focus",
+                "title",
+                "rationale",
+                "request_id",
+            }
+        ):
+            return
+        if (
+            change.get("operation") == "individual_clear"
+            and "additional_focus" not in change
+        ):
+            targets[change["target_player_id"]] = None
+        elif (
+            change.get("operation") == "individual_set"
+            and isinstance(change.get("additional_focus"), str)
+            and change["additional_focus"].strip()
+        ):
+            targets[change["target_player_id"]] = change["additional_focus"]
+        else:
+            return
+    return targets
+
+
+def unsubmitted_training_step(reply, status):
+    steps = reply["steps"]
+    if (
+        reply.get("status") == status
+        and reply.get("ok") is False
+        and type(reply.get("completedSteps")) is int
+        and reply["completedSteps"] == 0
+        and type(reply.get("firstFailedStep")) is int
+        and reply["firstFailedStep"] == 1
+        and not reply.get("submitted")
+        and not reply.get("submittedToGame")
+        and len(steps) == 1
+        and isinstance(steps[0], dict)
+        and steps[0].get("status") == status
+        and steps[0].get("submittedToGame") is False
+        and steps[0].get("readbackAfter") is None
+    ):
+        return steps[0]
+
+
+def recovered_training_focus(trail, final, scope, branch):
+    """Retire the first menu failure only. The rest of the stopped batch never ran."""
+    if not (
+        len(trail) >= 6
+        and trail[0][0] == "get_training"
+        and trail[1][0] == "propose_batch"
+        and trail[2][2].get("status") == "Failed"
+        and trail[3][0] == "navigate_to_screen"
+        and trail[4][0] == TRAINING
+    ):
+        return
+    before, start, check, navigation, retry, result, *others = trail
+    batch = focus_proposal(start, check, scope, branch)
+    if not batch:
+        return
+    player = next(iter(batch))
+    failed = unsubmitted_training_step(check[2], "Failed")
+    if not (
+        batch[player] is None
+        and failed
+        and failed.get("kind") == "ClearIndividualTraining"
+        and isinstance(failed.get("message"), str)
+        and failed["message"].startswith("未找到「无 / None」选项")
+        and focus_proposal(retry, result, scope, branch) == {player: None}
+        and result[2].get("status") == "Applied"
+    ):
+        return
+
+    plans = training_plans(before, branch)
+    observed = training_plans(final, branch)
+    if not (
+        plans
+        and observed
+        and plans.keys() == observed.keys()
+        and player in plans
+        and all(
+            before[2]["data"][key] == final[2]["data"][key]
+            for key in ("weekLabel", "individualFields")
+        )
+    ):
+        return
+    row = plans[player]
+    step = result[2]["steps"][0]
+    if not (
+        player_training_page(navigation, plans, player, branch)
+        and step.get("kind") == "ClearIndividualTraining"
+        and row[2]
+        and row[3]
+        and row[3] not in ("无", "None", "-", "—")
+        and failed.get("readbackBefore")
+        == step.get("readbackBefore")
+        == f"{row[2]} | {row[3]}"
+        and step.get("readbackAfter") in ("无", "None")
+    ):
+        return
+    expected = {pid: p[3] for pid, p in plans.items()}
+    expected[player] = step["readbackAfter"]
+    receipts = [check[2], result[2]]
+    # A coach may finish other players' training before rereading the whole list.
+    # Only account for independent, terminal focus changes. Never bridge another write.
+    i = 0
+    while i < len(others):
+        nav = None
+        if others[i][0] == "navigate_to_screen":
+            nav = others[i]
+            i += 1
+        if i + 2 > len(others):
+            return
+        proposal, observation = others[i : i + 2]
+        i += 2
+        targets = focus_proposal(proposal, observation, scope, branch)
+        if not targets or player in targets or not targets.keys() <= plans.keys():
+            return
+        if nav and not player_training_page(nav, plans, next(iter(targets)), branch):
+            return
+        reply = observation[2]
+        receipts.append(reply)
+        if reply.get("status") != "Applied":
+            if len(targets) != 1 or not unsubmitted_training_step(reply, "Rejected"):
+                return
+            continue
+        for (other, wanted), applied in zip(
+            targets.items(), reply["steps"], strict=True
+        ):
+            if (
+                not wanted
+                or applied.get("kind") != "ApplyIndividualTraining"
+                or applied.get("readbackAfter") != wanted
+            ):
+                return
+            expected[other] = wanted
+    if any(
+        p[:3] + [expected[pid]] + p[4:] != observed[pid] for pid, p in plans.items()
+    ):
+        return
+    pids = {r["proposalId"] for r in receipts}
+    if len(pids) == len(receipts):
+        key = ("propose_batch", "", "Failed", check[2]["proposalId"])
+        return (key, check[3], [r["requestId"] for r in receipts]), pids
 
 
 def registration_step(start, check, scope, branch, status):
@@ -2174,7 +2460,10 @@ def ordered_read_pair(items, calls, trail):
     ):
         return False
     pair = tuple(i["function"].get("name") for i in items)
-    if pair == ("skill_view", PREFIX + "get_registration_and_numbers"):
+    if pair in (
+        ("skill_view", PREFIX + "get_registration_and_numbers"),
+        ("skill_view", PREFIX + "get_training"),
+    ):
         # Only the FM receipt is in round_messages. A parallel documentation
         # lookup may start a fresh list check, never bridge two game actions.
         trail.clear()
@@ -2259,6 +2548,7 @@ def missing(messages, *, request=None, branch=None):
     quiet = False
     # Only contiguous paired calls can confirm how a failed action was resolved.
     trail, confirmed = deque(maxlen=24), []
+    training_proofs = []
     pending = deque()
     matchday = None
     for row, items in rows:
@@ -2396,6 +2686,20 @@ def missing(messages, *, request=None, branch=None):
                 opened = trail[-1]
                 trail.clear()
                 trail.extend((opened, (tool, args, value, row["id"])))
+            else:
+                trail.clear()
+        elif tool == "get_training":
+            entry = (tool, args, value, row["id"])
+            if serial and (
+                proof := recovered_training_focus(trail, entry, scope, branch)
+            ):
+                training_proofs.append(proof)
+            trail.clear()
+            if serial:
+                trail.append(entry)
+        elif tool in (TRAINING, "propose_batch"):
+            if serial and trail and trail[0][0] == "get_training":
+                trail.append((tool, args, value, row["id"]))
             else:
                 trail.clear()
         elif tool not in (
@@ -2677,6 +2981,9 @@ def missing(messages, *, request=None, branch=None):
             ):
                 timeouts[rid] = key
 
+    confirmed.extend(
+        proof for proof, pids in training_proofs if not pids & actions.disputed
+    )
     for key, message, ids in confirmed:
         if (
             key in problems

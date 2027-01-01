@@ -858,7 +858,7 @@ internal static class NativeScreenNavigation
         return Fail(screen, kind, "Clicked taker button, but the left/right taker tables did not appear.");
     }
 
-    internal static async Task<NavigationResultSnapshot> OpenPlayerTrainingAsync(string? playerQuery, CancellationToken ct)
+    internal static async Task<NavigationResultSnapshot> OpenPlayerTrainingAsync(string? playerQuery, CancellationToken ct, string? part = null)
     {
         if (string.IsNullOrWhiteSpace(playerQuery))
             return Fail("player_training", playerQuery, "A squad player name or ID is required.");
@@ -875,7 +875,7 @@ internal static class NativeScreenNavigation
         // Already on the requested player's training page: a visible training dropdown is bound to that player.
         if (previousBarPtr.HasValue && wantedId is { } alreadyId)
         {
-            var visibleId = await MainThreadDispatcher.RunAsync(ReadVisibleTrainingPlayerIdOnMainThread, ct);
+            var visibleId = await MainThreadDispatcher.RunAsync(() => ReadVisibleTrainingPlayerIdOnMainThread(part), ct);
             if (visibleId == alreadyId)
                 return Ok("player_training", query, $"Already on #{alreadyId}'s Development > Training page.");
         }
@@ -893,21 +893,16 @@ internal static class NativeScreenNavigation
         // Wait for Player A's #ActionsBar to detach when switching between player cards (FM27 reuses the player
         // card's subtab dropdown and #ActionsBar pointers across players, so we only exclude pre-existing subtab
         // dropdowns when leaving a non-player screen like Squad).
-        var barDetached = !previousBarPtr.HasValue;
         if (previousBarPtr.HasValue)
         {
             for (var wait = 0; wait < 12; wait++)
             {
                 await Task.Delay(200, ct);
                 var (barNow, playerNow) = await MainThreadDispatcher.RunAsync(() =>
-                    (ReadActionsBarPointerOnMainThread(), ReadVisibleTrainingPlayerIdOnMainThread()), ct);
+                    (ReadActionsBarPointerOnMainThread(), ReadVisibleTrainingPlayerIdOnMainThread(part)), ct);
                 if (barNow.HasValue && playerNow == openedPlayer.PlayerId)
                     return Ok("player_training", openedPlayer.PlayerName, $"Navigated to {openedPlayer.PlayerName}'s Development > Training page.");
-                if (!barNow.HasValue || barNow.Value != previousBarPtr.Value)
-                {
-                    barDetached = true;
-                    break;
-                }
+                if (!barNow.HasValue || barNow.Value != previousBarPtr.Value) break;
             }
         }
 
@@ -931,25 +926,37 @@ internal static class NativeScreenNavigation
         if (!openedTrainingTab)
             return Fail("player_training", openedPlayer.PlayerName, $"Opened {openedPlayer.PlayerName}, but could not open Development > Training subtab.");
 
-        // Wait for the target player's ActionsBar (and training dropdown binding) to appear; retry the subtab while waiting.
+        // The same mounted card can still carry the previous player's training menu. Re-open the
+        // verified player once while navigating, never after a training event has been submitted.
+        int? visiblePlayerId = null;
+        var reopened = false;
         for (var tick = 0; tick < 20; tick++)
         {
             await Task.Delay(300, ct);
-            var (current, visiblePlayerId) = await MainThreadDispatcher.RunAsync(() =>
-                (ReadActionsBarPointerOnMainThread(), ReadVisibleTrainingPlayerIdOnMainThread()), ct);
-            if (current.HasValue &&
-                (visiblePlayerId == openedPlayer.PlayerId ||
-                 (visiblePlayerId is null && (barDetached || !previousBarPtr.HasValue || current.Value != previousBarPtr.Value))))
+            visiblePlayerId = await MainThreadDispatcher.RunAsync(() => ReadVisibleTrainingPlayerIdOnMainThread(part), ct);
+            if (visiblePlayerId > 0 && visiblePlayerId == openedPlayer.PlayerId)
                 return Ok("player_training", openedPlayer.PlayerName, $"Navigated to {openedPlayer.PlayerName}'s Development > Training page.");
 
-            if (tick is 4 or 8 or 12)
+            if (!reopened && tick is >= 3 and <= 12 && visiblePlayerId is > 0 && openedPlayer.PlayerId > 0)
+            {
+                var target = openedPlayer.PlayerId.ToString();
+                var retry = await MainThreadDispatcher.RunAsync(() => TryOpenSquadPlayerOnMainThread(target), ct);
+                if (!retry.Found) return Fail("player_training", target, retry.Error ?? "Training target unavailable.");
+                reopened = true;
+                developmentMenu = IntPtr.Zero;
+                continue;
+            }
+
+            if (tick is 4 or 8 or 12 or 16)
                 await MainThreadDispatcher.RunAsync(() =>
+                    TrySelectSecondaryPage("成长", "Development", NativeV101Readers.IndividualTrainingPageGuid, ref developmentMenu) ||
                     TryOpenSubtabOnMainThread(NativeV101Readers.IndividualTrainingPageGuid, barOnly: true,
                         excludePointers: subtabExclusions) ||
                     TryClickSubtabBarForGuid(NativeV101Readers.IndividualTrainingPageGuid,
                         excludePointers: subtabExclusions), ct);
         }
-        return Fail("player_training", openedPlayer.PlayerName, $"Opened {openedPlayer.PlayerName}'s training tab, but #ActionsBar did not appear.");
+        return Fail("player_training", openedPlayer.PlayerName,
+            $"Training target #{openedPlayer.PlayerId} did not bind (visible ID {visiblePlayerId?.ToString() ?? "unknown"}).");
     }
 
     /// <summary>Pointers of every shown non-NavTabDropdown dropdown that currently offers <paramref name="guid"/>.</summary>
@@ -977,7 +984,7 @@ internal static class NativeScreenNavigation
     }
 
     /// <summary>Player ID bound to a currently shown <c>EventFmxPlayerTraining*</c> dropdown, or null when none is visible.</summary>
-    private static int? ReadVisibleTrainingPlayerIdOnMainThread()
+    private static int? ReadVisibleTrainingPlayerIdOnMainThread(string? part)
     {
         try
         {
@@ -989,21 +996,7 @@ internal static class NativeScreenNavigation
                 try { events = dd.SelectionEvents; } catch { continue; }
                 if (events is null || events.Count == 0) continue;
 
-                var matches = false;
-                for (var i = 0; i < events.Events.Length; i++)
-                {
-                    var ctx = events.Events[i];
-                    if (ctx is null) continue;
-                    var id = GameActionExecutor.ReadEventContextId(ctx) ?? string.Empty;
-                    if (id.Contains("EventFmxPlayerTraining", StringComparison.OrdinalIgnoreCase) ||
-                        id.Contains("EventFmxPlayerOOPTraining", StringComparison.OrdinalIgnoreCase))
-                    {
-                        matches = true;
-                        break;
-                    }
-                }
-                if (!matches) continue;
-
+                if (!GameActionExecutor.IsTrainingMenu(events, part)) continue;
                 if (GameActionExecutor.ReadTrainingPlayerId(dd, events) is { } playerId && playerId > 0) return playerId;
             }
         }
@@ -1294,8 +1287,8 @@ internal static class NativeScreenNavigation
         if (entries is null || entries.Count == 0)
             return (false, null, 0, "Squad list Human.Team.Players is not loaded.", false);
 
-        // A stable root keeps Name / UniqueId bindings warm across calls instead of re-binding the whole squad.
-        const string tempRoot = "fm27ai.navplayer";
+        // Squad order changes between days. Never reuse the old occupant's cached UniqueId at a list index.
+        var tempRoot = $"fm27ai.g{GameStateReader.PullGen}.navplayer";
         var isId = int.TryParse(query, out var wantedId) && wantedId > 0;
         var newlyBound = false;
 
@@ -1304,10 +1297,12 @@ internal static class NativeScreenNavigation
         {
             var entry = entries[i];
             if (entry is null || entry.IsNull) continue;
-            if (!NativeUiTableHelper.TryBindAndReadTempProps(entry, $"{tempRoot}.{i}", ["Name", "UniqueId"], out var fields, ref newlyBound))
-                continue;
+            if (entry.Get()?.TryCast<PersonReference>() is not { } person ||
+                !NativeUiTableHelper.TryBindAndReadTempProps(entry, $"{tempRoot}.{person.CombinedIndexAndType}",
+                    ["Name", "UniqueId"], out var fields, ref newlyBound)) continue;
             var name = fields.GetValueOrDefault("Name", string.Empty);
             var id = int.TryParse(fields.GetValueOrDefault("UniqueId"), out var pid) ? pid : 0;
+            if (id <= 0) continue;
             if (isId)
             {
                 if (id == wantedId) matches.Add((entry, name, id));

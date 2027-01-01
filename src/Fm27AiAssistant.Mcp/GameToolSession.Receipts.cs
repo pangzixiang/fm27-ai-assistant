@@ -51,6 +51,19 @@ internal sealed partial class GameToolSession
         public bool Resubmit => false;
     }
 
+    private static Recovery ReadIndividualTraining() => new("verify_in_game", "get_training",
+        new { section = "overview", include_individual = true });
+
+    private static bool UnsubmittedTraining(JsonElement data)
+    {
+        if (!data.TryGetProperty("steps", out var steps) || steps.ValueKind != JsonValueKind.Array ||
+            steps.GetArrayLength() != 1) return false;
+        var step = steps[0];
+        return ReadString(step, "kind") is "ApplyIndividualTraining" or "ClearIndividualTraining" &&
+            ReadString(step, "verification") is "trainingTargetNotBound" or "trainingChoiceUnavailable" &&
+            ReadString(step, "status") == "Rejected" && !ReadBool(step, "submittedToGame", true);
+    }
+
     private static Recovery ObserveDomain(string name, JsonElement data)
     {
         static Recovery Read(string tool, object? args = null) => new("verify_in_game", tool, args ?? new { });
@@ -77,6 +90,8 @@ internal sealed partial class GameToolSession
             steps.GetArrayLength() != 1) return flow;
         var step = steps[0];
         if (!ReadBool(step, "submittedToGame", false)) return flow;
+        if (ReadString(step, "kind") is "ApplyIndividualTraining" or "ClearIndividualTraining" &&
+            ReadString(step, "nextAction") == "get_training") return ReadIndividualTraining();
         return (tool, ReadString(step, "nextAction")) switch
         {
             (_, "get_game_flow_state") => flow,
@@ -113,6 +128,7 @@ internal sealed partial class GameToolSession
                 new("inspect_original", "check_proposal", new { request_id = request, timeout_seconds = 0 }),
             "Rejected" when reason == "IssuePause" => new("stop"),
             "Rejected" when reason == "RequestScopeMismatch" => new("verify_scope", "get_status", new { }),
+            "Rejected" when !replay && UnsubmittedTraining(data) => ReadIndividualTraining(),
             "Rejected" when BlockedBeforeSubmission(data) => new("verify_in_game", "get_game_flow_state", new { }),
             "Processing" or "Queued" when !replay && !string.IsNullOrWhiteSpace(proposal) =>
                 new("wait_for_receipt", "check_proposal", new { proposal_id = proposal, timeout_seconds = 25 }),
