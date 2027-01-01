@@ -2935,10 +2935,85 @@ class Reports(unittest.TestCase):
             self.assertEqual(result["versions"], [])
             self.assertEqual(result["issue_events"], 1)
             self.assertEqual(result["missing"], [])
+            self.assertNotIn("lookup_probes", result)
+            self.assertEqual(
+                replay(db, "chat", job, probe_lookups=True),
+                dict(result, lookup_probes=[]),
+            )
             with self.assertRaises(Blocked):
                 replay(db, "other", job)
             with self.assertRaises(Blocked):
                 replay(db, "chat", dict(job, generation=4))
+
+    def test_lookup_probes_change_one_lookup_and_never_replay_a_write(self):
+        from copy import deepcopy
+
+        from replay_issues import lookup_probes
+
+        self.edited_deadline_registration()
+        original = deepcopy(self.messages)
+        job = {"request_id": self.round_opts["request"], "branch": "main"}
+        with (
+            patch("dispatch_issues.MCP") as mcp,
+            patch("replay_issues.missing", wraps=missing) as check,
+        ):
+            (probe,) = lookup_probes(self.messages, job)
+            mcp.assert_not_called()
+        self.assertEqual(self.messages, original)
+        self.assertEqual(probe["message"], 7)
+        self.assertNotIn("request_id", json.dumps(probe))
+        self.assertEqual(check.call_count, 4)
+        short, full, extra, omitted = [c.args[0] for c in check.call_args_list]
+
+        def arguments(rows):
+            return json.loads(
+                json.loads(rows[6]["tool_calls"])[0]["function"]["arguments"]
+            )
+
+        rid = json.loads(json.loads(original[5]["content"])["result"])["requestId"]
+        for rows, token in ((short, rid[33:]), (full, rid)):
+            self.assertEqual(rows[:6] + rows[7:], original[:6] + original[7:])
+            expected = arguments(original)
+            del expected["proposal_id"]
+            self.assertEqual(arguments(rows), dict(expected, request_id=token))
+        self.assertEqual(extra[:6] + extra[8:], original)
+        self.assertEqual(arguments(extra), arguments(original))
+        self.assertEqual(extra[7]["tool_name"], PREFIX + "check_proposal")
+        self.assertEqual(extra[7]["content"], original[5]["content"])
+        self.assertEqual(
+            json.loads(extra[6]["tool_calls"])[0]["id"], extra[7]["tool_call_id"]
+        )
+        self.assertNotIn(
+            extra[7]["tool_call_id"], [r.get("tool_call_id") for r in original]
+        )
+        self.assertEqual(omitted, original[:7] + original[8:])
+
+    def test_lookup_probes_skip_ambiguous_or_unrelated_receipts(self):
+        from replay_issues import lookup_probes
+
+        job = {"request_id": self.round_opts["request"], "branch": "main"}
+        for row, field, value in (
+            (5, "saveBranchKey", "other"),
+            (5, "status", "Busy"),
+            (6, "proposal_id", "aaaabbbbaa"),
+            (6, "request_id", "also-set"),
+            (7, "status", "Applied"),
+            (7, "requestId", "other"),
+            (7, "timing.name", "propose_transfer_action"),
+            (7, "timing.proposalId", "aaaabbbbaa"),
+        ):
+            with self.subTest(field=field, value=value):
+                self.edited_deadline_registration()
+                self.change_field(row, field, value)
+                self.assertEqual(list(lookup_probes(self.messages, job)), [])
+        self.edited_deadline_registration()
+        for i in (6, 7):
+            key = "tool_calls" if i == 6 else "content"
+            for text in ("...", "[]", "{}"):
+                rows = list(self.messages)
+                rows[i] = dict(rows[i], **{key: text})
+                self.assertEqual(list(lookup_probes(rows, job)), [])
+        self.assertEqual(list(lookup_probes(self.messages + self.messages, job)), [])
 
     def test_confine_to_active_admission_and_ignore_user_text(self):
         with sqlite3.connect(":memory:") as db:

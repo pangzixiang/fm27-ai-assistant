@@ -3,13 +3,129 @@
 import argparse
 import json
 import os
+import re
 from collections import Counter
 
 from dispatch_issues import PREFIX, missing, report_receipts, round_messages
-from dispatch_proof import ledger, require, unpack
+from dispatch_proof import ledger, require, scoped_request, unpack
 
 
-def replay(db, chat, job):
+def single_pair(call, result):
+    """Only perturb adjacent, uniquely paired calls. Skip batches and pruned replies."""
+    if call["role"] != "assistant" or result["role"] != "tool":
+        return None
+    try:
+        items = json.loads(call["tool_calls"] or "[]")
+        if not isinstance(items, list) or len(items) != 1:
+            return None
+        item = items[0]
+        fn = item["function"]
+        if (
+            item["id"] is None
+            or item["id"] != result["tool_call_id"]
+            or fn["name"] != result["tool_name"]
+            or not fn["name"].startswith(PREFIX)
+        ):
+            return None
+        args = fn["arguments"]
+        if isinstance(args, str):
+            args = json.loads(args)
+        value = unpack(result["content"])
+        if isinstance(args, dict) and isinstance(value, dict):
+            return fn["name"][len(PREFIX) :], args, value
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+        return None
+
+
+def lookup_probes(messages, job):
+    """Measure sensitivity to lookup syntax, extra polling and missing evidence.
+
+    Change one lookup in a private copy at a time. An empty result only means
+    missing() would file no ticket. It is never proof that a write succeeded.
+    """
+    request, branch = job["request_id"], job["branch"]
+    if not branch or not re.fullmatch(r"fm27-site-[a-f0-9]{32}", request or ""):
+        return
+    scope = request.removeprefix("fm27-site-")
+    used = Counter(r["tool_call_id"] for r in messages if r["role"] == "tool")
+
+    def decisions(rows):
+        problems = missing(rows, request=request, branch=branch)
+        return [msg for msg, _ in problems.values()]
+
+    def by_request(i, query, key):
+        call = messages[i]
+        items = json.loads(call["tool_calls"])
+        params = dict(query, request_id=key)
+        del params["proposal_id"]
+        fn = items[0]["function"]
+        fn["arguments"] = (
+            json.dumps(params) if isinstance(fn["arguments"], str) else params
+        )
+        changed = dict(call, tool_calls=json.dumps(items))
+        return decisions(messages[:i] + [changed] + messages[i + 1 :])
+
+    for i in range(2, len(messages) - 1):
+        call, receipt = messages[i : i + 2]
+        if (
+            receipt["role"] != "tool"
+            or receipt["tool_name"] != PREFIX + "check_proposal"
+        ):
+            continue
+        check = single_pair(call, receipt)
+        start = single_pair(messages[i - 2], messages[i - 1])
+        if not start or not check:
+            continue
+        name, args, initial = start
+        _, query, final = check
+        rid = scoped_request(scope, args)
+        pid = query.get("proposal_id")
+        timing = final.get("timing")
+        if not (
+            re.fullmatch(r"propose_[a-z0-9_]{1,63}", name)
+            and initial.get("status") == "Processing"
+            and initial.get("ok") is True
+            and final.get("status") == "Unverified"
+            and final.get("ok") is False
+            and query.keys() <= {"proposal_id", "timeout_seconds"}
+            and isinstance(pid, str)
+            and re.fullmatch(r"[a-f0-9]{10}", pid)
+            and isinstance(timing, dict)
+            and timing.get("name") == name
+            and initial.get("proposalId")
+            == final.get("proposalId")
+            == timing.get("proposalId")
+            == pid
+            and rid
+            and initial.get("requestId") == final.get("requestId") == rid
+            and initial.get("saveBranchKey") == final.get("saveBranchKey") == branch
+            and used[receipt["tool_call_id"]]
+            == used[messages[i - 1]["tool_call_id"]]
+            == 1
+        ):
+            continue
+
+        # A further poll observes the original Processing payload. Never use
+        # an existing tool_call_id or copy the write itself.
+        cid = f"replay-poll-{receipt['id']}"
+        require(cid not in used, "模拟查询编号与原回执重复。")
+        items = json.loads(call["tool_calls"])
+        items[0]["id"] = cid
+        poll = dict(call, id=-2, tool_calls=json.dumps(items), content="")
+        waiting = dict(
+            receipt, id=-1, tool_call_id=cid, content=messages[i - 1]["content"]
+        )
+        yield {
+            "message": receipt["id"],
+            "tool": name,
+            "short_request": by_request(i, query, rid[len(scope) + 1 :]),
+            "full_request": by_request(i, query, rid),
+            "extra_poll": decisions(messages[:i] + [poll, waiting] + messages[i:]),
+            "missing_reply": decisions(messages[: i + 1] + messages[i + 2 :]),
+        }
+
+
+def replay(db, chat, job, *, probe_lookups=False):
     admission = db.execute(
         """SELECT * FROM session_admissions
            WHERE target_session_id=? AND admission_id=? AND request_id=?
@@ -34,7 +150,7 @@ def replay(db, chat, job):
             versions.add(version)
     problems = missing(messages, request=job["request_id"], branch=job["branch"])
     # Keep the original admission separate from a later player-led continuation.
-    return {
+    summary = {
         "job": job["id"],
         "seq": admission["seq"],
         "outcome": admission["outcome"],
@@ -44,6 +160,9 @@ def replay(db, chat, job):
         "reported": Counter(kind for kind, _ in report_receipts(db, admission)),
         "missing": [[msg, *key[:3]] for key, (msg, _) in problems.items()],
     }
+    if probe_lookups:
+        summary["lookup_probes"] = list(lookup_probes(messages, job))
+    return summary
 
 
 def main():
@@ -53,6 +172,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("first", type=int)
     parser.add_argument("last", type=int)
+    parser.add_argument(
+        "--probe-lookups",
+        action="store_true",
+        help="Also replay isolated in-memory variants of paired Processing to Unverified lookups.",
+    )
     args = parser.parse_args()
     if not 1 <= args.first <= args.last:
         parser.error("expected 1 <= first <= last")
@@ -70,9 +194,10 @@ def main():
     require(len(jobs) == args.last - args.first + 1, "范围内有缺失或未结束的轮次。")
     with ledger() as db:
         for job in jobs:
-            print(
-                json.dumps(replay(db, os.environ["FM27_CHAT"], job), ensure_ascii=False)
+            row = replay(
+                db, os.environ["FM27_CHAT"], job, probe_lookups=args.probe_lookups
             )
+            print(json.dumps(row, ensure_ascii=False))
 
 
 if __name__ == "__main__":
