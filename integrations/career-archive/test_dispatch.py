@@ -1296,7 +1296,24 @@ class ProofTests(unittest.TestCase):
         readback = after.index("单独调用 get_status")
         self.assertIn("requestScope", after[readback:])
         self.assertIn("policyRevision", after[readback:])
-        self.assertIn("禁止反复设置或尝试保存", after[readback:])
+        recovery = after[readback:]
+        for condition in (
+            "首次未核准就停手",
+            "本轮已核准后",
+            "assisted、policyRevision=0、requestScope 为空",
+            "stateEpoch、分支、球队、当前日期、流程和目标未变",
+            "无暂停、故障和未决操作",
+            "原范围、模式和备份",
+            "整轮最多两次",
+            "每次单独设置并单独回读",
+            "不重放写入",
+            "原号结果不明、提案待核、保存被拒、范围冲突或超限立即停手",
+            "禁止反复设置或尝试保存",
+            "get_status 复核本轮授权",
+        ):
+            self.assertIn(condition, recovery)
+        self.assertEqual(1, text.count(request[-32:]))
+        self.assertNotIn("恢复授权", relay.prompt("2033-06-11", START["branch"]))
 
     def test_dispatch_identity_and_active_log(self):
         a = "fm27-site-" + "a" * 32

@@ -148,4 +148,5 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 
 - 用 `story_moment(operation="record")` 记录文字高光，用 `report_issue` 记录文字与控件诊断。
 - **排障与工单** 确认工具故障立即停手，在原会话写「【工具故障】工具名 具体异常」。即使能绕行也逐项 `report_issue`，传 `tool_name` 和稳定 `issue_key`，不得与游戏写入并行。有 `ok=true`、`issueId` 且仍活跃才写 `BUGS.md`，报送失败标待补报。告知玩家编号或待补报状态，写 `dispatch=pause` 并结束。保留现场，只在安全时保存。
+- **自动续接中途换连接**。仅限本轮已有成功的独立授权回读。只读重连或直接操作在提交前明确被 Assisted mode 拒绝时先停写。新连接必须同时满足 `assisted`、`policyRevision=0`、空 `requestScope`。确认 `stateEpoch`、分支、球队、最新日期、流程与目标一致，无故障暂停、未决操作或授权变更，才按原范围、模式、备份重新授权。每轮最多两次，每次都要单独设置、独立回读。再次换连接需从头核实，成功后重读现场再决策。不得重放写入。首次未核准、保存被拒、原号不明、提案待核、范围冲突或次数用尽就停手报告，不再尝试保存。
 - **断线恢复**：保留原 `request_id`/`proposal_id`，重连后用 `get_status` + `check_proposal(timeout_seconds=0)` 核对现场再继续；检查游戏机 `bootstrap.log`、`mcp.log` 与防火墙规则 `FM27AiAssistant-MCP`。

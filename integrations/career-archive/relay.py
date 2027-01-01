@@ -58,7 +58,11 @@ def prompt(day, branch, notices=(), request=None, *, interviews=()):
         "本轮首个 FM27 调用必须单独只读 get_status，核实已载入正式档、球队、交班日期和无阻塞。"
         "连接过期只允许原生客户端恢复只读查询，禁止并行设置授权。"
         f'核实后再按原授权 set_autonomy_policy，保持赛前备份设置，传 request_scope="{request[-32:]}"，核对回执 requestScope。'
-        "成功后单独调用 get_status 核 requestScope、policyRevision、自治模式和备份一致。授权丢失立即报障停手，禁止反复设置或尝试保存。"
+        "成功后单独调用 get_status 核 requestScope、policyRevision、自治模式和备份一致。首次未核准就停手。"
+        "本轮已核准后，若只读重连或直接操作在提交前明确被 Assisted mode 拒绝，先停写。"
+        "仅当 get_status 显示 assisted、policyRevision=0、requestScope 为空，复核 stateEpoch、分支、球队、当前日期、流程和目标未变，"
+        "无暂停、故障和未决操作，才可按本轮原范围、模式和备份恢复授权，整轮最多两次。每次单独设置并单独回读，若回读又是新连接先重新核实。"
+        "成功后重读现场再决策，不重放写入。原号结果不明、提案待核、保存被拒、范围冲突或超限立即停手报告，禁止反复设置或尝试保存。"
         if request
         else "在同一连接先单独只读 get_status，核实后按原授权设置并回读自治模式和备份。"
     )
@@ -111,7 +115,7 @@ def prompt(day, branch, notices=(), request=None, *, interviews=()):
         "杯赛截止、邮件标题或按钮禁用不能证明主窗关闭。日期待核保留引援待办，两日内复查。先核在途交易，不能重复报价。"
         "每次回应报价后重读列表。合同核本人、阶段、条款和原回执，已有弹窗先核流程，未提交或仅开谈不能当作已报价。外部候选先还原原筛选和页码，按编号、全名、俱乐部核本人及报告。无业先查 vacancies 及 rowsComplete，按要求逐项求职，不批量申请。不续约不等于辞职。\n"
         f"每轮最多一场比赛，无比赛最多七个游戏日。until_date 目标不晚于 {cutoff}，以玩家停点、真实截止及复查日中最早者为准。核实际日期和 targetReached，不重发已过日期。\n"
-        "安全停点用 manage_save_game(operation=save) 正式保存，list 和 get_game_flow_state 复核。用原生文件工具更新并回读 STATE.json，"
+        "安全停点先用 get_status 复核本轮授权，再用 manage_save_game(operation=save) 正式保存，list 和 get_game_flow_state 复核。用原生文件工具更新并回读 STATE.json，"
         "核 save_file、save_branch_key、game_date，last_confirmed_save.saved_at_utc 照录当前正式档 lastModifiedUtc 全部小数和时区，size_bytes 照录 sizeBytes。"
         "顶层 dispatch 写 continue（继续）、pause（暂停）或 done（最终目标达成），简记 dispatch_reason。换队记录前后球队及分支。汇报进度，交助教站续接，勿自行新建任务或写独立交接标记。"
     )

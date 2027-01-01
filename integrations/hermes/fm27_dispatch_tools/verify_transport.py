@@ -1,6 +1,7 @@
 """Run only in a disposable Hermes container with no network or data mounts."""
 
 import asyncio
+import json
 import os
 import shutil
 import socket
@@ -15,23 +16,48 @@ from unittest.mock import Mock
 HOME = Path("/opt/data/profiles/fm27")
 RPC = "plugin.fm27_dispatch_tools.check_connection"
 SERVER = """
+import json
 from pathlib import Path
 from mcp.server.mcpserver import Context, MCPServer
+from mcp.types import ToolAnnotations
 
 mcp = MCPServer('FM27 transport fixture')
+read_only = ToolAnnotations(read_only_hint=True)
 policies = {}
 
-@mcp.tool()
+@mcp.tool(annotations=read_only)
 def get_status(ctx: Context) -> str:
-    return policies.get(ctx.request_context.request.headers['mcp-session-id'], 'assisted')
+    key = ctx.request_context.request.headers['mcp-session-id']
+    scope, revision = policies.get(key, (None, 0))
+    return json.dumps(dict(
+        stateEpoch='game', saveBranchKey='career', currentDate='2035-10-17', clubName='Club',
+        gameplayPaused=False, blockingIssueId=None, busyTool=None, activeProposalId=None,
+        policyScope='mcp_session', policyRevision=revision, requestScope=scope,
+        autonomyPolicy='full_auto' if scope else 'assisted', directActionsEnabled=bool(scope),
+        autoCheckpointBeforeMatch=False,
+    ))
+
+@mcp.tool(annotations=read_only)
+def get_game_flow_state() -> str:
+    return json.dumps(dict(stage='Conversation', activeConversationType='PressConference',
+                           isSaving=False, isProcessing=False, activeDialog=None))
+
+@mcp.tool(annotations=read_only)
+def get_active_conversation() -> str:
+    return json.dumps(dict(isActive=True, conversationKey='question', options=['answer']))
 
 @mcp.tool()
-def set_autonomy_policy(ctx: Context, request_scope: str) -> str:
+def set_autonomy_policy(ctx: Context, request_scope: str, policy: str = 'full_auto',
+                        auto_checkpoint_before_match: bool = False) -> str:
     key = ctx.request_context.request.headers['mcp-session-id']
+    assert policy == 'full_auto' and not auto_checkpoint_before_match
     with Path('/tmp/policies').open('a') as log:
         print(request_scope, file=log)
-    policies[key] = request_scope
-    return request_scope
+    revision = policies.get(key, (None, 0))[1] + 1
+    policies[key] = request_scope, revision
+    return json.dumps(dict(policyScope='mcp_session', policyRevision=revision,
+                           requestScope=request_scope, policy=policy,
+                           autoCheckpointBeforeMatch=False))
 
 mcp.run(transport='streamable-http', host='127.0.0.1', port=5728, stateless_http=False)
 """
@@ -49,6 +75,93 @@ def start():
     proc.kill()
     proc.wait(5)
     raise TimeoutError("fixture did not start")
+
+
+def verify_double_disconnect(server, disconnect):
+    """Exercise the registered handlers, including Hermes' one retry for reads."""
+    from tools.registry import registry
+
+    def call(name, **args):
+        entry = registry.get_entry("mcp__fm27__" + name)
+        assert entry is not None
+        reply = json.loads(entry.handler(args))
+        assert "result" in reply and "error" not in reply, reply
+        return json.loads(reply["result"])
+
+    scope = "a" * 32
+
+    def grant(revision):
+        receipt = call(
+            "set_autonomy_policy",
+            policy="full_auto",
+            request_scope=scope,
+            auto_checkpoint_before_match=False,
+        )
+        assert receipt == {
+            "policyScope": "mcp_session",
+            "requestScope": scope,
+            "policyRevision": revision,
+            "policy": "full_auto",
+            "autoCheckpointBeforeMatch": False,
+        }
+
+    # The preflight test left one grant on this connection. Establish and
+    # independently verify the current round before allowing any recovery.
+    grant(2)
+    original = call("get_status")
+    assert original["requestScope"] == scope and original["policyRevision"] == 2
+    assert (
+        original["autonomyPolicy"] == "full_auto" and original["directActionsEnabled"]
+    )
+    assert original["autoCheckpointBeforeMatch"] is False
+    assert not any(
+        original[key]
+        for key in ("gameplayPaused", "blockingIssueId", "busyTool", "activeProposalId")
+    )
+    flow = call("get_game_flow_state")
+    target = call("get_active_conversation")
+    assert flow["stage"] == "Conversation" and target["isActive"]
+    fresh = dict(
+        original,
+        autonomyPolicy="assisted",
+        directActionsEnabled=False,
+        requestScope=None,
+        policyRevision=0,
+    )
+
+    # Simulate a transport loss during a question and another just before
+    # the first independent readback. Only the fixture transport restarts.
+    first = server.session
+    disconnect()
+    assert call("get_active_conversation") == target
+    assert server.session is not None and server.session is not first
+    status = call("get_status")
+    for attempt in range(2):
+        assert status == fresh
+        session = server.session
+        assert call("get_game_flow_state") == flow
+        assert call("get_active_conversation") == target
+        assert server.session is session
+        grant(1)
+        assert server.session is session
+        if attempt == 0:
+            disconnect()
+        status = call("get_status")
+        if attempt == 0:
+            assert server.session is not None and server.session is not session
+        else:
+            assert server.session is session
+
+    assert status == dict(original, policyRevision=1)
+    assert call("get_game_flow_state") == flow
+    assert call("get_active_conversation") == target
+    assert server.session is session
+    assert (
+        Path("/tmp/policies").read_text().splitlines() == ["old", "new"] + [scope] * 3
+    )
+    print(
+        "Two handler reconnects, no inherited grant, two explicit recoveries verified"
+    )
 
 
 def verify():
@@ -104,7 +217,16 @@ def verify():
                     server.session.call_tool(name, args), store.loop
                 ).result(8)
                 assert not result.is_error
-                return result.content[0].text
+                reply = json.loads(result.content[0].text)
+                return reply["requestScope"] or reply["autonomyPolicy"]
+
+            def disconnect():
+                nonlocal proc
+                previous = server.session
+                proc.kill()
+                proc.wait(5)
+                proc = start()
+                assert server.session is previous and server._ready.is_set()
 
             assert asyncio.run(check(False)) == "ready"
             with sqlite3.connect(home / "state.db") as db:
@@ -129,11 +251,8 @@ def verify():
             assert call("set_autonomy_policy", request_scope="old") == "old"
             assert call("get_status") == "old"
             original = server.session
-            proc.kill()
-            proc.wait(5)
-            proc = start()
+            disconnect()
             # The game has forgotten our ID. The catalogue still looks healthy.
-            assert server.session is original and server._ready.is_set()
             assert "mcp__fm27__set_autonomy_policy" in server._registered_tool_names
             assert asyncio.run(check(False)) == "waiting"
             assert server.session is original and not server._reconnect_event.is_set()
@@ -155,6 +274,7 @@ def verify():
             print(
                 "Stale session detected, probe passive, handshake renewed, no write replay"
             )
+            verify_double_disconnect(server, disconnect)
         finally:
             runtime.shutdown_mcp_servers(scope=scope)
             proc.kill()

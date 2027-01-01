@@ -18,6 +18,8 @@ Hermes 1.0.3 在最后一个查看端断线后可能把当前会话段标记为 
 
 在包含部署用镜像的机器上，从本目录运行下列隔离检查。它模拟自动回收与重置后的会话记录，核实预检不会修改结束标记或采用已被替换的会话段。随后保留 Hermes 旧连接并重启临时服务，验证过期识别、被动检查、新握手和实际写入次数。容器不挂载个人数据，只使用回环网络。
 
+夹具还通过 Hermes 已注册的工具模拟回合中连续断线。先让当前对话查询重连，再让重新授权后的状态回读重连。两次新会话都应从辅助模式开始，范围为空、版本为零。脚本在同一模拟游戏、分支和对话内按[派发规则](../../career-archive/README.md#自动续接)显式恢复两次，核对最终策略、流程、目标与调用次数。该步骤检验客户端传输行为，线上由徐杰读取状态并决定是否可以恢复。
+
 ```sh
 tar cf - __init__.py plugin.yaml verify_transport.py | docker run --rm -i --network none \
   --entrypoint /bin/bash -w /opt/hermes -e HERMES_HOME=/opt/data local/server-hermes:current \
