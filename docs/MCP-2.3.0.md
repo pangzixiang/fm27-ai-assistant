@@ -2,6 +2,24 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.38 的执行回执和只读复核
+
+写入前用 `set_autonomy_policy` 设定本轮 `request_scope`。每个决定使用独立短号，保留回执上的完整 `requestId`、分支和 `proposalId`。换会话后可以用完整号取回既有结果。未登记的其他轮次编号会被拒绝。相同编号配不同参数不会发起第二次写入。遇到 `Busy`，提案号指向阻挡者，先用 `get_status` 确认空闲。
+
+| 看到的结果 | 接下来怎么做 |
+| --- | --- |
+| `Processing`、`Queued` | 按 `recovery.arguments` 用 `check_proposal` 等待。提案号或请求号任选一个。超出等待预算只能说明还没有终态。 |
+| `PendingInGame` | 逐步核对 `submittedToGame` 和当前游戏阶段。换人看 `evidence.stage` 的 `stagedInTactics`、`pendingInMatch`、`onPitch`。有草稿、伤停、弹窗或未核实步骤时先看 `matchPauseOutcome` 与 `matchFlowAdvice`。 |
+| `Unverified`、`PartialStopped` | 暂停后续写入。按原号只读复核可查的步骤。核对 `completedSteps`、`firstFailedStep` 和每步状态，未执行的部分不会自动补交。 |
+| `alreadyConfigured=true` | 当前状态已满足。检查 `submitted` 或 `submittedToGame`，不要把原有设置或旧报价记为本次新提交。 |
+| `readbackUnsupported=true` 或 `canRecheck=false` | 保留原回执。若有 `recovery.tool`，按所给参数读取业务状态。缺独立证据就保持待核。 |
+
+`receiptSource` 区分执行结果 `execution`、专门回读 `recheck`、进程缓存 `cached` 和重启后日志 `journal`。缓存与日志只提供历史证据。直接操作按原号查询也不再次点击。再次观测可保留 `initialMessage`、`initialReadbackAfter` 和 `initialEvidence`。有恢复指引时，顶层 `nextAction` 和 `recovery.tool` 保持一致，`resubmit=false`。遇到 `UnknownOutcome`、断连、身份或分支冲突，先核实原号与当前存档。
+
+- 报名区分草稿、确认弹窗、重开后的名单与实际参赛资格。看同一赛事的球员编号集合、规则、两项待提交标记和必回变化。人数相同或有未满足规则时，不能直接判断名单或资格。球衣号码自动分配先验证页面、唯一名单和按钮，随后核对每人号码及唯一性。
+- 合同确认须在当前面板看到同一对象和提交态。关闭面板、原先已提交、完成签约三者分开。球探仅用明确的俱乐部考察入口。若有多个选项，只认唯一启用的顶层“任何球探、持续一周”。已有停止入口时保留现有任务。核实 `details.selected` 和候选路径。费用弹窗先按本人和弹窗键查流程，报告是否完成另查。
+- 转会报价的 `wage_percent`、`clauses` 未开放给 MCP。需要这两项时用游戏原生报价编辑器。客户端应刷新工具清单。
+
 ## 2.3.36 的梯队参赛选择
 
 - `move_player_squad` 的 `available_youth` 和 `available_reserves` 共用球员的原生参赛菜单。先用永久球员编号查询，省略 `availability_path` 时只打开资料并列出选项。`Applied` 配合 `details.inspectionOnly=true`、`submitted=false` 表示查询完成，未改变设置。

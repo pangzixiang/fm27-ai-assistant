@@ -122,6 +122,16 @@ public sealed record StepExecutionOutcome
     public string? ReadbackBefore { get; init; }
     public string? ReadbackAfter { get; init; }
     public bool SubmittedToGame { get; init; }
+    public bool ReadbackUnsupported { get; init; }
+    public string? Verification { get; init; }
+    public bool? AlreadyConfigured { get; init; }
+    public string? NextAction { get; init; }
+    /// <summary>Action-specific, explicitly selected facts. Never include the raw request or game snapshot.</summary>
+    public System.Text.Json.JsonElement? Evidence { get; init; }
+    /// <summary>Original receipt retained when a subsequent observation replaces its message or readback.</summary>
+    public System.Text.Json.JsonElement? InitialEvidence { get; init; }
+    public string? InitialMessage { get; init; }
+    public string? InitialReadbackAfter { get; init; }
 }
 
 public sealed record ActionExecutionResult

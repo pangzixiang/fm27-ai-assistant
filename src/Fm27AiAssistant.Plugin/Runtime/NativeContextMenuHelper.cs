@@ -246,4 +246,60 @@ internal static class NativeContextMenuHelper
         }
         catch { return null; }
     }
+
+    // Verify the popup and current binding on the UI thread before selecting or reading any item.
+    internal static async Task<T?> VisitVerifiedPersonMenuAsync<T>(int playerId,
+        Func<List<NativeMenuEntry>, T?> inspect, Func<T, bool> complete, CancellationToken ct) where T : class
+    {
+        T? empty = null;
+        for (var index = 0; index < 6; index++)
+        {
+            IntPtr? target = null;
+            // Navigation may finish before the new profile binds its first person menu.
+            for (var wait = 0; wait < (index == 0 ? 12 : 1); wait++)
+            {
+                if (wait > 0) await Task.Delay(250, ct);
+                target = await MainThreadDispatcher.RunAsync(() =>
+                {
+                    var menu = FindPersonMenusOnMainThread(playerId).ElementAtOrDefault(index);
+                    if (menu is null) return (IntPtr?)null;
+                    CloseMenu();
+                    return TryOpenMenu(menu, verifiedRecord: true) ? menu.Pointer : IntPtr.Zero;
+                }, ct);
+                if (target.HasValue) break;
+            }
+            if (target is null) break;
+            if (target == IntPtr.Zero) continue;
+            try
+            {
+                for (var poll = 0; poll < 4; poll++)
+                {
+                    await Task.Delay(poll == 0 ? 350 : 200, ct);
+                    var result = await MainThreadDispatcher.RunAsync(() =>
+                    {
+                        if (GetSubsystem()?.m_popupContext?.Target?.Pointer != target ||
+                            !TryReadOpenMenuEntries(out var entries))
+                            return null;
+                        // A recycled UI element can still have the same pointer. Require the current
+                        // person binding on inspection and readback as well as immediately before a click.
+                        if (!FindPersonMenusOnMainThread(playerId).Any(m => m.Pointer == target))
+                            return null;
+                        return inspect(entries);
+                    }, ct);
+                    if (result is null) continue;
+                    if (complete(result)) return result;
+                    empty = result;
+                }
+            }
+            finally
+            {
+                await MainThreadDispatcher.RunAsync(() =>
+                {
+                    if (GetSubsystem()?.m_popupContext?.Target?.Pointer == target)
+                        CloseMenu();
+                });
+            }
+        }
+        return empty;
+    }
 }

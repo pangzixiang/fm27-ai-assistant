@@ -1073,6 +1073,13 @@ class Reports(unittest.TestCase):
         self.call(tool, args, timeout)
         self.call("check_proposal", {"request_id": "r6"}, outcome)
         self.assertFalse(missing(self.messages, **opts))
+        self.call(
+            tool,
+            dict(args, player_id=777),
+            {"status": "Rejected", "reason": "RequestIdConflict"},
+        )
+        self.assertTrue(missing(self.messages, **opts))
+        del self.messages[-2:]
         self.call(tool, args, timeout)
         self.call("check_proposal", check, outcome)
         self.assertTrue(missing(self.messages, **opts))
@@ -2290,6 +2297,169 @@ class Reports(unittest.TestCase):
                     player.update(isRegistered=registered, isEligible=registered)
             self.call(name, args, result)
 
+    def auto_selected_registration(self):
+        """A full editor can omit a player included by the native auto selection."""
+        self.reopened_registration()
+        rows, self.messages = self.messages, []
+
+        def restore(index):
+            fn = json.loads(rows[index]["tool_calls"])[0]["function"]
+            self.call(
+                fn["name"].removeprefix(PREFIX),
+                json.loads(fn["arguments"]),
+                json.loads(json.loads(rows[index + 1]["content"])["result"]),
+            )
+
+        def page(done):
+            players = [
+                {
+                    "playerId": i,
+                    "name": str(i),
+                    "isRegistered": done and i < 4,
+                    "isEligible": not done or i < 4,
+                }
+                for i in (2, 1, 3, 4)
+            ]
+            count = 3 if done else 0
+            self.call(
+                "get_registration_and_numbers",
+                {"allow_navigation": True, "section": "registration"},
+                {
+                    "ok": True,
+                    "data": {
+                        "competitionName": "League",
+                        "isPageOpen": True,
+                        "hasUnconfirmedChanges": not done,
+                        "hasMadeChanges": not done,
+                        "canUndoChanges": True,
+                        "canConfirm": False,
+                        "allRulesMet": False,
+                        "players": players,
+                        "registeredPlayersCount": count,
+                        "rules": [f"球员 {count}/3"],
+                        "additionalRules": ["豁免", f"还能再选入{3 - count}名球员。"],
+                    },
+                },
+            )
+
+        page(False)
+        previous = ""
+        tool = "propose_registration_and_numbers"
+        for i, (op, requested, selected) in enumerate(
+            (
+                ("auto_select", None, "1,5"),
+                ("unregister", "5", "1"),
+                ("register", "3, 2", "1,2,3"),
+                ("confirm", None, "1,2,3"),
+            ),
+            1,
+        ):
+            req, pid = f"p{i}", str(i) * 10
+            args = {
+                "section": "registration",
+                "operation": op,
+                "expected_competition": "League",
+                "request_id": req,
+            }
+            if requested:
+                args["player_ids"] = requested
+            identity = {
+                "proposalId": pid,
+                "requestId": "a" * 32 + "." + req,
+                "saveBranchKey": "main",
+                "totalSteps": 1,
+            }
+            self.call(tool, args, dict(identity, ok=True, status="Processing"))
+            applied = op != "confirm"
+            status = "Applied" if applied else "Unverified"
+            count = len(selected.split(","))
+            step = {
+                "status": status,
+                "submittedToGame": True,
+                "readbackBefore": f"draft League [{previous}]",
+                "readbackAfter": f"draft League [{selected}], allRulesMet=False, canConfirm=True, selected={count}/5, rules=[球员 {count}/3]",
+            }
+            self.call(
+                "check_proposal",
+                {"proposal_id": pid},
+                dict(
+                    identity,
+                    ok=applied,
+                    status=status,
+                    steps=[step],
+                    timing={"name": tool, "proposalId": pid},
+                    completedSteps=int(applied),
+                    firstFailedStep=None if applied else 1,
+                ),
+            )
+            previous = selected
+
+        restore(10)  # dialog
+        restore(12)  # answer
+        restore(16)  # leave
+        restore(18)  # portal
+        page(True)
+        restore(22)  # registration
+        for row, rev in ((19, 210), (25, 211), (29, 212)):
+            self.change_field(row, "stateRev", rev)
+            self.change_field(row, "data.continueState", "Messages")
+            self.change_field(row, "data.mustRespondGrouping", "0")
+        self.change_field(21, "flowState.continueState", "Messages")
+        self.change_field(21, "flowState.mustRespondGrouping", "0")
+        for key, value in {
+            "canContinue": False,
+            "isProcessing": False,
+            "isSaving": False,
+            "blockers": [{"kind": "Dialog"}],
+        }.items():
+            self.change_field(19, "data." + key, value)
+        self.change_field(19, "data.activeDialog.buttons", ["确定", "取消"])
+
+    def test_reopen_proves_each_auto_selected_addition_and_removal(self):
+        from replay_issues import lookup_probes
+
+        self.auto_selected_registration()
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        (probe,) = lookup_probes(
+            self.messages, {"request_id": self.round_opts["request"], "branch": "main"}
+        )
+        for key in ("short_request", "full_request", "extra_poll"):
+            self.assertEqual(probe[key], [], key)
+        for index, field, value in (
+            (1, "data.players.0.playerId", 99),
+            (1, "data.registeredPlayersCount", 1),
+            (2, "operation", "register"),
+            (5, "steps.0.readbackBefore", "draft League [7]"),
+            (6, "player_ids", "4"),
+            (9, "steps.0.readbackBefore", "draft League [1,4]"),
+            (10, "player_ids", "3,3,2"),
+            (12, "proposal_id", "1111111111"),
+            (13, "steps.0.readbackAfter", ""),
+            (14, "expected_competition", "Other"),
+            (17, "steps.0.readbackAfter", ""),
+            (19, "data.mustRespondCount", 1),
+            (20, "expected_dialog_key", "other"),
+            (23, "data.navigated", False),
+            (25, "stateEpoch", "other"),
+            (25, "stateRev", 212),
+            (25, "data.activeScreen", "Inbox"),
+            (27, "data.players.1.isRegistered", False),
+            (27, "data.rules.0", "different"),
+            (27, "data.hasUnconfirmedChanges", True),
+            (27, "data.hasMadeChanges", True),
+            (27, "data.hasMadeChanges", None),
+            (27, "data.registeredPlayersCount", 4),
+            (29, "data.currentDate", "2032-07-02"),
+            (29, "data.blockers", [{"kind": "Dialog"}]),
+        ):
+            old = self.messages[index].copy()
+            self.change_field(index, field, value)
+            self.assertTrue(missing(self.messages, **self.round_opts), (index, field))
+            self.messages[index] = old
+        self.assertTrue(missing(self.messages[:-2], **self.round_opts))
+        self.messages[9]["content"] = "[pruned]"
+        self.assertTrue(missing(self.messages, **self.round_opts))
+
     def test_edited_deadline_registration_matches_reopened_editable_roster(self):
         self.edited_deadline_registration()
         for end in (8, 10, 12, 14):
@@ -2858,7 +3028,7 @@ class Reports(unittest.TestCase):
         self.assertEqual(list(faults), [("propose_setup_wizard", "", "Unverified")])
         self.assertIn("2222222222", next(iter(faults.values()))[1])
 
-    def test_normal_rejections_waits_and_successful_recheck_do_not_create_tickets(self):
+    def test_normal_rejections_and_waits_do_not_create_tickets(self):
         for status in (
             "Busy",
             "Rejected",
@@ -2866,7 +3036,6 @@ class Reports(unittest.TestCase):
             "Stale",
             "Processing",
             "NotReady",
-            "Unverified",
             "Applied",
         ):
             self.call("check_proposal", {}, {"proposalId": "1", "status": status})
@@ -2961,6 +3130,8 @@ class Reports(unittest.TestCase):
             mcp.assert_not_called()
         self.assertEqual(self.messages, original)
         self.assertEqual(probe["message"], 7)
+        for key in ("short_request", "full_request", "extra_poll"):
+            self.assertEqual(probe[key], [], key)
         self.assertNotIn("request_id", json.dumps(probe))
         self.assertEqual(check.call_count, 4)
         short, full, extra, omitted = [c.args[0] for c in check.call_args_list]
@@ -2987,6 +3158,404 @@ class Reports(unittest.TestCase):
             extra[7]["tool_call_id"], [r.get("tool_call_id") for r in original]
         )
         self.assertEqual(omitted, original[:7] + original[8:])
+
+    def test_registration_allows_only_equivalent_waits_and_lookups(self):
+        self.edited_deadline_registration()
+        first = json.loads(json.loads(self.messages[5]["content"])["result"])
+        self.change_field(0, "player_ids", " 25 ,3, 20,10,22 , 7 ")
+        self.change_field(2, "proposal_id", "bad")
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.change_field(2, "proposal_id", "1111111111")
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        for changes in (
+            {},
+            {"completedSteps": 1},
+            {"saveBranchKey": "other"},
+            {"submitted": True},
+            {"status": "Queued"},
+            {"proposalId": "aaaaaaaaaa"},
+            {"recovery": {"resubmit": True}},
+            {"nextAction": "advance_game"},
+            {"requestId": "b" * 32 + ".final"},
+        ):
+            wait = dict(
+                first,
+                receiptSource="cached",
+                nextAction="check_proposal",
+                recovery={
+                    "code": "wait_for_receipt",
+                    "tool": "check_proposal",
+                    "resubmit": False,
+                    "arguments": {"proposal_id": "3333333333", "timeout_seconds": 25},
+                },
+            )
+            self.call(
+                "check_proposal",
+                {"request_id": "final", "timeout_seconds": 25},
+                wait | changes,
+            )
+            rows = self.messages[:6] + self.messages[-2:] + self.messages[6:-2]
+            self.assertEqual(
+                bool(missing(rows, **self.round_opts)), bool(changes), changes
+            )
+            del self.messages[-2:]
+        for query in (
+            {"request_id": "other"},
+            {"request_id": first["requestId"], "proposal_id": first["proposalId"]},
+            {"proposal_id": first["proposalId"], "timeout_seconds": 41},
+        ):
+            self.call("check_proposal", query, first)
+            rows = self.messages[:6] + self.messages[-2:] + self.messages[6:-2]
+            self.assertTrue(missing(rows, **self.round_opts), query)
+            del self.messages[-2:]
+
+    def test_passive_status_after_registration_must_agree_with_dialog(self):
+        self.edited_deadline_registration()
+        status = {
+            "ok": True,
+            "isLoaded": True,
+            "requestScope": "a" * 32,
+            "saveBranchKey": "main",
+            "stateEpoch": "game",
+            "clubName": "A",
+            "currentDate": "2032-07-01",
+            "activeScreen": "Inbox",
+            "continueFlowState": "CanContinue",
+            "gameplayPaused": False,
+            "activeProposalId": None,
+            "busyTool": None,
+            "blockingIssueId": None,
+        }
+        for change in (
+            {},
+            {"activeScreen": "Portal"},
+            {"currentDate": "2032-07-02"},
+            {"busyTool": "advance_game"},
+            {"requestScope": "b" * 32},
+            {"stateEpoch": "other"},
+            {"activeProposalId": "1"},
+        ):
+            self.call("get_status", {}, status | change)
+            rows = self.messages[:12] + self.messages[-2:] + self.messages[12:-2]
+            self.assertEqual(
+                bool(missing(rows, **self.round_opts)), bool(change), change
+            )
+            del self.messages[-2:]
+
+    def test_partial_batch_needs_the_original_submitted_steps_in_order(self):
+        pid = "abcde12345"
+        a = {"stepId": "a", "status": "Applied", "submittedToGame": True}
+        b = {**a, "stepId": "b"}
+        first = {
+            "ok": False,
+            "status": "PartialStopped",
+            "proposalId": pid,
+            "requestId": "a" * 32 + ".q3",
+            "saveBranchKey": "main",
+            "totalSteps": 2,
+            "steps": [a, {**b, "status": "Unverified"}],
+            "timing": {"name": "propose_batch", "proposalId": pid},
+        }
+        final = {
+            **first,
+            "ok": True,
+            "status": "Applied",
+            "completedSteps": 2,
+            "steps": [a, b],
+            "receiptSource": "recheck",
+        }
+        for start, change, success in [
+            (first, {}, True),
+            (first, {"steps": [b, a]}, False),
+            (first, {"receiptSource": "cached"}, False),
+            (first, {"steps": [a, a]}, False),
+            (first, {"saveBranchKey": "away"}, False),
+            ({**first, "steps": [a]}, {}, False),
+            ({**first, "steps": [a, {**b, "submittedToGame": False}]}, {}, False),
+        ]:
+            self.messages = []
+            self.call("propose_batch", {"request_id": "q3"}, start)
+            self.call("check_proposal", {"proposal_id": pid}, final | change)
+            self.assertEqual(
+                not missing(self.messages, **self.round_opts), success, change
+            )
+
+    def test_busy_cannot_own_a_proposal_or_clear_an_unverified_action(self):
+        self.registration()
+        self.messages = self.messages[:8]
+        pid = "2222222222"
+        tool = "propose_registration_and_numbers"
+        fault = json.loads(json.loads(self.messages[7]["content"])["result"])
+        self.call(
+            "propose_tactic_change",
+            {"request_id": "other", "operation": "set_starter"},
+            {
+                "ok": False,
+                "status": "Busy",
+                "proposalId": pid,
+                "blockingProposalId": pid,
+            },
+        )
+        self.call("check_proposal", {"proposal_id": pid}, dict(fault, status="Failed"))
+        self.assertIn(
+            (tool, "confirm", "Failed"), missing(self.messages, **self.round_opts)
+        )
+        del self.messages[-2:]
+        result = dict(
+            fault,
+            ok=True,
+            status="Applied",
+            completedSteps=1,
+            firstFailedStep=None,
+            steps=[dict(fault["steps"][0], status="Applied")],
+            receiptSource="recheck",
+        )
+        for bad in (
+            {"requestId": "other"},
+            {"saveBranchKey": "other"},
+            {"requestTool": "propose_tactic_change"},
+            {"ok": False},
+            {"receiptSource": "cached"},
+            {"receiptSource": "journal"},
+            {"status": "Rejected"},
+            {"status": "Cancelled"},
+            {"completedSteps": 0},
+            {"steps": [{"status": "Applied", "submittedToGame": False}]},
+        ):
+            self.call("check_proposal", {"proposal_id": pid}, result | bad)
+            self.assertTrue(missing(self.messages, **self.round_opts), bad)
+        self.call("check_proposal", {"proposal_id": "1111111111"}, result)
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.call("check_proposal", {"request_id": "send"}, result)
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        self.messages.append(dict(self.messages[-1], id=99))
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.messages.pop()
+        self.call(
+            tool,
+            {"request_id": "send"},
+            {"status": "Rejected", "reason": "RequestIdConflict"},
+        )
+        self.assertTrue(missing(self.messages, **self.round_opts))
+
+    def test_queued_receipt_has_one_owner_and_requires_complete_terminal_evidence(self):
+        self.edited_deadline_registration()
+        self.change_field(5, "status", "Queued")
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        self.call(
+            "propose_tactic_change",
+            {"request_id": "other"},
+            {"status": "Processing", "proposalId": "3333333333"},
+        )
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.edited_deadline_registration()
+        self.change_field(5, "requestTool", "propose_tactic_change")
+        self.assertTrue(missing(self.messages, **self.round_opts))
+
+    def test_direct_action_classification_respects_read_only_parameters(self):
+        from dispatch_receipts import is_direct_write
+
+        for tool, args, write in (
+            ("manage_save_game", {"operation": "list"}, False),
+            ("manage_save_game", {"operation": "save"}, True),
+            ("manage_shortlist_and_scouting", {"operation": "scout_player"}, True),
+            ("manage_shortlist_and_scouting", {"operation": "get_scout_report"}, False),
+            ("move_player_squad", {"operation": "available_youth"}, False),
+            (
+                "move_player_squad",
+                {"operation": "available_reserves", "availability_path": ""},
+                True,
+            ),
+            (
+                "wait_for_match_event",
+                {"timeout_seconds": 0, "resume_first": True},
+                False,
+            ),
+            ("wait_for_match_event", {}, True),
+            ("wait_for_match_event", {"auto_pause_on_event": False}, False),
+            (
+                "wait_for_match_event",
+                {"auto_pause_on_event": False, "resume_first": True},
+                True,
+            ),
+        ):
+            self.assertIs(is_direct_write(tool, args), write, (tool, args))
+
+    def test_cached_proposal_cannot_reopen_a_verified_list_or_hide_changed_evidence(
+        self,
+    ):
+        self.edited_deadline_registration()
+        original = json.loads(json.loads(self.messages[7]["content"])["result"])
+        self.call(
+            "check_proposal",
+            {"request_id": "final"},
+            dict(original, receiptSource="cached"),
+        )
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        self.change_field(-1, "steps.0.readbackAfter", "other")
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.change_field(
+            -1, "steps.0.readbackAfter", original["steps"][0]["readbackAfter"]
+        )
+        self.change_field(-1, "receiptSource", "recheck")
+        self.assertTrue(missing(self.messages, **self.round_opts))
+
+    def test_direct_failure_and_cached_rechecks_are_one_incident(self):
+        args = {"operation": "available_youth", "player_id": 42, "request_id": "q24"}
+        failed = {
+            "ok": False,
+            "status": "Failed",
+            "submitted": False,
+            "requestSaveBranchKey": "main",
+            "requestId": "a" * 32 + ".q24",
+            "requestTool": "move_player_squad",
+            "receiptSource": "execution",
+            "canRecheck": False,
+        }
+        self.call("move_player_squad", args, failed)
+        self.call(
+            "check_proposal",
+            {"request_id": "q24"},
+            dict(failed, receiptSource="cached"),
+        )
+        self.call(
+            "check_proposal",
+            {"request_id": failed["requestId"]},
+            dict(failed, receiptSource="journal", journalReplay=True),
+        )
+        ((message, _),) = missing(self.messages, **self.round_opts).values()
+        self.assertEqual(message, 1)
+        self.call(
+            "check_proposal",
+            {"request_id": "q24"},
+            dict(failed, message="different failure"),
+        )
+        self.assertEqual(len(missing(self.messages, **self.round_opts)), 2)
+        self.messages.clear()
+        for _ in range(2):
+            self.call(
+                "respond_dialog",
+                {"action": "primary"},
+                {"ok": False, "status": "Failed"},
+            )
+        self.assertEqual(len(missing(self.messages, **self.round_opts)), 2)
+
+    def test_orphan_report_waits_for_terminal_and_only_same_key_success_reconciles(
+        self,
+    ):
+        from dispatch_issues import report_receipts
+
+        args = {
+            "category": "bug",
+            "tool_name": "get_squad",
+            "title": "missing row",
+            "issue_key": "x",
+            "expected_save_branch": "main",
+        }
+        job = {"admission_id": "admit", "request_id": "R", "status": "terminal"}
+        ticket = {"ok": True, "active": True, "issueId": "123456789a"}
+        self.call("report_issue", args, {"ok": False})
+
+        def notices(status="terminal"):
+            with sqlite3.connect(":memory:") as db:
+                db.row_factory = sqlite3.Row
+                db.executescript("""
+                    CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id DEFAULT 'a', role,display_kind,
+                        tool_name,tool_call_id,tool_calls,content,active DEFAULT 1,platform_message_id);
+                    INSERT INTO messages(role,platform_message_id) VALUES('user','admit');
+                """)
+                for row in self.messages:
+                    db.execute(
+                        "INSERT INTO messages(role,content,tool_name,tool_call_id,tool_calls) VALUES(?,?,?,?,?)",
+                        [
+                            row.get(k)
+                            for k in (
+                                "role",
+                                "content",
+                                "tool_name",
+                                "tool_call_id",
+                                "tool_calls",
+                            )
+                        ],
+                    )
+                return [
+                    kind for kind, _ in report_receipts(db, dict(job, status=status))
+                ]
+
+        result = self.messages.pop()
+        self.assertEqual(notices("started"), [])
+        self.assertEqual(notices(), ["issue_pending"])
+        self.messages.append(result)
+        self.assertEqual(notices(), ["issue_pending"])
+        for change in (
+            {"issue_key": "y"},
+            {"expected_save_branch": "other"},
+            {"tool_name": "get_inbox"},
+        ):
+            self.call("report_issue", args | change, ticket)
+            self.assertEqual(notices(), ["issue", "issue_pending"])
+        self.call("report_issue", args, ticket)
+        self.assertEqual(notices(), ["issue"])
+        self.messages.append(self.messages[-1])
+        self.assertEqual(notices(), ["issue", "issue_pending"])
+
+    def test_readback_ticket_must_explicitly_link_the_originating_write(self):
+        write, read = "propose_contract_offer", "get_transfers_and_contracts"
+        self.call(
+            write,
+            {"operation": "start_renewal", "request_id": "r1", "player_id": 42},
+            {"status": "Unverified", "proposalId": "1111111111"},
+        )
+        self.call(read, {"section": "contract_negotiation"}, {"ok": True})
+        report = "propose_contract_offer(operation=start_renewal) status=Unverified（proposalId 1111111111）随后 get_transfers_and_contracts 缺 playerId"
+        ticket = {"issueId": "123456789a", "ok": True, "active": True}
+        for token in (
+            write,
+            read,
+            "start_renewal",
+            "Unverified",
+            "1111111111",
+            "proposalId",
+        ):
+            self.call(
+                "report_issue",
+                {"tool_name": read, "description": report.replace(token, "other")},
+                ticket,
+            )
+            self.assertTrue(missing(self.messages, **self.round_opts), token)
+        self.call("report_issue", {"tool_name": read, "description": report}, ticket)
+        self.assertFalse(missing(self.messages, **self.round_opts))
+
+    def test_report_target_activity_and_operation_boundaries(self):
+        self.call(
+            "propose_registration_and_numbers",
+            {"operation": "register", "request_id": "r6"},
+            {"status": "Failed", "proposalId": "1111111111"},
+        )
+        ticket = {"issueId": "123456789a", "ok": True}
+        for tool, title, active in (
+            ("propose_registration_and_numbers", "unregister", True),
+            ("propose_tactic_change", "register", True),
+            ("propose_registration_and_numbers", "register", False),
+            ("propose_registration_and_numbers", "register request_id=q77", True),
+            (
+                "propose_registration_and_numbers",
+                "register proposalId=2222222222",
+                True,
+            ),
+        ):
+            self.call(
+                "report_issue",
+                {"tool_name": tool, "title": title},
+                dict(ticket, active=active),
+            )
+            self.assertTrue(missing(self.messages, **self.round_opts))
+        self.call(
+            "report_issue",
+            {"tool_name": "propose_registration_and_numbers", "title": "register"},
+            ticket,
+        )
+        self.assertFalse(missing(self.messages, **self.round_opts))
 
     def test_lookup_probes_skip_ambiguous_or_unrelated_receipts(self):
         from replay_issues import lookup_probes

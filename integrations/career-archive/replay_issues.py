@@ -5,6 +5,7 @@ import json
 import os
 import re
 from collections import Counter
+from itertools import pairwise
 
 from dispatch_issues import PREFIX, missing, report_receipts, round_messages
 from dispatch_proof import ledger, require, scoped_request, unpack
@@ -37,7 +38,7 @@ def single_pair(call, result):
         return None
 
 
-def lookup_probes(messages, job):
+def lookup_probes(messages, job, *, audit_writes=False):
     """Measure sensitivity to lookup syntax, extra polling and missing evidence.
 
     Change one lookup in a private copy at a time. An empty result only means
@@ -115,17 +116,36 @@ def lookup_probes(messages, job):
         waiting = dict(
             receipt, id=-1, tool_call_id=cid, content=messages[i - 1]["content"]
         )
-        yield {
+        removed = messages[: i + 1] + messages[i + 2 :]
+        probe = {
             "message": receipt["id"],
             "tool": name,
             "short_request": by_request(i, query, rid[len(scope) + 1 :]),
             "full_request": by_request(i, query, rid),
             "extra_poll": decisions(messages[:i] + [poll, waiting] + messages[i:]),
-            "missing_reply": decisions(messages[: i + 1] + messages[i + 2 :]),
+            "missing_reply": decisions(removed),
         }
+        if audit_writes:
+            probe["missing_reply_review"] = write_review(removed, job)
+        yield probe
 
 
-def replay(db, chat, job, *, probe_lookups=False):
+def write_review(messages, job):
+    from dispatch_proof import Blocked
+    from dispatch_writes import verify_completed_writes
+
+    try:
+        verify_completed_writes(
+            messages,
+            job["request_id"],
+            job["branch"],
+            job.get("next_branch") or job["branch"],
+        )
+    except Blocked as exc:
+        return str(exc)
+
+
+def replay(db, chat, job, *, probe_lookups=False, audit_writes=False):
     admission = db.execute(
         """SELECT * FROM session_admissions
            WHERE target_session_id=? AND admission_id=? AND request_id=?
@@ -160,8 +180,29 @@ def replay(db, chat, job, *, probe_lookups=False):
         "reported": Counter(kind for kind, _ in report_receipts(db, admission)),
         "missing": [[msg, *key[:3]] for key, (msg, _) in problems.items()],
     }
+    if audit_writes and admission["outcome"] == "completed":
+        from dispatch_receipts import is_direct_write
+
+        summary["write_review"] = write_review(messages, job)
+        summary["last_save_message"] = None
+        summary["last_write_message"] = None
+        for call, reply in pairwise(messages):
+            pair = single_pair(call, reply)
+            if not pair:
+                continue
+            name, args, _ = pair
+            if name == "manage_save_game" and args.get("operation") == "save":
+                summary["last_save_message"] = reply["id"]
+            elif (
+                name.startswith("propose_")
+                or is_direct_write(name, args)
+                or name in ("confirm_proposal", "cancel_proposal")
+            ):
+                summary["last_write_message"] = reply["id"]
     if probe_lookups:
-        summary["lookup_probes"] = list(lookup_probes(messages, job))
+        summary["lookup_probes"] = list(
+            lookup_probes(messages, job, audit_writes=audit_writes)
+        )
     return summary
 
 
@@ -177,6 +218,11 @@ def main():
         action="store_true",
         help="Also replay isolated in-memory variants of paired Processing to Unverified lookups.",
     )
+    parser.add_argument(
+        "--audit-writes",
+        action="store_true",
+        help="Check write receipts before handoff, separately from automatic bug reports.",
+    )
     args = parser.parse_args()
     if not 1 <= args.first <= args.last:
         parser.error("expected 1 <= first <= last")
@@ -184,6 +230,7 @@ def main():
         conn.read_only = True
         jobs = conn.execute(
             """SELECT j.id,j.admission_id,j.request_id,j.generation,j.branch,
+                      (SELECT branch FROM dispatch_jobs WHERE id > j.id ORDER BY id LIMIT 1) AS next_branch,
                       count(e.id) AS issues
                FROM dispatch_jobs j LEFT JOIN dispatch_events e
                     ON e.job=j.id AND e.kind='issue'
@@ -195,7 +242,11 @@ def main():
     with ledger() as db:
         for job in jobs:
             row = replay(
-                db, os.environ["FM27_CHAT"], job, probe_lookups=args.probe_lookups
+                db,
+                os.environ["FM27_CHAT"],
+                job,
+                probe_lookups=args.probe_lookups,
+                audit_writes=args.audit_writes,
             )
             print(json.dumps(row, ensure_ascii=False))
 

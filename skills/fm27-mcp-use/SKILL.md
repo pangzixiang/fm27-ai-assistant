@@ -15,14 +15,15 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 - **预览确认与批量**：
   - 写入前先调 `propose_*` 生成预览，确认后带原 `proposalId` + `previewVersion` 调 `confirm_proposal`（`full_auto` 下自动确认）；未提交前可 `cancel_proposal`。
   - 同一次决策的多个独立改动用 `propose_batch`（`items[{tool, arguments}]` 裸工具名，≤ 30 项，禁嵌套、禁混比赛内外）；纯战术/首发/角色/对手指令批量可直接用 `propose_tactic_change(operation="batch", changes=[...])`。
-  - 若回执带 `recovery`，按 `code` 选择复查路径。`tool` 与 `arguments` 只提示下一步只读检查，先核对原存档、会话范围和提案。`resubmit=false` 时禁止重发。查不到结果也不能推定未执行。
-  - 所有提案在自动或手动确认后都可能仍在执行。客户端超时先查同分支、同范围的原请求号并逐步核实，禁止重发。
-  - 返回 `Processing`/`Queued` 时用 `check_proposal(proposal_id=..., timeout_seconds=25)` 等待结果；瞬时回读或断线恢复用 `check_proposal(proposal_id=... 或 request_id=..., timeout_seconds=0)`；`PartialStopped` 先回读再仅重提剩余步。
+  - 先核原分支、请求范围、对象与步骤，再按 `recovery.tool` 和 `arguments` 做下一次只读检查。`resubmit=false` 禁止重发。步骤内的 `nextAction` 和历史游戏提示只作线索，不能据此提交。`Busy` 的 `blockingProposalId` 或旧 `proposalId` 属于阻塞者。先查 `get_status`，再按自己的原号核对。
+  - `Processing` 或 `Queued` 用 `check_proposal(timeout_seconds=25)`，原 `proposal_id` 和 `request_id` 二选一。等待到时仍在处理不证明失败。传输超时先停写，重连核实原档、授权和原号，查 `timeout_seconds=0`。无新证据勿循环，无法核实停手。审批超时、被拒或未获确认立即停止报告。
+  - `receiptSource=execution` 是原调用结果，`recheck` 表示有步骤进行了实际复查。`cached`、`journal` 或 `journalReplay=true` 只提供既有记录。`canRecheck=false` 或步骤 `readbackUnsupported=true` 时不反复查同号，转查对应游戏状态。保留 `initialMessage`、`initialReadbackAfter`、`initialEvidence` 与新观测，不能用缺项覆盖原证据。
+  - `PartialStopped` 停止新写入，按 `stepId`、`status`、`submittedToGame`、`firstFailedStep` 和现场逐步区分已生效、待核、明确未提交与缺回执。`alreadyConfigured=true` 仅指目标已满足。不能把缺回执当未执行。不得整批重发、自动补交余项或越过待核项。确认故障立即上报。
 - **保护当前界面** 后台读取先看工具参数。对支持 `allow_navigation` 的查询传 `false`，避免切页、选中邮件或打开菜单。返回缺数据时查看 `pageReady`、`isPageOpen` 和导航提示。需要时显式调 `navigate_to_screen`。默认查询可能切页，定位球向导的预览也可能打开设置页。
 - **请求号** 续接时在 `set_autonomy_policy` 带上派发给出的 `request_scope`，核对原样回执。本轮写入用递增短编号（最多 63 个 ASCII 字符）。其他连接使用全局唯一编号。相同操作保留原号。跨回合查 `check_proposal` 时使用完整 `requestId`。`RequestIdConflict` 表示不同参数占用了同一请求号，本次未提交。核对原回执和状态，不靠换号处理超时或未知结果。
 - **谈话金额** 出现 `确认当前金额` 时，用 `get_active_conversation` 核对提案和金额。仅当原授权明确涵盖该条件，才可用当前 `expected_conversation_key` 和展示的选项确认。未获授权停下询问。勿重按原发言，勿为退出而改选别的承诺。
 - **人员编号** 只用正整数。遇到编号为空、为 0 或 `unresolvedNames`，按全名重新查询并核对本人。球员名单 `squadTruncated=true` 时不能据此判定离队。职员先查 `search_database(entity="staff",query=全名)`，去掉岗位筛选。不得用同名人员或其他行的编号补位，不凭俱乐部空白判定自由身。
-- **核对操作对象** 弹窗和对话优先带回 `expected_dialog_key`、`expected_conversation_key`。回复必须传本题的 `option_index`，回执已有下一题时沿用新选项和键。报名可传 `expected_competition`，职员操作尽量传 `staff_id`。指定日期推进要传真实的 `target_date`，游戏一次继续可能跨多天，核对实际日期。等待状态变化时成对传 `after_rev` 和 `state_epoch`。
+- **核对操作对象** 弹窗和对话优先带回 `expected_dialog_key`、`expected_conversation_key`。回复必须传本题的 `option_index`，回执已有下一题时沿用新选项和键。报名提案逐次传实读赛事 `expected_competition`，职员操作尽量传 `staff_id`。指定日期推进要传真实的 `target_date`，游戏一次继续可能跨多天，核对实际日期。等待状态变化时成对传 `after_rev` 和 `state_epoch`。
 - **名单与个人调整** 按 ID 去重。分页核对 `rosterKey`，遇到 `squadTruncated` 保留上次完整名单。个人临场调整同时传 `scope="player"`、`player_id` 和 `slot_index`。赛前按 `teamSubmitted` 和当前阶段判断是否真正提交。
 - **事件增量** 历史回放传 `timeout_seconds=0, history_mode="incremental"`，从上次 `cursorSeq` 继续，按 `hasMore` 逐页读取。遇到 `gap`、`cursorReset`、进程或比赛变化时重建基线。长等待可回传 `lineup_key`，遇到 `lineupUnchanged` 时复用上一份阵容。
 
@@ -40,6 +41,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 
 ## 2. 日常推进、弹窗、对话与收件箱
 
+- **直接操作** 即使没有提案号也要保留原 `requestId`。`submitted=true` 且 `Unverified` 时停止新写入。推进核对实际日期、阶段、目标与阻塞，谈话核对原题、已选选项和下一题或明确结束，邮件核对原编号、主题、真实设置或动作变化。不要为清空普通未读而反复改每月发送频率。球探委派按本人编号、俱乐部、任务或邮件核实，已有报告和评级不能单独证明本次委派完成。无法核实则写 `dispatch=pause` 并报告，禁止直接交班继续。
 - **主循环**：`get_game_flow_state` → 主菜单 `manage_save_game(operation="load")` → 弹窗 `respond_dialog` → 对话/发布会 `get_active_conversation` + `respond_conversation` → 必答邮件 `get_inbox` + `respond_inbox_message` → 比赛日 `get_match_day_flow` + `control_match_flow` → 无阻塞 `advance_game`。
 - **离开比赛后先查必回邮件**。`control_match_flow(action="leave_match")` 成功后先读 `get_game_flow_state`。若唯一阻塞是 `MustRespondMessage`，先查 `get_inbox(mode="list", filter="must_respond")`。列表为空时用 `get_inbox(mode="alerts")` 的 `unreadMessageItems` 找候选，再用 `get_inbox(mode="message", message_id=...)` 核实编号、标题、`mustRespond` 与可用动作。空列表不能证明邮件无动作，勿用 `advance_game` 试探。按原授权凭编号、标题和动作回复。进入发布会后读 `get_active_conversation`，逐题核对最新 `conversationKey` 并串行回答，结束后再读流程。无法核实、结果未知或状态冲突时停手报告。
 - **收件箱与全局提醒**：`get_inbox(mode="list", filter="all"|"unread"|"must_respond"|"tasks")` 列表；`get_inbox(mode="message", message_id=...)` 读正文与动作；`get_inbox(mode="alerts")` 查伤病、停赛、外租、财政债务与全局提醒。下拉型邮件的 `actions` 展开为 `"<菜单>: <选项>"`；遇到 `NativeResponseRequired` 或必答信无动作且 `grouping=0` 时调一次 `advance_game(mode="step")`。
@@ -103,7 +105,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
   - **编辑前区分核对和提交**。日常查新援资格先只读全表、该赛事的必回、真实报名期限与下一场参赛要求。若首读 `hasMadeChanges`、`hasUnconfirmedChanges` 任一不为 false，先核原回执和已有选择。能延期时不追加、撤销或确认来源不明的草稿，保留带日期的报名待办。已有改动本身不算工具故障。实际截止、必回或临赛需要立即处理时，核实全表、原操作和授权后按对应流程办理，不能把其他赛事的必回或转会窗截止当依据。此前同名单已提交且结果未知时仍禁止重交。
   - **区分选中、提交和资格**。`isRegistered` 与 `registeredPlayersCount` 表示当前编辑器中的选择。已选、弹窗关闭、离页重开或保存都不能单独证明生效。人数变化先按永久编号核转入转出。提交后两项草稿标志仍为真或缺失时不得宣布成功或推进碰运气，按下文重读，仍无法核实就上报停手。保留原提案、实际选择和资格待核事项。
   - **本次报名的同一份名单只提交一次**。每项赛事单独办理。先核必回邮件，用 `get_registration_and_numbers(section="registration", allow_navigation=true)` 读完整名单，提案带实读的 `expected_competition`。截止日确认原名单也一样。`confirm` 后遇到 `Unverified`、旧页仍有改动或按钮可用，禁止重复提交、换号重交或改点邮件「确定选择」。
-  - 按原提案号查 `check_proposal`。若为 `Unverified`，立即查 `get_game_flow_state`，比赛日再查 `get_match_day_flow`。仅在当前弹窗正文「提交这个阵容名单吗?」、标题和按钮均相符且已有授权时，用 `respond_dialog(action="primary", expected_dialog_key=..., expected_title=...)` 回答一次。核对弹窗已关闭、必回已解除，随即按上面的参数重读同一赛事完整名单。原回执不能代替复查。
+  - `Processing` 时按原号查 `check_proposal`。确认返回 `Unverified` 时立即查 `get_game_flow_state`，比赛日再查 `get_match_day_flow`。仅在当前弹窗正文「提交这个阵容名单吗?」、标题和按钮均相符且已有授权时，用 `respond_dialog(action="primary", expected_dialog_key=..., expected_title=...)` 回答一次。核对弹窗已关闭、必回已解除，随即按上面的参数重读同一赛事完整名单。原回执不能代替复查。
   - **旧页仍显示 `hasUnconfirmedChanges=true` 时只复查**。原名单确认和单人增补都适用。在无阻断的日常阶段依次执行 `navigate_to_screen(screen="portal")` → `get_game_flow_state` 核实已离页 → 按上面的参数重读完整报名页 → `get_game_flow_state` 核实已返回。确认分支、球队、日期和赛事未变。两次回读按永久编号逐人核对，包括未选中球员。核对总人数、已选编号和规则与提交的草稿一致。重开后须实读 `hasMadeChanges=false` 和 `hasUnconfirmedChanges=false`。仍不明就保留原回执，标待核并停手，工具故障立即 `report_issue`。
   - `canUndoChanges`、`canConfirm`、按钮变灰或缺少 `isWindowOpen` 均不能独立判断结果。`allRulesMet=false` 或「所有球员 (NOT MET)」单独出现时不能判定游戏拒绝。核对实际人数与青训要求、离队和年龄豁免。确需新增时，保留原有球员，按编号核对新增项和最终名单，分别记录两版结果。按实际比赛、场上阵容和赛后记录另核出场。不得为了验证而改变选人或推进，不能由个人出场推断整队满足全部规则。
 - **训练**：
@@ -118,15 +120,15 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
   - 检索与球探：`search_database(entity="players"|"staff", ...)`（自由身看 `isFreeAgent=true` & `canBeOfferedContract=true`）、`manage_shortlist_and_scouting`。
   - **复查球探报告** 保留原搜索条件、页码（`offset`、`limit`）、球员全名、永久编号及俱乐部。跨日、切页或重启后先用原条件重找并核对该行。同页先读 `get_player_detail`，确认本人后再读 `manage_shortlist_and_scouting(operation="get_scout_report")`，均传同一 `player_id` 和 `player_name`。禁止并发切页或拆分姓名、编号试错。身份未核实而 `Rejected` 且未提交时，按原筛选纠正后再查。无评分或占位提示不能证明没有考察任务，核对原回执和邮件，不重复提交 `scout_player`。身份仍有冲突就停手，实际故障立即 `report_issue`。
   - 查报价与谈判：`get_transfers_and_contracts(section="offers"|"contract_negotiation", player=...)`。
-  - **多笔转会报价** 逐笔回复。每批最多一笔 `respond_offer`。每次确认结果后重读 `get_transfers_and_contracts(section="offers")`，按全名、对方俱乐部、方向、类型、金额和可用动作核对下一笔，使用最新 `offer_id`。不同球员也可能重排，不能沿用行号或靠倒序处理。旧批次若中止，只处理明确未提交、能唯一匹配且仍待办的目标。
+  - **多笔转会报价** 逐笔回复。每批最多一笔 `respond_offer`。每次确认结果后重读 `get_transfers_and_contracts(section="offers")`，按全名、对方俱乐部、方向、类型、金额和可用动作核对下一笔，使用最新 `offer_id`。不同球员也可能重排，不能沿用行号或靠倒序处理。旧批次若中止，先核清全部步骤。故障和未知结果未解除前不能另行处理余项。
   - **邮件与报价** 先核对当前报价来源。仅有 `ta:p…:r…` 时按最新转会行和完整球员名回复，邮件用于查俱乐部和条款。行号会变，同一球员可能有多份报价。回复邮件前重读原编号、完整主题和可用动作。未找到或 `Stale` 时先核对原回执，切勿只换请求号重发。结果不明先停手。
   - **本队出售与挂牌** 用 `propose_transfer_action(section="player_status", operation="transfer_list", player_id=编号, player_name="同一行的全名", ...)`。撤牌用 `unlist`，挂牌外租用 `loan_list`，推荐用 `offer_to_clubs`，只有推荐可选填 `asking_price`。这些操作不传 `bid_type` 或 `fee`。买入或租入才用 `section="bid"`，不带 `operation`。只查报价用 `get_transfers_and_contracts(section="offers")`。若挂牌时看到买入报价表错误，先核对分区和原提案每步回执，不能据此判断挂牌菜单为空或关窗。结果不明不重发。
   - 转会操作：`propose_transfer_action(section="bid"|"respond_offer"|"player_status", ...)`（若报价带 `inboxMessageId` 用 `respond_inbox_message`，带 `ta:p*:r*` 用 `section="respond_offer"` 传 `offer_id` + `expected_player`）。
   - **工作证进度** `WorkPermit` 表示工作证阶段，继续核对邮件与转会进度。回复 `ta:p…:r…` 时按最新行的 `playerName` 原样传完整的 `expected_player`。若姓名缺失、显示进度词或返回 `Stale`，先刷新并核对原生球员卡、对方俱乐部、金额和可用动作。
   - **挂牌和来价** 本人菜单置灰且 `Rejected`、`submittedToGame=false` 时先核对转会状态、当前报价和邮件。不要重复挂牌或推荐。可回应的来价按同一行的俱乐部和按钮处理，`reject` 拒绝来价，`withdraw` 撤回己方报价。`ContractOffered` 仍待球员决定。主动报价用 `section="bid"` 并省略 `operation`。
-  - 转会与租借报价应由原生报价页提交。遇到 TransferOffer 时不要用普通谈话代为开价。先查原提案的 submittedToGame 和转会活动，再用 get_screen_snapshot 核对当前表单、可用按钮和限制全文。send available: False 仅说明未找到可用按钮，不能推断主转会窗关闭。原因不明按故障规则上报。未确认前不得重报。
+  - 转会与租借报价应由原生报价页提交。工资分担与附加条款需原生报价编辑器，当前工具不能提交这些字段，不得省略授权要求的条件。遇到 TransferOffer 时不要用普通谈话代为开价。先查原提案的 submittedToGame 和转会活动，再用 get_screen_snapshot 核对当前表单、可用按钮和限制全文。send available: False 仅说明未找到可用按钮，不能推断主转会窗关闭。原因不明按故障规则上报。未确认前不得重报。
   - **转会合同** 报价获接受后先查 `get_transfers_and_contracts(section="contract_negotiation",allow_navigation=false)`。确认尚未开始才从原邮件核对主题和「开始合同协商」。会谈期间不要导航到收件箱或转会页。核对 `playerId` 和全名，保留编号，按完整选项设置上场时间。确认承诺后单独审阅条款。面板消失先查弹窗、原提案与原邮件，不重报、不改用续约、不用退出谈判排错。
-  - 合同续约/自由身签约：`propose_contract_offer(operation="start_renewal"|"start_free_agent"|"ask_agent"|"set_promises"|"submit_offer"|"finalize"|"walk_away")`；`start_renewal`/`start_free_agent` 自动确认「开始合同协商？」原生弹窗并轮询最长 10s 确认面板打开后才返回 `Applied`。若经纪人当场拒绝仅剩 `退出会谈`，用 `respond_conversation(action="reply", option_index=0)` 退出。
+  - 合同续约/自由身签约：`propose_contract_offer(operation="start_renewal"|"start_free_agent"|"ask_agent"|"set_promises"|"submit_offer"|"finalize"|"walk_away")`；`start_renewal`/`start_free_agent` 自动确认「开始合同协商？」原生弹窗并轮询最长 10s 确认面板打开后才返回 `Applied`。若经纪人当场拒绝且只剩「退出会谈」，核对当前题键和启用选项的真实编号后按授权退出。
   - **球员续约** 先读 `contract_negotiation` 核对编号、全名和阶段。出现 `Terms` 和「推荐条款」时，用 `submit_offer` 核对约定的周薪和年限。`Applied` 表示推荐动作成功，经纪人可能还价。复查回复及实际条款，仅在 `ReadyToFinalize` 且全部符合授权时另行 `finalize`。未核实草稿时保留面板，先查原回执，勿重发或跳步。
   - 续约时按当前球员的 `availableLengthYears` 选择 `length_years`，每次还价后重读。空列表表示无法核实可选年限。若回执明确为年限不可选、草稿未改且未提交，先核对原草稿，再按授权决定是否另报或退出。不要自动延长年限或直接确认协议。
   - 无面板时只能回显本进程最近一份合同操作。换人或重启后 `stage=None`、`isActive=false`、原合同未更新均不能证明报价失效。保留每人的已提交回执，查收件箱及合同。未有明确拒绝、撤回或失效证据时等待回复，勿重开或重发。

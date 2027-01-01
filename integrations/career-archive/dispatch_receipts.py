@@ -1,0 +1,289 @@
+"""Correlate FM actions with observations without modifying the transcript."""
+
+import re
+
+
+def scoped_request(scope, args):
+    """Expand only a valid local key or a full key already in this dispatch."""
+    short = args.get("request_id")
+    if not scope or not isinstance(short, str):
+        return None
+    if re.fullmatch(r"[a-f0-9]{32}\.[A-Za-z0-9_.-]{1,63}", short):
+        return short if short.startswith(scope + ".") else None
+    if re.fullmatch(r"[A-Za-z0-9_.-]{1,63}", short):
+        return f"{scope}.{short}"
+
+
+def is_direct_write(tool, args):
+    """Mirror GameToolSession's game-side effects, including argument-sensitive reads."""
+    operation = args.get("operation")
+    if tool == "manage_save_game":
+        return operation != "list"
+    if tool == "manage_shortlist_and_scouting":
+        return operation not in ("list_shortlist", "get_scout_report")
+    if tool == "move_player_squad":
+        return (
+            operation not in ("available_youth", "available_reserves")
+            or "availability_path" in args
+        )
+    if tool == "wait_for_match_event":
+        # A zero budget reads history only. Auto-pause defaults on in full_auto.
+        return args.get("timeout_seconds") != 0 and (
+            args.get("resume_first") is True
+            or args.get("auto_pause_on_event") is not False
+        )
+    return tool in (
+        "advance_game",
+        "control_match_flow",
+        "respond_dialog",
+        "respond_conversation",
+        "respond_inbox_message",
+        "handle_dugout_advice",
+        "reset_match_tweaks",
+    )
+
+
+def lookup_key_matches(query, scope, pid, rid):
+    if "timeout_seconds" in query:
+        timeout = query["timeout_seconds"]
+        if type(timeout) is not int or not 0 <= timeout <= 40:
+            return False
+    keys = query.keys() - {"timeout_seconds"}
+    return bool(
+        (keys == {"proposal_id"} and pid and query["proposal_id"] == pid)
+        or (keys == {"request_id"} and rid and scoped_request(scope, query) == rid)
+    )
+
+
+def lookup_matches(query, reply, scope, branch, tool, pid, rid):
+    """A terminal proposal lookup must identify the same proposal in both directions."""
+    timing = reply.get("timing")
+    return bool(
+        branch
+        and scope
+        and isinstance(pid, str)
+        and re.fullmatch(r"[a-f0-9]{10}", pid)
+        and isinstance(rid, str)
+        and rid.startswith(scope + ".")
+        and lookup_key_matches(query, scope, pid, rid)
+        and reply.get("requestId") == rid
+        and reply.get("saveBranchKey") == branch
+        and reply.get("requestSaveBranchKey", branch) == branch
+        and reply.get("requestTool", tool) == tool
+        and isinstance(timing, dict)
+        and timing.get("name") == tool
+        and reply.get("proposalId") == timing.get("proposalId") == pid
+        and not reply.get("staleReason")
+        and not reply.get("requiresRefreshAndRegenerate")
+    )
+
+
+def wholly_applied(value):
+    """Only fully submitted, verified steps can settle an uncertain write."""
+    steps = value.get("steps")
+    return (
+        value.get("ok") is True
+        and value.get("status") == "Applied"
+        and isinstance(steps, list)
+        and len(steps) > 0
+        and type(value.get("totalSteps")) is int
+        and type(value.get("completedSteps")) is int
+        and value["completedSteps"] == value["totalSteps"] == len(steps)
+        and value.get("firstFailedStep") is None
+        and all(
+            isinstance(step, dict)
+            and step.get("status") == "Applied"
+            and step.get("submittedToGame") is True
+            for step in steps
+        )
+    )
+
+
+def wait_hint(receipt, scope, pid, rid):
+    """Newer clients may annotate a wait with its original lookup, never a new write."""
+    recovery = receipt.get("recovery")
+    return (
+        receipt.get("nextAction") in (None, "check_proposal")
+        and receipt.get("receiptSource") in (None, "execution", "cached", "recheck")
+        and not receipt.get("journalReplay")
+        and not receipt.get("requiresRefreshAndRegenerate")
+        and (
+            recovery is None
+            or (
+                isinstance(recovery, dict)
+                and recovery.get("code") == "wait_for_receipt"
+                and recovery.get("tool") == "check_proposal"
+                and recovery.get("resubmit") is False
+                and isinstance(recovery.get("arguments"), dict)
+                and lookup_key_matches(recovery["arguments"], scope, pid, rid)
+            )
+        )
+    )
+
+
+def same_payload(first, reply, wire):
+    return {k: v for k, v in first.items() if k not in wire} == {
+        k: v for k, v in reply.items() if k not in wire
+    }
+
+
+def same_wait(start, query, waiting, scope, branch):
+    """Additional serial observations of the exact original wait add no new step."""
+    tool, args, first, _ = start
+    pid = first.get("proposalId")
+    rid = scoped_request(scope, args)
+    return bool(
+        tool.startswith("propose_")
+        and branch
+        and rid
+        and first.get("ok") is True
+        and first.get("status") in ("Processing", "Queued")
+        and first.get("saveBranchKey") == branch
+        and first.get("requestId") == rid
+        and isinstance(pid, str)
+        and re.fullmatch(r"[a-f0-9]{10}", pid)
+        and not first.get("steps")
+        and not first.get("completedSteps")
+        and not first.get("submitted")
+        and not first.get("submittedToGame")
+        and not first.get("firstFailedStep")
+        and not first.get("staleReason")
+        and lookup_key_matches(query, scope, pid, rid)
+        and wait_hint(first, scope, pid, rid)
+        and wait_hint(waiting, scope, pid, rid)
+        and same_payload(first, waiting, {"receiptSource", "recovery", "nextAction"})
+    )
+
+
+class Actions:
+    """Keep the first owner of each proposal, separate from its blocking and cached IDs."""
+
+    def __init__(self, scope, branch):
+        self.scope, self.branch = scope, branch
+        self.proposals = {}
+        self.disputed = set()
+        self.direct = {}
+        self.observations = {}
+
+    def remember(self, tool, args, reply):
+        if reply.get("status") == "Busy" or reply.get("reason") == "RequestIdConflict":
+            return
+        pid = reply.get("proposalId")
+        if tool.startswith("propose_") and isinstance(pid, str) and pid:
+            owner = self.proposals.setdefault(pid, (tool, args, reply))
+            if owner[:2] != (tool, args):
+                self.disputed.add(pid)
+        elif not pid and (is_direct_write(tool, args) or tool == "move_player_squad"):
+            rid = scoped_request(self.scope, args)
+            if (
+                rid
+                and self.branch
+                and reply.get("requestId") == rid
+                and reply.get("requestSaveBranchKey") == self.branch
+                and reply.get("requestTool", tool) == tool
+            ):
+                self.direct.setdefault(rid, (tool, args, reply))
+
+    def cached_direct(self, query, reply):
+        """Direct receipt queries return the journal, never a new game operation."""
+        rid = scoped_request(self.scope, query)
+        if rid not in self.direct or not lookup_key_matches(
+            query, self.scope, None, rid
+        ):
+            return False
+        tool, _, first = self.direct[rid]
+        if reply.get("requestTool", tool) != tool:
+            return False
+        # The wire annotates replay provenance and next actions at read time.
+        wire = {
+            "journalReplay",
+            "receiptSource",
+            "recovery",
+            "requestTool",
+            "nextAction",
+            "canRecheck",
+        }
+        return not reply.get("canRecheck") and same_payload(first, reply, wire)
+
+    def repeated_lookup(self, query, reply):
+        """A cached copy of an observed result adds no new evidence, even after recovery."""
+        pid = reply.get("proposalId")
+        if (
+            not isinstance(pid, str)
+            or pid not in self.proposals
+            or pid in self.disputed
+        ):
+            return False
+        tool, args, start = self.proposals[pid]
+        rid = scoped_request(self.scope, args)
+        if not (
+            rid
+            and start.get("requestId") == rid
+            and start.get("saveBranchKey") == self.branch
+            and lookup_matches(query, reply, self.scope, self.branch, tool, pid, rid)
+        ):
+            return False
+        previous = self.observations.get(pid, start)
+        self.observations[pid] = reply
+        wire = {
+            "journalReplay",
+            "receiptSource",
+            "recovery",
+            "nextAction",
+            "canRecheck",
+        }
+        return reply.get("receiptSource") in ("cached", "journal") and same_payload(
+            previous, reply, wire
+        )
+
+    def can_settle(self, query, reply, uses):
+        pid = reply.get("proposalId")
+        if pid not in self.proposals or pid in self.disputed:
+            return False
+        tool, args, start = self.proposals[pid]
+        rid = scoped_request(self.scope, args)
+        return bool(
+            rid
+            and uses[rid] == 1
+            and start.get("status")
+            in ("Processing", "Queued", "Unverified", "PendingInGame", "PartialStopped")
+            and start.get("totalSteps") == reply.get("totalSteps")
+            and start.get("requestId") == rid
+            and start.get("saveBranchKey") == self.branch
+            and start.get("requestSaveBranchKey", self.branch) == self.branch
+            and start.get("requestTool", tool) == tool
+            and not reply.get("journalReplay")
+            and reply.get("receiptSource") not in ("cached", "journal")
+            and lookup_matches(query, reply, self.scope, self.branch, tool, pid, rid)
+            and wholly_applied(reply)
+        )
+
+
+def full_batch_recheck(previous, reply):
+    """A partial stop can resolve only when no skipped or unsubmitted step was invented."""
+    initial = previous.get("steps")
+    if not (
+        previous.get("status") == "PartialStopped"
+        and previous.get("ok") is False
+        and isinstance(initial, list)
+        and initial
+        and previous.get("totalSteps") == len(initial) == reply.get("totalSteps")
+        and previous.get("requestId") == reply.get("requestId")
+        and previous.get("saveBranchKey") == reply.get("saveBranchKey")
+        and previous.get("proposalId") == reply.get("proposalId")
+        and reply.get("receiptSource") == "recheck"
+        and wholly_applied(reply)
+        and all(
+            isinstance(step, dict)
+            and step.get("submittedToGame") is True
+            and step.get("status") in ("Applied", "PendingInGame", "Unverified")
+            and isinstance(step.get("stepId"), str)
+            and step["stepId"]
+            for step in initial
+        )
+    ):
+        return False
+    ids = [step["stepId"] for step in initial]
+    return len(set(ids)) == len(initial) and ids == [
+        step.get("stepId") for step in reply["steps"]
+    ]

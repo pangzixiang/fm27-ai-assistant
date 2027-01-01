@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import dispatch_proof as proof
 import relay
+from dispatch_writes import verify_completed_writes
 
 FILE = "test.fm"
 ROOT = "test-fm-"
@@ -202,6 +203,202 @@ def interrupted_renewals(request):
 
 
 class ProofTests(unittest.TestCase):
+    def verify_writes(self, messages):
+        verify_completed_writes(
+            messages, "fm27-site-" + "a" * 32, START["branch"], START["branch"]
+        )
+
+    def test_query_and_intermediate_wait_cannot_replace_final_receipt(self):
+        tool = "propose_batch"
+        branch = START["branch"]
+        rid = "a" * 32 + ".q3"
+        pid = "1234567890"
+        keys = {"requestId": rid, "proposalId": pid, "saveBranchKey": branch}
+        start = pair(1, tool, {"request_id": "q3"}, status="Processing", **keys)
+        mid = pair(
+            2, "check_proposal", {"proposal_id": pid}, status="Processing", **keys
+        )
+        stamp = {"name": tool, "proposalId": pid}
+        final = dict(
+            **keys,
+            status="Applied",
+            timing=stamp,
+            totalSteps=1,
+            completedSteps=1,
+            steps=[{"status": "Applied", "submittedToGame": True}],
+        )
+        for q in (
+            {"proposal_id": pid},
+            {"request_id": rid},
+            {"request_id": "q3", "timeout_seconds": 25},
+        ):
+            end = pair(3, "check_proposal", q, **final)
+            self.verify_writes(start + mid + end)
+            lost = pair(4, tool, {"request_id": "q3"})
+            lost[1]["content"] = json.dumps(
+                {"error": "MCP call failed: TimeoutError: 60s"}
+            )
+            self.verify_writes(lost + mid + end)
+            with self.assertRaises(proof.Blocked):
+                self.verify_writes(
+                    lost
+                    + pair(5, "respond_dialog", status="Applied", submitted=True)
+                    + end
+                )
+            with self.assertRaises(proof.Blocked):
+                self.verify_writes(
+                    lost
+                    + pair(
+                        5,
+                        "check_proposal",
+                        q,
+                        **(
+                            final
+                            | {
+                                "steps": [
+                                    {"status": "Applied", "submittedToGame": False}
+                                ]
+                            }
+                        ),
+                    )
+                )
+            for mutation in (
+                {"steps": []},
+                {"totalSteps": 2},
+                {"requestId": rid + "x"},
+                {"timing": dict(stamp, name="propose_match_tweak")},
+                {"saveBranchKey": "other"},
+                {"ok": False},
+            ):
+                with self.assertRaises(proof.Blocked):
+                    self.verify_writes(
+                        start + mid + pair(3, "check_proposal", q, **(final | mutation))
+                    )
+            for sequence in [
+                start + mid + end[:1],
+                start + mid,
+                start + mid + pair(4, "manage_save_game", {"operation": "save"}) + end,
+            ]:
+                with self.assertRaises(proof.Blocked):
+                    self.verify_writes(sequence)
+
+    def test_unverified_step_stopped_at_mail_needs_independent_same_day_before(self):
+        def step(i, days, **overrides):
+            stamp = status(START)
+            flow = dict(
+                stamp,
+                isProcessing=False,
+                isSaving=False,
+                stage="Daily",
+                continueState="Messages",
+            )
+            if days:
+                flow["currentDate"] = "2032-06-29"
+            reply = {
+                "ok": bool(days),
+                "status": "Applied" if days else "Unverified",
+                "requestId": "a" * 32 + ".q" + str(i),
+                "requestSaveBranchKey": START["branch"],
+                "submitted": True,
+                "daysElapsed": days,
+                "flowState": flow,
+                "readbackBefore": "2032-06-27 (CanContinue)"
+                if days
+                else "2032-06-27 (Messages)",
+                "readbackAfter": flow["currentDate"] + " (Daily / Messages)",
+            }
+            return pair(
+                i,
+                "advance_game",
+                {"mode": "step", "request_id": "q" + str(i)},
+                **(reply | overrides),
+            )
+
+        start = step(1, 0) + pair(2, "get_inbox")
+        end = step(3, 2)
+        self.verify_writes(start + end)
+        for tail in [
+            [],
+            step(3, 1),
+            step(3, 2, readbackBefore="2032-06-28 (CanContinue)"),
+            pair(4, "respond_dialog", status="Applied", submitted=True) + end,
+            pair(4, "get_inbox", {"allow_navigation": True}) + end,
+        ]:
+            with self.assertRaises(proof.Blocked):
+                self.verify_writes(start + tail)
+
+    def test_match_changed_is_a_noop_only_without_side_effects(self):
+        wait = "wait_for_match_event"
+        args = {"resume_first": True}
+        obs = {
+            "ok": False,
+            "reason": "match_changed",
+            "matchId": "day1",
+            "triggered": False,
+            "isDuringMatch": False,
+            "resumedBeforeWait": False,
+            "pausedByTrigger": False,
+        }
+        self.verify_writes(pair(1, wait, args, **obs))
+        for key in [
+            "resumedBeforeWait",
+            "isDuringMatch",
+            "triggered",
+            "pausedByTrigger",
+            "submitted",
+        ]:
+            with self.assertRaises(proof.Blocked):
+                self.verify_writes(pair(1, wait, args, **(obs | {key: True})))
+        save = pair(2, "manage_save_game", {"operation": "save"})
+        action = pair(3, "respond_dialog", status="Applied", submitted=True)
+        self.verify_writes(
+            save + action + pair(4, "manage_save_game", {"operation": "save"})
+        )
+        with self.assertRaises(proof.Blocked):
+            self.verify_writes(save + action)
+        self.verify_writes(save + pair(4, wait, {"timeout_seconds": 0}, ok=True))
+
+    def test_lost_direct_write_is_not_a_schema_error_or_a_cached_success(self):
+        rows = pair(1, "wait_for_match_event", {"start_seq": 12})
+        error = "start_seq: not a parameter of mcp__fm27__wait_for_match_event. The tool was NOT invoked. Valid parameters: since_seq, timeout_seconds."
+        rows[1]["content"] = json.dumps({"error": error})
+        self.verify_writes(rows)
+        for bad in [
+            {"error": error, "submitted": True},
+            {"error": "The tool was NOT invoked."},
+            {"status": "UnknownOutcome"},
+            {"status": "Busy", "submitted": True},
+        ]:
+            rows[1]["content"] = json.dumps(bad)
+            with self.assertRaises(proof.Blocked):
+                self.verify_writes(rows)
+        for tool in (
+            "respond_inbox_message",
+            "respond_conversation",
+            "manage_shortlist_and_scouting",
+        ):
+            rows = pair(
+                1,
+                tool,
+                {"request_id": "q1"},
+                status="Unverified",
+                submitted=True,
+                ok=False,
+                requestId="a" * 32 + ".q1",
+                requestSaveBranchKey=START["branch"],
+            )
+            with self.assertRaises(proof.Blocked):
+                self.verify_writes(
+                    rows
+                    + pair(
+                        2,
+                        "check_proposal",
+                        {"request_id": "q1"},
+                        receiptSource="cached",
+                        status="Applied",
+                    )
+                )
+
     def test_continuation_means_an_unambiguous_player_instruction(self):
         for text in [
             "继续",
@@ -880,6 +1077,23 @@ class ProofTests(unittest.TestCase):
         self.assertIn("portal、查流程、重读名单、再查流程", text)
         self.assertIn("hasMadeChanges=false 且 hasUnconfirmedChanges=false", text)
 
+    def test_recovery_prompt_distinguishes_waiting_from_faults(self):
+        text = relay.prompt("2035-08-25", START["branch"])
+        for instruction in (
+            "Busy 中的提案号属于阻塞者",
+            "等待到时仍在处理不算失败",
+            "传输超时先停写",
+            "无新证据不循环",
+            "审批被拒、超时或未确认立即停手",
+            "PartialStopped 逐步核已提交、待核和未执行，不自动补交",
+            "submitted=true 且 Unverified 先停写",
+            "勿为清空普通未读反复改每月发送频率",
+            "结果无法核实不得继续交班",
+            "编辑与确认都带 expected_competition",
+            "故障、结果未知、授权冲突、审批受阻或需玩家决定时写 dispatch=pause",
+        ):
+            self.assertIn(instruction, text)
+
     def test_injury_prompt_checks_pending_draft_before_resuming(self):
         text = relay.prompt("2034-04-16", START["branch"])
         self.assertIn("mustSubOff 的 ID 和战术槽位", text)
@@ -1339,7 +1553,10 @@ class QueueTests(unittest.TestCase):
         )
         self.db.execute(
             "INSERT INTO messages(role,tool_call_id,tool_name,content) VALUES ('tool',11,?,?)",
-            (fn["name"], json.dumps({"result": {"status": "Failed"}})),
+            (
+                fn["name"],
+                json.dumps({"result": {"status": "Failed", "submitted": False}}),
+            ),
         )
         self.db.commit()
         with patch("dispatch_issues.MCP") as mcp:
@@ -2076,6 +2293,60 @@ class QueueTests(unittest.TestCase):
         self.enable()
         self.tick()
         self.send.assert_called_once()
+
+    def test_stop_when_confirmed_admission_changes(self):
+        self.enable()
+        self.admit()
+        self.assertEqual(self.tick()["phase"], "running")
+        self.complete()
+        self.db.execute("UPDATE session_admissions SET generation=3 WHERE seq=5")
+        self.db.commit()
+        stopped = self.tick()
+        self.assertEqual(stopped["phase"], "blocked")
+        self.assertIn("代次", stopped["reason"])
+        self.assertEqual(stopped["generation"], 2)
+        self.send.assert_not_called()
+
+    def test_saved_round_cannot_cover_a_later_unsettled_write(self):
+        self.enable()
+        self.admit()
+        self.complete()
+        self.write_receipts(
+            pair(
+                "later",
+                "respond_dialog",
+                {"action": "primary"},
+                status="Applied",
+                submitted=True,
+            )
+        )
+        stopped = self.tick()
+        self.assertEqual(stopped["phase"], "blocked")
+        self.assertIn("保存后", stopped["reason"])
+        self.send.assert_not_called()
+
+    def test_terminal_write_with_no_reply_never_queues_a_successor(self):
+        self.enable()
+        self.admit()
+        self.complete()
+        self.write_receipts(pair("lost", "advance_game")[:1])
+        stopped = self.tick()
+        self.assertEqual(stopped["phase"], "blocked")
+        self.assertFalse(self.w.control(self.c)["enabled"])
+        self.send.assert_not_called()
+
+    def test_wait_that_can_resume_the_match_is_not_passive_chat(self):
+        self.enable()
+        self.player_message(tool=None, seq=5)
+        self.write_receipts(
+            pair(
+                "wait",
+                "wait_for_match_event",
+                {"resume_first": True, "timeout_seconds": 20},
+            )
+        )
+        self.assertEqual(self.tick()["phase"], "blocked")
+        self.send.assert_not_called()
 
     def test_steering_cannot_override_website_pause(self):
         self.enable(False)

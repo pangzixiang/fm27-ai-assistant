@@ -193,23 +193,29 @@ public sealed class ActionExecutionEngine
             }
 
             var stepTimer = Stopwatch.StartNew();
-            var applyResult = await _gateway.ExecuteStepAsync(step, current, cancellationToken);
+            var applyResult = ActionReceiptRules.NormalizeSubmission(await _gateway.ExecuteStepAsync(step, current, cancellationToken));
             observeTiming?.Invoke("rpc", stepTimer.ElapsedMilliseconds);
             if (applyResult.NativeSubmitMs is { } submitMs) observeTiming?.Invoke("submit", submitMs);
             if (applyResult.NativeReadbackMs is { } readbackMs) observeTiming?.Invoke("readback", readbackMs);
             if (applyResult.MainThreadQueueMs is { } queueMs) observeTiming?.Invoke("mainQueue", queueMs);
             if (applyResult.MainThreadWorkMs is { } workMs) observeTiming?.Invoke("mainWork", workMs);
-            var outcome = new StepExecutionOutcome
-            {
-                StepId = step.StepId,
-                Title = step.Title,
-                Status = applyResult.ObservedStatus,
-                Message = applyResult.Message,
-                ReadbackBefore = applyResult.ReadbackBefore,
-                ReadbackAfter = applyResult.ReadbackAfter,
-                SubmittedToGame = applyResult.Submitted
-            };
+            var outcome = ActionReceiptRules.Observe(step, applyResult);
             outcomes.Add(outcome);
+
+            // Do not run dependent steps after a no-op or while a non-match action awaits a decision.
+            // Live changes staged for the next stoppage can still be grouped by the match engine.
+            if (index + 1 < proposal.Steps.Count &&
+                (outcome.Status == VerificationStatus.Applied && !outcome.SubmittedToGame ||
+                 outcome.Status == VerificationStatus.PendingInGame && !IsLiveLineupAction(step)))
+            {
+                return new ActionExecutionResult
+                {
+                    ProposalId = proposal.ProposalId, OverallStatus = VerificationStatus.PartialStopped,
+                    Summary = $"在「{step.Title}」停止，后续 {proposal.Steps.Count - outcomes.Count} 项尚未执行。{outcome.Message}",
+                    StepOutcomes = outcomes,
+                    ReadbackSnapshot = includeReadbackSnapshot ? await _gateway.CaptureSnapshotAsync(cancellationToken) : null
+                };
+            }
 
             if (applyResult.ObservedStatus is VerificationStatus.Applied or VerificationStatus.PendingInGame)
             {
@@ -244,11 +250,13 @@ public sealed class ActionExecutionEngine
             var summary = overall switch
             {
                 VerificationStatus.PartialStopped =>
-                    $"已应用 {outcomes.Count(o => o.Status is VerificationStatus.Applied or VerificationStatus.PendingInGame)}/{proposal.Steps.Count} 项后在「{step.Title}」停止余项，已回读当前实际状态：{applyResult.Message}",
+                    $"已核实 {outcomes.Count(o => o.Status == VerificationStatus.Applied)}/{proposal.Steps.Count} 项，在「{step.Title}」停止。{applyResult.Message}",
                 VerificationStatus.Unverified when !applyResult.Submitted &&
                     step.Kind == AssistantActionKind.ManageContractOffer &&
                     step.Parameters.GetValueOrDefault("operation") == "submit_offer" =>
                     $"「{step.Title}」未核实，未提交报价。{applyResult.Message}",
+                VerificationStatus.Unverified when !applyResult.Submitted =>
+                    $"「{step.Title}」未提交，已停止后续操作。{applyResult.Message}",
                 VerificationStatus.Unverified =>
                     $"「{step.Title}」已提交但暂无法确认生效状态（{applyResult.Message}），已停止后续操作并在重试前优先回读。",
                 VerificationStatus.Stale =>
@@ -285,7 +293,7 @@ public sealed class ActionExecutionEngine
         var finalSummary = staffTalk ? outcomes[0].Message : finalStatus switch
         {
             VerificationStatus.Applied => $"已全部应用并回读确认（共 {outcomes.Count} 项）。",
-            VerificationStatus.PendingInGame => $"已提交并回读为游戏内「待生效」（共 {outcomes.Count} 项，将在下一次比赛中断或确认后生效）。",
+            VerificationStatus.PendingInGame => $"已提交，游戏仍在等待处理。{outcomes.First(o => o.Status == VerificationStatus.PendingInGame).Message}",
             _ => $"动作已处理，但部分结果暂无法确认，请核对游戏界面。"
         };
 
@@ -323,7 +331,8 @@ public sealed class ActionExecutionEngine
     public async Task<ActionExecutionResult> RecheckUnverifiedAsync(
         ActionProposal proposal,
         CancellationToken cancellationToken = default,
-        IReadOnlyList<StepExecutionOutcome>? previousOutcomes = null)
+        IReadOnlyList<StepExecutionOutcome>? previousOutcomes = null,
+        VerificationStatus? previousStatus = null)
     {
         // Only steps that were actually submitted and are still unconfirmed need another readback. Steps that
         // already confirmed as Applied keep their previous outcome, and steps that were never submitted (because
@@ -332,7 +341,7 @@ public sealed class ActionExecutionEngine
         {
             if (previousOutcomes is null || previousOutcomes.Count == 0) return true;
             var prior = previousOutcomes.FirstOrDefault(outcome => outcome.StepId == step.StepId);
-            return prior is { SubmittedToGame: true } &&
+            return prior is { SubmittedToGame: true, ReadbackUnsupported: false } &&
                    prior.Status is VerificationStatus.Unverified or VerificationStatus.PendingInGame;
         }
 
@@ -374,49 +383,41 @@ public sealed class ActionExecutionEngine
             var missingEditorValue = step.Kind is AssistantActionKind.ApplyIgeEdit or AssistantActionKind.ApplyIgeQuickAction &&
                 !string.IsNullOrEmpty(prior?.ReadbackAfter) && string.IsNullOrEmpty(rb.ReadbackAfter);
             if (prior is { Status: VerificationStatus.Unverified } &&
-                rb.ObservedStatus == VerificationStatus.Unverified && (rb.ReadbackUnsupported || missingEditorValue))
+                rb.ObservedStatus == VerificationStatus.Unverified && !rb.ReadbackUnsupported && missingEditorValue)
             {
                 outcomes.Add(prior);
                 continue;
             }
             var stepKey = $"{proposal.ProposalId}:{step.StepId}";
-            if (rb.ObservedStatus is VerificationStatus.Applied or VerificationStatus.PendingInGame)
+            if (!rb.ReadbackUnsupported && rb.ObservedStatus is VerificationStatus.Applied or VerificationStatus.PendingInGame)
             {
                 _unverifiedToggleSteps.Remove(stepKey);
             }
 
-            outcomes.Add(new StepExecutionOutcome
-            {
-                StepId = step.StepId,
-                Title = step.Title,
-                Status = rb.ObservedStatus,
-                Message = rb.Message,
-                ReadbackBefore = rb.ReadbackBefore ?? prior?.ReadbackBefore,
-                ReadbackAfter = rb.ReadbackAfter,
-                SubmittedToGame = prior?.SubmittedToGame ?? false
-            });
+            outcomes.Add(ActionReceiptRules.Observe(step, rb, prior, readOnly: true));
         }
 
         var allStepsExecuted = outcomes.Count == proposal.Steps.Count;
         var confirmed = outcomes.Count(o => o.Status == VerificationStatus.Applied);
-        var status = allStepsExecuted && outcomes.All(o => o.Status == VerificationStatus.Applied)
-            ? VerificationStatus.Applied
-            : !allStepsExecuted && outcomes.Count > 0 &&
-              outcomes.All(o => o.Status is VerificationStatus.Applied or VerificationStatus.PendingInGame)
+        var allConfirmed = allStepsExecuted && confirmed > 0 && confirmed == outcomes.Count;
+        var allAccepted = outcomes.Count > 0 &&
+                          outcomes.All(o => o.Status is VerificationStatus.Applied or VerificationStatus.PendingInGame);
+        var status = allConfirmed ? VerificationStatus.Applied
+            : previousStatus == VerificationStatus.PartialStopped || (!allStepsExecuted && allAccepted)
                 ? VerificationStatus.PartialStopped
-                : outcomes.Any(o => o.Status == VerificationStatus.PendingInGame)
-                    ? VerificationStatus.PendingInGame
-                    : VerificationStatus.Unverified;
+            : outcomes.Count == 1 ? outcomes[0].Status
+            : allAccepted ? VerificationStatus.PendingInGame : VerificationStatus.Unverified;
 
         // Staff actions confirm a specific stage, not employment. A refusal may appear only on recheck.
         var staffTalk = proposal.Steps.Count == 1 && outcomes.Count == 1 &&
                         StaffNegotiationRules.IsStaffContract(proposal.Steps[0]);
-        if (staffTalk && outcomes[0].Status == VerificationStatus.Rejected) status = VerificationStatus.Rejected;
-        var summary = staffTalk ? outcomes[0].Message : status switch
+        var summary = staffTalk || outcomes.Count == 1 && outcomes[0].ReadbackUnsupported &&
+            status != VerificationStatus.PartialStopped ? outcomes[0].Message : status switch
         {
             VerificationStatus.Applied => $"回读完成，当前状态：Applied（已确认 {confirmed}/{proposal.Steps.Count} 项）。",
             VerificationStatus.PartialStopped =>
-                $"回读完成：已确认 {confirmed}/{proposal.Steps.Count} 项生效，其余 {proposal.Steps.Count - outcomes.Count} 项此前未执行，请重新提案后再应用。",
+                $"批次仍已停止。已确认 {confirmed}/{proposal.Steps.Count} 项生效，" +
+                $"{outcomes.Count - confirmed} 项未确认或未成功，{proposal.Steps.Count - outcomes.Count} 项此前未执行。请逐项核对，勿重发整批。",
             _ => $"回读完成，当前状态：{status}。"
         };
 

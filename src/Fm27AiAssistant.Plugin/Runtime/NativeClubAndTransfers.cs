@@ -504,13 +504,16 @@ internal static partial class NativeClubAndTransfers
             };
         }
 
-        var beforeDraft = await ReadSquadRegistrationScrolledAsync(ct);
+        var beforeDraft = await ReconcileRegistrationAsync(await ReadSquadRegistrationScrolledAsync(ct), ct);
         if (!await MainThreadDispatcher.RunAsync(SameCompetition, ct))
             return new GameActionApplyResult { ObservedStatus = VerificationStatus.Stale, Message = "Competition changed during registration scan." };
         static string Selected(SquadRegistrationSnapshot value) =>
             $"{value.CompetitionName} [{string.Join(",", value.Players.Where(p => p.IsRegistered).Select(p => p.PlayerId).OrderBy(id => id))}]";
         var ok = false;
         var confirmClicked = false;
+        var dialogAccepted = false;
+        var alreadySelected = false;
+        string? dialogKey = null;
         List<string> missingTargets = [];
         string detail;
 
@@ -554,7 +557,11 @@ internal static partial class NativeClubAndTransfers
         {
             for (var attempt = 0; attempt < 6 && !confirmClicked; attempt++)
             {
-                confirmClicked = await MainThreadDispatcher.RunAsync(() => SameCompetition() && TryClickConfirmRegistrationButtonOnMainThread(), ct);
+                var clicked = await MainThreadDispatcher.RunAsync(() =>
+                    SameCompetition() ? TryClickConfirmRegistrationButtonOnMainThread() : false, ct);
+                if (clicked is null)
+                    return UncertainConfirm("registration") with { ReadbackBefore = "draft " + Selected(beforeDraft) };
+                confirmClicked = clicked.Value;
                 if (!confirmClicked) await Task.Delay(250, ct);
             }
 
@@ -573,6 +580,7 @@ internal static partial class NativeClubAndTransfers
                     if (dlg is { IsOpen: true })
                     {
                         sawDialog = true;
+                        dialogKey = dlg.DialogKey;
                         var text = dlg.Title + " " + dlg.Body;
                         if (!text.Contains(competition, StringComparison.OrdinalIgnoreCase) ||
                             !new[] { "注册", "报名", "registration", "register" }.Any(x => text.Contains(x, StringComparison.OrdinalIgnoreCase)))
@@ -583,7 +591,8 @@ internal static partial class NativeClubAndTransfers
                             Parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["action"] = "primary", ["expectedDialogKey"] = dlg.DialogKey }
                         };
                         var dlgResult = await NativeGameFlow.ExecuteRespondDialogAsync(dlgStep, ct);
-                        ok = dlgResult.ObservedStatus == VerificationStatus.Applied;
+                        dialogAccepted = dlgResult is { Submitted: true, ObservedStatus: VerificationStatus.Applied };
+                        ok = dialogAccepted;
                         await Task.Delay(500, ct);
                         break;
                     }
@@ -613,7 +622,8 @@ internal static partial class NativeClubAndTransfers
             else
             {
                 var result = await ToggleRegistrationTargetsAsync(rawTokens, wantRegistered: op == "register", ct);
-                ok = result.Toggled.Count > 0 || (result.AlreadyDesired.Count > 0 && result.NotFound.Count == 0 && result.Ineligible.Count == 0);
+                alreadySelected = result.AlreadyDesired.Count == rawTokens.Count && result.Toggled.Count == 0;
+                ok = result.Toggled.Count > 0 || alreadySelected;
                 var parts = new List<string>();
                 if (result.Toggled.Count > 0) parts.Add($"toggled=[{string.Join(", ", result.Toggled)}]");
                 if (result.AlreadyDesired.Count > 0) parts.Add($"already_{op}=[{string.Join(", ", result.AlreadyDesired)}]");
@@ -632,7 +642,7 @@ internal static partial class NativeClubAndTransfers
 
         var after = op == "confirm" && ok
             ? await MainThreadDispatcher.RunAsync(ReadRegistrationHeaderOnMainThread, ct)
-            : await ReadSquadRegistrationScrolledAsync(ct);
+            : await ReconcileRegistrationAsync(await ReadSquadRegistrationScrolledAsync(ct), ct);
         if (missingTargets.Count > 0 && after.IsPageOpen)
         {
             var availableIds = after.Players.Where(p => p.PlayerId > 0 && p.IsEligible).Select(p => p.PlayerId);
@@ -645,7 +655,10 @@ internal static partial class NativeClubAndTransfers
                 int.TryParse(token, out var id) && after.Players.Any(p => p.PlayerId == id && p.IsRegistered == (op == "register")))));
         return new GameActionApplyResult
         {
-            Submitted = ok || confirmClicked,
+            Submitted = (ok && !alreadySelected) || confirmClicked,
+            AlreadyConfigured = alreadySelected && verified ? true : null,
+            Evidence = ActionReceiptEvidence.Registration(op, beforeDraft, after, confirmClicked, dialogKey, dialogAccepted),
+            NextAction = dialogKey != null && !dialogAccepted ? "get_game_flow_state" : null,
             ObservedStatus = verified ? VerificationStatus.Applied :
                 ok || confirmClicked ? VerificationStatus.Unverified : VerificationStatus.Failed,
             Message = verified ? detail : $"Unverified registration. {detail} Re-read the competition and selection.",
@@ -656,22 +669,33 @@ internal static partial class NativeClubAndTransfers
         };
     }
 
-    private static bool TryClickConfirmRegistrationButtonOnMainThread()
+    private static GameActionApplyResult UncertainConfirm(string section) => new()
     {
+        Submitted = true, ObservedStatus = VerificationStatus.Unverified, ReadbackUnsupported = true,
+        NextAction = "get_game_flow_state",
+        Message = $"FM27 raised an exception invoking {section} confirmation. Check the active dialog and list. Do not resubmit."
+    };
+
+    // A null result indicates that invocation started but its effect is unknown. Never click a second time.
+    private static bool? TryClickConfirmRegistrationButtonOnMainThread()
+    {
+        var invoking = false;
         try
         {
+            if (NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true }) return false;
             foreach (var el in NativeUiTableHelper.AllElements())
             {
                 if (!NativeUiTableHelper.IsShown(el) || !el.enabledInHierarchy) continue;
                 if (el.TryCast<SIButton>() is not { } btn) continue;
                 if (IsRegistrationConfirmButton(btn, NativeGameFlow.DescribeButtonEvents(btn)))
                 {
+                    invoking = true;
                     btn.SimulateButtonClick(false);
                     return true;
                 }
             }
         }
-        catch { }
+        catch { if (invoking) return null; }
         return false;
     }
 
@@ -1244,9 +1268,12 @@ internal static partial class NativeClubAndTransfers
                     return new GameActionApplyResult
                     {
                         Submitted = true,
-                        ObservedStatus = VerificationStatus.PendingInGame,
-                        Message = $"Selected number {number} in the player's dropdown, but the page did not show it" +
-                                  (reverted ? "; the selection was put back." : "; the page may still hold that selection."),
+                        ObservedStatus = VerificationStatus.Unverified,
+                        ReadbackUnsupported = reverted,
+                        NextAction = reverted ? "get_registration_and_numbers" : null,
+                        Evidence = JsonSerializer.SerializeToElement(new { playerId, number, rollbackRequested = reverted }),
+                        Message = $"Selected number {number} in the player's dropdown, but the page did not show it. " +
+                                  (reverted ? "Requested rollback. Check the actual number before proceeding." : "The page may still hold that selection."),
                         ReadbackAfter = entry is null ? "player not found" : $"number={entry.CurrentNumber?.ToString() ?? "none"}"
                     };
                 }
@@ -1309,22 +1336,44 @@ internal static partial class NativeClubAndTransfers
             return await ExecuteAssignShirtNumberAsync(step, ct);
 
         var ok = false;
+        ShirtNumbersSnapshot? beforeAuto = null;
         if (op == "confirm")
         {
             // Retry briefly in case FM27 is finishing mounting/enabling the Confirm button after SquadNumbers opens.
             for (var attempt = 0; attempt < 4 && !ok; attempt++)
             {
-                ok = await MainThreadDispatcher.RunAsync(TryClickConfirmRegistrationButtonOnMainThread, ct);
+                var clicked = await MainThreadDispatcher.RunAsync(() =>
+                    ReadShirtNumbersOnMainThread().IsPageOpen ? TryClickConfirmRegistrationButtonOnMainThread() : false, ct);
+                if (clicked is null) return UncertainConfirm("shirt numbers");
+                ok = clicked.Value;
                 if (!ok) await Task.Delay(300, ct);
             }
         }
         else if (op == "auto_assign")
         {
-            ok = await MainThreadDispatcher.RunAsync(() => ClickButtonWithEvent("EventFmxAutoSelect"), ct);
+            var clicked = await MainThreadDispatcher.RunAsync(() =>
+            {
+                beforeAuto = ReadShirtNumbersOnMainThread();
+                if (!ShirtNumberConfirmationRules.CanAutoAssign(beforeAuto,
+                        NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true }) ||
+                    FindButtonWithEvent("EventFmxAutoSelect") is not { } button)
+                    return (bool?)false;
+                try { button.SimulateButtonClick(true); return true; }
+                catch { return null; }
+            }, ct);
+            if (clicked is null) return UncertainConfirm("shirt number auto-assignment");
+            if (!clicked.Value)
+                return new GameActionApplyResult
+                {
+                    ObservedStatus = VerificationStatus.Rejected,
+                    Message = "Cannot verify the squad numbers page, roster or enabled auto-assignment button. No change."
+                };
+            ok = true;
         }
 
         await Task.Delay(450, ct);
         var dialogConfirmed = false;
+        string? dialogKey = null;
         if (ok && op == "confirm")
         {
             // FM27 opens its native confirmation dialog a moment after the click. Poll for it instead of
@@ -1334,12 +1383,14 @@ internal static partial class NativeClubAndTransfers
                 var dialog = await MainThreadDispatcher.RunAsync(NativeGameFlow.ReadActiveDialogOnMainThread, ct);
                 if (dialog is { IsOpen: true })
                 {
-                    await MainThreadDispatcher.RunAsync(() =>
+                    dialogKey = dialog.DialogKey;
+                    if (!ShirtNumberConfirmationRules.IsConfirmation(dialog)) break;
+                    var answer = await NativeGameFlow.ExecuteRespondDialogAsync(new ActionStep
                     {
-                        FMDialogHandler.Instance?.PressPrimaryButton(null);
-                        return true;
+                        Kind = AssistantActionKind.RespondDialog,
+                        Parameters = new() { ["action"] = "primary", ["expectedDialogKey"] = dialogKey }
                     }, ct);
-                    dialogConfirmed = true;
+                    dialogConfirmed = answer is { Submitted: true, ObservedStatus: VerificationStatus.Applied };
                     break;
                 }
 
@@ -1369,39 +1420,41 @@ internal static partial class NativeClubAndTransfers
 
         if (op == "auto_assign")
         {
-            var afterAuto = await MainThreadDispatcher.RunAsync(ReadShirtNumbersOnMainThread, ct);
-            var stillMissing = afterAuto.Players.Where(p => p.NeedsNumber).Select(p => p.Name).Take(5).ToList();
-            var nextStep = afterAuto.CanConfirm
-                ? "Confirm button is enabled (canConfirm=true); call confirm next."
-                : "Confirm button is still disabled (canConfirm=false); inspect remaining players or reassign a taken number.";
-            var missingPart = stillMissing.Count > 0
-                ? $" Players still without a listed dropdown number: [{string.Join(", ", stillMissing)}]."
-                : " All listed players now have numbers.";
+            var (afterAuto, dialogOpen) = await MainThreadDispatcher.RunAsync(() =>
+                (ReadShirtNumbersOnMainThread(), NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true }), ct);
+            var verified = ShirtNumberConfirmationRules.AutoAssignmentVerified(beforeAuto!, afterAuto, dialogOpen);
             return new GameActionApplyResult
             {
-                Submitted = true,
-                ObservedStatus = VerificationStatus.Applied,
-                Message = $"Shirt numbers 'auto_assign' executed.{missingPart} {nextStep} {afterAuto.Note}",
-                ReadbackAfter = $"canConfirm={afterAuto.CanConfirm}, needsNumber={afterAuto.Players.Count(p => p.NeedsNumber)}, free={afterAuto.AvailableNumbers.Count}"
+                Submitted = true, ReadbackUnsupported = !verified,
+                ObservedStatus = verified ? VerificationStatus.Applied : VerificationStatus.Unverified,
+                NextAction = dialogOpen ? "get_game_flow_state" : verified ? null : "get_registration_and_numbers",
+                Message = verified
+                    ? "All listed players have distinct squad numbers. Review the draft before confirming."
+                    : "Could not verify the same roster with all squad numbers assigned. Check the page before confirming or retrying.",
+                ReadbackAfter = $"pageOpen={afterAuto.IsPageOpen}, players={afterAuto.Players.Count}, canConfirm={afterAuto.CanConfirm}, needsNumber={afterAuto.Players.Count(p => p.NeedsNumber)}, free={afterAuto.AvailableNumbers.Count}"
             };
         }
 
-        if (op == "confirm" && !dialogConfirmed)
-            return new GameActionApplyResult
-            {
-                Submitted = true,
-                ObservedStatus = VerificationStatus.PendingInGame,
-                Message = "Shirt numbers 'confirm' was clicked, but FM27's confirmation dialog did not appear within about 6 seconds. Re-read the flow state and the shirt numbers page before retrying.",
-                ReadbackAfter = "dialogExpected=true"
-            };
-
+        var observed = await MainThreadDispatcher.RunAsync(() => (
+            State: BindingAccess.TryReadString("continue.State"),
+            PageOpen: ReadShirtNumbersOnMainThread().IsPageOpen,
+            DialogOpen: NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true }), ct);
+        var status = ShirtNumberConfirmationRules.Observe(observed.State, observed.PageOpen, observed.DialogOpen, dialogConfirmed);
         return new GameActionApplyResult
         {
-            Submitted = true,
-            ObservedStatus = VerificationStatus.Applied,
-            Message = dialogConfirmed
-                ? $"Shirt numbers '{op}' executed and the native confirmation dialog was confirmed."
-                : $"Shirt numbers '{op}' executed."
+            Submitted = true, ObservedStatus = status,
+            ReadbackUnsupported = status != VerificationStatus.Applied,
+            NextAction = observed.DialogOpen ? "get_game_flow_state" :
+                status != VerificationStatus.Applied ? "get_registration_and_numbers" : null,
+            Evidence = JsonSerializer.SerializeToElement(new
+            {
+                dialogKey, dialogConfirmed, continueState = observed.State,
+                pageOpen = observed.PageOpen, dialogOpen = observed.DialogOpen
+            }),
+            ReadbackAfter = $"dialogConfirmed={dialogConfirmed} continueState={observed.State} pageOpen={observed.PageOpen}",
+            Message = status == VerificationStatus.Applied
+                ? "FM27 accepted the squad number confirmation and left the page."
+                : "Squad number confirmation was clicked. Check the active dialog and squad number list before proceeding. Do not resubmit."
         };
     }
 

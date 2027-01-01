@@ -177,6 +177,8 @@ internal static partial class NativeClubAndTransfers
         var who = $"{name} (#{approach.Id})";
         if (NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true } dialog)
             return new GameActionApplyResult { ObservedStatus = VerificationStatus.PendingInGame,
+                Evidence = ActionReceiptEvidence.Contract(step, dialogKey: dialog.DialogKey, reason: "dialogOpen"),
+                NextAction = "get_game_flow_state",
                 ReadbackAfter = $"dialogKey={dialog.DialogKey} {dialog.Title} {dialog.Body} [{string.Join(", ", dialog.Buttons)}]",
                 Message = $"Staff action '{op}' for {who} is blocked by '{dialog.Title}'. Check get_game_flow_state and respond_dialog with expected_dialog_key, then check_proposal." };
 
@@ -204,6 +206,7 @@ internal static partial class NativeClubAndTransfers
             message += $" Requested role '{role}', current role '{panel.StaffRole}'. Stop and check the role before offering terms.";
         else if (result != VerificationStatus.Unverified)
             message += $" {panel.NextAction}";
-        return new GameActionApplyResult { ObservedStatus = result, ReadbackAfter = detail, Message = message };
+        return new GameActionApplyResult { ObservedStatus = result, ReadbackAfter = detail, Message = message,
+            Evidence = ActionReceiptEvidence.Contract(step, panel) };
     }
 }

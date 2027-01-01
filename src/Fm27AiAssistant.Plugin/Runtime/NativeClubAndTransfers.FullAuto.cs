@@ -1026,6 +1026,36 @@ internal static partial class NativeClubAndTransfers
         };
     }
 
+    // Profile actions are single-shot. PressButton's fallback queue is unsafe after an invocation exception.
+    private static PersonMenuResult InvokeContractProfileButton(int? playerId, string[] actions, string[] labels)
+    {
+        if (playerId is not { } id || NativeContextMenuHelper.FindPersonMenuOnMainThread(id) is null ||
+            NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true })
+            return new(false, "No verified, unblocked profile.");
+        var button = actions.Select(FindButtonWithEvent).FirstOrDefault(candidate => candidate != null);
+        if (button is null)
+        {
+            var matches = NativeUiTableHelper.AllElements()
+                .Where(element => NativeUiTableHelper.IsShown(element) && element.enabledInHierarchy)
+                .Select(element => element.TryCast<SIButton>())
+                .Where(candidate => candidate is not null && labels.Contains(NativeGameFlow.ReadButtonText(candidate).Trim()))
+                .Take(2).ToList();
+            if (matches.Count != 1) return new(false, "No unique contract button.");
+            button = matches[0];
+        }
+        const string detail = "player profile contract action";
+        try { button!.SimulateButtonClick(true); return new(true, detail); }
+        catch { return new(false, detail) { InvocationFailed = true }; }
+    }
+
+    private static GameActionApplyResult UncertainContractInvocation(ActionStep step, string detail) => new()
+    {
+        Submitted = true, ObservedStatus = VerificationStatus.Unverified, ReadbackUnsupported = true,
+        Evidence = ActionReceiptEvidence.Contract(step, reason: "invocationFailed"),
+        NextAction = "get_game_flow_state",
+        Message = $"The native handler for '{detail}' may have run before an exception. Check the dialog and contract panel. Do not retry."
+    };
+
     public static async Task<GameActionApplyResult> ExecuteRealContractOfferAsync(ActionStep step, CancellationToken ct)
     {
         var op = step.Parameters.GetValueOrDefault("operation", string.Empty).Trim().ToLowerInvariant();
@@ -1061,30 +1091,15 @@ internal static partial class NativeClubAndTransfers
 
             string[] actions = ["PersonApproachToSign", "PersonOfferContract"];
             string[] labels = ["接洽签约", "接触签约", "提供合同", "Approach to Sign", "Offer Contract"];
-            var (invoked, detail) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(
+            var menu = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(
                 actions, labels, ct, personId: playerId);
-            if (!invoked && detail == "FM27 returned no enabled entries in the menu.")
-                (invoked, detail) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(
+            if (menu.CanTryRenewalFallback && menu.MatchedEntry == "FM27 returned no enabled entries in the menu.")
+                menu = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(
                     actions, labels, ct, personId: playerId, verifiedShortcut: true);
-            if (!invoked && await NativeFormAndPersonHelper.WaitForPlayerProfileAsync(target.Player.Name, ct))
-            {
-                invoked = await MainThreadDispatcher.RunAsync(() =>
-                {
-                    if (NativeContextMenuHelper.FindPersonMenuOnMainThread(target.Player.PlayerId) is null) return false;
-                    var button = FindButtonWithEvent("PersonApproachToSign") ?? FindButtonWithEvent("PersonOfferContract");
-                    if (button is null)
-                    {
-                        button = NativeUiTableHelper.AllElements()
-                            .Where(element => NativeUiTableHelper.IsShown(element) && element.enabledInHierarchy)
-                            .Select(element => element.TryCast<SIButton>())
-                            .FirstOrDefault(candidate => candidate is not null &&
-                                NativeGameFlow.ReadButtonText(candidate).Trim() is "接洽签约" or "接触签约" or "提供合同" or
-                                    "Approach to Sign" or "Offer Contract");
-                    }
-                    return button is not null && PressButton(button);
-                }, ct);
-                if (invoked) detail = "player profile contract action";
-            }
+            if (menu.CanTryRenewalFallback && await NativeFormAndPersonHelper.WaitForPlayerProfileAsync(target.Player.Name, ct))
+                menu = await MainThreadDispatcher.RunAsync(() => InvokeContractProfileButton(playerId, actions, labels), ct);
+            if (menu.InvocationFailed) return UncertainContractInvocation(step, menu.MatchedEntry);
+            var (invoked, detail) = menu;
             if (!invoked)
                 return RejectRecruitment($"FM27 did not expose an enabled contract approach for '{target.Player.Name}'. {detail}");
 
@@ -1114,6 +1129,7 @@ internal static partial class NativeClubAndTransfers
                     return new GameActionApplyResult
                     {
                         Submitted = true, ObservedStatus = VerificationStatus.Applied,
+                        Evidence = ActionReceiptEvidence.Contract(step, negotiation),
                         ReadbackAfter = negotiation.Stage,
                         Message = $"Opened contract negotiations for '{target.Player.Name}' ({negotiation.Stage}). Contract terms require a separate action."
                     };
@@ -1177,6 +1193,7 @@ internal static partial class NativeClubAndTransfers
                     {
                         Submitted = false,
                         ObservedStatus = VerificationStatus.Rejected,
+                        Evidence = ActionReceiptEvidence.Contract(step, pre.Existing),
                         ReadbackAfter = pre.Existing?.Stage,
                         Message = $"Cannot start renewal for '{playerLabel}': another contract negotiation panel is currently open for '{pre.OtherPlayer}' ({pre.Existing?.Stage}, actions: [{string.Join(", ", pre.Existing?.AvailableActions ?? new List<string>())}]). Finish or walk_away from that negotiation first."
                     };
@@ -1186,13 +1203,20 @@ internal static partial class NativeClubAndTransfers
                 {
                     return new GameActionApplyResult
                     {
-                        Submitted = true,
+                        Submitted = false, AlreadyConfigured = true,
                         ObservedStatus = VerificationStatus.Applied,
+                        Evidence = ActionReceiptEvidence.Contract(step, pre.Existing),
                         ReadbackAfter = pre.Existing.Stage,
                         Message = $"Contract negotiations are already open for '{playerLabel}' ({pre.Existing.Stage}{FormatContractDetailsSuffix(pre.Existing)}). {pre.Existing.NextAction}"
                     };
                 }
                 confirmPressed = pre.ConfirmPressed;
+                if (!confirmPressed && await MainThreadDispatcher.RunAsync(NativeGameFlow.ReadActiveDialogOnMainThread, ct) is { IsOpen: true } existingDialog)
+                    return RejectRecruitment("Resolve the existing dialog before starting a renewal.") with
+                    {
+                        Evidence = ActionReceiptEvidence.Contract(step, dialogKey: existingDialog.DialogKey, reason: "dialogOpen"),
+                        NextAction = "get_game_flow_state"
+                    };
             }
 
             var skipTrigger = op == "start_renewal" && confirmPressed;
@@ -1209,57 +1233,32 @@ internal static partial class NativeClubAndTransfers
                     : (new[] { "PersonOfferContract", "PersonApproachToSign" }, new[] { "开始合同协商", "提供新合同", "提供合同", "Offer New Contract", "Enter Contract Negotiations", "Approach to Sign" });
 
                 var verifiedSquadId = op == "start_renewal" ? playerId : null;
-                var (ok, matched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(ids, kws, ct, personId: verifiedSquadId);
-                if (!ok && op == "start_renewal" && verifiedSquadId is not null &&
-                    !matched.Contains("is DISABLED", StringComparison.OrdinalIgnoreCase))
-                {
-                    var (shortcutOk, shortcutMatched) = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(
+                var menu = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(ids, kws, ct, personId: verifiedSquadId);
+                if (menu.CanTryRenewalFallback && verifiedSquadId is not null)
+                    menu = await NativeFormAndPersonHelper.InvokePersonContextActionAsync(
                         ids, kws, ct, personId: verifiedSquadId, verifiedShortcut: true);
-                    if (shortcutOk)
-                    {
-                        ok = true;
-                        matched = shortcutMatched;
-                    }
-                    else if (shortcutMatched.Contains("is DISABLED", StringComparison.OrdinalIgnoreCase))
-                    {
-                        matched = shortcutMatched;
-                    }
-                }
-                if (!ok && op == "start_renewal" && !matched.Contains("is DISABLED", StringComparison.OrdinalIgnoreCase))
+                if (menu.CanTryRenewalFallback && verifiedSquadId is not null)
                 {
-                    var btnClicked = await MainThreadDispatcher.RunAsync(() =>
+                    var profile = await MainThreadDispatcher.RunAsync(() => InvokeContractProfileButton(verifiedSquadId, ids, kws), ct);
+                    if (profile.Ok || profile.InvocationFailed) menu = profile;
+                }
+                if (menu.InvocationFailed) return UncertainContractInvocation(step, menu.MatchedEntry);
+                if (!menu.Ok && verifiedSquadId is { } id)
+                {
+                    if (menu.HasFutureTransfer || menu.Disabled is { } disabled && disabled.PersonId == id)
                     {
-                        if (playerId is not { } id || NativeContextMenuHelper.FindPersonMenuOnMainThread(id) == null) return false;
-                        var button = FindButtonWithEvent("PersonOfferContract") ?? FindButtonWithEvent("PersonApproachToSign");
-                        if (button is null)
+                        var reason = menu.HasFutureTransfer ? "futureTransfer" : "menuDisabled";
+                        return RejectRecruitment($"FM27 did not enable renewal for '{playerLabel}'. {menu.MatchedEntry}") with
                         {
-                            button = NativeUiTableHelper.AllElements()
-                                .Where(element => NativeUiTableHelper.IsShown(element) && element.enabledInHierarchy)
-                                .Select(element => element.TryCast<SIButton>())
-                                .FirstOrDefault(candidate => candidate is not null &&
-                                    NativeGameFlow.ReadButtonText(candidate).Trim() is "提供新合同" or "开始合同协商" or "提供合同" or
-                                        "Offer New Contract" or "Enter Contract Negotiations");
-                        }
-                        return button is not null && PressButton(button);
-                    }, ct);
-                    if (btnClicked)
-                    {
-                        ok = true;
-                        matched = "player profile renewal button";
+                            Evidence = ActionReceiptEvidence.Contract(step, reason: reason),
+                            ReadbackBefore = menu.Disabled is { } entry ? $"{entry.Path} [{entry.Action}] enabled=false" : null
+                        };
                     }
-                }
-                if (!ok && op == "start_renewal")
-                {
                     var header = await MainThreadDispatcher.RunAsync(GameStateReader.CaptureLightHeaderOnMainThread, ct);
-                    var scope = verifiedSquadId is not null ? "the requested player's verified menu" : "the visible profile menu";
-                    var futureHint = matched.Contains("PlayerCancelFutureTransfer", StringComparison.OrdinalIgnoreCase)
-                        ? " Player appears to have an agreed future transfer (PlayerCancelFutureTransfer present), so FM27 does not allow a renewal."
-                        : string.Empty;
-                    return Fail($"FM27 did not expose an enabled renewal action in {scope} for '{playerName ?? playerId?.ToString()}' on {header.CurrentDate} ({header.ContinueFlowState}).{futureHint} {matched}");
+                    return Fail($"FM27 did not expose a renewal action in the verified menu for '{playerLabel}' on {header.CurrentDate} ({header.ContinueFlowState}). {menu.MatchedEntry}");
                 }
-                if (!ok)
-                    return Fail($"Could not start '{op}': {matched}");
-                detail = matched;
+                if (!menu.Ok) return Fail($"Could not start '{op}': {menu.MatchedEntry}");
+                detail = menu.MatchedEntry;
             }
 
             // Poll until FM27 really shows the negotiation panel or an active conversation, auto-confirming
@@ -1352,6 +1351,8 @@ internal static partial class NativeClubAndTransfers
                 Submitted = true,
                 ObservedStatus = outcome.Status,
                 ReadbackAfter = outcome.ReadbackAfter,
+                Evidence = ActionReceiptEvidence.Contract(step, openedNegotiation, blockingDialog?.DialogKey),
+                NextAction = blockingDialog is null ? null : "get_game_flow_state",
                 Message = enrichedMessage
             };
         }
@@ -1367,8 +1368,9 @@ internal static partial class NativeClubAndTransfers
             var note = ContractNegotiationDialogRules.FormatDialogBlockedNote(preState.Dialog);
             return new GameActionApplyResult
             {
-                Submitted = false,
-                ObservedStatus = VerificationStatus.PendingInGame,
+                Submitted = false, ObservedStatus = VerificationStatus.Rejected,
+                NextAction = "get_game_flow_state",
+                Evidence = ActionReceiptEvidence.Contract(step, preState.Any, preState.Dialog.DialogKey, "dialogOpen"),
                 ReadbackAfter = preState.Dialog.Title,
                 Message = $"Cannot execute contract '{op}' while modal dialog '{preState.Dialog.Title}' is open. {note}"
             };
@@ -1381,8 +1383,9 @@ internal static partial class NativeClubAndTransfers
             {
                 return new GameActionApplyResult
                 {
-                    Submitted = true,
+                    Submitted = false, AlreadyConfigured = true,
                     ObservedStatus = VerificationStatus.Applied,
+                    Evidence = ActionReceiptEvidence.Contract(step, preState.Any),
                     ReadbackAfter = "Submitted",
                     Message = preState.Any.Note ?? "Contract offer was already finalized and submitted. Advance 1-4 in-game days to receive the player's signing confirmation in inbox."
                 };
@@ -1397,6 +1400,7 @@ internal static partial class NativeClubAndTransfers
             {
                 Submitted = false,
                 ObservedStatus = VerificationStatus.Rejected,
+                Evidence = ActionReceiptEvidence.Contract(step, preState.Any),
                 ReadbackAfter = preState.Any.Stage,
                 Message = preState.Any.PlayerId == null
                     ? "Cannot verify the player ID on the open contract panel. Keep it open and read contract_negotiation without navigation."
@@ -1457,14 +1461,20 @@ internal static partial class NativeClubAndTransfers
                         {
                             Submitted = true,
                             ObservedStatus = VerificationStatus.PendingInGame,
+                            Evidence = ActionReceiptEvidence.Contract(step, preState.Any, modalAfterExit.DialogKey, "withdrawDecision"),
+                            NextAction = "get_game_flow_state",
                             ReadbackAfter = modalAfterExit.Title,
                             Message = $"Clicked '{clickedExit.Label}', and FM27 opened '{modalAfterExit.Title}' ({modalAfterExit.Body}; buttons: {buttons}). Call respond_dialog(action=\"primary\") to withdraw the previous offer or respond_dialog(action=\"secondary\") to exit while keeping the previous offer."
                         };
                     }
 
-                    // Simple confirmation dialog: confirm exit.
-                    await MainThreadDispatcher.RunAsync(() => NativeGameFlow.TryAnswerDialogOnMainThread("primary", null), ct);
-                    continue;
+                    return new GameActionApplyResult
+                    {
+                        Submitted = true, ObservedStatus = VerificationStatus.PendingInGame,
+                        Evidence = ActionReceiptEvidence.Contract(step, preState.Any, modalAfterExit.DialogKey, "exitDecision"),
+                        NextAction = "get_game_flow_state", ReadbackAfter = modalAfterExit.Title,
+                        Message = "FM27 opened a dialog while leaving talks. Inspect its identity and choices before responding."
+                    };
                 }
 
                 if (!stillOpen) break;
@@ -1473,13 +1483,12 @@ internal static partial class NativeClubAndTransfers
 
             // Preserve pending-submission tracking if we merely exited a green finalized screen ("退出会谈").
             var wasAlreadySubmitted = preState.Any.Stage == "Submitted";
-            RecordContractProposal(step, wasAlreadySubmitted ? "finalize" : "walk_away",
-                submitted: wasAlreadySubmitted,
-                finalizedOverride: !wasAlreadySubmitted,
-                observedPlayerName: activePlayer,
-                wageText: preState.Any.WageText,
-                contractLength: preState.Any.ContractLength,
-                agentComment: preState.Any.AgentComment);
+            if (!wasAlreadySubmitted)
+                RecordContractProposal(step, "walk_away", submitted: false, finalizedOverride: true,
+                    observedPlayerName: activePlayer,
+                    wageText: preState.Any.WageText,
+                    contractLength: preState.Any.ContractLength,
+                    agentComment: preState.Any.AgentComment);
 
             return new GameActionApplyResult
             {
@@ -1502,6 +1511,7 @@ internal static partial class NativeClubAndTransfers
                 {
                     Submitted = false,
                     ObservedStatus = VerificationStatus.Rejected,
+                    Evidence = ActionReceiptEvidence.Contract(step, preState.Any),
                     ReadbackAfter = preState.Any.Stage,
                     Message = $"Cannot execute 'set_promises': negotiation for '{activePlayer}' is already in stage '{preState.Any.Stage}' (actions: [{string.Join(", ", preState.Any.AvailableActions)}]). {preState.Any.NextAction}"
                 };
@@ -1555,6 +1565,7 @@ internal static partial class NativeClubAndTransfers
                 return new GameActionApplyResult
                 {
                     Submitted = true, ObservedStatus = VerificationStatus.Unverified,
+                    Evidence = ActionReceiptEvidence.Contract(step, afterPromises),
                     ReadbackAfter = afterPromises.Stage,
                     Message = "Promise action sent. Cannot verify the next stage for the same player. Inspect contract_negotiation before another action."
                 };
@@ -1571,6 +1582,7 @@ internal static partial class NativeClubAndTransfers
             {
                 Submitted = true,
                 ObservedStatus = afterPromises.Stage == "BrokenDown" ? VerificationStatus.Rejected : VerificationStatus.Applied,
+                Evidence = ActionReceiptEvidence.Contract(step, afterPromises),
                 ReadbackAfter = afterPromises.Stage,
                 Message = $"Confirmed promises for '{activePlayer}' via '{viaPath}'{ptNote}. Stage is now '{afterPromises.Stage}'{FormatContractDetailsSuffix(afterPromises)}. {afterPromises.NextAction}"
             };
@@ -1628,6 +1640,7 @@ internal static partial class NativeClubAndTransfers
                     return new GameActionApplyResult
                     {
                         Submitted = false, ObservedStatus = VerificationStatus.Rejected,
+                        Evidence = ActionReceiptEvidence.Contract(step, preState.Any),
                         ReadbackAfter = preState.Any.Stage,
                         Message = $"Contract length {lengthYears} is unavailable for '{activePlayer}'. " +
                             $"Available length_years: [{string.Join(", ", preState.Any.AvailableLengthYears)}]. " +
@@ -1637,6 +1650,7 @@ internal static partial class NativeClubAndTransfers
                     return new GameActionApplyResult
                     {
                         Submitted = false, ObservedStatus = VerificationStatus.Unverified,
+                        Evidence = ActionReceiptEvidence.Contract(step, preState.Any),
                         ReadbackAfter = preState.Any.Stage,
                         Message = "Could not verify the player, wage or available contract length. Offer not submitted. Read the current draft before taking action."
                     };
@@ -1674,6 +1688,7 @@ internal static partial class NativeClubAndTransfers
                     {
                         Submitted = false,
                         ObservedStatus = VerificationStatus.Rejected,
+                        Evidence = ActionReceiptEvidence.Contract(step, snap),
                         ReadbackAfter = "ReadyToFinalize",
                         Message = $"Agent already accepted the current terms for '{activePlayer}'{FormatContractDetailsSuffix(snap)} (button '确认协议' is active). Call propose_contract_offer(operation=\"finalize\") to confirm and submit the offer."
                     };
@@ -1694,6 +1709,7 @@ internal static partial class NativeClubAndTransfers
             if (!ContractNegotiationRules.MatchesTarget(afterSubmit, playerId, activePlayer))
                 return new GameActionApplyResult
                 {
+                    Evidence = ActionReceiptEvidence.Contract(step, afterSubmit),
                     Submitted = true, ObservedStatus = VerificationStatus.Unverified, ReadbackAfter = afterSubmit.Stage,
                     Message = "Terms sent. Cannot verify the same player's response. Check contract_negotiation before another action."
                 };
@@ -1710,6 +1726,7 @@ internal static partial class NativeClubAndTransfers
                 {
                     Submitted = true,
                     ObservedStatus = VerificationStatus.Rejected,
+                    Evidence = ActionReceiptEvidence.Contract(step, afterSubmit),
                     ReadbackAfter = "BrokenDown",
                     Message = $"Agent rejected the offer and ended talks for '{activePlayer}'{FormatContractDetailsSuffix(afterSubmit)}. Call walk_away to close the panel."
                 };
@@ -1728,6 +1745,7 @@ internal static partial class NativeClubAndTransfers
                 {
                     Submitted = true,
                     ObservedStatus = VerificationStatus.Applied,
+                    Evidence = ActionReceiptEvidence.Contract(step, afterSubmit, termsMatch: matches),
                     ReadbackAfter = "ReadyToFinalize",
                     Message = $"Terms sent for '{activePlayer}'. FM27 returned a draft for review{FormatContractDetailsSuffix(afterSubmit)}. {review}"
                 };
@@ -1737,6 +1755,7 @@ internal static partial class NativeClubAndTransfers
             {
                 Submitted = true,
                 ObservedStatus = VerificationStatus.Applied,
+                Evidence = ActionReceiptEvidence.Contract(step, afterSubmit),
                 ReadbackAfter = afterSubmit.Stage,
                 Message = $"Submitted terms for '{activePlayer}' via '{submitClick.Label}'{FormatContractDetailsSuffix(afterSubmit)}. {afterSubmit.NextAction}"
             };
@@ -1745,24 +1764,7 @@ internal static partial class NativeClubAndTransfers
         if (op == "finalize")
         {
             if (preState.Any.Stage == "Submitted")
-            {
-                // Already finalized on screen: exit the green screen cleanly and report Submitted.
-                await MainThreadDispatcher.RunAsync(() =>
-                    StillSamePlayer() && ClickContractActionButtonOnMainThread(ContractActionKind.ExitTalks, out _), ct);
-                await Task.Delay(350, ct);
-                RecordContractProposal(step, "finalize", submitted: true, finalizedOverride: false,
-                    observedPlayerName: activePlayer,
-                    wageText: preState.Any.WageText,
-                    contractLength: preState.Any.ContractLength,
-                    agentComment: preState.Any.AgentComment);
-                return new GameActionApplyResult
-                {
-                    Submitted = true,
-                    ObservedStatus = VerificationStatus.Applied,
-                    ReadbackAfter = "Submitted",
-                    Message = $"Contract offer for '{activePlayer}' was already finalized and submitted{FormatContractDetailsSuffix(preState.Any)}. FM27 renewals are asynchronous: advance 1-4 in-game days for the signing confirmation in inbox (profile contractExpiry/wage updates only after signing)."
-                };
-            }
+                return ActionReceiptEvidence.ContractFinalization(step, activePlayer, preState.Any, panelOpen: true, attempted: false);
 
             var finalizeClick = await MainThreadDispatcher.RunAsync(() =>
             {
@@ -1780,12 +1782,13 @@ internal static partial class NativeClubAndTransfers
                 {
                     Submitted = false,
                     ObservedStatus = VerificationStatus.Rejected,
+                    Evidence = ActionReceiptEvidence.Contract(step, preState.Any),
                     ReadbackAfter = preState.Any.Stage,
                     Message = $"Cannot finalize: FM27 is not showing Confirm Terms ('确认协议') for '{activePlayer}' (stage='{preState.Any.Stage}', actions=[{string.Join(", ", preState.Any.AvailableActions)}]){FormatContractDetailsSuffix(preState.Any)}. {preState.Any.NextAction}"
                 };
             }
 
-            // Poll until FM27 confirms the offer (green finalized screen with 退出会谈 or panel closed).
+            // A panel closing ends the poll but cannot establish submission by itself.
             ContractNegotiationSnapshot afterFinalize = preState.Any;
             var panelClosed = false;
             var finDeadline = Environment.TickCount64 + 3_500;
@@ -1804,31 +1807,16 @@ internal static partial class NativeClubAndTransfers
             }
             while (Environment.TickCount64 < finDeadline);
 
-            if (!panelClosed && (afterFinalize.Stage is not ("Submitted" or "BrokenDown") ||
-                !ContractNegotiationRules.MatchesTarget(afterFinalize, playerId, activePlayer)))
-                return new GameActionApplyResult
-                {
-                    Submitted = true, ObservedStatus = VerificationStatus.Unverified, ReadbackAfter = afterFinalize.Stage,
-                    Message = "Confirmation sent. Cannot verify the same player's final response. Check contract_negotiation and the inbox before another action."
-                };
-
-            if (!panelClosed && afterFinalize.Stage == "BrokenDown")
-            {
-                return new GameActionApplyResult
-                {
-                    Submitted = true,
-                    ObservedStatus = VerificationStatus.Rejected,
-                    ReadbackAfter = "BrokenDown",
-                    Message = $"Finalize failed: talks broke down for '{activePlayer}'{FormatContractDetailsSuffix(afterFinalize)}."
-                };
-            }
+            var receipt = ActionReceiptEvidence.ContractFinalization(step, activePlayer, afterFinalize, !panelClosed, attempted: true);
+            if (receipt.ObservedStatus != VerificationStatus.Applied)
+                return receipt;
 
             var finalWage = afterFinalize.WageText ?? preState.Any.WageText;
             var finalLength = afterFinalize.ContractLength ?? preState.Any.ContractLength;
             var finalComment = afterFinalize.AgentComment ?? preState.Any.AgentComment;
 
             // Cleanly close the green finalized overlay ("退出会谈") so the next tool doesn't mistake it for an active negotiation.
-            if (!panelClosed && afterFinalize.AvailableActions.Any(a => ContractNegotiationRules.ClassifyActionButton(a) == ContractActionKind.ExitTalks))
+            if (afterFinalize.AvailableActions.Any(a => ContractNegotiationRules.ClassifyActionButton(a) == ContractActionKind.ExitTalks))
             {
                 await MainThreadDispatcher.RunAsync(() =>
                     StillSamePlayer() && ClickContractActionButtonOnMainThread(ContractActionKind.ExitTalks, out _), ct);
@@ -1847,11 +1835,8 @@ internal static partial class NativeClubAndTransfers
             if (!string.IsNullOrWhiteSpace(finalComment)) details.Add($"agent='{finalComment}'");
             var detailStr = details.Count > 0 ? $" ({string.Join("; ", details)})" : string.Empty;
 
-            return new GameActionApplyResult
+            return receipt with
             {
-                Submitted = true,
-                ObservedStatus = VerificationStatus.Applied,
-                ReadbackAfter = "Submitted",
                 Message = $"Contract offer finalized and submitted to '{activePlayer}' via '{finalizeClick.Label}'{detailStr}. FM27 renewals are asynchronous: advance 1-4 in-game days to receive the player's signing confirmation in inbox; player profile contractExpiry/wage will update only after the player accepts."
             };
         }
@@ -2192,11 +2177,13 @@ internal static partial class NativeClubAndTransfers
         if (!await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, player.Name, ct))
             return Fail($"Could not open the verified player profile for '{player.Name}'.");
 
+        if (op == "scout_player")
+            return await StartPlayerScoutingAsync(player.PlayerId, player.Name, ct);
+
         var (ids, kws) = op switch
         {
             "add_shortlist" => (new[] { "PersonAddToShortlist", "AddToShortlist" }, new[] { "加入候选名单", "Add to Shortlist" }),
             "remove_shortlist" => (new[] { "PersonRemoveFromShortlist", "RemoveFromShortlist" }, new[] { "移出候选名单", "Remove from Shortlist" }),
-            "scout_player" => (new[] { "PersonScoutPlayer", "ScoutPlayer" }, new[] { "考察球员", "派球探", "Scout Player" }),
             _ => (Array.Empty<string>(), Array.Empty<string>())
         };
 
@@ -2217,6 +2204,92 @@ internal static partial class NativeClubAndTransfers
             ObservedStatus = verified ? VerificationStatus.Applied : VerificationStatus.Unverified,
             Details = JsonSerializer.SerializeToElement(new { id = playerId, requested = op, verified }),
             Message = verified ? $"Verified {op} for {player.Name}." : $"Sent {op} via {matched}. Check FM27 before retrying."
+        };
+    }
+
+    private sealed record ScoutMenu(ScoutingDecision Decision, string? Path);
+
+    private static async Task<GameActionApplyResult> StartPlayerScoutingAsync(int playerId, string name, CancellationToken ct)
+    {
+        var attempted = false;
+        var invoked = false;
+        string? path = null;
+        var reason = "noVerifiedMenu";
+        string? selectionReason = null;
+        (string Action, string Path, bool Enabled)[] before = [], after = [];
+        Task<ScoutMenu?> Visit(bool allowStart) =>
+            NativeContextMenuHelper.VisitVerifiedPersonMenuAsync<ScoutMenu>(playerId, entries =>
+            {
+                var items = entries.Where(e => e.RawEntry.Kind == SI.UI.MenuDescription.EntryKind.Item &&
+                    e.Action.Contains("Scout", StringComparison.OrdinalIgnoreCase)).ToList();
+                var candidates = items.Select(e => (e.Action, e.Path, e.Enabled)).ToArray();
+                if (allowStart) before = candidates;
+                else after = candidates;
+                var choice = ScoutingMenuRules.Select(candidates);
+                reason = choice.Reason;
+                if (choice.Decision == ScoutingDecision.Missing) return null;
+                if (choice.Decision != ScoutingDecision.Start || !allowStart)
+                    return new ScoutMenu(choice.Decision, null);
+                var start = items.Single(e => e.Enabled && e.Action == ScoutingMenuRules.Start && e.Path == choice.Path);
+                path = start.Path;
+                selectionReason = choice.Reason;
+                attempted = true;
+                invoked = NativeContextMenuHelper.TryInvokeEntry(start.RawEntry);
+                return new ScoutMenu(choice.Decision, path);
+            }, _ => true, ct);
+
+        static object Candidates((string Action, string Path, bool Enabled)[] entries) => entries
+            .OrderByDescending(e => e.Enabled && e.Action == ScoutingMenuRules.Stop)
+            .ThenByDescending(e => e.Action == ScoutingMenuRules.Start && !e.Path.Contains('>'))
+            .ThenByDescending(e => e.Action == ScoutingMenuRules.Start)
+            .Take(12).Select(e => new { id = e.Action, path = e.Path, enabled = e.Enabled });
+        JsonElement Details(bool verified) => JsonSerializer.SerializeToElement(new
+        {
+            id = playerId, requested = "scout_player", verified,
+            scoutingActive = verified ? true : (bool?)null, reason,
+            selected = attempted ? new { id = ScoutingMenuRules.Start, path, enabled = true, selectionReason, invoked } : null,
+            candidates = Candidates(before), candidateCount = before.Length,
+            afterCandidates = Candidates(after), afterCandidateCount = after.Length
+        });
+        GameActionApplyResult Active() => new()
+        {
+            Submitted = attempted, AlreadyConfigured = !attempted, ObservedStatus = VerificationStatus.Applied,
+            Details = Details(true),
+            ReadbackAfter = ScoutingMenuRules.Stop,
+            Message = $"FM27 shows active club scouting for {name} (#{playerId}). This does not confirm a completed report."
+        };
+
+        try
+        {
+            var menu = await Visit(allowStart: true);
+            if (menu?.Decision == ScoutingDecision.AlreadyActive) return Active();
+            if (menu?.Decision == ScoutingDecision.Reject)
+                return RejectRecruitment($"No unique enabled club scouting request for {name} (#{playerId}). No action taken.") with
+                { Details = Details(false) };
+            if (menu is null)
+                return Fail($"Could not verify a club scouting action for {name} (#{playerId}). No action taken.") with
+                { Details = Details(false) };
+            await Task.Delay(500, ct);
+            // Do not open another menu over an FM confirmation dialog.
+            if (await MainThreadDispatcher.RunAsync(NativeGameFlow.ReadActiveDialogOnMainThread, ct) is { IsOpen: true })
+                reason = "dialogOpen";
+            else
+            {
+                reason = "noVerifiedReadbackMenu";
+                if ((await Visit(allowStart: false))?.Decision == ScoutingDecision.AlreadyActive) return Active();
+                if (reason is "uniqueStart" or "topLevelAnyScoutOneWeek") reason = "startStillVisible";
+            }
+        }
+        catch (Exception) when (attempted)
+        {
+            reason = "invocationOrReadbackFailed";
+        }
+        return new GameActionApplyResult
+        {
+            Submitted = attempted, ObservedStatus = VerificationStatus.Unverified, ReadbackUnsupported = true,
+            NextAction = reason == "dialogOpen" ? "get_game_flow_state" : null,
+            Details = Details(false),
+            Message = $"Attempted club scouting for {name} (#{playerId}) via {path} [{ScoutingMenuRules.Start}]. Check the assignment before retrying."
         };
     }
 

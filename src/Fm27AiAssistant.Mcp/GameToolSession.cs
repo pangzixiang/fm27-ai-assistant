@@ -104,6 +104,15 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             if (identity is not null && FindRequest(identity) is { } previous)
                 return FinishCall(name, arguments, previous, null, sw.ElapsedMilliseconds, queueWaitMs);
 
+            // A qualified ID from another dispatch can recover its original receipt, never start a write.
+            if (identity is not null && IsQualifiedId(identity.Id) &&
+                !identity.Id[..32].Equals(_caller.Value?.RequestScope, StringComparison.Ordinal))
+                return FinishCall(name, arguments, Reply(new
+                {
+                    ok = false, status = "Rejected", reason = "RequestScopeMismatch", requestId = identity.Id,
+                    submitted = false, message = "No receipt exists for this ID in the other scope. Verify the connection, scope and game state. Do not replay the write."
+                }), null, sw.ElapsedMilliseconds, queueWaitMs);
+
             if (GameToolSession.SupportsRequestId(name))
                 GameToolCatalog.ValidateCall(name, StripRequestId(arguments));
             if (_autonomy.Policy == "assisted" &&
@@ -137,8 +146,8 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
                     return FinishCall(name, arguments, CachedReceipt(arguments), null, sw.ElapsedMilliseconds, queueWaitMs);
                 if (name is not ("cancel_proposal" or "report_issue") && (name != "get_diagnostics_bundle" || ReadBool(arguments, "include_ui_probe", false)))
                     return FinishCall(name, arguments, Reply(new { ok = false, status = "Busy",
-                        active.Proposal.ProposalId, retryAfterMs = 1000, nextAvailableActions = new[] { "check_proposal", "get_game_flow_state" },
-                        message = "An FM27 proposal is still running." }), null, sw.ElapsedMilliseconds, queueWaitMs);
+                        active.Proposal.ProposalId, blockingProposalId = active.Proposal.ProposalId, retryAfterMs = 1000, nextAvailableActions = new[] { "get_status" },
+                        message = "The proposal ID belongs to the blocking action. Check status, then verify your own original request." }), null, sw.ElapsedMilliseconds, queueWaitMs);
             }
             if (name is "record_story_moment" or "report_issue" or "story_moment")
             {
@@ -283,7 +292,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             if (invocation.Proposal is not { } proposal)
             {
                 var data = invocation.Data!.Value;
-                if (identity is not null) data = WithRequestId(data, identity.Id);
+                if (identity is not null) data = WithRequestId(data, identity.Id, name);
                 // Direct game-state rejections (e.g. CanSave=false during a match) are valid reachable responses
                 // and must keep MCP wire IsError=false so client circuit breakers do not trip.
                 var result = (data, false);
@@ -310,8 +319,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
                 // A staged batch can still target the running match even when the tool arguments did not name it.
                 if (!autoPausedForLiveProposal && ProposalTargetsLiveMatch(entry))
                     autoPausedForLiveProposal = await TryAutoPauseLiveMatchAsync(cancellationToken);
-                // Hand ownership of the auto-pause flag to the entry BEFORE starting background execution so
-                // DrainProposalQueueAsync can never observe a stale false if the write finishes right after the 1s wait.
+                // The background execution owns this pause, even if the client times out.
                 entry.AutoPausedLiveMatch = autoPausedForLiveProposal;
                 return await StartProposalAsync(entry, cancellationToken);
             }
@@ -320,15 +328,9 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         }
         finally
         {
-            if (autoPausedForLiveProposal)
-            {
-                // When entry.Execution is set, DrainProposalQueueAsync owns resuming after the write completes.
-                // Otherwise (synchronous completion or exception before background launch), resume here.
-                if (entry is null)
-                    await TryAutoResumeLiveMatchAsync();
-                else if (entry.Execution is null)
-                    await ResumeAutoPausedMatchAsync(entry);
-            }
+            // A preview that failed before execution made no changes. Still check for a new panel or fault.
+            if (autoPausedForLiveProposal && entry?.Execution is null)
+                await TryAutoResumeLiveMatchAsync();
         }
     }
 
@@ -359,15 +361,21 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         }
     }
 
-    private async Task TryAutoResumeLiveMatchAsync()
+    private async Task<bool> TryAutoResumeLiveMatchAsync()
     {
         try
         {
-            var header = await game.CaptureLightHeaderAsync(gameStopping);
             var paused = _pausedBySession;
             _pausedBySession = null;
-            if (paused == null || !header.Match.IsDuringMatch || !header.Match.IsPaused ||
-                paused.Value != (header.Save.SaveBranchKey, header.Match.MatchId)) return;
+            // Native resume may close the tactics panel first. Never implicitly confirm a draft.
+            var flow = await game.QueryMatchDayFlowAsync(gameStopping);
+            if (paused == null || !flow.IsDuringMatch || !flow.IsPaused || flow.IsPanelOpen ||
+                flow.ActiveDialog?.IsOpen == true || !string.IsNullOrWhiteSpace(flow.InjuryStopPlayer) ||
+                !flow.AvailableFlowActions.Contains("resume")) return false;
+            var header = await game.CaptureLightHeaderAsync(gameStopping);
+            if (!header.Match.IsDuringMatch || !header.Match.IsPaused ||
+                paused.Value != (header.Save.SaveBranchKey, header.Match.MatchId) ||
+                _issues.BlockingIssue(paused.Value.Branch) is not null) return false;
             var step = new ActionStep
             {
                 Kind = AssistantActionKind.ControlMatchFlow,
@@ -377,11 +385,12 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
                     ["action"] = "resume"
                 }
             };
-            await game.ExecuteStepAsync(step, header, gameStopping);
+            var resume = await game.ExecuteStepAsync(step, header, gameStopping);
+            return resume.ObservedStatus == VerificationStatus.Applied;
         }
         catch
         {
-            // Best-effort resume; caller can still resume explicitly if match entered a break.
+            return false;
         }
     }
 
@@ -445,16 +454,27 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             step.Kind is AssistantActionKind.MakeMatchSubstitution or AssistantActionKind.ToggleTeamTacticalTweak
                 or AssistantActionKind.TogglePlayerTacticalTweak);
 
-    /// <summary>
-    /// Resumes a live match that full_auto paused for a proposal. Called once the background write finished, so the
-    /// match never resumes while a step of that proposal is still being applied.
-    /// </summary>
-    private async Task ResumeAutoPausedMatchAsync(ProposalRecord entry)
+    // A pending live change may need the next stoppage, but an open draft, incomplete
+    // batch or unknown write must remain paused for a separate decision.
+    private static bool MayResumeAfter(ActionProposal proposal, ActionExecutionResult result)
     {
-        if (!entry.TakeAutoPauseResumeOwnership()) return;
-        try { if (_issues.BlockingIssue(entry.Proposal.SaveBranchKey) is not null) return; }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or InvalidDataException) { return; }
-        await TryAutoResumeLiveMatchAsync();
+        if (result.OverallStatus is not (VerificationStatus.Applied or VerificationStatus.PendingInGame) ||
+            result.StepOutcomes.Count != proposal.Steps.Count) return false;
+        foreach (var step in proposal.Steps)
+        {
+            var outcome = result.StepOutcomes.FirstOrDefault(o => o.StepId == step.StepId);
+            if (outcome?.Status == VerificationStatus.Applied) continue;
+            if (outcome is not { Status: VerificationStatus.PendingInGame, SubmittedToGame: true }) return false;
+            if (step.Kind == AssistantActionKind.MakeMatchSubstitution)
+            {
+                if (outcome.Evidence is not { ValueKind: JsonValueKind.Object } evidence ||
+                    ReadString(evidence, "stage") != "pendingInMatch") return false;
+            }
+            else if (step.Kind is not (AssistantActionKind.ToggleTeamTacticalTweak or
+                AssistantActionKind.TogglePlayerTacticalTweak or AssistantActionKind.SetTacticMentality or
+                AssistantActionKind.SwitchTacticSlot)) return false;
+        }
+        return true;
     }
 
     private async Task TryAutoCheckpointAsync(CancellationToken cancellationToken)
@@ -541,14 +561,30 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
     {
         ct.ThrowIfCancellationRequested();
         _activeProposal = entry;
-        entry.Execution = ApplyProposalAsync(entry);
+        entry.Execution = ExecuteAndHandlePauseAsync(entry);
         _ = DrainProposalQueueAsync(entry);
         if (await Task.WhenAny(entry.Execution, Task.Delay(TimeSpan.FromSeconds(1), ct)) == entry.Execution)
         {
             entry.Result = await entry.Execution;
             PersistReceipt(entry);
         }
-        return Show(entry);
+        return Show(entry, "execution");
+    }
+
+    private async Task<ActionExecutionResult> ExecuteAndHandlePauseAsync(ProposalRecord entry)
+    {
+        var result = await ApplyProposalAsync(entry);
+        if (!entry.AutoPausedLiveMatch) return result;
+        if (!MayResumeAfter(entry.Proposal, result))
+        {
+            _pausedBySession = null;
+            entry.MatchPauseOutcome = "heldForReview";
+        }
+        else
+        {
+            entry.MatchPauseOutcome = await TryAutoResumeLiveMatchAsync() ? "resumed" : "resumeUnconfirmed";
+        }
+        return result;
     }
 
     private async Task<ActionExecutionResult> ApplyProposalAsync(ProposalRecord entry)
@@ -577,7 +613,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             {
                 ProposalId = entry.Proposal.ProposalId,
                 OverallStatus = VerificationStatus.Unverified,
-                Summary = "FM27 may have applied the action. Check this proposal with check_proposal before retrying."
+                Summary = "FM27 may have applied the action. No step receipt is available. Verify game state and do not resubmit."
             };
         }
         finally
@@ -591,14 +627,16 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
     {
         if (TryResolveRequestReceipt(arguments, out var receipt)) return receipt;
         var entry = Find(arguments);
-        if (entry.Result?.OverallStatus is VerificationStatus.PendingInGame or VerificationStatus.Unverified)
+        if (CanRecheck(entry.Result))
         {
-            var previous = entry.Result;
+            var previous = entry.Result!;
             var current = await game.CaptureLightHeaderAsync(cancellationToken);
             if (!current.Save.IsLoaded || current.Save.SaveBranchKey != entry.Proposal.SaveBranchKey)
                 return Reply(new { ok = false, status = "Stale", entry.Proposal.ProposalId, entry.Proposal.SaveBranchKey,
+                    entry.RequestId, canRecheck = false,
                     message = "The active save differs from this receipt. No recheck or submission occurred." });
-            var result = await _engine.RecheckUnverifiedAsync(entry.Proposal, cancellationToken, previous.StepOutcomes);
+            var result = await _engine.RecheckUnverifiedAsync(entry.Proposal, cancellationToken, previous.StepOutcomes,
+                previousStatus: previous.OverallStatus);
             entry.Result = result with
             {
                 ExecutedAtUtc = previous.ExecutedAtUtc,
@@ -611,9 +649,22 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
                 }).ToList()
             };
             PersistReceipt(entry);
+            // A gateway without a dedicated readback returned no new observation.
+            var observed = result.StepOutcomes.Any(step => !step.ReadbackUnsupported &&
+                previous.StepOutcomes.Any(old => old.StepId == step.StepId && NeedsObservation(old) &&
+                    !ReferenceEquals(old, step)));
+            return Show(entry, observed ? "recheck" : "cached");
         }
         return Show(entry);
     }
+
+    private static bool NeedsObservation(StepExecutionOutcome step) =>
+        step.SubmittedToGame && !step.ReadbackUnsupported &&
+        step.Status is VerificationStatus.PendingInGame or VerificationStatus.Unverified;
+
+    private static bool CanRecheck(ActionExecutionResult? result) =>
+        result?.OverallStatus is VerificationStatus.PendingInGame or VerificationStatus.Unverified or VerificationStatus.PartialStopped &&
+        result.StepOutcomes.Any(NeedsObservation);
 
     private (JsonElement, bool) Cancel(JsonElement arguments)
     {
@@ -675,14 +726,13 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         }, Json);
     }
 
-    private static (JsonElement, bool) Show(ProposalRecord entry)
+    private static (JsonElement, bool) Show(ProposalRecord entry, string receiptSource = "cached")
     {
         if (entry.IsQueued && entry.Execution is null && entry.Result is null)
             return Reply(new { ok = true, entry.Proposal.ProposalId, entry.RequestId, entry.PreviewNavigation, status = "Queued", entry.QueuePosition, entry.Proposal.SaveBranchKey,
                 totalSteps = entry.Proposal.Steps.Count });
         if (entry.Execution is not null && entry.Result is null)
             return Reply(new { ok = true, entry.Proposal.ProposalId, entry.RequestId, entry.PreviewNavigation, status = "Processing",
-                nextAction = "check_proposal",
                 summary = "Use check_proposal with this proposal_id (timeout_seconds=25 to wait). The action has not yet been verified.",
                 entry.Proposal.SaveBranchKey, totalSteps = entry.Proposal.Steps.Count });
 
@@ -696,17 +746,30 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         }
 
         var successful = result.OverallStatus is VerificationStatus.Applied or VerificationStatus.PendingInGame or VerificationStatus.Cancelled;
-        var completedSteps = result.StepOutcomes.Count(step =>
-            step.Status is VerificationStatus.Applied or VerificationStatus.PendingInGame);
+        static bool Completed(StepExecutionOutcome step) => step.Status == VerificationStatus.Applied ||
+            step.Status == VerificationStatus.PendingInGame && step.SubmittedToGame;
+        var completedSteps = result.StepOutcomes.Count(Completed);
         return Reply(new { ok = successful, result.ProposalId, entry.RequestId, entry.PreviewNavigation, status = result.OverallStatus.ToString(), result.Summary,
             result.StaleReason, result.RequiresRefreshAndRegenerate, entry.Proposal.SaveBranchKey,
             totalSteps = entry.Proposal.Steps.Count, completedSteps,
-            firstFailedStep = result.StepOutcomes.Select((s, i) => (s.Status, Number: (int?)(i + 1)))
-                .FirstOrDefault(s => s.Status is not (VerificationStatus.Applied or VerificationStatus.PendingInGame)).Number,
-            nextAction = result.OverallStatus is VerificationStatus.PendingInGame or VerificationStatus.Unverified ? "check_proposal" : null,
+            firstFailedStep = result.StepOutcomes.Select((s, i) => (Step: s, Number: (int?)(i + 1)))
+                .FirstOrDefault(s => !Completed(s.Step)).Number,
+            receiptSource, canRecheck = CanRecheck(result),
+            entry.MatchPauseOutcome,
+            matchFlowAdvice = entry.MatchPauseOutcome switch
+            {
+                "heldForReview" or "resumeUnconfirmed" =>
+                    "Check get_match_day_flow and get_live_match_state. Verify submitted changes and any draft before closing a panel. Resume manually only when safe and authorized. Do not resubmit.",
+                "resumed" when result.OverallStatus == VerificationStatus.PendingInGame =>
+                    "Wait for the next stoppage and verify the original proposal against the live match. Do not resubmit.",
+                _ => null
+            },
             timing = ProposalTiming(entry),
             steps = result.StepOutcomes.Select(step => new { step.StepId, step.Title, status = step.Status.ToString(),
-                step.Message, step.ReadbackBefore, step.ReadbackAfter, step.SubmittedToGame }) },
+                kind = entry.Proposal.Steps.FirstOrDefault(s => s.StepId == step.StepId)?.Kind.ToString(),
+                step.Message, step.ReadbackBefore, step.ReadbackAfter, step.SubmittedToGame,
+                step.ReadbackUnsupported, step.Verification, step.AlreadyConfigured, step.NextAction,
+                step.Evidence, step.InitialMessage, step.InitialReadbackAfter, step.InitialEvidence }) },
             error: Fm27AiAssistant.Core.Domain.McpErrorClassification.ShouldSetProposalWireIsError(result.OverallStatus));
     }
 
@@ -1111,14 +1174,8 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         public TaskCompletionSource QueueCompletion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool IsQueued { get; set; }
         public int QueuePosition { get; set; }
-        private int _autoPausedLiveMatch;
-        /// <summary>True while a live match stays paused for this proposal and the write still runs in the background.</summary>
-        public bool AutoPausedLiveMatch
-        {
-            get => Volatile.Read(ref _autoPausedLiveMatch) != 0;
-            set => Volatile.Write(ref _autoPausedLiveMatch, value ? 1 : 0);
-        }
-        public bool TakeAutoPauseResumeOwnership() => Interlocked.Exchange(ref _autoPausedLiveMatch, 0) != 0;
+        public bool AutoPausedLiveMatch { get; set; }
+        public string? MatchPauseOutcome { get; set; }
         public string? RequestId { get; init; }
         public string? RequestFingerprint { get; init; }
         public NavigationResultSnapshot? PreviewNavigation { get; init; }

@@ -14,6 +14,8 @@ public sealed record GameActionApplyResult
     public string? NextAction { get; init; }
     public string? StopReason { get; init; }
     public System.Text.Json.JsonElement? Details { get; init; }
+    /// <summary>Only explicitly selected native observation fields may be forwarded to a proposal receipt.</summary>
+    public System.Text.Json.JsonElement? Evidence { get; init; }
     public VerificationStatus ObservedStatus { get; init; }
     public string Message { get; init; } = string.Empty;
     public string? ReadbackBefore { get; init; }

@@ -139,6 +139,19 @@ docker compose exec -T dispatcher python -B - 1 247 --probe-lookups < replay_iss
 - 把原轮 `missing` 的第一列与 `short_request`、`full_request`、`extra_poll` 分别对照。三列依次模拟同范围短请求号、完整请求号和额外收到一次相同的等待结果。每列都是该变体下整轮拟补报的消息号，包含原有的其他故障。
 - `missing_reply` 保留查询调用，移除它的回执。若原问题消失，应另查是否有独立的后续证据和待核保护。空数组只表示本次没有拟补报消息。模拟不能证明游戏操作已生效，也不能估计线上误报率。
 
+#### 区分补报与交班
+
+2.3.38 起，[操作身份](dispatch_receipts.py)按分支、派发范围、请求号、提案号和原工具配对。只折叠相同的轮询或缓存观测，保留本来的会话消息。报障按原故障去重。报名名单必须逐人核对，允许列表重开后省略能证明已从自动草稿明确移除的球员。保留资格判断、两项草稿标记与必回解除的独立核验。主动报障、真实部分执行和无法解释的差异仍阻止派发。
+
+[交班检查](dispatch_writes.py)与[正式存档验证](dispatch_proof.py)分别检查操作和存档。已经绑定的准入与代次必须一致。直接写入缺回执、并行写入、冲突编号、仍在处理的提案、保存未提交或最后一次保存后又有游戏写入时停止续接。等待比赛若会恢复或自动暂停也算操作。客户端明确拒绝调用或比赛已结束且未执行暂停、恢复时可以排除副作用。邮件阻塞需要同日、同队、同分支的流程变化或下一次操作开始前的精确状态。球探确认需要同一球员、正确的正向入口及同一个费用弹窗。读缓存、打开主页、同名球员或稍后一次成功保存都不能单独消除待核。
+
+```sh
+umask 077
+docker compose exec -T dispatcher python -B - 1 249 --probe-lookups --audit-writes < replay_issues.py > "$HOME/fm27-audit.jsonl"
+```
+
+`--audit-writes` 给正常结束的原回合附加 `write_review`。空值只表示写入检查通过。仍要核实 `missing`、主动工单、现场阻塞、保存文件与阵容深度。`last_write_message` 与 `last_save_message` 只标记相邻、单个调用的回执位置，便于回查。两个开关同时启用时，`missing_reply_review` 为删除该查询回执后独立的写入检查结果。有其他完整回读时仍检查工单。旧轮次可能缺少现行范围号，不能将待核条数折算成真实故障率。中断后玩家继续的多段记录由原准入的跨段检查另行处理。
+
 ### 在 Hermes 里复核深度
 
 导入服务用同分支、同球队的存档和执教回读生成项目 `COACHING.md` 的「位置深度与选人」及 `COACHING.json` 的 `snapshot.depth`。在册与剔除已知伤停、资格受限及未核名单后的深度分列。存档落后交班日 1 至 7 天时只参考一线队名单交集，不沿用旧首发、替补或梯队。此时如同次采集的交班日阵容和战术完整、首发槽位及位置一致，会按存档站位试算交班名单，跨日后用当场名单重算。回档后、文件不符、日期超限时用游戏回读。报名、赛前身体状态和实际战术以当轮回读为准。
@@ -415,7 +428,7 @@ systemctl list-timers fm27-career-alerts.timer server-phone.timer
 
 ### 接入原会话
 
-1. 备份数据库和旧部署，在现有档案库执行 `dispatch.sql`。安装 `Dockerfile.dispatch`、`dispatcher.py`、`dispatch_proof.py`、`dispatch_staff.py`、`dispatch_issues.py`、`relay.sh` 和 `relay.py` 至应用目录，文件归 root 所有。更新 Compose、网页构建和 Nginx 的受保护 POST 路由。网页与分发容器都不挂载 Docker 套接字。
+1. 备份数据库和旧部署，在现有档案库执行 `dispatch.sql`。安装 `Dockerfile.dispatch`、`dispatcher.py`、`dispatch_proof.py`、`dispatch_staff.py`、`dispatch_issues.py`、`dispatch_receipts.py`、`dispatch_writes.py`、`relay.sh` 和 `relay.py` 至应用目录，文件归 root 所有。更新 Compose、网页构建和 Nginx 的受保护 POST 路由。网页与分发容器都不挂载 Docker 套接字。
 2. 在 `/etc/server-maintain/fm27-career/dispatch.env` 以 root 0600 设置 FM27_CHAT 为原聊天稳定标识，FM27_SAVE_NAME 为正式文件名，沿用采集器的前缀和地址。核对 Compose 只读挂载与实际工作区、profile 一致。将 `fm27-career-relay.socket` 与 `fm27-career-relay@.service` 装入 `/etc/systemd/system`，执行 `systemctl daemon-reload` 和 `systemctl enable --now fm27-career-relay.socket`。只有本机固定脚本可调用 Hermes。套接字由 systemd 启动，若运行时重建挂载目录须重建分发容器。
 3. 在网关空闲时备份并移出旧 `fm27-career-rotation` 钩子和旧交接文件。用 [新的会话指引](../hermes/fm27-career-context/SOUL.md) 替换 SOUL 中旧轮换段。如果安装过按 42 万 token 轮换的 hooks/fm27-career-context，也请移出该目录。新部署只使用网关原生接口，旧会话记录保留在对应的历史段。平稳重载网关并刷新原聊天提示。
 4. 执行 `docker compose build archive dispatcher`。用 `docker compose run --rm --no-deps dispatcher python -B dispatcher.py --help` 确认运行账户能加载全部模块。核对最近一次已完成且已存档的回合。首次接入使用 `docker compose run --rm --no-deps dispatcher python dispatcher.py --seed SEQ DAY BRANCH CLUB`，四项为该回合准入序号及回合开始时的游戏日、分支与俱乐部。导入会验证当轮首尾回执和当前实机，只能在空队列执行。暂停时通过 `docker compose run --rm --no-deps dispatcher python dispatcher.py --probe` 验证连接，不提交任务。

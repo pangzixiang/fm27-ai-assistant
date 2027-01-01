@@ -190,10 +190,8 @@ internal sealed partial class AgentToolExecutor
         };
         if (args.TryGetProperty("fee", out var fee) && fee.ValueKind == JsonValueKind.Number)
             parameters["fee"] = fee.GetInt32().ToString();
-        if (args.TryGetProperty("wage_percent", out var wp) && wp.ValueKind == JsonValueKind.Number)
-            parameters["wagePercent"] = wp.GetInt32().ToString();
-        if (Read(args, "clauses") is { Length: > 0 } clauses)
-            parameters["clauses"] = clauses;
+        if (args.TryGetProperty("wage_percent", out _) || args.TryGetProperty("clauses", out _))
+            throw new ArgumentException("Wage shares and clauses require the native FM27 offer editor.");
         return SingleOutsideMatchProposal(live, "Personnel", title, rationale, AssistantActionKind.SubmitTransferOrLoanBid,
             playerName, bidType, parameters.GetValueOrDefault("fee", bidType), parameters, playerId);
     }

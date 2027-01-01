@@ -11,6 +11,7 @@ from itertools import pairwise
 from pathlib import Path
 
 from collector import MCP
+from dispatch_receipts import is_direct_write, lookup_key_matches, scoped_request
 from dispatch_staff import staff_exit, staff_rejection
 
 PROFILE = Path("/profile")
@@ -115,6 +116,12 @@ def idle(db, chat, source):
                 if not fn["name"].startswith("mcp__fm27__"):
                     continue
                 name = fn["name"].removeprefix("mcp__fm27__")
+                args = fn.get("arguments", {})
+                args = json.loads(args) if isinstance(args, str) else args
+                require(
+                    not is_direct_write(name, args),
+                    "聊天期间另有游戏操作，需先核实结果和存档。",
+                )
                 if name.startswith(
                     ("get_", "list_", "search_", "wait_for_")
                 ) or name in (
@@ -124,12 +131,8 @@ def idle(db, chat, source):
                     "set_autonomy_policy",
                 ):
                     continue
-                if name == "manage_save_game":
-                    args = fn["arguments"]
-                    if (json.loads(args) if isinstance(args, str) else args).get(
-                        "operation"
-                    ) == "list":
-                        continue
+                if name == "manage_save_game" and args.get("operation") == "list":
+                    continue
                 raise Blocked("聊天期间另有游戏操作，需先核实结果和存档。")
     return rows[-1]["seq"], boundaries
 
@@ -278,16 +281,6 @@ def user_message(db, row):
     return message
 
 
-def scoped_request(scope, args):
-    short = args.get("request_id")
-    if not scope or not isinstance(short, str):
-        return None
-    if re.fullmatch(r"[a-f0-9]{32}\.[A-Za-z0-9_.-]{1,63}", short):
-        return short if short.startswith(scope + ".") else None
-    if re.fullmatch(r"[A-Za-z0-9_.-]{1,63}", short):
-        return f"{scope}.{short}"
-
-
 RENEWAL_MENU = "FM27 did not expose an enabled renewal action in the requested player's verified menu for "
 TRANSFER_LOCK = (
     "FM27 shows an agreed future transfer for this player. "
@@ -373,6 +366,17 @@ def continued_calls(messages, seen):
         name = call[0].removeprefix("mcp__fm27__")
         # Hermes can compact old read-only output. Save, status and flow are
         # independently read from the ledger by receipts() and verify_round().
+        if name == "wait_for_match_event" and is_direct_write(name, call[1]):
+            wait = unpack(m["content"])
+            require(
+                wait.get("ok") is True
+                and wait.get("matchId")
+                and type(wait.get("resumedBeforeWait")) is bool
+                and type(wait.get("pausedByTrigger")) is bool,
+                "中断前后有可能恢复或暂停比赛的等待操作，须复查比赛状态。",
+            )
+            yield name, call[1], wait
+            continue
         if name != "get_status" and name.startswith(
             ("get_", "list_", "search_", "wait_for_")
         ):
@@ -708,6 +712,9 @@ def verify_continued_writes(segments, request, branch, filename):
                 # invalidate the earlier checkpoint even if the game date is unchanged.
                 require(listed and index > saved_at, error)
                 saved_at, listed = None, False
+            if name == "wait_for_match_event":
+                require(not pending and not waiting, error)
+                continue
             if (
                 name in ("advance_game", "respond_inbox_message", "manage_save_game")
                 and "request_id" not in args
@@ -730,7 +737,7 @@ def verify_continued_writes(segments, request, branch, filename):
             if name == "check_proposal":
                 require(
                     pid
-                    and args.get("proposal_id") == pid
+                    and lookup_key_matches(args, scope, pid, rid)
                     and pid not in sealed
                     and rid == proposals.get(pid)
                     and rid in requests,
@@ -741,7 +748,6 @@ def verify_continued_writes(segments, request, branch, filename):
                         pending == pid
                         and origin
                         and not declined
-                        and "request_id" not in args
                         and result.get("saveBranchKey") == branch,
                         error,
                     )
@@ -1018,12 +1024,13 @@ def receipts(db, row, boundaries=None, *, continued_by=None):
             require(pending, "存档回执无法关联到本轮操作。")
             name, requested = pending
             if name == "save" and requested:
-                expected = {requested}
                 dispatch = row["request_id"] or ""
-                if re.fullmatch("fm27-site-[a-f0-9]{32}", dispatch) and not re.match(
-                    r"[a-f0-9]{32}\.", requested
-                ):
-                    expected.add(dispatch[-32:] + "." + requested)
+                if re.fullmatch("fm27-site-[a-f0-9]{32}", dispatch):
+                    key = scoped_request(dispatch[-32:], args={"request_id": requested})
+                    require(key, "保存请求不属于本轮。")
+                    expected = {key}
+                else:
+                    expected = {requested}
                 require(
                     result.get("requestId") in expected
                     and result.get("requestSaveBranchKey"),
@@ -1098,6 +1105,7 @@ def verify_round(job, live, evidence, filename):
                 item.get("submitted") is True and flow.get("isSaving") is False
                 if direct
                 else item.get("requestSaveBranchKey") == branch
+                and item.get("submitted", True) is True
             )
             saved = (
                 item.get("ok") is True

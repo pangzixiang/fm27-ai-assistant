@@ -24,7 +24,7 @@ internal static partial class GameActionExecutor
         GameSnapshot currentSnapshot,
         CancellationToken cancellationToken)
     {
-        return step.Kind switch
+        var result = step.Kind switch
         {
             AssistantActionKind.ToggleTeamTacticalTweak =>
                 await ExecuteTeamTweakAsync(step, cancellationToken),
@@ -139,6 +139,19 @@ internal static partial class GameActionExecutor
                 Message = $"当前版本尚未直接绑定动作类型 {step.Kind}，请先在 FM27 对应页面中核对并操作。"
             }
         };
+
+        var contract = step.Kind == AssistantActionKind.ManageContractOffer || StaffNegotiationRules.IsApproach(step);
+        if (contract && result.Evidence is null)
+            result = result with { Evidence = ActionReceiptEvidence.Contract(step) };
+
+        // Avoid polling once we know there is no operation-specific passive reader.
+        if (result.ObservedStatus is VerificationStatus.PendingInGame or VerificationStatus.Unverified &&
+            (step.Kind is AssistantActionKind.ManageSquadRegistration or AssistantActionKind.SubmitTransferOrLoanBid
+                or AssistantActionKind.ApplyManagerCareerAction or AssistantActionKind.RespondTransferOffer
+                or AssistantActionKind.InitializeSetPieces or AssistantActionKind.InitializeTacticAndLineup ||
+             contract && !StaffNegotiationRules.IsStaffContract(step)))
+            return result with { ReadbackUnsupported = true };
+        return result;
     }
 
     public static async Task<GameActionApplyResult> ReadbackAsync(
@@ -316,28 +329,25 @@ internal static partial class GameActionExecutor
         };
     }
 
-    /// <summary>
-    /// Re-reads the Squad Numbers page. A confirm converges to Applied once FM27 stops asking for the confirmation
-    /// (continue.State leaves SquadNumbers); an assign/auto_assign can only be confirmed when the page exposes the
-    /// player's current number.
-    /// </summary>
     private static GameActionApplyResult ReadbackShirtNumbers(ActionStep step)
     {
         var operation = (step.Parameters.GetValueOrDefault("operation") ?? string.Empty).Trim().ToLowerInvariant();
         var snapshot = NativeClubAndTransfers.ReadShirtNumbersOnMainThread();
         var continueState = BindingAccess.TryReadString("continue.State") ?? string.Empty;
-        var pendingConfirmation = string.Equals(continueState, "SquadNumbers", StringComparison.OrdinalIgnoreCase);
         var state = $"pageOpen={snapshot.IsPageOpen} canConfirm={snapshot.CanConfirm} continueState={continueState} players={snapshot.Players.Count}";
 
         if (operation == "confirm")
         {
+            var dialog = NativeGameFlow.ReadActiveDialogOnMainThread();
+            var status = ShirtNumberConfirmationRules.Observe(continueState, snapshot.IsPageOpen, dialog?.IsOpen == true);
             return new GameActionApplyResult
             {
-                Submitted = false,
-                ObservedStatus = pendingConfirmation ? VerificationStatus.PendingInGame : VerificationStatus.Applied,
-                Message = pendingConfirmation
-                    ? "FM27 仍在等待确认球衣号码（continue.State=SquadNumbers），确认尚未生效。"
-                    : "FM27 已不再要求确认球衣号码（continue.State 已离开 SquadNumbers），确认已生效。",
+                ObservedStatus = status,
+                Message = status == VerificationStatus.PendingInGame
+                    ? "球衣号码仍有待确认流程或弹窗，请核对游戏流程。"
+                    : "仅凭流程状态无法证明球衣号码已确认。请核对球衣号码页，勿重复提交。",
+                ReadbackUnsupported = true,
+                NextAction = dialog?.IsOpen == true ? "get_game_flow_state" : "get_registration_and_numbers",
                 ReadbackAfter = state
             };
         }

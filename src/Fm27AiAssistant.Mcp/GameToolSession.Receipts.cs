@@ -30,8 +30,11 @@ internal sealed partial class GameToolSession
         {
             var response = JsonNode.Parse(outcome.Data.GetRawText())!.AsObject();
             response["status"] = status = innerStatus;
-            foreach (var key in new[] { "message", "submitted", "flowStateNeedsRefresh", "changedSlot", "teamSubmitted", "nextAction", "targetReached", "daysElapsed", "stopReason" })
+            foreach (var key in new[] { "message", "submitted", "flowStateNeedsRefresh", "changedSlot", "teamSubmitted",
+                "targetReached", "daysElapsed", "stopReason", "verification", "alreadyConfigured", "readbackUnsupported", "evidence" })
                 if (nested.TryGetProperty(key, out var value)) response[key] = JsonNode.Parse(value.GetRawText());
+            if (ReadString(outcome.Data, "receiptSource") is not ("cached" or "journal") &&
+                nested.TryGetProperty("nextAction", out var next)) response["nextAction"] = JsonNode.Parse(next.GetRawText());
             outcome.Data = JsonSerializer.SerializeToElement(response, Json);
         }
         outcome = (WithRecovery(name, status, AnnotateDirectFlow(outcome.Data)), outcome.Error);
@@ -41,41 +44,96 @@ internal sealed partial class GameToolSession
         return (outcome.Data, error, png);
     }
 
-    // Attach guidance only at the wire boundary so existing journal entries, replays
-    // and live receipts share the same contract. Never turn input IDs into evidence.
+    // Never copy an arbitrary native action into a recovery instruction. All targets below
+    // are bounded reads. Only response IDs, never unverified request arguments, can be used.
+    private sealed record Recovery(string Code, string? Tool = null, object? Arguments = null)
+    {
+        public bool Resubmit => false;
+    }
+
+    private static Recovery ObserveDomain(string name, JsonElement data)
+    {
+        static Recovery Read(string tool, object? args = null) => new("verify_in_game", tool, args ?? new { });
+        var flow = Read("get_game_flow_state");
+        if (ReadBool(data, "journalReplay", false) || ReadBool(data, "flowStateNeedsRefresh", false))
+            return flow;
+        var tool = data.TryGetProperty("timing", out var timing) ? ReadString(timing, "name") : null;
+        tool ??= ReadString(data, "requestTool") ?? name;
+        // A generic list confirmation or a blocked negotiation may still own a modal.
+        // Inspect the flow before changing pages. A pending substitution needs the panel first.
+        if (tool == "propose_registration_and_numbers") return flow;
+        if (tool is "propose_match_substitution" or "control_match_flow") return Read("get_match_day_flow");
+        if (tool == "respond_conversation") return Read("get_active_conversation");
+        if (tool == "manage_save_game") return Read("manage_save_game", new { operation = "list" });
+        if (tool == "manage_shortlist_and_scouting")
+        {
+            // Do not navigate away from a cost dialog. Cached receipts have no native nextAction.
+            if (data.TryGetProperty("details", out var details) && details.ValueKind == JsonValueKind.Object &&
+                ReadString(details, "reason") is "dialogOpen" or "invocationOrReadbackFailed") return flow;
+            return Read("get_inbox", new { mode = "alerts", allow_navigation = false });
+        }
+        if (ReadString(data, "status") == "PartialStopped") return flow;
+        if (!data.TryGetProperty("steps", out var steps) || steps.ValueKind != JsonValueKind.Array ||
+            steps.GetArrayLength() != 1) return flow;
+        var step = steps[0];
+        if (!ReadBool(step, "submittedToGame", false)) return flow;
+        return (tool, ReadString(step, "nextAction")) switch
+        {
+            (_, "get_game_flow_state") => flow,
+            ("propose_contract_offer", _) => Read("get_transfers_and_contracts",
+                new { section = "contract_negotiation", allow_navigation = false }),
+            ("propose_transfer_action", _) => Read("get_transfers_and_contracts",
+                new { section = "offers", allow_navigation = false }),
+            ("propose_match_tweak", _) or (_, "get_live_match_state") => Read("get_live_match_state"),
+            (_, "get_tactics") => Read("get_tactics", new { section = "overview" }),
+            (_, "get_set_pieces_and_roles") => Read("get_set_pieces_and_roles", new { section = "routines" }),
+            (_, "get_club_management") => Read("get_club_management",
+                new { section = "job_centre", view = "vacancies", allow_navigation = false }),
+            _ => flow
+        };
+    }
+
+    private static bool BlockedBeforeSubmission(JsonElement data) =>
+        ReadString(data, "verification") == "notApplied" ||
+        data.TryGetProperty("steps", out var steps) && steps.ValueKind == JsonValueKind.Array &&
+        steps.EnumerateArray().Any(step => ReadString(step, "verification") == "notApplied");
+
     private static JsonElement WithRecovery(string name, string? status, JsonElement data)
     {
-        if (status is not ("Processing" or "Queued" or "Busy" or "PendingInGame" or "Unverified" or
-            "UnknownOutcome" or "PartialStopped" or "TransportError" or "Stale" or "NotFound" or "Rejected") ||
-            data.TryGetProperty("recovery", out _)) return data;
-
         var lookup = name is "check_proposal" or "get_proposal_status" or "wait_for_proposal";
         var proposal = ReadString(data, "proposalId");
         var request = ReadString(data, "requestId");
         var replay = ReadBool(data, "journalReplay", false);
         var reason = ReadString(data, "reason");
-        static object Read(string code, string tool, object args) =>
-            new { code, tool, arguments = args, resubmit = false };
-
-        object? recovery = status switch
+        Recovery? recovery = status switch
         {
             // Busy.proposalId identifies the *blocking* proposal, never the caller's receipt.
-            "Busy" => Read(lookup ? "lookup_busy" : "wait_for_idle", "get_status", new { }),
+            "Busy" => new(lookup ? "lookup_busy" : "wait_for_idle", "get_status", new { }),
             "Rejected" when reason == "RequestIdConflict" && !string.IsNullOrWhiteSpace(request) =>
-                Read("inspect_original", "check_proposal", new { request_id = request, timeout_seconds = 0 }),
-            "Rejected" when reason == "IssuePause" => new { code = "stop", resubmit = false },
+                new("inspect_original", "check_proposal", new { request_id = request, timeout_seconds = 0 }),
+            "Rejected" when reason == "IssuePause" => new("stop"),
+            "Rejected" when reason == "RequestScopeMismatch" => new("verify_scope", "get_status", new { }),
+            "Rejected" when BlockedBeforeSubmission(data) => new("verify_in_game", "get_game_flow_state", new { }),
             "Processing" or "Queued" when !replay && !string.IsNullOrWhiteSpace(proposal) =>
-                Read("wait_for_receipt", "check_proposal", new { proposal_id = proposal, timeout_seconds = 25 }),
-            "PendingInGame" or "Unverified" when !lookup && !replay && !string.IsNullOrWhiteSpace(proposal) =>
-                Read("check_receipt", "check_proposal", new { proposal_id = proposal, timeout_seconds = 0 }),
-            "PendingInGame" or "Unverified" or "UnknownOutcome" or "PartialStopped" or "Stale" =>
-                Read("verify_in_game", "get_game_flow_state", new { }),
-            "NotFound" when lookup => Read("verify_scope", "get_status", new { }),
-            "TransportError" => new { code = "verify_connection", resubmit = false },
+                new("wait_for_receipt", "check_proposal", new { proposal_id = proposal, timeout_seconds = 25 }),
+            _ when !replay && (ReadString(data, "matchPauseOutcome") is "heldForReview" or "resumeUnconfirmed" ||
+                status is "PendingInGame" or "Unverified" or "PartialStopped" &&
+                data.TryGetProperty("steps", out var changes) && changes.ValueKind == JsonValueKind.Array &&
+                changes.EnumerateArray().Any(s => ReadString(s, "kind") == "MakeMatchSubstitution")) =>
+                new("verify_in_game", "get_match_day_flow", new { }),
+            "PendingInGame" or "Unverified" or "PartialStopped" when !lookup && !replay && !string.IsNullOrWhiteSpace(proposal) &&
+                ReadBool(data, "canRecheck", false) && ReadString(data, "receiptSource") == "execution" &&
+                (!data.TryGetProperty("timing", out var timing) || ReadString(timing, "name") != "propose_match_substitution") =>
+                new("check_receipt", "check_proposal", new { proposal_id = proposal, timeout_seconds = 0 }),
+            "PendingInGame" or "Unverified" or "UnknownOutcome" or "PartialStopped" or "Stale" or "NotReady" =>
+                ObserveDomain(name, data),
+            "NotFound" when lookup => new("verify_scope", "get_status", new { }),
+            "TransportError" => new("verify_connection", "get_status", new { }),
             _ => null
         };
         if (recovery is null) return data;
         var response = JsonNode.Parse(data.GetRawText())!.AsObject();
+        response["nextAction"] = recovery.Tool;
         response["recovery"] = JsonSerializer.SerializeToNode(recovery, Json);
         return JsonSerializer.SerializeToElement(response, Json);
     }
@@ -112,11 +170,11 @@ internal sealed partial class GameToolSession
                         entry.Execution is { IsCompleted: false } ? entry.Execution : null;
                     if (completion is null && _activeProposal is null)
                     {
-                        last = await ReadbackAsync(arguments, budget.Token);
-                        if (ReadString(last.Item1, "status") is not ("PendingInGame" or "Unverified")) return last;
+                        // The budget is for the in-flight execution. An in-game decision needs
+                        // a domain read or player action, not a stream of identical rechecks.
+                        return await ReadbackAsync(arguments, budget.Token);
                     }
-                    else if (completion is null && entry.Result?.OverallStatus is not
-                        (VerificationStatus.PendingInGame or VerificationStatus.Unverified) && entry.Result != null)
+                    else if (completion is null && entry.Result != null && !CanRecheck(entry.Result))
                         return last;
                     else if (completion is null && entry.Execution is null && entry.Result is null)
                         return last;
@@ -155,8 +213,6 @@ internal sealed partial class GameToolSession
         try
         {
             var result = await executing.Execution!;
-            // A live match that full_auto paused for this proposal only resumes after the write finished.
-            await ResumeAutoPausedMatchAsync(executing);
             await _gate.WaitAsync(gameStopping);
             try
             {
@@ -199,6 +255,9 @@ internal sealed partial class GameToolSession
 
     // The dispatcher supplies a durable scope once per turn. A fully qualified receipt
     // stays literal, including when looked up after the context or connection changes.
+    private static bool IsQualifiedId(string id) =>
+        id.Length > 33 && id[32] == '.' && id[..32].All(c => char.IsAsciiDigit(c) || c is >= 'a' and <= 'f');
+
     private JsonElement ScopeRequest(JsonElement arguments)
     {
         if (_caller.Value?.RequestScope is not { } scope ||
@@ -206,8 +265,7 @@ internal sealed partial class GameToolSession
             return arguments;
         var id = value.GetString()!;
         ValidateRequestId(id);
-        if (id.Length > 33 && id[32] == '.' && id[..32].All(c => char.IsAsciiDigit(c) || c is >= 'a' and <= 'f'))
-            return arguments;
+        if (IsQualifiedId(id)) return arguments;
         var scoped = JsonNode.Parse(arguments.GetRawText())!.AsObject();
         scoped["request_id"] = scope + "." + id;
         return JsonSerializer.SerializeToElement(scoped, Json);
@@ -338,6 +396,11 @@ internal sealed partial class GameToolSession
             if (JsonSerializer.Deserialize<JournalReceipt>(File.ReadAllBytes(path), Json) is not { } stored) return false;
             var data = JsonNode.Parse(stored.Data.GetRawText())!.AsObject();
             data["journalReplay"] = true;
+            data["receiptSource"] = "journal";
+            // This process has no live entry for the originating proposal.
+            data["canRecheck"] = false;
+            data.Remove("nextAction");
+            data.Remove("recovery");
             receipt = (JsonSerializer.SerializeToElement(data, Json), stored.Error);
             return true;
         }
@@ -348,10 +411,15 @@ internal sealed partial class GameToolSession
         }
     }
 
-    private (JsonElement, bool) ResolveReceipt(string id) =>
-        _directReceipts.TryGetValue(id, out var direct) ? direct
-        : TryLoadReceipt(id, out var stored) ? stored
-        : UnknownOutcome(id);
+    private (JsonElement, bool) ResolveReceipt(string id)
+    {
+        if (!_directReceipts.TryGetValue(id, out var direct))
+            return TryLoadReceipt(id, out var stored) ? stored : UnknownOutcome(id);
+        var data = JsonNode.Parse(direct.Data.GetRawText())!.AsObject();
+        data["receiptSource"] = "cached";
+        data.Remove("nextAction");
+        return (JsonSerializer.SerializeToElement(data, Json), direct.Error);
+    }
 
     private void PersistReceipt(ProposalRecord entry)
     {
@@ -368,11 +436,14 @@ internal sealed partial class GameToolSession
         ReserveRequest(new RequestIdentity(id, fingerprint), entry.Proposal.ProposalId, entry.Proposal.SaveBranchKey);
     }
 
-    private JsonElement WithRequestId(JsonElement data, string requestId)
+    private JsonElement WithRequestId(JsonElement data, string requestId, string tool)
     {
         if (data.ValueKind != JsonValueKind.Object) return data;
         var response = JsonNode.Parse(data.GetRawText())!.AsObject();
         response["requestId"] = requestId;
+        response["requestTool"] = tool;
+        response["receiptSource"] = "execution";
+        response["canRecheck"] = false;
         if (TryFindIntent(requestId, out var intent)) response["requestSaveBranchKey"] = intent.SaveBranchKey;
         return JsonSerializer.SerializeToElement(response, Json);
     }

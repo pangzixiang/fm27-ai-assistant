@@ -8,6 +8,8 @@ public readonly record struct PersonMenuResult(bool Ok, string MatchedEntry)
     public (int PersonId, string Action, string Path)? Disabled { get; init; }
     public bool HasFutureTransfer { get; init; }
     public bool InvocationFailed { get; init; }
+    // Only a genuine miss before invocation permits another route. A disabled entry is a decision by FM.
+    public bool CanTryRenewalFallback => !Ok && !InvocationFailed && !HasFutureTransfer && Disabled is null;
 }
 
 /// <summary>

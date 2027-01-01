@@ -1,5 +1,8 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Agent;
+using Fm27AiAssistant.Core.Models;
 using Xunit;
 
 namespace Fm27AiAssistant.Core.Tests;
@@ -13,7 +16,11 @@ public sealed partial class McpBridgeAcceptanceTests
         Assert.False(recovery.GetProperty("resubmit").GetBoolean());
         Assert.Equal(code, recovery.GetProperty("code").GetString());
         Assert.Equal(tool, recovery.GetProperty("tool").GetString());
-        return recovery.GetProperty("arguments");
+        Assert.Equal(tool, result.GetProperty("nextAction").GetString());
+        var args = recovery.GetProperty("arguments");
+        if (tool is not ("check_proposal" or "get_status"))
+            GameToolCatalog.ValidateCall(tool, args);
+        return args;
     }
 
     private static async Task RecoverySession(FakeGame game, string directory, Func<JsonRpcClient, Task> run)
@@ -52,6 +59,7 @@ public sealed partial class McpBridgeAcceptanceTests
 
                 var busy = await client.ToolAsync("get_tactics", new { });
                 Assert.Equal(id, busy.GetProperty("proposalId").GetString());
+                Assert.Equal(id, busy.GetProperty("blockingProposalId").GetString());
                 Assert.Empty(RecoveryRead(busy, "Busy", "wait_for_idle", "get_status").EnumerateObject());
                 var queued = await client.ToolAsync("confirm_proposal",
                     new { proposal_id = other, preview_version = 1, queue_if_busy = true });
@@ -132,8 +140,327 @@ public sealed partial class McpBridgeAcceptanceTests
                 Assert.Equal(opened.GetProperty("proposalId").GetString(), check.GetProperty("proposal_id").GetString());
                 var done = await client.ToolAsync("check_proposal", check);
                 Assert.Equal("Applied", Status(done));
+                Assert.Equal("execution", opened.GetProperty("receiptSource").GetString());
+                Assert.Equal("recheck", done.GetProperty("receiptSource").GetString());
+                Assert.False(done.GetProperty("canRecheck").GetBoolean());
                 Assert.False(done.TryGetProperty("recovery", out _));
                 Assert.Equal(1, game.Submissions);
+            });
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task UnsupportedReadbackPreservesTheOriginalAndStopsPollingAcrossRestarts()
+    {
+        var directory = Directory.CreateTempSubdirectory("fm27-recovery-unsupported-");
+        var game = new FakeGame
+        {
+            WriteResult = new GameActionApplyResult
+            {
+                Submitted = true, ObservedStatus = VerificationStatus.Unverified, Message = "Awaiting confirmation",
+                ReadbackBefore = "draft League [2]", ReadbackAfter = "native draft",
+                Evidence = JsonSerializer.SerializeToElement(new { competition = "League" })
+            },
+            ReadbackResult = new GameActionApplyResult
+            {
+                ReadbackUnsupported = true, ObservedStatus = VerificationStatus.Unverified,
+                Message = "Generic message must not replace the native evidence."
+            }
+        };
+        game.LeaveMatch();
+        var scope = new string('a', 32);
+        var full = scope + ".reg";
+        void Check(JsonElement receipt, string source)
+        {
+            Assert.Empty(RecoveryRead(receipt, "Unverified", "verify_in_game", "get_game_flow_state").EnumerateObject());
+            Assert.Equal(full, receipt.GetProperty("requestId").GetString());
+            Assert.Equal(source, receipt.GetProperty("receiptSource").GetString());
+            Assert.False(receipt.GetProperty("canRecheck").GetBoolean());
+            var step = Assert.Single(receipt.GetProperty("steps").EnumerateArray());
+            Assert.True(step.GetProperty("submittedToGame").GetBoolean());
+            Assert.True(step.GetProperty("readbackUnsupported").GetBoolean());
+            Assert.Equal("Awaiting confirmation", step.GetProperty("message").GetString());
+            Assert.Equal("native draft", step.GetProperty("readbackAfter").GetString());
+            Assert.Equal("League", step.GetProperty("evidence").GetProperty("competition").GetString());
+            Assert.Equal(1, game.Readbacks);
+            Assert.Equal(1, game.Submissions);
+        }
+        try
+        {
+            await RecoverySession(game, directory.FullName, async client =>
+            {
+                await client.ToolAsync("set_autonomy_policy", new { policy = "full_auto", request_scope = scope });
+                var original = await client.ToolAsync("propose_registration_and_numbers", new
+                {
+                    section = "registration", operation = "confirm", expected_competition = "League",
+                    title = "League", rationale = "Test", request_id = "reg"
+                });
+                Assert.Equal("Unverified", Status(original));
+                Check(await client.ToolAsync("check_proposal", new { request_id = "reg", timeout_seconds = 25 }), "cached");
+                Check(await client.ToolAsync("check_proposal", new { request_id = full }), "cached");
+            });
+            await RecoverySession(game, directory.FullName, async client =>
+            {
+                var cached = await client.ToolAsync("check_proposal", new { request_id = full, timeout_seconds = 25 });
+                Assert.True(cached.GetProperty("journalReplay").GetBoolean());
+                Check(cached, "journal");
+            });
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task PendingObservationKeepsBothGenerationsAndPointsToTheContractPanel()
+    {
+        var directory = Directory.CreateTempSubdirectory("fm27-recovery-contract-");
+        var game = new FakeGame
+        {
+            WriteResult = new GameActionApplyResult
+            {
+                Submitted = true, ObservedStatus = VerificationStatus.PendingInGame, Message = "Opening",
+                ReadbackAfter = "initial", Evidence = JsonSerializer.SerializeToElement(new { stage = "opening" })
+            },
+            ReadbackResult = new GameActionApplyResult
+            {
+                ObservedStatus = VerificationStatus.PendingInGame, Message = "Pending",
+                ReadbackAfter = "current", Evidence = JsonSerializer.SerializeToElement(new { stage = "pending" })
+            }
+        };
+        game.LeaveMatch();
+        try
+        {
+            await RecoverySession(game, directory.FullName, async client =>
+            {
+                await client.ToolAsync("set_autonomy_policy", new { policy = "full_auto" });
+                var original = await client.ToolAsync("propose_contract_offer", new
+                {
+                    operation = "start_renewal", player_id = 7, player_name = "Test Player",
+                    title = "Renewal", rationale = "Test", request_id = "renewal"
+                });
+                Assert.Equal("PendingInGame", Status(original));
+                var read = await client.ToolAsync("check_proposal", new { request_id = "renewal", timeout_seconds = 25 });
+                var args = RecoveryRead(read, "PendingInGame", "verify_in_game", "get_transfers_and_contracts");
+                Assert.Equal("contract_negotiation", args.GetProperty("section").GetString());
+                Assert.False(args.GetProperty("allow_navigation").GetBoolean());
+                Assert.Equal("recheck", read.GetProperty("receiptSource").GetString());
+                var step = Assert.Single(read.GetProperty("steps").EnumerateArray());
+                Assert.Equal("Opening", step.GetProperty("initialMessage").GetString());
+                Assert.Equal("Pending", step.GetProperty("message").GetString());
+                Assert.Equal("initial", step.GetProperty("initialReadbackAfter").GetString());
+                Assert.Equal("current", step.GetProperty("readbackAfter").GetString());
+                Assert.Equal("opening", step.GetProperty("initialEvidence").GetProperty("stage").GetString());
+                Assert.Equal("pending", step.GetProperty("evidence").GetProperty("stage").GetString());
+                Assert.True(step.GetProperty("submittedToGame").GetBoolean());
+                Assert.Equal(1, game.Readbacks);
+                Assert.Equal(1, game.Submissions);
+            });
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task BlockedOrPartiallyAppliedWritesDoNotPromptAutomaticContinuation()
+    {
+        var directory = Directory.CreateTempSubdirectory("fm27-recovery-no-op-");
+        var game = new FakeGame
+        {
+            WriteResult = new GameActionApplyResult
+            {
+                Submitted = false, ObservedStatus = VerificationStatus.PendingInGame, NextAction = "respond_dialog"
+            }
+        };
+        game.LeaveMatch();
+        try
+        {
+            await RecoverySession(game, directory.FullName, async client =>
+            {
+                await client.ToolAsync("set_autonomy_policy", new { policy = "full_auto" });
+                var blocked = await client.ToolAsync("propose_contract_offer", new
+                {
+                    operation = "start_renewal", player_id = 7, player_name = "Test Player",
+                    title = "Renewal", rationale = "Test", request_id = "blocked"
+                });
+                Assert.Empty(RecoveryRead(blocked, "Rejected", "verify_in_game", "get_game_flow_state").EnumerateObject());
+                Assert.False(blocked.GetProperty("canRecheck").GetBoolean());
+                Assert.Equal(0, blocked.GetProperty("completedSteps").GetInt32());
+                Assert.Equal("notApplied", blocked.GetProperty("steps")[0].GetProperty("verification").GetString());
+                Assert.False(blocked.GetProperty("steps")[0].GetProperty("submittedToGame").GetBoolean());
+                game.WriteResult = new GameActionApplyResult
+                {
+                    Submitted = false, ObservedStatus = VerificationStatus.Applied, AlreadyConfigured = true
+                };
+                var partial = await client.ToolAsync("propose_batch", new
+                {
+                    request_id = "batch", title = "Batch", rationale = "Check remaining steps",
+                    items = new object[]
+                    {
+                        new { tool = "propose_tactic_change", arguments = new { operation = "set_team_instruction", instruction_id = 9, option_id = 1 } },
+                        new { tool = "propose_set_pieces_and_roles", arguments = new { section = "routine", kind = "corner", operation = "set_delivery", delivery = "out" } }
+                    }
+                });
+                RecoveryRead(partial, "PartialStopped", "verify_in_game", "get_game_flow_state");
+                Assert.Equal(2, partial.GetProperty("totalSteps").GetInt32());
+                var step = Assert.Single(partial.GetProperty("steps").EnumerateArray());
+                Assert.True(step.GetProperty("alreadyConfigured").GetBoolean());
+                Assert.False(step.GetProperty("submittedToGame").GetBoolean());
+                var final = await client.ToolAsync("check_proposal", new { request_id = "batch", timeout_seconds = 25 });
+                Assert.Equal("cached", final.GetProperty("receiptSource").GetString());
+                RecoveryRead(final, "PartialStopped", "verify_in_game", "get_game_flow_state");
+                Assert.Equal(2, game.Submissions);
+                Assert.Equal(0, game.Readbacks);
+            });
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task ADirectActionLookupIsHistoryAndNeverReplaysAnUnverifiedCommand()
+    {
+        var directory = Directory.CreateTempSubdirectory("fm27-recovery-direct-");
+        var game = new FakeGame
+        {
+            WriteResult = new GameActionApplyResult
+            {
+                Submitted = true, ObservedStatus = VerificationStatus.Unverified,
+                NextAction = "respond_dialog", Verification = "pending", ReadbackUnsupported = true
+            }
+        };
+        game.LeaveMatch();
+        try
+        {
+            await RecoverySession(game, directory.FullName, async client =>
+            {
+                await client.ToolAsync("set_autonomy_policy", new { policy = "full_auto" });
+                var cases = new (string Name, object Args, string Read)[]
+                {
+                    ("advance_game", new { request_id = "day" }, "get_game_flow_state"),
+                    ("respond_inbox_message", new { request_id = "mail", message_id = "3", action_id = "Monthly" }, "get_game_flow_state"),
+                    ("respond_conversation", new { request_id = "talk", action = "reply", option_index = 1 }, "get_active_conversation"),
+                    ("manage_shortlist_and_scouting", new { request_id = "scout", operation = "scout_player", player_id = 7 }, "get_inbox"),
+                    ("manage_save_game", new { request_id = "save", operation = "save" }, "manage_save_game")
+                };
+                foreach (var (name, args, read) in cases)
+                {
+                    var live = await client.ToolAsync(name, args);
+                    Assert.Equal("execution", live.GetProperty("receiptSource").GetString());
+                    var query = RecoveryRead(live, "Unverified", "verify_in_game", read);
+                    if (read == "manage_save_game") Assert.Equal("list", query.GetProperty("operation").GetString());
+                    if (read == "get_inbox") Assert.False(query.GetProperty("allow_navigation").GetBoolean());
+                    var cached = await client.ToolAsync("check_proposal", new { request_id = live.GetProperty("requestId").GetString() });
+                    Assert.Equal("cached", cached.GetProperty("receiptSource").GetString());
+                    Assert.Equal(name, cached.GetProperty("requestTool").GetString());
+                    Assert.True(cached.GetProperty("submitted").GetBoolean());
+                    Assert.Equal("pending", cached.GetProperty("verification").GetString());
+                    Assert.False(cached.GetProperty("canRecheck").GetBoolean());
+                    RecoveryRead(cached, "Unverified", "verify_in_game", read);
+                }
+                game.WriteResult = game.WriteResult! with
+                {
+                    Details = JsonSerializer.SerializeToElement(new { id = 7, requested = "scout_player", reason = "dialogOpen" }),
+                    NextAction = "get_game_flow_state"
+                };
+                var pending = await client.ToolAsync("manage_shortlist_and_scouting",
+                    new { request_id = "cost", operation = "scout_player", player_id = 7 });
+                RecoveryRead(pending, "Unverified", "verify_in_game", "get_game_flow_state");
+                var history = await client.ToolAsync("check_proposal", new { request_id = "cost" });
+                RecoveryRead(history, "Unverified", "verify_in_game", "get_game_flow_state");
+                Assert.Equal(cases.Length + 1, game.Submissions);
+                Assert.Equal(0, game.Readbacks);
+            });
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task RecheckPartialBatchObservesOnlySubmittedStepWithoutStartingRemainder()
+    {
+        var directory = Directory.CreateTempSubdirectory("fm27-recovery-partial-");
+        var game = new FakeGame
+        {
+            WriteResult = new GameActionApplyResult
+                { Submitted = true, ObservedStatus = VerificationStatus.PendingInGame, Message = "Pending" },
+            ReadbackResult = new GameActionApplyResult { ObservedStatus = VerificationStatus.Applied, Message = "Observed" }
+        };
+        game.LeaveMatch();
+        try
+        {
+            await RecoverySession(game, directory.FullName, async client =>
+            {
+                await client.ToolAsync("set_autonomy_policy", new { policy = "full_auto" });
+                var partial = await client.ToolAsync("propose_batch", new
+                {
+                    request_id = "pending", title = "Batch", rationale = "Check remaining steps",
+                    items = new object[]
+                    {
+                        new { tool = "propose_tactic_change", arguments = new { operation = "set_team_instruction", instruction_id = 9, option_id = 1 } },
+                        new { tool = "propose_set_pieces_and_roles", arguments = new { section = "routine", kind = "corner", operation = "set_delivery", delivery = "out" } }
+                    }
+                });
+                var args = RecoveryRead(partial, "PartialStopped", "check_receipt", "check_proposal");
+                Assert.True(partial.GetProperty("canRecheck").GetBoolean());
+                var read = await client.ToolAsync("check_proposal", args);
+                Assert.Equal("PartialStopped", Status(read));
+                Assert.Equal("recheck", read.GetProperty("receiptSource").GetString());
+                Assert.False(read.GetProperty("canRecheck").GetBoolean());
+                Assert.Equal(2, read.GetProperty("totalSteps").GetInt32());
+                var step = Assert.Single(read.GetProperty("steps").EnumerateArray());
+                Assert.True(step.GetProperty("submittedToGame").GetBoolean());
+                Assert.Equal("Applied", Status(step));
+                Assert.Equal("Pending", step.GetProperty("initialMessage").GetString());
+                var again = await client.ToolAsync("check_proposal", new { request_id = "pending", timeout_seconds = 25 });
+                Assert.Equal("cached", again.GetProperty("receiptSource").GetString());
+                Assert.Equal(1, game.Submissions);
+                Assert.Equal(1, game.Readbacks);
+            });
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(VerificationStatus.Unverified, "unknown", false, false, "heldForReview")]
+    [InlineData(VerificationStatus.PendingInGame, "stagedInTactics", false, false, "heldForReview")]
+    [InlineData(VerificationStatus.PendingInGame, "unknown", false, false, "heldForReview")]
+    [InlineData(VerificationStatus.PendingInGame, "pendingInMatch", true, false, "resumeUnconfirmed")]
+    [InlineData(VerificationStatus.PendingInGame, "pendingInMatch", false, false, "resumed")]
+    [InlineData(VerificationStatus.Applied, "onPitch", false, false, "resumed")]
+    [InlineData(VerificationStatus.Applied, "onPitch", false, true, null)]
+    public async Task LivePauseWaitsForVerifiedSubstitutionWithoutClosingDraft(VerificationStatus status,
+        string stage, bool panel, bool alreadyPaused, string? disposition)
+    {
+        var directory = Directory.CreateTempSubdirectory("fm27-recovery-match-");
+        var game = new FakeGame
+        {
+            WriteResult = new GameActionApplyResult
+            {
+                Submitted = true, ObservedStatus = status, Evidence = JsonSerializer.SerializeToElement(new { stage })
+            },
+            ReadbackResult = new GameActionApplyResult { ObservedStatus = VerificationStatus.Applied },
+            ShowTacticsPanel = panel
+        };
+        game.StartLiveSubstitution(alreadyPaused);
+        try
+        {
+            await RecoverySession(game, directory.FullName, async client =>
+            {
+                await client.ToolAsync("set_autonomy_policy", new { policy = "full_auto" });
+                var result = await client.ToolAsync("propose_match_substitution", new
+                {
+                    slot_index = 3, off_player_id = 1, on_player_id = 2, rationale = "Fixture", request_id = "sub"
+                });
+                Assert.Equal(status.ToString(), Status(result));
+                Assert.Equal(disposition, result.GetProperty("matchPauseOutcome").GetString());
+                if (status != VerificationStatus.Applied)
+                {
+                    RecoveryRead(result, status.ToString(), "verify_in_game", "get_match_day_flow");
+                    Assert.Contains(disposition == "resumed" ? "stoppage" : "manually",
+                        result.GetProperty("matchFlowAdvice").GetString());
+                    var read = await client.ToolAsync("check_proposal", new { request_id = "sub", timeout_seconds = 25 });
+                    Assert.Equal("Applied", Status(read));
+                    Assert.Equal(1, game.Readbacks);
+                }
+                Assert.Equal(disposition == "resumed" ? 1 : 0, game.ResumeAttempts);
+                Assert.Equal((alreadyPaused ? 1 : 2) + game.ResumeAttempts, game.Submissions);
             });
         }
         finally { directory.Delete(recursive: true); }

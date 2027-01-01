@@ -69,67 +69,19 @@ internal static class NativeSquadAvailability
             $"Could not confirm {playerName}: {path}. Inspect availability without a path. Do not resubmit.");
     }
 
-    private static async Task<Menu?> VisitAsync(int playerId, string? path,
-        Action<MenuDescription.Entry>? invoke, CancellationToken ct)
-    {
-        Menu? empty = null;
-        for (var index = 0; index < 6; index++)
+    private static Task<Menu?> VisitAsync(int playerId, string? path,
+        Action<MenuDescription.Entry>? invoke, CancellationToken ct) =>
+        NativeContextMenuHelper.VisitVerifiedPersonMenuAsync<Menu>(playerId, entries =>
         {
-            IntPtr? target = null;
-            // Navigation may finish before the new profile binds its first person menu.
-            for (var wait = 0; wait < (index == 0 ? 12 : 1); wait++)
-            {
-                if (wait > 0) await Task.Delay(250, ct);
-                target = await MainThreadDispatcher.RunAsync(() =>
-                {
-                    var menu = NativeContextMenuHelper.FindPersonMenusOnMainThread(playerId).ElementAtOrDefault(index);
-                    if (menu is null) return (IntPtr?)null;
-                    NativeContextMenuHelper.CloseMenu();
-                    return NativeContextMenuHelper.TryOpenMenu(menu, verifiedRecord: true) ? menu.Pointer : IntPtr.Zero;
-                }, ct);
-                if (target.HasValue) break;
-            }
-            if (target is null) break;
-            if (target == IntPtr.Zero) continue;
-            try
-            {
-                for (var poll = 0; poll < 4; poll++)
-                {
-                    await Task.Delay(poll == 0 ? 350 : 200, ct);
-                    var result = await MainThreadDispatcher.RunAsync(() =>
-                    {
-                        if (NativeContextMenuHelper.GetSubsystem()?.m_popupContext?.Target?.Pointer != target ||
-                            !NativeContextMenuHelper.TryReadOpenMenuEntries(out var entries))
-                            return null;
-                        var items = entries.Where(e => e.Action == SquadAvailabilityRules.Action &&
-                            e.RawEntry.Kind == MenuDescription.EntryKind.Item).ToArray();
-                        if (items.Length == 0 && !entries.Any(e => e.Action == "PersonChangePlayersClubSquad"))
-                            return null;
-                        // A recycled UI element can still have the same pointer. Require the current
-                        // person binding on inspection and readback as well as immediately before a click.
-                        if (!NativeContextMenuHelper.FindPersonMenusOnMainThread(playerId).Any(m => m.Pointer == target))
-                            return null;
-                        var options = items.Select(e => new AvailabilityOption(e.Path, e.Enabled,
-                            (e.RawEntry.Flags & MenuDescription.EntryFlags.Selected) != 0)).ToArray();
-                        var decision = SquadAvailabilityRules.Decide(options, path);
-                        if (decision == AvailabilityDecision.Select && invoke is not null)
-                            invoke(items.Single(e => e.Path == path).RawEntry);
-                        return new Menu(options, decision);
-                    }, ct);
-                    if (result is null) continue;
-                    if (result.Options.Length != 0) return result;
-                    empty = result;
-                }
-            }
-            finally
-            {
-                await MainThreadDispatcher.RunAsync(() =>
-                {
-                    if (NativeContextMenuHelper.GetSubsystem()?.m_popupContext?.Target?.Pointer == target)
-                        NativeContextMenuHelper.CloseMenu();
-                });
-            }
-        }
-        return empty;
-    }
+            var items = entries.Where(e => e.Action == SquadAvailabilityRules.Action &&
+                e.RawEntry.Kind == MenuDescription.EntryKind.Item).ToArray();
+            if (items.Length == 0 && !entries.Any(e => e.Action == "PersonChangePlayersClubSquad"))
+                return null;
+            var options = items.Select(e => new AvailabilityOption(e.Path, e.Enabled,
+                (e.RawEntry.Flags & MenuDescription.EntryFlags.Selected) != 0)).ToArray();
+            var decision = SquadAvailabilityRules.Decide(options, path);
+            if (decision == AvailabilityDecision.Select && invoke is not null)
+                invoke(items.Single(e => e.Path == path).RawEntry);
+            return new Menu(options, decision);
+        }, menu => menu.Options.Length != 0, ct);
 }

@@ -1,0 +1,492 @@
+"""Evidence required before dispatching a successor. No RPCs and no retries."""
+
+import json
+import re
+from datetime import date
+
+from dispatch_proof import require, unpack
+from dispatch_receipts import (
+    is_direct_write,
+    lookup_matches,
+    scoped_request,
+    wholly_applied,
+)
+
+PREFIX = "mcp__fm27__"
+
+
+def scout_confirmed(request, following, scope, branch):
+    """The original player menu and its single matching cost confirmation."""
+    args, reply = request
+    if len(following) != 2:
+        return False
+    (read, _, observed), (answer, action, accepted) = following
+    before = observed.get("data") or {}
+    dialog = before.get("activeDialog") or {}
+    after = accepted.get("flowState") or {}
+    details = reply.get("details") or {}
+    label, player = args.get("player_name"), args.get("player_id")
+    key = scoped_request(scope, action)
+    return (
+        args.get("operation") == details.get("requested") == "scout_player"
+        and type(player) is int
+        and player > 0
+        and details.get("id") == player
+        and "[PersonScoutPlayersClub]" in str(reply.get("message"))
+        and isinstance(label, str)
+        and label.strip()
+        and reply.get("submitted") is True
+        and reply.get("requestSaveBranchKey") == branch
+        and read == "get_game_flow_state"
+        and observed.get("ok") is True
+        and observed.get("transient") is False
+        and before.get("isLoaded") is True
+        and before.get("stage") == "Dialog"
+        and dialog.get("isOpen") is True
+        and dialog.get("title") == action.get("expected_title") == "考察球员"
+        and dialog.get("dialogKey")
+        and dialog["dialogKey"] == action.get("expected_dialog_key")
+        and dialog.get("primaryLabel") == "是"
+        and dialog.get("buttons") == ["是", "否"]
+        and str(dialog.get("body")).startswith(f"让球探组考察{label}?")
+        and answer == "respond_dialog"
+        and action.get("action") == "primary"
+        and key
+        and key == accepted.get("requestId")
+        and key != reply.get("requestId")
+        and accepted.get("requestSaveBranchKey") == branch
+        and accepted.get("ok") is True
+        and accepted.get("submitted") is True
+        and accepted.get("status") == "Applied"
+        and accepted.get("readbackAfter") == "Closed"
+        and accepted.get("readbackBefore")
+        == f"考察球员 (body={dialog['body']}, buttons=是/否)"
+        and before.get("saveBranchKey") == after.get("saveBranchKey") == branch
+        and before.get("clubName")
+        and before["clubName"] == after.get("clubName")
+        and before.get("currentDate")
+        and before["currentDate"] == after.get("currentDate")
+        and after.get("isLoaded") is True
+        and after.get("stage") == "Daily"
+        and not after.get("activeDialog")
+    )
+
+
+def handled_messages(args, result, following, scope, branch):
+    """Continue stopped at mail. Prove where the next action actually started."""
+    flow = result.get("flowState") or {}
+    day = flow.get("currentDate")
+    if not (
+        args.get("mode") in ("step", "until_match", "until_date")
+        and result.get("ok") is False
+        and result.get("submitted") is True
+        and result.get("daysElapsed") == 0
+        and result.get("requestSaveBranchKey") == branch
+        and flow.get("isLoaded") is True
+        and flow.get("clubName")
+        and day
+        and flow.get("stage") == "Daily"
+        and flow.get("continueState") == "Messages"
+        and flow.get("saveBranchKey") == branch
+        and all(
+            flow.get(k) is False for k in ("isDuringMatch", "isProcessing", "isSaving")
+        )
+        and not flow.get("activeDialog")
+        and result.get("readbackBefore") == f"{day} (Messages)"
+        and result.get("readbackAfter") == f"{day} (Daily / Messages)"
+    ):
+        return False
+    for name, params, reply in following:
+        if params.get("allow_navigation") is True:
+            return False
+        if name == "get_game_flow_state":
+            current = reply.get("data") or {}
+            # A settled game on the same day with the mail barrier gone is
+            # independent evidence. This does not imply the date target was met.
+            return (
+                reply.get("ok") is True
+                and reply.get("transient") is False
+                and current.get("saveBranchKey") == branch
+                and current.get("clubName") == flow["clubName"]
+                and current.get("currentDate") == day
+                and current.get("isLoaded") is True
+                and current.get("stage") == "Daily"
+                and current.get("continueState") == "CanContinue"
+                and current.get("canContinue") is True
+                and current.get("blockers") == []
+                and current.get("mustRespondCount")
+                == current.get("unreadInboxCount")
+                == 0
+                and all(
+                    current.get(k) is False
+                    for k in ("isSaving", "isProcessing", "isDuringMatch")
+                )
+                and not current.get("activeDialog")
+                and not current.get("activeConversationType")
+            )
+        if name == "get_inbox":
+            continue
+        after = reply.get("flowState") or {}
+        rid = scoped_request(scope, params)
+        if not (
+            name == "advance_game"
+            and params.get("mode") == args["mode"]
+            and (
+                args["mode"] != "until_date"
+                or (
+                    args.get("target_date")
+                    and args["target_date"]
+                    == params.get("target_date")
+                    == after.get("currentDate")
+                    and reply.get("targetReached") is True
+                )
+            )
+            and rid
+            and rid != result.get("requestId")
+            and reply.get("requestId") == rid
+            and reply.get("ok") is True
+            and reply.get("status") == "Applied"
+            and reply.get("submitted") is True
+            and reply.get("requestSaveBranchKey") == branch
+            and reply.get("readbackBefore")
+            in (f"{day} (CanContinue)", f"{day} (Fixtures)")
+            and after.get("clubName") == flow["clubName"]
+            and after.get("saveBranchKey") == branch
+            and after.get("isLoaded") is True
+            and after.get("currentDate")
+            and type(reply.get("daysElapsed")) is int
+            and (
+                reply["daysElapsed"] > 0
+                or (
+                    reply["daysElapsed"] == 0
+                    and args["mode"] == "until_match"
+                    and after.get("stage") == "MatchDay"
+                    and after.get("continueState") == "Tactics"
+                    and reply.get("targetReached") is True
+                )
+            )
+        ):
+            return False
+        return (
+            date.fromisoformat(after["currentDate"]) - date.fromisoformat(day)
+        ).days == reply["daysElapsed"]
+    return False
+
+
+def no_match_effect(result):
+    return (
+        result.get("ok") is False
+        and result.get("reason") == "match_changed"
+        and result.get("matchId")
+        and result.get("triggered") is False
+        and result.get("pausedByTrigger") is False
+        and result.get("resumedBeforeWait") is False
+        and result.get("isDuringMatch") is False
+        and result.get("submitted") is not True
+    )
+
+
+def schema_refusal(tool, args, result):
+    """Only a complete client-side argument error proves that the RPC was not sent."""
+    return result.keys() == {"error"} and any(
+        re.fullmatch(
+            re.escape(
+                f"{param}: not a parameter of {PREFIX}{tool}. The tool was NOT invoked. Valid parameters: "
+            )
+            + r"[a-z_0-9, ]+\.",
+            str(result["error"]),
+        )
+        for param in args
+    )
+
+
+def paired_actions(messages):
+    """Keep write boundaries even when Hermes compacted unrelated observation text."""
+    calls, seen = {}, set()
+    for row in messages:
+        if row["role"] == "assistant":
+            for item in json.loads(row["tool_calls"] or "[]"):
+                fn = item["function"]
+                if not fn["name"].startswith(PREFIX):
+                    continue
+                tool = fn["name"][len(PREFIX) :]
+                args = fn.get("arguments", {})
+                if isinstance(args, str):
+                    args = json.loads(args)
+                require(isinstance(args, dict), "游戏操作参数不完整。")
+                key = item.get("id")
+                require(key is not None and key not in seen, "游戏调用编号缺失或重复。")
+                seen.add(key)
+                write = (
+                    tool.startswith("propose_")
+                    or tool in ("confirm_proposal", "cancel_proposal")
+                    or is_direct_write(tool, args)
+                )
+                important = write or tool == "report_issue"
+                if important:
+                    require(
+                        not any(v[2] for v in calls.values()),
+                        "存在并行或缺少回执的游戏写入。",
+                    )
+                calls[key] = (tool, args, important)
+            continue
+        pair = calls.pop(row["tool_call_id"], None)
+        if not pair:
+            # Status and save provenance are independently checked by verify_round.
+            tool = row["tool_name"].removeprefix(PREFIX)
+            require(
+                tool.startswith(("get_", "list_", "search_")), "游戏回执缺少对应操作。"
+            )
+            continue
+        tool, args, important = pair
+        require(row["tool_name"] == PREFIX + tool, "游戏调用与回执工具不符。")
+        result = {}
+        if important or tool in ("check_proposal", "get_game_flow_state"):
+            try:
+                result = unpack(row["content"] or "")
+            except (ValueError, TypeError, AttributeError, IndexError):
+                pass
+            if not isinstance(result, dict):
+                result = {}
+            require(result or not important, f"{tool} 回执不完整，须查原请求。")
+        yield tool, args, result
+    for tool, _, important in calls.values():
+        require(not important, f"{tool} 尚无回执，禁止重发。")
+
+
+def verified_timeout(tool, rid, scope, branch, following):
+    """A timeout is safe only with the full result before the next mutation."""
+    for name, args, receipt in following:
+        if name == "check_proposal":
+            if receipt.get("requestId") != rid or receipt.get("status") in (
+                "Queued",
+                "Processing",
+            ):
+                continue
+            return lookup_matches(
+                args, receipt, scope, branch, tool, receipt.get("proposalId"), rid
+            ) and wholly_applied(receipt)
+        if (
+            is_direct_write(name, args)
+            or name.startswith("propose_")
+            or name in ("cancel_proposal", "confirm_proposal")
+        ):
+            break
+    return False
+
+
+def confirmed_steps(result):
+    """Pending and applied proposals must account for every step of the batch."""
+    steps = result.get("steps")
+    return (
+        isinstance(steps, list)
+        and bool(steps)
+        and result.get("totalSteps") == result.get("completedSteps") == len(steps)
+        and result.get("firstFailedStep") is None
+        and all(
+            isinstance(step, dict)
+            and (
+                step.get("status") == "Applied"
+                or (
+                    step.get("status") == "PendingInGame"
+                    and step.get("submittedToGame") is True
+                )
+            )
+            for step in steps
+        )
+        and (result.get("status") == "PendingInGame")
+        == any(step["status"] == "PendingInGame" for step in steps)
+    )
+
+
+def verify_completed_writes(messages, request, branch, final_branch):
+    """Settlement is independent of bug reporting. Never infer a write from a later save."""
+    scope = (
+        request[-32:] if re.fullmatch("fm27-site-[a-f0-9]{32}", request or "") else None
+    )
+    pending = {}
+    requests = {}
+    actions = list(paired_actions(messages))
+    last_save = max(
+        (
+            i
+            for i, (name, params, _) in enumerate(actions)
+            if name == "manage_save_game" and params.get("operation") == "save"
+        ),
+        default=len(actions),
+    )
+    for index, (tool, args, result) in enumerate(actions):
+        status = result.get("status")
+        pid = result.get("proposalId")
+        if status == "Busy":
+            require(
+                not result.get("submitted") and not result.get("steps"),
+                "忙碌回执存在提交记录。",
+            )
+            # This ID belongs to the blocker. It cannot identify the calling operation.
+            continue
+        if tool == "check_proposal":
+            if pid not in pending or status in ("Processing", "Queued"):
+                continue
+            name, rid, original = pending[pid]
+            require(
+                lookup_matches(args, result, scope, original, name, pid, rid)
+                and status
+                in (
+                    "Applied",
+                    "PendingInGame",
+                    "Unverified",
+                    "Rejected",
+                    "Cancelled",
+                    "Failed",
+                    "PartialStopped",
+                )
+                and result.get("ok")
+                is (status in ("Applied", "PendingInGame", "Cancelled"))
+                and (
+                    status not in ("Applied", "PendingInGame")
+                    or confirmed_steps(result)
+                ),
+                f"{name} 查询身份或执行结果不符，须核实原提案。",
+            )
+            del pending[pid]
+            continue
+        if tool == "manage_save_game" and args.get("operation") == "save":
+            require(not pending, "正式保存时还有未取得执行结果的提案。")
+            if scope and "request_id" in args:
+                key = scoped_request(scope, args)
+                require(
+                    key and result.get("requestId") == key and key not in requests,
+                    "正式保存请求号不符或重复。",
+                )
+                requests[key] = (tool, args)
+            continue
+        proposal = tool.startswith("propose_") or tool in (
+            "confirm_proposal",
+            "cancel_proposal",
+        )
+        if not (proposal or is_direct_write(tool, args)):
+            continue
+        if schema_refusal(tool, args, result) or (
+            tool == "wait_for_match_event" and no_match_effect(result)
+        ):
+            continue
+        rid = scoped_request(scope, args)
+        recorded = result.get("requestId")
+        actual = result.get("requestSaveBranchKey") or result.get("saveBranchKey")
+        if (
+            tool.startswith("propose_")
+            and rid
+            and not status
+            and result.keys() == {"error"}
+            and str(result["error"]).startswith("MCP call failed: TimeoutError")
+        ):
+            require(
+                index < last_save
+                and rid not in requests
+                and verified_timeout(tool, rid, scope, branch, actions[index + 1 :]),
+                f"{tool} 超时且未核实全部步骤，须查原请求。",
+            )
+            requests[rid] = (tool, args)
+            continue
+        if recorded:
+            require(
+                rid == recorded
+                and actual in (branch, final_branch)
+                and result.get("saveBranchKey", actual) == actual
+                and result.get("requestTool", tool) == tool,
+                f"{tool} 请求号或分支不符。",
+            )
+            require(
+                recorded not in requests or requests[recorded] == (tool, args),
+                "同一请求号对应不同游戏操作。",
+            )
+            requests[recorded] = (tool, args)
+        require(
+            result.get("reason") != "RequestIdConflict",
+            "游戏请求号发生冲突，请核对原操作。",
+        )
+        if status in ("Processing", "Queued"):
+            require(
+                proposal
+                and pid
+                and pid not in pending
+                and rid
+                and rid == recorded
+                and result.get("ok") is True
+                and actual,
+                f"{tool} 缺少可查的提案编号或请求号。",
+            )
+            pending[pid] = (tool, rid, actual)
+        require(
+            status
+            in (
+                "Processing",
+                "Queued",
+                "Applied",
+                "PendingInGame",
+                "Failed",
+                "Rejected",
+                "Cancelled",
+                "Unverified",
+                "PartialStopped",
+            )
+            or (
+                tool == "wait_for_match_event"
+                and result.get("ok") is True
+                and result.get("matchId")
+                and type(result.get("resumedBeforeWait")) is bool
+                and type(result.get("pausedByTrigger")) is bool
+            ),
+            f"{tool} 没有可靠的执行结果，请查原号。",
+        )
+        if proposal and status in ("Applied", "PendingInGame"):
+            require(confirmed_steps(result), f"{tool} 提案步骤不完整或未提交。")
+        if status == "PendingInGame":
+            require(
+                result.get("submitted") is not False,
+                f"{tool} 尚未提交，不能记为游戏待生效。",
+            )
+        if status in ("Applied", "PendingInGame", "Unverified"):
+            require(
+                result.get("ok") is (status != "Unverified"), f"{tool} 回执状态矛盾。"
+            )
+            if "request_id" in args:
+                require(rid and rid == recorded, f"{tool} 缺少原始请求号。")
+        if (
+            status == "Unverified"
+            and not proposal
+            and result.get("submitted") is not False
+        ):
+            require(
+                rid
+                and rid == recorded
+                and (
+                    (
+                        tool == "manage_shortlist_and_scouting"
+                        and scout_confirmed(
+                            (args, result),
+                            actions[index + 1 : index + 3],
+                            scope,
+                            actual,
+                        )
+                    )
+                    or (
+                        tool == "advance_game"
+                        and handled_messages(
+                            args, result, actions[index + 1 :], scope, actual
+                        )
+                    )
+                ),
+                f"{tool} 操作结果待核，禁止重发。请查原请求和游戏实际状态。",
+            )
+        if index > last_save:
+            require(
+                result.get("submitted") is False
+                and status in ("Failed", "Rejected", "Cancelled")
+                and not any(
+                    step.get("submittedToGame") for step in result.get("steps") or []
+                ),
+                f"保存后又有 {tool} 操作，须核实并重新正式保存。",
+            )
+    require(not pending, "本轮还有未取得执行结果的提案，请查原提案号。")

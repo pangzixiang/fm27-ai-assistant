@@ -79,7 +79,8 @@ public sealed class V137TacticBatchAndStatusTests
         var gateway = new CountingGateway { ReadbackStatus = VerificationStatus.Unverified, Unsupported = true };
         var result = await new ActionExecutionEngine(gateway).RecheckUnverifiedAsync(proposal, default, [prior]);
         Assert.Equal(VerificationStatus.Unverified, result.OverallStatus);
-        Assert.Equal(prior, Assert.Single(result.StepOutcomes));
+        Assert.Equal(prior with { ReadbackUnsupported = true, NextAction = kind == AssistantActionKind.InitializeSetPieces
+            ? "get_set_pieces_and_roles" : "get_tactics" }, Assert.Single(result.StepOutcomes));
         var fresh = await new ActionExecutionEngine(new CountingGateway()).RecheckUnverifiedAsync(proposal, default, [prior]);
         Assert.Equal(VerificationStatus.Applied, fresh.OverallStatus);
         Assert.Equal(prior.ReadbackBefore, Assert.Single(fresh.StepOutcomes).ReadbackBefore);

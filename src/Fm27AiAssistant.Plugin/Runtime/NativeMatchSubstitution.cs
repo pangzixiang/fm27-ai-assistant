@@ -21,7 +21,7 @@ internal static class NativeMatchSubstitution
         }
 
         var missing = !snapshot.Match.KickoffLineup.Any(p => p.PlayerId == leaving);
-        var tableResult = await TryTacticsTableAsync(snapshot, leaving, leavingName, incoming, missing ? slot : null, token);
+        var tableResult = await TryTacticsTableAsync(step, snapshot, leaving, leavingName, incoming, missing ? slot : null, token);
         if (tableResult is not null) return tableResult;
         if (missing) return Failure("请在场内战术表的伤员行选择游戏提供的可用替补。");
 
@@ -36,7 +36,7 @@ internal static class NativeMatchSubstitution
                 !GameMatchPlayback.IsInMatchTacticsOverlayOpen(), token);
             if (canOpen && await NativeScreenNavigation.OpenMatchTacticsAsync(token))
             {
-                tableResult = await TryTacticsTableAsync(snapshot, leaving, leavingName, incoming, null, token);
+                tableResult = await TryTacticsTableAsync(step, snapshot, leaving, leavingName, incoming, null, token);
                 if (tableResult is not null) return tableResult;
             }
             return Failure($"未能在场内战术表或比赛底栏确认 {leavingName} 换为 {incoming.Name} 的可用选项，未提交。");
@@ -95,11 +95,25 @@ internal static class NativeMatchSubstitution
 
     internal static GameActionApplyResult Readback(ActionStep step, GameSnapshot snapshot, bool submitted = false)
     {
+        var result = ObserveLineup(step, snapshot, submitted);
+        var source = snapshot.Match.LineupSource;
+        var stage = result.ObservedStatus switch
+        {
+            VerificationStatus.Applied => "onPitch",
+            VerificationStatus.PendingInGame when source != "visible-bar" => "pendingInMatch",
+            _ => "unknown"
+        };
+        return result with { Evidence = ActionReceiptEvidence.Substitution(step, snapshot.Match, source, stage) };
+    }
+
+    private static GameActionApplyResult ObserveLineup(ActionStep step, GameSnapshot snapshot, bool submitted)
+    {
         if (!TryIdentify(step, out var slot, out var leaving, out var entering)) return Unverified(submitted);
         var match = snapshot.Match;
         if (!match.IsDuringMatch) return Unverified(submitted);
         var after = match.KickoffLineup.FirstOrDefault(p => p.SelectionSlotIndex == slot && p.PlayerId == entering);
-        if (match.HasLiveLineupReadback && after is not null && match.KickoffLineup.All(p => p.PlayerId != leaving))
+        if (match.HasBindingLineupReadback && match.HasLiveLineupReadback && match.LineupSource != "visible-bar" &&
+            after is not null && match.KickoffLineup.All(p => p.PlayerId != leaving))
         {
             return new GameActionApplyResult
             {
@@ -110,22 +124,13 @@ internal static class NativeMatchSubstitution
         }
         if (match.LineupSource == "visible-bar")
         {
-            // The visible squad bar has no player ids: confirm by name plus shirt number.
-            var enteringPlayer = snapshot.Squad.FirstOrDefault(p => p.PlayerId == entering)
-                ?? match.Bench.FirstOrDefault(p => p.PlayerId == entering);
-            var leavingPlayer = snapshot.Squad.FirstOrDefault(p => p.PlayerId == leaving)
-                ?? match.Bench.FirstOrDefault(p => p.PlayerId == leaving);
-            var entered = enteringPlayer is not null && match.VisibleStarters.Any(row =>
-                row.ShirtNumber is not null && VisibleMatchReadback.NameMatches(enteringPlayer, row.Name));
-            var stillOnPitch = leavingPlayer is not null && match.VisibleStarters.Any(row =>
-                VisibleMatchReadback.NameMatches(leavingPlayer, row.Name));
-            if (entered && !stillOnPitch)
+            if (VisibleSubstitutionRules.ConfirmedIncoming(snapshot, slot, leaving, entering) is { } visible)
             {
                 return new GameActionApplyResult
                 {
                     Submitted = submitted, ObservedStatus = VerificationStatus.Applied,
-                    Message = $"可见阵容条回读确认 {enteringPlayer!.Name}（#{entering}）已经替换 #{leaving}。",
-                    ReadbackBefore = $"#{leaving}", ReadbackAfter = $"{enteringPlayer!.Name} (#{entering})"
+                    Message = $"可见阵容条核对槽位 {slot}、{visible.SlotLabel}、{visible.ShirtNumber} 号及唯一姓名，确认 {visible.Name}（#{entering}）已经替换 #{leaving}。",
+                    ReadbackBefore = $"#{leaving}", ReadbackAfter = $"{visible.Name} (#{entering})"
                 };
             }
             return PendingVisibleBar(submitted);
@@ -151,7 +156,7 @@ internal static class NativeMatchSubstitution
         return Unverified(submitted);
     }
 
-    private static async Task<GameActionApplyResult?> TryTacticsTableAsync(GameSnapshot snapshot,
+    private static async Task<GameActionApplyResult?> TryTacticsTableAsync(ActionStep step, GameSnapshot snapshot,
         int leavingId, string leaving, PlayerSnapshot incoming, int? missingSlot, CancellationToken token)
     {
         var entering = incoming.Name;
@@ -217,6 +222,7 @@ internal static class NativeMatchSubstitution
             if (staged) return new GameActionApplyResult
             {
                 Submitted = true, ObservedStatus = VerificationStatus.PendingInGame,
+                Evidence = ActionReceiptEvidence.Substitution(step, snapshot.Match, "tacticsTableBeforeChange", "stagedInTactics"),
                 Message = "场内战术表已回读换人，确认战术改变后在比赛中生效。",
                 ReadbackBefore = leaving, ReadbackAfter = entering
             };

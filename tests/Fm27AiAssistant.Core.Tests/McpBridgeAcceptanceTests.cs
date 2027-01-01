@@ -1148,6 +1148,14 @@ public sealed partial class McpBridgeAcceptanceTests
             Assert.Equal(next.GetProperty("requestId").GetString(), lookup.GetProperty("requestId").GetString());
             var replay = await client.ToolAsync("control_match_flow", one with { request_id = policy.request_scope + ".conv-1" });
             Assert.Equal(old.GetProperty("requestId").GetString(), replay.GetProperty("requestId").GetString());
+            var submissions = game.Submissions;
+            var foreign = one with { request_id = policy.request_scope + ".not-reserved" };
+            var refused = await client.ToolAsync("control_match_flow", foreign);
+            RecoveryRead(refused, "Rejected", "verify_scope", "get_status");
+            Assert.Equal("RequestScopeMismatch", refused.GetProperty("reason").GetString());
+            Assert.False(refused.GetProperty("submitted").GetBoolean());
+            Assert.Equal("NotFound", Status(await client.ToolAsync("check_proposal", new { foreign.request_id })));
+            Assert.Equal(submissions, game.Submissions);
             Assert.Equal("False", game.LastKickoffPause);
             var report = new { category = "bug", title = "Fixture", description = "Stop", issue_key = "fixture" };
             var feature = await client.ToolAsync("report_issue", report with { category = "feature_request", issue_key = "feature" });
@@ -1355,6 +1363,25 @@ public sealed partial class McpBridgeAcceptanceTests
                 AvailableTeamTweaks = [new MatchTweakOption { TweakId = "EaseOffPressing", DisplayName = "Ease Off Pressing" }]
             }
         };
+        private bool _simulatePlayback;
+        public int ResumeAttempts { get; private set; }
+        public bool ShowTacticsPanel { get; set; }
+        public void StartLiveSubstitution(bool paused = false)
+        {
+            _simulatePlayback = true;
+            _snapshot = _snapshot with
+            {
+                Match = _snapshot.Match with
+                {
+                    IsPaused = paused, IsPlaying = !paused, HasLiveLineupReadback = true, SubsRemaining = 3,
+                    KickoffLineup = [new PlayerSnapshot { PlayerId = 1, Name = "Off", SelectionSlotIndex = 3 }],
+                    Bench = [new PlayerSnapshot { PlayerId = 2, Name = "On" }]
+                }
+            };
+        }
+        public GameActionApplyResult? WriteResult { get; set; }
+        public GameActionApplyResult? ReadbackResult { get; set; }
+        public int Readbacks { get; private set; }
         private int _submissions;
         private long _eventSeq;
         private readonly List<LiveMatchEventRecord> _events = new();
@@ -1377,7 +1404,8 @@ public sealed partial class McpBridgeAcceptanceTests
             {
                 IsDuringMatch = true, IsMatchDay = true, Phase = "FirstHalf",
                 Readiness = LastKickoffPause == "True" ? "ReadyPaused" : "Playing",
-                IsPaused = LastKickoffPause == "True", Minute = 1
+                IsPaused = _simulatePlayback ? _snapshot.Match.IsPaused : LastKickoffPause == "True", Minute = 1,
+                IsPanelOpen = ShowTacticsPanel, AvailableFlowActions = _snapshot.Match.IsPaused ? ["resume"] : ["pause"]
             });
 
         public void ChangeDate(string date) => _snapshot = _snapshot with { CurrentDate = date };
@@ -1612,6 +1640,14 @@ public sealed partial class McpBridgeAcceptanceTests
                 return new GameActionApplyResult { ObservedStatus = VerificationStatus.Applied };
             }
             Interlocked.Increment(ref _submissions);
+            if (_simulatePlayback && step.Kind == AssistantActionKind.ControlMatchFlow)
+            {
+                var pause = step.Parameters["action"] == "pause";
+                if (!pause) ResumeAttempts++;
+                _snapshot = _snapshot with { Match = _snapshot.Match with { IsPaused = pause, IsPlaying = !pause } };
+                return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied };
+            }
+            if (WriteResult is { } result) return result;
             if (step.Kind == AssistantActionKind.MovePlayerSquad)
                 return new GameActionApplyResult { Submitted = true, ObservedStatus = VerificationStatus.Applied };
             if (step.Kind == AssistantActionKind.ManageStaffAction)
@@ -1641,11 +1677,15 @@ public sealed partial class McpBridgeAcceptanceTests
         }
 
         public Task<GameActionApplyResult> ReadbackStepAsync(ActionStep step, GameSnapshot currentSnapshot,
-            CancellationToken cancellationToken = default) => Task.FromResult(new GameActionApplyResult
+            CancellationToken cancellationToken = default)
         {
-            Message = step.Kind == AssistantActionKind.ManageStaffAction ? "Talks opened only" : "",
-            ObservedStatus = step.Kind == AssistantActionKind.ManageStaffAction || _snapshot.Match.ActiveTeamTweaks.Contains("EaseOffPressing")
-                ? VerificationStatus.Applied : VerificationStatus.PendingInGame
-        });
+            Readbacks++;
+            return Task.FromResult(ReadbackResult ?? new GameActionApplyResult
+            {
+                Message = step.Kind == AssistantActionKind.ManageStaffAction ? "Talks opened only" : "",
+                ObservedStatus = step.Kind == AssistantActionKind.ManageStaffAction || _snapshot.Match.ActiveTeamTweaks.Contains("EaseOffPressing")
+                    ? VerificationStatus.Applied : VerificationStatus.PendingInGame
+            });
+        }
     }
 }

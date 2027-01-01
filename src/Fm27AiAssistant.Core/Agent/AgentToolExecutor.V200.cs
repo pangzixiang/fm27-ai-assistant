@@ -332,7 +332,7 @@ internal sealed partial class AgentToolExecutor
             Parameters = parameters,
             Diff = new ActionDiffItem { Target = title, Field = kind.ToString(), After = title }
         };
-        var outcome = await _gateway.ExecuteStepAsync(step, _header, ct);
+        var outcome = ActionReceiptRules.NormalizeSubmission(await _gateway.ExecuteStepAsync(step, _header, ct));
         var ok = outcome.ObservedStatus is VerificationStatus.Applied or VerificationStatus.PendingInGame;
         var flow = returnFlowState
             ? outcome.FlowState ?? (outcome.FlowStateNeedsRefresh ? null : await _gateway.QueryGameFlowStateAsync(ct))
@@ -342,6 +342,7 @@ internal sealed partial class AgentToolExecutor
             ok,
             status = outcome.ObservedStatus.ToString(),
             outcome.Submitted, outcome.TargetReached, outcome.DaysElapsed, outcome.StopReason,
+            outcome.Verification, outcome.AlreadyConfigured, outcome.ReadbackUnsupported,
             outcome.ChangedSlot, outcome.TeamSubmitted, outcome.NextAction, outcome.Details,
             messageId = parameters.GetValueOrDefault("messageId"),
             outcome.Message,

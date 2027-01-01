@@ -38,6 +38,7 @@ from dispatch_proof import (
     verify_continued_writes,
     verify_round,
 )
+from dispatch_writes import verify_completed_writes
 
 LOG = logging.getLogger("fm27.dispatch")
 LOCK = 272702
@@ -315,6 +316,12 @@ class Dispatcher:
                 with ledger() as db:
                     cursor, boundaries = idle(db, self.chat, row["seq"])
                     evidence = list(receipts(db, row, boundaries))
+                    verify_completed_writes(
+                        round_messages(db, row),
+                        job["request_id"],
+                        job["branch"],
+                        live["branch"],
+                    )
             changed = verify_round(job, live, evidence, self.filename)
         except Blocked as exc:
             if decision in ("pause", "done") and reason:
@@ -397,6 +404,12 @@ class Dispatcher:
                     return
                 cursor, _ = idle(db, self.chat, job["source_seq"])
         if row:
+            if job["admission_id"]:
+                require(
+                    row["admission_id"] == job["admission_id"]
+                    and row["generation"] == job["generation"],
+                    "任务准入或代次已变化，未对其他回合结算。",
+                )
             if not job["admission_id"]:
                 with c.transaction():
                     control(c)
@@ -503,6 +516,9 @@ class Dispatcher:
                 update(c, job, "sending", "正在向原会话提交任务。")
         try:
             notices = active_notices(self.url, job["branch"], previous_notices(c, job))
+        except (RuntimeError, OSError) as exc:
+            raise Waiting("等待游戏工单查询恢复，尚未派发。") from exc
+        try:
             result = send(dict(job, notices=notices))
         except (OSError, UnicodeError):
             result = "uncertain"
