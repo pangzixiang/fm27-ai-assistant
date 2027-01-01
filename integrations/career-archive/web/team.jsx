@@ -24,6 +24,7 @@ import {
 } from "./common";
 import { SavedPlayer, SavedRoster, SaveOffers } from "./save";
 import { TransferLedger } from "./transfer-ledger";
+import { PlayerProfile } from "./profiles";
 import { PlayerToday } from "./coach.jsx";
 import { Operations, Receipts } from "./operations";
 
@@ -411,7 +412,11 @@ export function Player({ d, p }) {
   const apps = new Map(d.appearances.map((x) => [x.attempt, x.minute]));
   const matches = d.matches.filter((m) => apps.has(m.attempt));
   const attributes = Object.entries(last?.attributes || {});
-  const hasProfile = d.today || d.save;
+  const profile =
+    d.playerProfile?.found && String(d.playerProfile.id) === p.id
+      ? d.playerProfile
+      : null;
+  const hasProfile = d.today || d.save || profile;
   if (!snaps.length && !last && !hasProfile && !matches.length)
     return (
       <Panel>
@@ -420,12 +425,22 @@ export function Player({ d, p }) {
     );
   return (
     <>
-      {d.save && <SavedPlayer save={d.save} />}
+      {d.save ? (
+        <SavedPlayer save={d.save}>
+          <PlayerProfile profile={profile} save={d.save} />
+        </SavedPlayer>
+      ) : (
+        profile && (
+          <Panel title={profile.name}>
+            <PlayerProfile profile={profile} />
+          </Panel>
+        )
+      )}
       {d.today && (
         <PlayerToday
           row={d.today}
           board={d.board}
-          showName={d.today.name !== d.save?.player.name}
+          showName={d.today.name !== (d.save?.player.name ?? profile?.name)}
         />
       )}
       {snaps.length > 0 && (

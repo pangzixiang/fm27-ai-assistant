@@ -17,6 +17,7 @@ import coaching
 import evidence
 import goals
 import insights
+import manager_awards
 import recruitment
 import transfers
 from archive import connect, encode, ingest, initialize, key, read_history
@@ -446,18 +447,25 @@ def recover_enrollment(db, src, since, cursor):
         save(db, marker, True)
 
 
-def scoped_mail(db, src, since, start, cursor, scopes, replies=False):
+def scoped_mail(db, src, since, start, cursor, scopes, replies=False, legacy=False):
     """A session must identify an enrolled save before its inbox can supply evidence."""
     rows = src.execute(
         """SELECT id, session_id, tool_name, timestamp, content FROM messages
         WHERE id>? AND id<=? AND timestamp>=? AND role='tool' AND tool_name IN (
         'mcp__fm27__get_status','mcp__fm27__get_game_flow_state','mcp__fm27__advance_game',
-        'mcp__fm27__manage_save_game','mcp__fm27__get_inbox',?) ORDER BY id""",
-        (start, cursor, since, "mcp__fm27__respond_inbox_message" if replies else None),
+        'mcp__fm27__manage_save_game','mcp__fm27__get_inbox',?,?,?) ORDER BY id""",
+        (
+            start, cursor, since,
+            "mcp__fm27__respond_inbox_message" if replies else None,
+            "mcp__fm27__list_inbox_messages" if legacy else None,
+            "mcp__fm27__get_inbox_message" if legacy else None,
+        ),
     )
     for row in rows:
         session = row["session_id"]
         name = row["tool_name"].removeprefix("mcp__fm27__")
+        if legacy and name in ("list_inbox_messages", "get_inbox_message"):
+            name = "get_inbox"
         out = unwrap(row["content"] or "")
         if not isinstance(out, dict):
             scopes.pop(session, None)
@@ -757,6 +765,18 @@ def sync(database, workspace, source):
             transfer_receipts(db, src, since, value(db, "hermes_cursor", 0))
     except Exception:
         logging.getLogger(__name__).exception("FM27 transfer evidence skipped")
+    # Keep historical mail replay independent of the live coaching and transfer cursors.
+    try:
+        with (
+            connect(database) as db,
+            closing(
+                sqlite3.connect(f"file:{source}?mode=ro", uri=True, timeout=3)
+            ) as src,
+        ):
+            src.row_factory = sqlite3.Row
+            manager_awards.sync(db, src, since, value(db, "hermes_cursor", 0), scoped_mail)
+    except Exception:
+        logging.getLogger(__name__).exception("FM27 manager evidence skipped")
     # The brief must never block archival, save receipts or owner goal changes.
     try:
         with connect(database) as db:

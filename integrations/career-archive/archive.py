@@ -75,6 +75,8 @@ KINDS = {
     "result",
     "rewind",
     "squad",
+    "manager_profile",
+    "player_profile",
     "player",
     "standing",
     "competition_table",

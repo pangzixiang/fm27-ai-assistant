@@ -108,6 +108,17 @@ class MCP:
                     for t in self.rpc("tools/list", {})["tools"]
                 }
             props = self.schemas.get(name, {})
+            # Unknown sections can fall back to a different screen on older MCPs.
+            if (
+                name == "get_club_management"
+                and (args or {}).get("section") == "career_profile"
+                and (
+                    "allow_navigation" not in props
+                    or "career_profile" not in props.get("section", {}).get("enum", [])
+                    or ("player_id" in args and "player_id" not in props)
+                )
+            ):
+                return {"unsupported": True}
             if passive and "allow_navigation" in props:
                 args = dict(args or {}, allow_navigation=False)
             elif passive and (
@@ -277,6 +288,198 @@ def idle_daily(flow):
     )
 
 
+PROFILE_ROWS = {
+    "milestones": (
+        ("text", "detail"),
+        ("date", "category", "text", "detail", "club", "otherClub"),
+    ),
+    "jobs": (
+        ("year", "club"),
+        ("year", "club", "league", "position", "awards", "trophies"),
+    ),
+    "wonAwards": (("title",), ("title", "period", "club", "league")),
+    "timeline": (
+        ("title", "subtitle", "description"),
+        ("year", "club", "title", "subtitle", "description"),
+    ),
+    "seasons": (
+        ("year", "club"),
+        ("year", "club", "division", "nation", "transfer", "apps", "goals"),
+    ),
+}
+
+
+def career_profile(read, flow, player_id=None):
+    """Read the current manager or one native squad ID without navigating."""
+    if not ready(flow) or not idle_daily(flow) or not flow.get("saveBranchKey"):
+        raise ValueError("No idle career")
+    args = {"section": "career_profile", "allow_navigation": False}
+    if player_id is not None:
+        if type(player_id) is not int or not 0 < player_id <= 2147483647:
+            raise ValueError("Invalid player ID")
+        args["player_id"] = player_id
+    reply = read("get_club_management", args)
+    if not isinstance(reply, dict):
+        raise TypeError("Missing career reply")
+    if reply.get("unsupported") is True:
+        return None
+    data = reply.get("data")
+    if (
+        not isinstance(data, dict)
+        or any(
+            v.get("error") or v.get("truncated") or v.get("ok") is False
+            for v in (reply, data)
+        )
+        or data.get("found") is not True
+        or data.get("branch") != flow["saveBranchKey"]
+        or data.get("day") != flow["currentDate"]
+        or (player_id is not None and data.get("id") != player_id)
+        or not isinstance(data.get("name"), str)
+        or not data["name"].strip()
+    ):
+        raise ValueError("Unverified career profile")
+    profile = {k: data[k] for k in ("found", "branch", "day", "name")}
+    for k in (
+        "id",
+        "age",
+        "awardCount",
+        "honoursCount",
+        "milestoneCount",
+        "milestoneAwardCount",
+        "milestoneHonoursCount",
+    ):
+        if (v := data.get(k)) is not None:
+            if type(v) is not int or v < 0:
+                raise ValueError("Invalid career count")
+            profile[k] = v
+    for k in (
+        "national",
+        "knownFor",
+        "style",
+        "description",
+        "biography",
+        "biographyStats",
+        "biographyMilestones",
+    ):
+        if (v := data.get(k)) is not None:
+            if not isinstance(v, str):
+                raise ValueError("Invalid career text")
+            profile[k] = v
+    for section, (identity, fields) in PROFILE_ROWS.items():
+        rows, flag = data.get(section), section + "Truncated"
+        if section == "wonAwards" and section not in data and flag not in data:
+            continue
+        # The native reader reports its own list caps explicitly. Preserve them
+        # even when a truncated list is empty. A truncated transport is rejected.
+        if not isinstance(rows, list) or type(data.get(flag)) is not bool:
+            raise ValueError("Missing career list")
+        if (
+            section == "milestones"
+            and not data[flag]
+            and profile.get("milestoneCount", 0) > len(rows)
+        ):
+            raise ValueError("Incomplete career milestones")
+        if rows and (
+            (player_id is not None and section in ("jobs", "timeline", "wonAwards"))
+            or (player_id is None and section == "seasons")
+        ):
+            raise ValueError("Wrong career type")
+        clean = []
+        for row in rows:
+            if (
+                not isinstance(row, dict)
+                or any(
+                    row.get(k) is not None and not isinstance(row[k], str)
+                    for k in fields
+                )
+                or not any((row.get(k) or "").strip() for k in identity)
+            ):
+                raise ValueError("Incomplete career row")
+            if section == "wonAwards" and not (row.get("period") or "").strip():
+                raise ValueError("Missing award period")
+            item = {k: row[k] for k in fields if row.get(k) is not None}
+            if section == "milestones" and row.get("transfer") is not None:
+                if type(row["transfer"]) is not bool:
+                    raise ValueError("Invalid transfer flag")
+                item["transfer"] = row["transfer"]
+            clean.append(item)
+        profile[section], profile[flag] = clean, data[flag]
+    return profile
+
+
+def queue_profiles(cursor, ids):
+    # JSON object keys remain strings after a collector restart. Zero is a new
+    # request, a positive timestamp is its retry, None retires it for the month.
+    for pid in ids:
+        if type(pid) is int and 0 < pid <= 2147483647:
+            cursor["players"].setdefault(str(pid), 0)
+
+
+def profile_cursor(state, flow, snapshot):
+    day = flow["currentDate"]
+    token = key(flow["saveBranchKey"], flow["clubName"], day[:7])
+    if state.get("profiles", {}).get("month") != token:
+        cursor = state["profiles"] = {"month": token, "players": {}}
+        # Bootstrap an already running career even if this month's normal
+        # detail queues have drained. The save supplies IDs only, never content.
+        if (
+            isinstance(snapshot, dict)
+            and isinstance(snapshot.get("players"), list)
+            and snapshot.get("branch") == flow["saveBranchKey"]
+            and snapshot.get("club") == flow["clubName"]
+            and isinstance(snapshot.get("day"), str)
+            and day[:7] == snapshot["day"][:7]
+            and snapshot["day"] <= day
+        ):
+            queue_profiles(
+                cursor,
+                (p.get("id") for p in snapshot["players"] if isinstance(p, dict)),
+            )
+    return state["profiles"]
+
+
+def sample_profile(read, state, flow, record, now):
+    if not idle_daily(flow):
+        return False
+    cursor = state["profiles"]
+    day = flow["currentDate"]
+    if now < cursor.get("unsupportedUntil", 0):
+        return False
+    pid = None
+    if cursor.get("managerDay") == day or (
+        cursor.get("failedDay") == day and now < cursor["managerRetry"]
+    ):
+        # Give existing detail reads the first turn and alternate when both
+        # queues have work. Never add a second read to an idle scheduling slot.
+        details_pending = state.get("players") or state.get("academyQueue")
+        if details_pending and not cursor.get("turn"):
+            return False
+        pid = next(
+            (k for k, v in cursor["players"].items() if v is not None and now >= v),
+            None,
+        )
+        if pid is None:
+            return False
+        cursor["turn"] = False
+    try:
+        profile = career_profile(read, flow, int(pid) if pid else None)
+    except (KeyError, TypeError, ValueError, RuntimeError, OSError):
+        if pid:
+            cursor["players"][pid] = now + 180 if not cursor["players"][pid] else None
+        else:
+            cursor.update(failedDay=day, managerRetry=now + 180)
+        return True
+    if profile is None:
+        cursor["unsupportedUntil"] = now + 300
+    elif pid:
+        record("player_profile", profile)
+        cursor["players"][pid] = None
+    else:
+        record("manager_profile", profile)
+        cursor["managerDay"] = day
+    return True
+
+
 def mentoring_groups(reply):
     # An explicit empty list is an observation. Missing or malformed groups
     # must not replace the last observation or mark the day as collected.
@@ -440,7 +643,7 @@ def competition_tables(schedule, club):
             yield name, rows
 
 
-def sample(read, old, prefix, now, observation=None):
+def sample(read, old, prefix, now, observation=None, snapshot=None):
     if observation is None:
         observation = read("get_game_flow_state")
     flow = observation.get("data") or {}
@@ -450,6 +653,7 @@ def sample(read, old, prefix, now, observation=None):
     day = flow["currentDate"]
     s = copy.deepcopy(old) if old.get("branch") == branch else {"branch": branch}
     packets = []
+    profile_poll = False
 
     def record(kind, body):
         packets.append(
@@ -560,6 +764,7 @@ def sample(read, old, prefix, now, observation=None):
                 "rewind",
                 {"previous": s.get("day"), "lastMatch": match, "lastDate": match_day},
             )
+            s.pop("profiles", None)
             s.update(
                 academyMonth="",
                 month="",
@@ -645,6 +850,8 @@ def sample(read, old, prefix, now, observation=None):
                 nextSchedule=now + 35,
             )
     else:
+        if idle_daily(flow):
+            profile_cursor(s, flow, snapshot)
         period = day if day[5:] in ("01-31", "08-31") else day[:7]
         if (
             s.get("confidenceDay") != day or now >= s.get("nextConfidence", 0)
@@ -685,7 +892,11 @@ def sample(read, old, prefix, now, observation=None):
                 s["windowPeriod"] = period
             else:
                 s["windowRetry"] = now + 180
+        elif sample_profile(read, s, flow, record, now):
+            profile_poll = True
         elif s.get("players") or (s.get("academyQueue") and idle_daily(flow)):
+            if idle_daily(flow):
+                s["profiles"]["turn"] = True
             is_academy = bool(
                 s.get("academyQueue")
                 and (not s.get("players") or not s.get("lastAcademy"))
@@ -721,8 +932,10 @@ def sample(read, old, prefix, now, observation=None):
     check = read("get_game_flow_state")
     if (
         (
-            packets
-            and packets[0]["kind"] in ("preparation", "academy")
+            (
+                profile_poll
+                or (packets and packets[0]["kind"] in ("preparation", "academy"))
+            )
             and not idle_daily(check["data"])
         )
         or not ready(check["data"])
@@ -730,6 +943,19 @@ def sample(read, old, prefix, now, observation=None):
         or check.get("stateEpoch") != epoch
     ):
         return old, []
+    for packet in packets:
+        if packet["kind"] in ("squad", "preparation", "academy"):
+            body = packet["body"]
+            cursor = profile_cursor(s, flow, snapshot)
+            queue_profiles(cursor, (r[0] for r in body.get("players") or []))
+            queue_profiles(
+                cursor,
+                (
+                    v.get("playerId")
+                    for v in body.get("playersOutOnLoan") or []
+                    if isinstance(v, dict)
+                ),
+            )
     return s, packets
 
 
@@ -759,6 +985,8 @@ def main():
     with connect(path) as db:
         row = db.execute("SELECT value FROM meta WHERE name=?", (CURSOR,)).fetchone()
         state = json.loads(row[0]) if row else {}
+        row = db.execute("SELECT value FROM meta WHERE name='save_snapshot'").fetchone()
+        snapshot = json.loads(row[0]) if row else None
     failures = 0
     connected = False
     next_health = 0
@@ -780,7 +1008,9 @@ def main():
                         ("collector:connection", encode(status)),
                     )
                 next_health = now + 60
-            current, packets = sample(mcp.read, state, prefix, now, observation)
+            current, packets = sample(
+                mcp.read, state, prefix, now, observation, snapshot
+            )
             if current != state or packets:
                 with connect(path) as db:
                     save(db, current, packets)

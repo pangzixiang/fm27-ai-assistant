@@ -374,6 +374,18 @@ internal sealed class Fm27GameGateway(bool passive = false) : IGameGateway
         passive ? MainThreadDispatcher.RunAsync(NativeClubAndTransfers.ReadStaffResponsibilitiesOnMainThread, cancellationToken)
             : NativeClubAndTransfers.QueryStaffResponsibilitiesAutoNavAsync(cancellationToken);
 
+    public async Task<System.Text.Json.JsonElement> QueryCareerProfileAsync(int playerId, CancellationToken cancellationToken = default)
+    {
+        var profile = await ReadWithBindingWarmupAsync((out bool newlyBound) =>
+        {
+            newlyBound = false;
+            return playerId == 0
+                ? NativeCareerReader.ReadManager(ref newlyBound)
+                : NativeCareerReader.ReadPlayer(playerId, ref newlyBound);
+        }, cancellationToken, warmupPasses: 8);
+        return System.Text.Json.JsonSerializer.SerializeToElement(profile);
+    }
+
     public Task<Dictionary<string, string>> QueryClubConfidenceAsync(CancellationToken cancellationToken = default) =>
         ReadWithBindingWarmupAsync(GameStateReader.ReadClubConfidenceOnMainThread, cancellationToken);
 

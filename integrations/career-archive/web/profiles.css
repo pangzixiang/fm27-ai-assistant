@@ -1,0 +1,128 @@
+.managerProfile .title,
+.playerIntro,
+.careerTotals,
+.careerTotals span,
+.careerBio {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.managerProfile .title,
+.playerIntro {
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.playerIntro {
+  margin-top: 14px;
+}
+.playerIntro h3 {
+  margin: 0;
+}
+.careerTotals,
+.careerBio,
+.careerSection {
+  font-size: 14px;
+}
+.careerTotals span {
+  gap: 5px;
+}
+.careerTotals b {
+  font-size: 17px;
+}
+.careerTotals svg {
+  color: #976011;
+}
+.careerBio {
+  align-items: baseline;
+  margin-bottom: 12px;
+}
+.careerBio p {
+  flex: 1 0 100%;
+  margin: 0;
+  white-space: pre-line;
+}
+.managerRecords {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 24px;
+  align-items: start;
+}
+.managerRecords details[open] {
+  grid-column: 1/-1;
+}
+details.careerSection:not(.panel) {
+  container-type: inline-size;
+  padding: 9px 0;
+  min-width: 0;
+}
+.careerSection ol {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.careerSection li {
+  display: grid;
+  grid-template-columns: minmax(126px, 30%) minmax(0, 1fr);
+  gap: 2px 14px;
+  padding-block: 8px;
+}
+.careerSection li + li {
+  border-top: 1px solid var(--line);
+}
+.careerSection td {
+  overflow-wrap: anywhere;
+}
+@container (max-width: 710px) {
+  .managerRecords,
+  .careerSection li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .careerSection :is(table, tbody, tr) {
+    display: block;
+  }
+  .careerSection thead {
+    display: none;
+  }
+  .careerSection tr {
+    padding-block: 8px;
+    border-top: 1px solid var(--line);
+  }
+  .careerSection td {
+    display: grid;
+    grid-template-columns: 6em minmax(0, 1fr);
+    gap: 6px;
+    padding: 2px 0;
+    border: 0;
+  }
+  .careerSection td::before {
+    content: attr(data-label);
+    color: var(--muted);
+  }
+}
+details.careerStory:not(.panel) {
+  padding: 0;
+  border: 0;
+  flex: 1 0 100%;
+}
+.careerStory summary {
+  color: var(--ink);
+  font-weight: normal;
+  line-height: inherit;
+  list-style: none;
+}
+.careerStory summary::-webkit-details-marker {
+  display: none;
+}
+.careerStory summary::after {
+  content: "　展开游戏传记";
+  color: var(--blue);
+  white-space: nowrap;
+}
+.careerStory[open] summary::after {
+  content: "　收起游戏传记";
+}
+.managerTraits li {
+  display: block;
+  white-space: pre-line;
+}

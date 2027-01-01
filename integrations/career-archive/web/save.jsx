@@ -40,6 +40,25 @@ function Mark({ n }) {
     </b>
   );
 }
+function academyLabel(p) {
+  if (p?.academyOrigin === "intake") return "本队青训";
+  if (p?.academyOrigin === "likely") return "本队青训 · 推定";
+  return null;
+}
+function AcademyBadge({ p, compact = false }) {
+  const label = academyLabel(p);
+  if (!label) return null;
+  const Tag = compact ? "abbr" : "span";
+  return (
+    <Tag
+      className="academyBadge"
+      data-origin={p.academyOrigin}
+      title={compact ? label : undefined}
+    >
+      {compact ? (p.academyOrigin === "likely" ? "青训?" : "青训") : label}
+    </Tag>
+  );
+}
 function personName(p) {
   return p.name.split("·").at(-1).split(" ").at(-1);
 }
@@ -88,12 +107,16 @@ function Contract({ p, day }) {
   );
 }
 
-export function SavedPlayer({ save: s }) {
+export function SavedPlayer({ save: s, children }) {
   const p = s.player;
   return (
     <Panel
       className="savedPerson"
-      title={p.name}
+      title={
+        <>
+          {p.name} <AcademyBadge p={p} />
+        </>
+      }
       aside={<More to="save">阵容深度</More>}
     >
       <div className="saveBio">
@@ -105,6 +128,14 @@ export function SavedPlayer({ save: s }) {
             {groups[p.group]} {p.other || ""}
           </b>
           {p.loanEnd && <small>租期至 {p.loanEnd}</small>}
+          {p.academyOrigin === "intake" && (
+            <small>{p.academySeen} 招新期间首次出现在青年队名单</small>
+          )}
+          {p.academyOrigin === "likely" && (
+            <small>
+              存档只列本队为培养俱乐部，未记录加盟日，缺少同期招新记录。
+            </small>
+          )}
         </div>
         <div>
           <small>{p.birth || "生日未记录"}</small>
@@ -124,6 +155,7 @@ export function SavedPlayer({ save: s }) {
           <Contract p={p} day={s.day} />
         </div>
       </div>
+      {children}
       <h3>
         位置熟练度 <small>满分 20</small>
       </h3>
@@ -156,10 +188,12 @@ export function SavedRoster({ d, q, set }) {
   const s = d.save,
     [filter, pick] = useState("first"),
     [pos, choose] = useState("");
+  const likely = s.players.filter((p) => p.academyOrigin === "likely").length;
   const scopes = {
     first: "一线队",
     other: "其他梯队",
     loanOut: "外租",
+    academy: "本队青训",
     expiring: "一年内到期",
     all: "全部",
   };
@@ -169,6 +203,7 @@ export function SavedRoster({ d, q, set }) {
       first: p.first,
       other: !p.first && p.group !== "loanOut",
       loanOut: p.group === "loanOut",
+      academy: !!academyLabel(p),
       expiring: expiring(p, s.day),
     })[key];
   const rows = s.players
@@ -205,6 +240,7 @@ export function SavedRoster({ d, q, set }) {
         {Object.entries(scopes).map(([k, label]) => (
           <button key={k} aria-pressed={filter === k} onClick={() => pick(k)}>
             {label} {s.players.filter((p) => inScope(p, k)).length}
+            {k === "academy" && likely > 0 && `（含推定 ${likely}）`}
           </button>
         ))}
         <select
@@ -231,7 +267,7 @@ export function SavedRoster({ d, q, set }) {
         ]}
         rows={rows.map((p) => [
           <>
-            <PlayerLink id={p.id}>{p.name}</PlayerLink>
+            <PlayerLink id={p.id}>{p.name}</PlayerLink> <AcademyBadge p={p} />
             {(p.group !== filter || p.other || p.loanEnd) && (
               <small>
                 {[
@@ -286,6 +322,8 @@ function Pitch({ s, plan }) {
   }));
   const changed = plan.slots.some((v) => v.ip !== v.oop);
   const bench = s.bench.map((id) => people.get(id)).filter(Boolean);
+  const marked =
+    spots.some(({ p }) => academyLabel(p)) || bench.some(academyLabel);
   return (
     <section className="saveXI">
       <div className="title">
@@ -338,6 +376,7 @@ function Pitch({ s, plan }) {
                     ) : (
                       <b>空位</b>
                     )}
+                    <AcademyBadge p={p} compact />
                   </div>
                 ))}
               </div>
@@ -350,12 +389,16 @@ function Pitch({ s, plan }) {
       </h3>
       <div className="saveNames">
         {bench.map((p) => (
-          <PlayerLink key={p.id} id={p.id}>
-            {personName(p)}
-          </PlayerLink>
+          <span key={p.id}>
+            <PlayerLink id={p.id}>{personName(p)}</PlayerLink>
+            <AcademyBadge p={p} compact />
+          </span>
         ))}
       </div>
-      <p className="muted">数字为位置熟练度，首发和替补以赛前报名为准。</p>
+      <p className="muted">
+        {marked && "「青训」指本队青训，加问号表示出身待核实。"}
+        数字为位置熟练度，首发和替补以赛前报名为准。
+      </p>
     </section>
   );
 }
@@ -383,7 +426,9 @@ function Depth({ s }) {
   const nameList = (list, r) =>
     list.map((p) => (
       <span key={p.id}>
-        <PlayerLink id={p.id}>{p.name}</PlayerLink> <Mark n={scoreAt(p, r)} />
+        <PlayerLink id={p.id}>{p.name}</PlayerLink>
+        <AcademyBadge p={p} />
+        <Mark n={scoreAt(p, r)} />
         {shared.has(p.id) && <small>兼任</small>}
         {!p.first && <small>梯队</small>}
         {expiring(p, s.day) && <small className="expires">一年内到期</small>}

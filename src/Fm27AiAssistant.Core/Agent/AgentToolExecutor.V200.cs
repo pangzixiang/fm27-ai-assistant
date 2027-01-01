@@ -97,6 +97,16 @@ internal sealed partial class AgentToolExecutor
                 VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
                 return Data(resp, resp.IsPageOpen ? $"{resp.Duties.Count} duties" : "Responsibilities page closed");
             }
+            case "get_career_profile":
+            {
+                var playerId = 0;
+                if (args.TryGetProperty("player_id", out var id) &&
+                    (id.ValueKind != JsonValueKind.Number || !id.TryGetInt32(out playerId) || playerId <= 0))
+                    throw new ArgumentException("player_id must be a positive integer.");
+                var profile = await _gateway.QueryCareerProfileAsync(playerId, ct);
+                VerifyBranch(await _gateway.CaptureLightHeaderAsync(ct));
+                return Data(profile, playerId == 0 ? "Manager career" : $"Player {playerId} career");
+            }
             case "get_club_confidence":
             {
                 var feedback = await _gateway.QueryClubConfidenceAsync(ct);

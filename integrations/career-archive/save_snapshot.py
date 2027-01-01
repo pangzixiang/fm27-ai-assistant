@@ -239,6 +239,97 @@ def localize(db, data):
             player["name"] = names[player["id"]]
 
 
+def intake_batches(history):
+    """First sightings in an unsigned youth cohort near a prior intake forecast."""
+    seen = set()
+    previous = expected = forecast = None
+    for day, body in history:
+        try:
+            day = dt.date.fromisoformat(day)
+        except ValueError:
+            continue
+        if body["section"] == "loans":
+            # Zero can mean unavailable. After intake FM counts upwards again.
+            # Require two different days pointing to the same upcoming date.
+            days = body.get("daysUntilYouthIntake")
+            if type(days) is int and 1 <= days <= 31:
+                target = day + dt.timedelta(days=days)
+                if forecast and forecast[0] < day and forecast[1] == target:
+                    expected = target
+                forecast = day, target
+            continue
+        rows = body.get("players")
+        if (
+            not rows
+            or not isinstance(rows, list)
+            or body.get("offset", 0) != 0
+            or not str(body.get("fields")).startswith("id,name,age,")
+            or body["fields"].split(",")[12:] != ["contract", "wage", "status", "slot"]
+            or body.get("total") != len(rows)
+            or body.get("squadTruncated")
+            or body.get("hasMore")
+            or any(
+                not isinstance(p, list)
+                or len(p) != 16
+                or type(p[0]) is not int
+                or p[0] <= 0
+                for p in rows
+            )
+            or len({p[0] for p in rows}) != len(rows)
+        ):
+            continue
+        if (
+            previous
+            and 0 < (day - previous).days <= 21
+            and expected
+            and 0 <= (day - expected).days <= 7
+        ):
+            batch = {
+                p[0]: p[2]
+                for p in rows
+                if p[0] not in seen
+                and type(p[2]) is int
+                and 14 <= p[2] <= 17
+                and p[12] is None
+                and p[13] == "无"
+                and "youth" in str(p[14]).split(",")
+            }
+            if len(batch) >= 5:
+                expected = forecast = None
+                yield day, batch
+        seen.update(p[0] for p in rows)
+        previous = day
+
+
+def mark_intakes(db, data):
+    candidates = {
+        p["id"]: p for p in data["players"] if p.get("academyOrigin") == "likely"
+    }
+    if not candidates:
+        return
+    history = db.execute(
+        """SELECT day, body - 'development' - 'playersOutOnLoan' - 'developmentOnesToWatch'
+        FROM records r WHERE branch=%s AND club=%s AND day<=%s AND kind='academy'
+        AND body->>'section' IN ('loans','youth')
+        AND NOT EXISTS (SELECT FROM records w WHERE w.kind='rewind'
+            AND w.branch=r.branch AND w.club=r.club AND w.day<=r.day
+            AND (w.at,w.id)>(r.at,r.id))
+        ORDER BY day,at,id""",
+        (data["branch"], data["club"], data["day"]),
+    )
+    for day, batch in intake_batches(history):
+        for pid in candidates.keys() & batch.keys():
+            p = candidates[pid]
+            birth = dt.date.fromisoformat(p["birth"])
+            age = (
+                day.year
+                - birth.year
+                - ((day.month, day.day) < (birth.month, birth.day))
+            )
+            if age == batch[pid]:
+                p.update(academyOrigin="intake", academySeen=day.isoformat())
+
+
 def sync(db, filename, *, watch=False):
     old = db.execute("SELECT value::json FROM meta WHERE name='save_file'").fetchone()
     key = old[0] if old else {}
@@ -258,6 +349,7 @@ def sync(db, filename, *, watch=False):
         ).fetchone()
         data = snapshot(filename, stamp, data, board)
         localize(db, data)
+        mark_intakes(db, data)
         for name, value in [
             ("save_snapshot", data),
             ("save_file", {"file": filename, "stamp": stamp, "revision": REVISION}),

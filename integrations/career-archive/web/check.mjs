@@ -2,6 +2,7 @@
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { managerWins } from "./manager-wins.js";
 import { transferSeasons } from "./transfers.js";
 import { season, totals } from "./model.js";
 import { kindOf, standings } from "./competitions.js";
@@ -67,6 +68,10 @@ try {
               ],
             },
           });
+        if (view === "player" && !params.has("dailyOnly")) {
+          const sample = pages.playerSamples?.[params.get("id")];
+          if (sample) return route.fulfill({ json: sample });
+        }
         if (view === "player" && pages.coach.coach) {
           const { roster, feedback } = pages.coach.coach;
           const row = roster.find((r) => String(r.id) === params.get("id"));
@@ -122,7 +127,7 @@ try {
       const info = await page.evaluate(() => {
         const problems = [];
         for (const node of document.querySelectorAll(
-          "main, section, .grid, .title, .tools, .teams, .fixture, .panel, .hero, .score, header, .results, .tenure, .receipt summary,nav,.coachTop,.coachBrief,.coachBrief a,.coachSwitch,.goalRow,.periodGames a,.coachMetrics > div,.coachOption,.coachWeek > div,.mailEntry,.coachTable .scroll,.reviewNav,.reviewPage,.reviewPage .scroll,.reviewSelect,.reviewEvent,.reviewLine,.reviewAdvice,.planResult summary,.yheader,.ystamp,.yfacts,.ynotes,.ycall,.cupSummary,.cupLatest,.cupRecord,.cupSchedule,.cupSchedule > div,.cupName,.cupDetails,.competition,.matchMeta,.matchSearch,.date,.transferHeading,.transferLine,.transferCard,.transferGrid,.transferPrice,.transferTotals,.transferLinks,.pageHeading,.saveStamp,.saveFormation,.saveLinks,.depthMinimum,.saveTools,.rosterBar,.saveFixtures .scroll,.saveOffers .scroll,.saveDepth,.savedRoster,.saveRatings,.depthGroup summary,.saveHome,.saveLayout,.pitchRow,.saveVerdict",
+          "main, section, .grid, .title, .tools, .teams, .fixture, .panel, .hero, .score, header, .results, .tenure, .receipt summary,nav,.coachTop,.coachBrief,.coachBrief a,.coachSwitch,.goalRow,.periodGames a,.coachMetrics > div,.coachOption,.coachWeek > div,.mailEntry,.coachTable .scroll,.reviewNav,.reviewPage,.reviewPage .scroll,.reviewSelect,.reviewEvent,.reviewLine,.reviewAdvice,.planResult summary,.yheader,.ystamp,.yfacts,.ynotes,.ycall,.cupSummary,.cupLatest,.cupRecord,.cupSchedule,.cupSchedule > div,.cupName,.cupDetails,.competition,.matchMeta,.matchSearch,.date,.transferHeading,.transferLine,.transferCard,.transferGrid,.transferPrice,.transferTotals,.transferLinks,.pageHeading,.saveStamp,.saveFormation,.saveLinks,.depthMinimum,.saveTools,.rosterBar,.saveFixtures .scroll,.saveOffers .scroll,.saveDepth,.savedRoster,.saveRatings,.depthGroup summary,.saveHome,.saveLayout,.pitchRow,.saveVerdict,.careerBio,.careerTotals,.careerSection,.careerSection summary,.careerSection li,.playerIntro,.managerRecords,.academyBadge",
         )) {
           if (
             !node.clientWidth ||
@@ -146,6 +151,121 @@ try {
       if (info[0] > width || info[1].length || info[2])
         failures.push([width, view, info[0], info[1].slice(0, 3), info[2]]);
     }
+    async function badges(selector, people, complete = false) {
+      const links = await page.locator(selector).evaluateAll((nodes) =>
+        nodes.map((a) => {
+          const badge = a.parentElement.querySelector(".academyBadge");
+          return [
+            new URL(a.href).searchParams.get("id"),
+            a.title || a.textContent,
+            !!a.closest(".saveNames"),
+            badge?.dataset.origin,
+            badge?.title || badge?.textContent,
+          ];
+        }),
+      );
+      if (complete) {
+        assert.equal(links.length, people.length);
+        assert.equal(new Set(links.map(([id]) => id)).size, people.length);
+      }
+      for (const [id, name, short, origin, label] of links) {
+        const p = people.find((r) => String(r.id) === id);
+        assert.ok(p && (short ? p.name.endsWith(name) : p.name === name));
+        assert.equal(origin ?? null, p.academyOrigin ?? null);
+        if (origin)
+          assert.equal(
+            label,
+            origin === "intake" ? "本队青训" : "本队青训 · 推定",
+          );
+      }
+    }
+    async function career(selector, profile, sections) {
+      const root = page.locator(selector);
+      if (profile?.found) {
+        const manager = selector === ".managerProfile";
+        const intro = root.locator(".careerBio").first();
+        for (const story of await intro.locator(".careerStory summary").all())
+          await story.click();
+        const text = (await intro.textContent()).replace(/\s+/g, "");
+        assert.ok(!text.includes("没有可显示信息"));
+        if (manager) {
+          const totals = [];
+          if (profile.jobs?.length && !profile.jobsTruncated)
+            for (const field of ["awards", "trophies"])
+              if (profile.jobs.every((row) => /^\d+$/.test(row[field])))
+                totals.push(
+                  String(
+                    profile.jobs.reduce(
+                      (sum, row) => sum + Number(row[field]),
+                      0,
+                    ),
+                  ),
+                );
+          assert.deepEqual(
+            await root.locator(".careerTotals b").allTextContents(),
+            totals,
+          );
+        }
+        assert.ok(text.includes(profile.day));
+        for (const para of [
+          profile.biography,
+          profile.description,
+          profile.biographyStats,
+          profile.biographyMilestones,
+        ]) {
+          if (!para || para === "没有可显示信息") continue;
+          const part = para.replace(/\s+/g, "");
+          if (
+            (manager && /^\d+场\d+球$/.test(part)) ||
+            ((manager ||
+              (profile.awardCount != null && profile.honoursCount != null)) &&
+              /^\d+项荣誉\d+个奖项$/.test(part))
+          ) {
+            assert.ok(!text.includes(part));
+            continue;
+          }
+          assert.ok(text.includes(part));
+        }
+      }
+      for (const [cls, rows] of Object.entries({
+        ...sections,
+        awardMilestones:
+          selector === ".managerProfile"
+            ? profile?.milestones?.filter((r) => r.category === "1")
+            : [],
+        careerMilestones:
+          selector === ".managerProfile"
+            ? profile?.milestones?.filter((r) => r.category !== "1")
+            : profile?.milestones,
+      })) {
+        if (!rows?.length) continue;
+        const section = root.locator("." + cls);
+        await section.locator("summary").click();
+        const items = section.locator("tbody tr, ol li");
+        assert.equal(await items.count(), rows.length);
+        assert.ok(await items.first().isVisible());
+        const cells = await items.allTextContents();
+        for (const [i, row] of rows.entries()) {
+          const fields =
+            cls === "awardMilestones" || cls === "careerMilestones"
+              ? [row.date, row.text, row.club, row.detail]
+              : cls === "wonAwards"
+                ? [row.title, row.period, row.date, row.club, row.league]
+                : cls === "managerTimeline"
+                  ? [row.title, row.subtitle || row.year, row.club]
+                  : [row.title || row.club || row.year || row.text];
+          for (const value of fields)
+            if (value)
+              assert.ok(
+                cells[i]
+                  .replace(/\s+/g, "")
+                  .includes(String(value).replace(/\s+/g, "")),
+                cls + " row " + i,
+              );
+        }
+      }
+      await check(selector + "-expanded");
+    }
     async function navigate(href) {
       if (width <= 980) {
         await page.locator(".bottom button").click();
@@ -165,6 +285,45 @@ try {
     }
     await page.goto(url);
     await check("home");
+    const manager = pages.home.managerProfile,
+      awards = pages.home.managerAwards;
+    const mail =
+      !manager?.found || awards?.name === manager.name ? awards : null;
+    if (
+      manager?.found ||
+      mail?.profile ||
+      mail?.awards?.length ||
+      mail?.honours?.length ||
+      mail?.highlights?.length
+    ) {
+      assert.ok(
+        (await page.locator(".managerProfile h2").textContent()).includes(
+          manager?.name || mail.name,
+        ),
+      );
+      const wins = managerWins(manager);
+      if (wins.rows.length) {
+        const first = page.locator(".managerRecords .careerSection").first();
+        assert.ok((await first.getAttribute("class")).includes("wonAwards"));
+        assert.ok(
+          (await first.locator("summary").textContent()).includes(
+            wins.complete ? "历来获奖明细" : "记录不全",
+          ),
+        );
+      }
+      await career(".managerProfile", manager, {
+        wonAwards: wins.rows,
+        managerTraits: manager?.knownFor
+          ?.split(" · ")
+          .filter(Boolean)
+          .map((text) => ({ text })),
+        managerAwards: mail?.awards,
+        managerHonours: mail?.honours,
+        managerHighlights: mail?.highlights,
+        managerJobs: manager?.jobs,
+        managerTimeline: manager?.timeline,
+      });
+    }
     assert.equal(
       await page.locator('main a[href="?view=dispatch"]').count(),
       1,
@@ -535,6 +694,7 @@ try {
         );
         await page.locator(".depthGroup summary").first().click();
         await check("expand-position");
+        await badges(".pitchRow a, .saveNames a, .depthNames a", s.players);
         const controls = page.locator(".saveDepth");
         for (const level of [15, 20, 18]) {
           await controls
@@ -746,6 +906,13 @@ try {
         await filter.clear();
         if (pages.squad.save) {
           const roster = page.locator(".savedRoster");
+          const players = pages.squad.save.players;
+          const rows = ".savedRoster tbody a";
+          await badges(
+            rows,
+            players.filter((p) => p.first),
+            true,
+          );
           if (pages.squad.squads.length) {
             assert.equal(await page.locator("#rosters[open]").count(), 0);
             await page.locator("#rosters > summary").click();
@@ -761,6 +928,45 @@ try {
               .length,
           );
           await check("loans");
+          await badges(
+            rows,
+            players.filter((p) => p.group === "loanOut"),
+            true,
+          );
+          const academy = players.filter((p) => p.academyOrigin);
+          const likely = academy.filter(
+            (p) => p.academyOrigin === "likely",
+          ).length;
+          const button = roster.getByRole("button", { name: /^本队青训/ });
+          await button.click();
+          await check("academy-filter");
+          await badges(rows, academy, true);
+          assert.ok(
+            (await button.innerText()).includes("本队青训 " + academy.length),
+          );
+          if (likely)
+            assert.ok((await button.innerText()).includes("含推定 " + likely));
+          for (const sample of Object.values(pages.playerSamples || {})) {
+            const p = sample.save.player;
+            await roster.getByRole("button", { name: /^全部/ }).click();
+            await roster.locator('tbody a[href$="id=' + p.id + '"]').click();
+            await check("player-detail");
+            const title = page.locator(".savedPerson h2");
+            assert.ok((await title.textContent()).includes(p.name));
+            const tag = title.locator(".academyBadge");
+            assert.equal(await tag.count(), p.academyOrigin ? 1 : 0);
+            if (p.academyOrigin)
+              assert.equal(
+                await tag.getAttribute("data-origin"),
+                p.academyOrigin,
+              );
+            await career(".playerProfile", sample.playerProfile, {
+              savedSeasons: p.clubHistory,
+              nativeSeasons: sample.playerProfile?.seasons,
+            });
+            await page.goBack();
+            await check("roster-return");
+          }
           await roster.getByRole("button", { name: /^全部/ }).click();
           await roster.getByLabel("按位置熟练度排序").selectOption("WBR");
           await check("by-position");

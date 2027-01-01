@@ -24,6 +24,17 @@ public sealed class V220ConsolidatedMcpToolsTests
     }
 
     [Fact]
+    public void CareerProfileSelectsOnlyTheRequestedPerson()
+    {
+        var (_, manager) = Route("get_club_management", """{"section":"career_profile","allow_navigation":false}""");
+        Assert.False(manager.TryGetProperty("player_id", out _));
+        var (_, player) = Route("get_club_management", """{"section":"career_profile","player_id":2000000042,"allow_navigation":false}""");
+        Assert.Equal(2000000042, player.GetProperty("player_id").GetInt32());
+        var (_, board) = Route("get_club_management", """{"section":"confidence","player_id":42}""");
+        Assert.False(board.TryGetProperty("player_id", out _));
+    }
+
+    [Fact]
     public void McpCoreDefinitions_Exposes38UniqueToolsWithValidSchemas()
     {
         var definitions = McpToolConsolidation.McpCoreDefinitions;
@@ -79,6 +90,8 @@ public sealed class V220ConsolidatedMcpToolsTests
     [InlineData("get_transfers_and_contracts", """{"section":"contract_negotiation","player":"Ann"}""", "get_contract_negotiation")]
     [InlineData("get_club_management", """{"section":"finances_and_staff"}""", "get_staff_and_finances")]
     [InlineData("get_club_management", """{"section":"responsibilities"}""", "get_staff_responsibilities")]
+    [InlineData("get_club_management", """{"section":"career_profile"}""", "get_career_profile")]
+    [InlineData("get_club_management", """{"section":"career_profile","player_id":42}""", "get_career_profile")]
     [InlineData("get_club_management", """{"section":"confidence"}""", "get_club_confidence")]
     [InlineData("get_club_management", """{"section":"board_and_vision"}""", "get_board_and_vision")]
     [InlineData("get_club_management", """{"section":"job_centre","view":"security"}""", "get_job_centre")]

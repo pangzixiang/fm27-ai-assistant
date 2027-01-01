@@ -54,6 +54,7 @@ for path in ("", "main.js", "main.css"):
     get(path)
 get("api?view=home", {}, 403)
 get("api?view=save", {}, 403)
+get("api?view=player&id=1", {}, 403)
 get("api?view=coach", {}, 403)
 get("api?view=academy", {}, 403)
 get("api?view=standings", {}, 403)
@@ -101,14 +102,48 @@ if offline:
     )
     assert all(f["day"] >= offline["day"] for f in offline["fixtures"])
     assert api("save", club="__other__")["save"] is None
-    person = offline["players"][0]
-    assert api("player", id=person["id"])["save"]["player"] == person
+    # Keep a real detail response for each origin, including the original
+    # unfiltered player check. Older saves may have neither tag nor history.
+    pages["playerSamples"] = {}
+    for person in offline["players"]:
+        assert person.get("academyOrigin") in (None, "intake", "likely")
+        if person.get("academyOrigin") == "intake":
+            assert person["academySeen"] <= offline["day"]
+        for row in person.get("clubHistory") or []:
+            assert row["club"] and row["year"] <= int(offline["day"][:4])
+            assert all(row[k] is None or row[k] >= 0 for k in ("apps", "goals"))
+    for tag in (None, "intake", "likely"):
+        person = next(
+            (p for p in offline["players"] if not tag or p.get("academyOrigin") == tag),
+            None,
+        )
+        if person is None or str(person["id"]) in pages["playerSamples"]:
+            continue
+        detail = api("player", id=person["id"])
+        assert detail["save"]["player"] == person
+        if profile := detail.get("playerProfile"):
+            assert profile["found"] and profile["id"] == person["id"]
+            assert profile["branch"] == detail["board"]["branch"]
+            assert profile["day"] <= detail["board"]["day"]
+        pages["playerSamples"][str(person["id"])] = detail
 assert isinstance(pages["transfers"]["transfers"], list)
 assert all(
     r["kind"] in ("transfer", "story") and r["branch"] and r["club"]
     for r in pages["transfers"]["transfers"]
 )
 home = pages["home"]
+if profile := home.get("managerProfile"):
+    assert profile["found"] and profile["name"]
+    assert profile["branch"] == home["board"]["branch"]
+    assert profile["day"] <= home["board"]["day"]
+if mail := home.get("managerAwards"):
+    assert mail["branch"] == home["board"]["branch"]
+    assert mail["club"] == home["board"]["club"] and mail["day"] == home["save"]["day"]
+    assert all(
+        row["day"] <= mail["day"]
+        for k in ("awards", "honours", "highlights")
+        for row in mail[k]
+    )
 if home["history"]:
     first = home["history"][0]
     pages["season"] = api("season", club=first["club"], season=first["season"])

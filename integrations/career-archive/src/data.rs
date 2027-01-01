@@ -206,6 +206,54 @@ fn saved_for(board: &Value, club: &str, mut save: Value, p: &Params) -> Value {
     }
 }
 
+fn awards_for(save: &Value, awards: Value) -> Value {
+    if save["manager"]["name"]
+        .as_str()
+        .is_some_and(|name| !name.trim().is_empty())
+        && awards["name"] == save["manager"]["name"]
+        && ["branch", "club", "day"]
+            .iter()
+            .all(|&key| save[key].is_string() && save[key] == awards[key])
+    {
+        awards
+    } else {
+        Value::Null
+    }
+}
+
+async fn career_profile(
+    tx: &Transaction<'_>,
+    board: &Value,
+    club: &str,
+    player_id: Option<&str>,
+) -> Result<Value, Error> {
+    let branch = board["branch"].as_str().unwrap_or_default();
+    let day = board["day"].as_str().unwrap_or_default();
+    if branch.is_empty() || club.is_empty() || board["club"] != club || day.is_empty() {
+        return Ok(Value::Null);
+    }
+    let kind = if player_id.is_some() {
+        "player_profile"
+    } else {
+        "manager_profile"
+    };
+    // A subsequent rewind invalidates samples from the abandoned timeline, including its last day.
+    Ok(tx
+        .query_opt(
+            r"SELECT body FROM records r
+          WHERE branch=$1 AND club=$2 AND kind=$3 AND day<=$4 AND body->>'branch'=branch
+            AND body->>'day'=day AND body->>'found'='true'
+            AND ($5::text IS NULL OR body->>'id'=$5)
+            AND NOT EXISTS (SELECT FROM packets w WHERE w.branch=r.branch AND w.club=r.club
+                            AND w.kind='rewind' AND w.at>r.at AND w.day<=r.day)
+          ORDER BY day DESC,at DESC,id DESC LIMIT 1",
+            &[&branch, &club, &kind, &day, &player_id],
+        )
+        .await?
+        .map(|r| r.get(0))
+        .unwrap_or_default())
+}
+
 async fn page(tx: &Transaction<'_>, p: &Params) -> Result<Value, Error> {
     let board = meta(tx, "coaching_board").await?;
     let club = if p.club.is_empty() {
@@ -219,7 +267,20 @@ async fn page(tx: &Transaction<'_>, p: &Params) -> Result<Value, Error> {
         view,
         "home" | "save" | "squad" | "player" | "transfers" | "academy"
     ) {
-        data["save"] = saved_for(&board, club, meta(tx, "save_snapshot").await?, p);
+        let save = meta(tx, "save_snapshot").await?;
+        if view == "home"
+            && save["branch"] == board["branch"]
+            && save["club"] == club
+            && board["club"] == club
+        {
+            data["managerAwards"] = awards_for(&save, meta(tx, "manager_awards").await?);
+        }
+        data["save"] = saved_for(&board, club, save, p);
+        if view == "home" {
+            data["managerProfile"] = career_profile(tx, &board, club, None).await?;
+        } else if view == "player" {
+            data["playerProfile"] = career_profile(tx, &board, club, Some(&p.id)).await?;
+        }
     }
     if matches!(view, "home" | "coach" | "player") {
         let snapshot = meta(tx, "coaching_analysis").await?;
@@ -411,6 +472,19 @@ mod tests {
         assert!(v["players"].is_null());
         p.id = "99".into();
         assert!(read(&p).is_null());
+    }
+
+    #[test]
+    fn archive_awards_follow_the_saved_manager_and_date() {
+        let save = json!({"branch":"a","club":"A","day":"2036-01-01","manager":{"name":"Y"}});
+        let awards = json!({"branch":"a","club":"A","day":"2036-01-01","name":"Y","awards":[]});
+        assert_eq!(awards_for(&save, awards.clone()), awards);
+        for key in ["name", "club", "branch", "day"] {
+            let mut other = awards.clone();
+            other[key] = json!("other");
+            assert!(awards_for(&save, other).is_null());
+        }
+        assert!(awards_for(&Value::Null, awards).is_null());
     }
 
     #[test]

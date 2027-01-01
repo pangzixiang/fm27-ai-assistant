@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { ChevronRight, CalendarDays, Flag, ArrowUpRight } from "lucide-react";
+import { ManagerProfile } from "./profiles";
 import { CoachBrief } from "./coach.jsx";
 import { Cups, Ranking, useGames } from "./competitions.jsx";
 import { filterGames, kindOf, standings } from "./competitions.js";
@@ -237,6 +238,7 @@ export function Home({ d, p }) {
           <CoachBrief d={d} />
         </section>
       )}
+      <ManagerProfile d={d} />
       <div className="grid bodyGrid">
         <Panel title="比赛记录" aside={results.control}>
           <div className="matchSearch">

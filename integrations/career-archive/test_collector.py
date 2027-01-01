@@ -5,7 +5,17 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from archive import connect, initialize, key
-from collector import CURSOR, MCP, PREPARATION, academy, roster, sample, save
+from collector import (
+    CURSOR,
+    MCP,
+    PREPARATION,
+    academy,
+    career_profile,
+    profile_cursor,
+    roster,
+    sample,
+    save,
+)
 
 
 class PassiveReadTest(unittest.TestCase):
@@ -65,6 +75,35 @@ class PassiveReadTest(unittest.TestCase):
         ]:
             self.assertEqual(client.read(name, args), {"data": {}})
         client.rpc.assert_not_called()
+
+    def test_profile_requires_an_explicit_passive_schema(self):
+        client = MCP("unused")
+        client.session = "test"
+        client.rpc = Mock(return_value={"structuredContent": {"ok": True}})
+        tool = "get_club_management"
+        args = {"section": "career_profile", "player_id": 8, "allow_navigation": True}
+        section = {"enum": ["career_profile"]}
+        for schema in (
+            {},
+            {"section": section, "player_id": {}},
+            {"allow_navigation": {}, "section": section},
+            {
+                "allow_navigation": {},
+                "section": {"enum": ["confidence"]},
+                "player_id": {},
+            },
+        ):
+            client.schemas = {tool: schema}
+            self.assertEqual(client.read(tool, args), {"unsupported": True})
+        client.rpc.assert_not_called()
+        client.schemas = {
+            tool: {"allow_navigation": {}, "section": section, "player_id": {}}
+        }
+        client.read(tool, args)
+        self.assertEqual(
+            client.rpc.call_args.args[1]["arguments"],
+            dict(args, allow_navigation=False),
+        )
 
     def test_source_truncation_invalidates_entire_roster(self):
         with self.assertRaisesRegex(ValueError, "Incomplete FM27 roster"):
@@ -398,3 +437,278 @@ class MentoringTest(unittest.TestCase):
         self.assertEqual(read.call_count, 2)
         self.assertFalse(packets)
         self.assertEqual(state["academyRetry"]["board"], 281)
+
+
+class CareerProfileTest(unittest.TestCase):
+    def setUp(self):
+        day = "2035-03-15"
+        self.flow = {
+            "stage": "Daily",
+            "currentDate": day,
+            "saveBranchKey": "career-1",
+            "clubName": "team",
+            "isLoaded": True,
+            "isDuringMatch": False,
+        }
+        self.obs = {"stateEpoch": "e", "data": self.flow}
+        self.state = {
+            "day": day,
+            "branch": "career-1",
+            "epoch": "e",
+            "confidenceDay": day,
+            "nextConfidence": 800,
+            "nextSchedule": 800,
+            "month": "2035-03",
+            "windowPeriod": "2035-03",
+            "prepToken": key(day, "team", "e", None),
+            "prepDone": list(PREPARATION),
+            "academyMonth": key("team", "2035-03", "e"),
+            "academyDone": dict.fromkeys(
+                ("youth", "reserves", "loans", "mentors", "board", "staff"), day
+            ),
+            "academyRetry": {},
+            "academyQueue": [],
+            "academyRead": [],
+        }
+        self.snapshot = {
+            "branch": "career-1",
+            "day": day,
+            "club": "team",
+            "players": [{"id": 17}, {"id": 17}, {"id": True}, {"id": -3}],
+        }
+        self.base = {
+            "found": True,
+            "day": day,
+            "branch": "career-1",
+            "name": "甲",
+            "milestones": [{"text": "正式首秀", "transfer": False}],
+            "milestonesTruncated": True,
+            "milestoneCount": 2,
+            "jobs": [],
+            "jobsTruncated": False,
+            "timeline": [],
+            "timelineTruncated": False,
+            "seasons": [],
+            "seasonsTruncated": False,
+        }
+        self.manager = dict(
+            self.base,
+            timeline=[{"title": "执教", "year": "2034"}],
+            wonAwards=[{"title": "赛季最佳教练", "period": "2034/35", "club": "team"}],
+            wonAwardsTruncated=False,
+            jobs=[{"club": "team"}],
+        )
+        self.player = dict(
+            self.base, id=17, seasons=[{"year": "2034/35", "club": "team", "apps": "1"}]
+        )
+
+    def test_bootstrap_daily_manager_and_monthly_player_one_poll_at_a_time(self):
+        read = Mock(
+            side_effect=[
+                {"data": self.manager},
+                self.obs,
+                {"data": self.player},
+                self.obs,
+            ]
+        )
+        state, first = sample(read, self.state, "career-", 100, self.obs, self.snapshot)
+        read.assert_any_call(
+            "get_club_management",
+            {"section": "career_profile", "allow_navigation": False},
+        )
+        self.assertEqual(first[0]["kind"], "manager_profile")
+        self.assertEqual(first[0]["body"], self.manager)
+        state, second = sample(
+            read, json.loads(json.dumps(state)), "career-", 109, self.obs, self.snapshot
+        )
+        self.assertEqual(second[0]["kind"], "player_profile")
+        self.assertEqual(second[0]["body"], self.player)
+        read.assert_any_call(
+            "get_club_management",
+            {"section": "career_profile", "allow_navigation": False, "player_id": 17},
+        )
+        self.assertEqual(
+            sample(read, state, "career-", 118, self.obs, self.snapshot), (state, [])
+        )
+        self.assertEqual(read.call_count, 4)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "career.sqlite"
+            initialize(path)
+            with connect(path) as db:
+                save(db, state, first + second)
+                self.assertEqual(
+                    db.execute("SELECT count(*) FROM packets").fetchone()[0], 2
+                )
+        tomorrow = dict(self.flow, currentDate="2035-03-16")
+        self.assertEqual(profile_cursor(state, tomorrow, None)["players"], {"17": None})
+        self.assertEqual(
+            profile_cursor(
+                state, dict(self.flow, currentDate="2035-04-01"), self.snapshot
+            )["players"],
+            {},
+        )
+
+    def test_wrong_or_future_snapshot_cannot_introduce_ids(self):
+        for change in ({"branch": "other"}, {"club": "other"}, {"day": "2035-03-16"}):
+            cursor = profile_cursor({}, self.flow, dict(self.snapshot, **change))
+            self.assertEqual(cursor["players"], {})
+
+    def test_profile_requires_unambiguous_scope_identity_and_native_lists(self):
+        for changes in (
+            {"found": False},
+            {"truncated": True},
+            {"branch": "other"},
+            {"day": "2035-03-16"},
+            {"id": 18},
+            {"id": "17"},
+            {"id": True},
+            {"name": " "},
+            {"awardCount": False},
+            {"jobs": [{"club": "team"}]},
+            {"milestones": [{"text": "A", "transfer": "false"}]},
+            {"milestonesTruncated": False},
+            {"wonAwards": [{"title": "教练", "period": "2034"}], "wonAwardsTruncated": False},
+            {"seasons": [{}]},
+            {"seasons": [{"year": 2035}]},
+            {"seasonsTruncated": None},
+        ):
+            read = Mock(return_value={"data": dict(self.player, **changes)})
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                career_profile(read, self.flow, 17)
+        read = Mock()
+        for changed in (
+            {"stage": "MatchDay"},
+            {"isDuringMatch": True},
+            {"isSaving": True},
+            {"activeDialog": "yes"},
+        ):
+            with self.assertRaises(ValueError):
+                career_profile(read, dict(self.flow, **changed))
+        read.assert_not_called()
+
+    def test_changed_scope_or_dialog_does_not_advance_cursor(self):
+        for check in (
+            dict(self.obs, stateEpoch="new"),
+            dict(self.obs, data=dict(self.flow, activeDialog="opened")),
+            dict(self.obs, data=dict(self.flow, currentDate="2035-03-16")),
+            dict(self.obs, data=dict(self.flow, clubName="other")),
+        ):
+            read = Mock(side_effect=[{"data": self.manager}, check])
+            self.assertEqual(
+                sample(read, self.state, "career-", 100, self.obs, self.snapshot),
+                (self.state, []),
+            )
+
+    def test_roster_merge_existing_details_and_bounded_retries(self):
+        self.state["month"] = ""
+        squad = {
+            "players": [[17] + [None] * 15, [18] + [None] * 15],
+            "total": 2,
+            "fields": "id,name",
+        }
+        read = Mock(
+            side_effect=[
+                {"data": squad},
+                self.obs,
+                {"data": self.manager},
+                self.obs,
+                {"data": {"id": 17}},
+                self.obs,
+                {"data": dict(self.player, id=99)},
+                self.obs,
+                {"data": {"id": 18}},
+                self.obs,
+                {"data": dict(self.player, id=18)},
+                self.obs,
+            ]
+        )
+        state = self.state
+        for i, kind in enumerate(
+            ["squad", "manager_profile", "player", None, "player", "player_profile"]
+        ):
+            state, packets = sample(
+                read, state, "career-", 100 + i, self.obs, self.snapshot
+            )
+            self.assertEqual([p["kind"] for p in packets], [kind] if kind else [])
+        self.assertEqual(state["profiles"]["players"], {"17": 283, "18": None})
+        self.assertEqual(sample(read, state, "career-", 282, self.obs), (state, []))
+        again = Mock(side_effect=[TimeoutError(), self.obs])
+        state, packets = sample(again, state, "career-", 283, self.obs)
+        self.assertEqual(packets, [])
+        self.assertEqual(state["profiles"]["players"], {"17": None, "18": None})
+
+    def test_unsupported_profile_does_not_stop_the_detail_queue(self):
+        self.state["players"] = [17]
+        read = Mock(
+            side_effect=[
+                {"unsupported": True},
+                self.obs,
+                {"data": {"id": 17}},
+                self.obs,
+            ]
+        )
+        state, packets = sample(
+            read, self.state, "career-", 100, self.obs, self.snapshot
+        )
+        self.assertEqual(packets, [])
+        state, packets = sample(read, state, "career-", 109, self.obs, self.snapshot)
+        self.assertEqual([p["kind"] for p in packets], ["player"])
+        self.assertEqual(sample(read, state, "career-", 118, self.obs), (state, []))
+
+    def test_prepare_youth_and_outbound_loans_feed_one_queue(self):
+        self.state["prepDone"].remove("get_squad")
+        for section in ("youth", "loans"):
+            del self.state["academyDone"][section]
+
+        def roster_page(pid):
+            return {
+                "data": {
+                    "players": [[pid] + [None] * 15],
+                    "total": 1,
+                    "fields": "id,name",
+                }
+            }
+
+        read = Mock(
+            side_effect=[
+                roster_page(17),
+                self.obs,
+                roster_page(18),
+                self.obs,
+                {"data": {"playersOutOnLoan": [{"playerId": 19}, {"playerId": 18}]}},
+                self.obs,
+            ]
+        )
+        state = self.state
+        for i, kind in enumerate(("preparation", "academy", "academy")):
+            state, packets = sample(read, state, "career-", 100 + i, self.obs)
+            self.assertEqual(packets[0]["kind"], kind)
+        self.assertEqual(state["profiles"]["players"], {"17": 0, "18": 0, "19": 0})
+        self.assertEqual(read.call_count, 6)
+
+    def test_manager_refreshes_next_game_day_and_rewind_resets_the_month(self):
+        self.state["anchored"] = True
+        read = Mock(side_effect=[{"data": self.manager}, self.obs])
+        state, _ = sample(read, self.state, "career-", 100, self.obs, self.snapshot)
+        tomorrow = "2035-03-16"
+        obs = dict(self.obs, data=dict(self.flow, currentDate=tomorrow))
+        state.update(
+            day=tomorrow,
+            confidenceDay=tomorrow,
+            prepToken=key(tomorrow, "team", "e", None),
+            academyDone=dict.fromkeys(state["academyDone"], tomorrow),
+        )
+        read = Mock(
+            side_effect=[
+                {"data": dict(self.manager, day=tomorrow)},
+                obs,
+                {"data": {}},
+                self.obs,
+            ]
+        )
+        state, packets = sample(read, state, "career-", 109, obs)
+        self.assertEqual(packets[0]["kind"], "manager_profile")
+        self.assertEqual(packets[0]["day"], tomorrow)
+        state, packets = sample(read, state, "career-", 118, self.obs)
+        self.assertEqual(packets[0]["kind"], "rewind")
+        self.assertNotIn("profiles", state)

@@ -207,6 +207,8 @@ public sealed class GamePipeServer : IDisposable
                 return await reader.QueryContractNegotiationAsync(request.Query, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.StaffResponsibilities:
                 return await reader.QueryStaffResponsibilitiesAsync(cancellationToken).ConfigureAwait(false);
+            case GamePipeOperation.CareerProfile:
+                return await reader.QueryCareerProfileAsync(request.Number, cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.ClubConfidence:
                 return await reader.QueryClubConfidenceAsync(cancellationToken).ConfigureAwait(false);
             case GamePipeOperation.BoardAndVision:

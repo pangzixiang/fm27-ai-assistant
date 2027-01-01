@@ -2,6 +2,12 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.45 的生涯资料和收件箱
+
+`get_club_management(section="career_profile")` 被动读取当前人类教练的游戏介绍、奖项、荣誉、里程碑和任职记录。传正整数 `player_id` 读取指定球员的游戏介绍和赛季履历。核对 `found`、分支、日期和人物编号再引用，列表有截断标记时仅表示已读部分。读取无需切换页面。
+
+经理中心消息角标出现 `9+` 时也能识别消息页签。未读数仍取原生状态，单封邮件继续核验消息编号与正文。
+
 ## 2.3.41 的个人训练页
 
 `navigate_to_screen(screen="player_training", player="球员编号")` 使用字符串形式的编号，也支持全名。先从 `get_training(section="overview", include_individual=true)` 确认同一人的编号、姓名和当前计划。

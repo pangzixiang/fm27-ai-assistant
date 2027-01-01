@@ -155,6 +155,9 @@ public sealed class GamePipeGateway(string pipeName, bool passive = false) : IGa
     public Task<StaffResponsibilitiesSnapshot> QueryStaffResponsibilitiesAsync(CancellationToken cancellationToken = default) =>
         RequestAsync<StaffResponsibilitiesSnapshot>(new(GamePipeOperation.StaffResponsibilities), cancellationToken);
 
+    public Task<JsonElement> QueryCareerProfileAsync(int playerId, CancellationToken cancellationToken = default) =>
+        RequestAsync<JsonElement>(new(GamePipeOperation.CareerProfile, Number: playerId), cancellationToken);
+
     public Task<Dictionary<string, string>> QueryClubConfidenceAsync(CancellationToken cancellationToken = default) =>
         RequestAsync<Dictionary<string, string>>(new(GamePipeOperation.ClubConfidence), cancellationToken);
 

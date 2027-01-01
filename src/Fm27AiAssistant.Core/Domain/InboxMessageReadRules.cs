@@ -46,10 +46,17 @@ public static class InboxMessageReadRules
     public static bool IsMessagesTab(string? label)
     {
         var parts = label?.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        return parts is { Length: 1 or 2 } &&
-            (parts.Length == 1 || int.TryParse(parts[1], out var count) && count >= 0) &&
-            (parts[0] == "消息" || parts[0].Equals("Messages", StringComparison.OrdinalIgnoreCase) ||
-             parts[0].Equals("Inbox", StringComparison.OrdinalIgnoreCase));
+        if (parts is not { Length: 1 or 2 } ||
+            !(parts[0] == "消息" || parts[0].Equals("Messages", StringComparison.OrdinalIgnoreCase) ||
+              parts[0].Equals("Inbox", StringComparison.OrdinalIgnoreCase)))
+            return false;
+        if (parts.Length == 1) return true;
+
+        // Portal caps the badge at "9+". It identifies the subtab only, never the unread count.
+        var capped = parts[1].EndsWith('+');
+        var digits = capped ? parts[1].AsSpan()[..^1] : parts[1].AsSpan();
+        return int.TryParse(digits, System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture, out var count) && (!capped || count > 0);
     }
 
     // A Portal tab is only a route. Its presence says nothing about the message pane.

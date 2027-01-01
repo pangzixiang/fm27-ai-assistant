@@ -5,6 +5,7 @@ import hashlib
 import json
 import sys
 import warnings
+from dataclasses import replace
 from pathlib import Path
 
 WHEEL = "fmsave-0.21.0-py3-none-any.whl"
@@ -161,7 +162,7 @@ def member(p, club, day):
             "other": p.club_short_name if away else p.loan_parent_club_name,
             "loanEnd": p.loan_end,
         }
-    return dict(
+    row = dict(
         id=p.unique_id,
         name=p.name,
         group=group,
@@ -180,6 +181,113 @@ def member(p, club, day):
         **loan,
         **terms(p.contract, day, p.loan_parent_club_uid if p.on_loan else club),
     )
+    # A home-grown relation can also be earned after a transfer. Even a sole
+    # relation with no recorded arrival is only a clue, not proof of intake.
+    if (
+        group != "loanIn"
+        and p.contract
+        and p.contract.club_uid == club
+        and p.home_grown_club_uids == (club,)
+        and p.club_join_date is None
+        and p.birth_date
+    ):
+        row["academyOrigin"] = "likely"
+    return row
+
+
+def season_rows(save, roster):
+    """Use fmsave 0.21.0's player_season_history reader with scoped row decoding.
+
+    Keep every player's selector in the ownership and archive checks. Extend the
+    reader's existing exclusion set only for constructing the detailed records.
+    Materializing every club instead would create over a million Python objects.
+    """
+    from fmsave import _save as fm
+
+    context = save._context
+    if fm.ARCHIVE_SECTION not in save._container_index.sections:
+        raise fm.ReaderCheckError("Missing history archive")
+    layout = fm.find_history_layout(save.info.build)
+    index = fm.read_history_index(save._container_index, layout)
+    players, clubs = save._season_players_and_clubs()
+    selectors = context.cached_value(fm.HISTORY_SELECTORS_CACHE_KEY)
+    omitted = context.cached_value(fm.OMITTED_HISTORY_SELECTORS_CACHE_KEY)
+    if selectors is None or omitted is None:
+        raise fm.ReaderCheckError("Missing history selectors")
+    owners = {
+        p.uid: fm.SeasonPlayer(
+            p.uid, p.name, p.team_id, fm.GOALKEEPER_POSITION in p.natural_positions
+        )
+        for p in players
+    }
+    excluded = omitted.union(v for uid, v in selectors.items() if uid not in roster)
+    stats = fm.find_season_stats_layout(save.info.build)
+    # The FM27 archive omits both pressure fields, as in the full-table reader.
+    stats = replace(
+        stats,
+        unsupported_fields=stats.unsupported_fields
+        + ("pressures_attempted", "pressures_completed"),
+    )
+    with context.section(fm.ARCHIVE_SECTION) as archive:
+        rows, checks = fm.build_history(
+            index,
+            archive,
+            selectors,
+            owners,
+            clubs.team_to_club,
+            clubs.club_by_uid,
+            stats,
+            save.info.file_name,
+            layout,
+            omitted_selectors=excluded,
+        )
+    save._enforce_checks((fm._checks.check_season_history(checks),))
+    return rows
+
+
+def club_history(rows, roster, day):
+    """Group archived club statistics by their stored year, not transfer dates."""
+    groups = {uid: {} for uid in roster}
+    for row in rows:
+        player = roster.get(row.player_uid)
+        if player is None or row.kind not in {
+            "league",
+            "cup",
+            "continental",
+            "overall",
+        }:
+            continue
+        year, club = row.season_year, row.club_short_name or row.club_name
+        if (
+            row.club_uid is None
+            or not club
+            or type(year) is not int
+            or not 1000 <= year <= day.year
+            or (player["birth"] and year < player["birth"].year)
+        ):
+            continue
+        key = year, row.club_uid
+        groups[row.player_uid].setdefault(key, []).append(row)
+
+    history = {}
+    for uid, seasons in groups.items():
+        entries = []
+        for (year, _), records in seasons.items():
+            first = records[0]
+            club = first.club_short_name or first.club_name
+            league = [r for r in records if r.kind == "league" and r.team_slot == 0]
+            apps = goals = None
+            # Keep a unique first-team league line only. Never add cups,
+            # international games, other squads or overlapping summaries.
+            if len(league) == 1:
+                line = league[0]
+                counts = line.starts, line.substitute_appearances, line.goals
+                if all(type(n) is int and n >= 0 for n in counts):
+                    apps = line.starts + line.substitute_appearances
+                    goals = line.goals
+            entries.append({"year": year, "club": club, "apps": apps, "goals": goals})
+        history[uid] = sorted(entries, key=lambda x: (-x["year"], x["club"]))
+    return history
 
 
 def bids(save, club, players):
@@ -248,15 +356,19 @@ def decode(path):
             uid = manager.club_uid
             club = next(c for c in save.clubs() if c.uid == uid)
             players = {p.uid: p for p in save.players()}
-            roster = [row for p in players.values() if (row := member(p, uid, day))]
+            managed = {
+                p.uid: row for p in players.values() if (row := member(p, uid, day))
+            }
+            roster = list(managed.values())
             if (
                 not any(r["group"] == "first" for r in roster)
                 or len({r["id"] for r in roster}) != len(roster)
                 or any(not r["id"] or not r["name"] for r in roster)
             ):
                 raise ValueError("Invalid managed roster")
-            return {
+            data = {
                 "day": day,
+                "manager": {"name": manager.manager_name},
                 "club": club.short_name,
                 "clubId": club.unique_id,
                 "build": save.info.build,
@@ -265,6 +377,22 @@ def decode(path):
                 "offers": list(bids(save, uid, players)),
                 "fixtures": sorted(upcoming(save, uid, day), key=lambda f: f["day"]),
             }
+
+            try:
+                history = club_history(season_rows(save, managed), managed, day)
+            except (
+                fmsave.ReaderCheckError,
+                fmsave.ReaderCheckWarning,
+                fmsave.UnsupportedGameError,
+                ImportError,
+                AttributeError,
+            ):
+                # Keep a verified roster usable if the optional archive is absent
+                # or incompatible. A missing field is distinct from an empty list.
+                return data
+            for player_uid, entries in history.items():
+                managed[player_uid]["clubHistory"] = entries
+            return data
 
 
 def response(path):
@@ -279,13 +407,20 @@ def response(path):
         return {"error": "reader_check"}
 
 
+def encode(data):
+    # Windows-MCP caps the entire response (including file stamp) at 256,000.
+    # Never truncate JSON or offer a partial season list as complete.
+    payload = json.dumps(data, default=dt.date.isoformat, separators=(",", ":"))
+    if len(payload) > 255000:
+        for p in data.get("players", []):
+            p.pop("clubHistory", None)
+        payload = json.dumps(data, default=dt.date.isoformat, separators=(",", ":"))
+    return payload
+
+
 if __name__ == "__main__":
     wheel = Path(__file__).with_name(WHEEL)
     if hashlib.sha256(wheel.read_bytes()).hexdigest() != SHA256:
         raise ValueError("Unexpected reader package")
     sys.path.insert(0, str(wheel))
-    print(
-        json.dumps(
-            response(sys.argv[1]), default=dt.date.isoformat, separators=(",", ":")
-        )
-    )
+    print(encode(response(sys.argv[1])))

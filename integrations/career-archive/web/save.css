@@ -101,6 +101,8 @@
 }
 .pitchRow > div {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
   justify-items: center;
   gap: 3px;
   min-width: 0;
@@ -142,6 +144,28 @@
   gap: 6px 13px;
   font-weight: 600;
   font-size: 14px;
+}
+.saveNames > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.academyBadge {
+  display: inline-block;
+  border-radius: 4px;
+  padding: 1px 5px;
+  background: #d3f6e6;
+  color: #056747;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: normal;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.academyBadge[data-origin="likely"] {
+  background: #ffebc9;
+  color: #8c4507;
 }
 .saveMark {
   display: inline-block;
@@ -211,6 +235,7 @@
   margin-right: 2px;
 }
 .saveBio b,
+.saveBio small,
 .savedRoster td small {
   display: block;
 }

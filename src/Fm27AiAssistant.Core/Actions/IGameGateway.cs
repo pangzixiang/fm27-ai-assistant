@@ -158,6 +158,9 @@ public interface IGameGateway
     Task<StaffResponsibilitiesSnapshot> QueryStaffResponsibilitiesAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(new StaffResponsibilitiesSnapshot());
 
+    Task<System.Text.Json.JsonElement> QueryCareerProfileAsync(int playerId, CancellationToken cancellationToken = default) =>
+        Task.FromResult(System.Text.Json.JsonSerializer.SerializeToElement(new { found = false }));
+
     Task<Dictionary<string, string>> QueryClubConfidenceAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(new Dictionary<string, string>());
 

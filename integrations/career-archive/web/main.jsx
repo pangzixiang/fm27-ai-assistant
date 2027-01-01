@@ -37,6 +37,7 @@ import "./transfers.css";
 import { Academy } from "./academy";
 import "./academy.css";
 import "./save.css";
+import "./profiles.css";
 
 const nav = {
   home: ["生涯", House, Home],
