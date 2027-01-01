@@ -244,6 +244,20 @@ class ArchiveTest(unittest.TestCase):
             "second",
         )
 
+    def test_squad_availability_inspections_do_not_count_as_changes(self):
+        ctx = {"branch": "main", "day": "2030-05-05"}
+        read = {"ok": True, "status": "Applied", "submitted": False, "details": {"inspectionOnly": True}}
+        write = {"ok": True, "status": "Applied", "submitted": True, "details": {"inspectionOnly": False}}
+        failed = {"ok": False, "status": "Failed", "submitted": False}
+        for n, receipt in enumerate([read, read, write, failed, dict(write, submitted=False)], 1):
+            args = {"operation": "available_reserves" if n == 1 else "available_youth", "player_id": 7}
+            row = {"id": n, "session_id": "career", "timestamp": 1796799653 + n, "tool_call_id": str(n)}
+            record(self.db, "move_player_squad", args, receipt, row, ctx)
+        ids = self.db.execute(
+            "SELECT json_extract(body, '$.operationId') FROM packets WHERE kind='operation' ORDER BY at"
+        )
+        self.assertEqual([row[0] for row in ids], ["3", "4", "5"])
+
     def test_explicit_no_action_and_final_receipts(self):
         ctx = {"branch": "main", "day": "2030-05-05"}
 

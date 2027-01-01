@@ -316,6 +316,16 @@ def record(db, name, args, out, row, ctx, replay_branch=None):
     ):
         packet.update(kind="window", body=data)
     elif (
+        name == "move_player_squad"
+        and args.get("operation") in ("available_youth", "available_reserves")
+        and out.get("status") == "Applied"
+        and out.get("submitted") is False
+        and isinstance(out.get("details"), dict)
+        and out["details"].get("inspectionOnly") is True
+    ):
+        # Applied describes a successful menu read. Older failed attempts remain evidence.
+        return
+    elif (
         (
             name == "manage_shortlist_and_scouting"
             and args.get("operation") not in ("list_shortlist", "get_scout_report")
