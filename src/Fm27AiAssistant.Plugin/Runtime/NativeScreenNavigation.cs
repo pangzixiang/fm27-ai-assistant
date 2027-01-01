@@ -872,12 +872,13 @@ internal static class NativeScreenNavigation
         var previousSubtabPtrs = await MainThreadDispatcher.RunAsync(() =>
             ReadSubtabDropdownPointersWithGuidOnMainThread(NativeV101Readers.IndividualTrainingPageGuid), ct);
 
+        var binding = "pending";
         // Already on the requested player's training page: a visible training dropdown is bound to that player.
         if (previousBarPtr.HasValue && wantedId is { } alreadyId)
         {
-            var visibleId = await MainThreadDispatcher.RunAsync(() => ReadVisibleTrainingPlayerIdOnMainThread(part), ct);
+            var visibleId = await MainThreadDispatcher.RunAsync(() => ReadVisibleTrainingPlayerIdOnMainThread(part, out binding), ct);
             if (visibleId == alreadyId)
-                return Ok("player_training", query, $"Already on #{alreadyId}'s Development > Training page.");
+                return Ok("player_training", query, $"Already on #{alreadyId}'s Development > Training page ({binding}).");
         }
 
         var openedPlayer = await MainThreadDispatcher.RunAsync(() => TryOpenSquadPlayerOnMainThread(query), ct);
@@ -899,9 +900,9 @@ internal static class NativeScreenNavigation
             {
                 await Task.Delay(200, ct);
                 var (barNow, playerNow) = await MainThreadDispatcher.RunAsync(() =>
-                    (ReadActionsBarPointerOnMainThread(), ReadVisibleTrainingPlayerIdOnMainThread(part)), ct);
+                    (ReadActionsBarPointerOnMainThread(), ReadVisibleTrainingPlayerIdOnMainThread(part, out binding)), ct);
                 if (barNow.HasValue && playerNow == openedPlayer.PlayerId)
-                    return Ok("player_training", openedPlayer.PlayerName, $"Navigated to {openedPlayer.PlayerName}'s Development > Training page.");
+                    return Ok("player_training", openedPlayer.PlayerName, $"Navigated to {openedPlayer.PlayerName}'s Development > Training page (#{playerNow}, {binding}).");
                 if (!barNow.HasValue || barNow.Value != previousBarPtr.Value) break;
             }
         }
@@ -933,11 +934,12 @@ internal static class NativeScreenNavigation
         for (var tick = 0; tick < 20; tick++)
         {
             await Task.Delay(300, ct);
-            visiblePlayerId = await MainThreadDispatcher.RunAsync(() => ReadVisibleTrainingPlayerIdOnMainThread(part), ct);
+            visiblePlayerId = await MainThreadDispatcher.RunAsync(() => ReadVisibleTrainingPlayerIdOnMainThread(part, out binding), ct);
             if (visiblePlayerId > 0 && visiblePlayerId == openedPlayer.PlayerId)
-                return Ok("player_training", openedPlayer.PlayerName, $"Navigated to {openedPlayer.PlayerName}'s Development > Training page.");
+                return Ok("player_training", openedPlayer.PlayerName,
+                    $"Navigated to {openedPlayer.PlayerName}'s Development > Training page (#{visiblePlayerId}, {binding}).");
 
-            if (!reopened && tick is >= 3 and <= 12 && visiblePlayerId is > 0 && openedPlayer.PlayerId > 0)
+            if (!reopened && tick is >= 3 and <= 12 && openedPlayer.PlayerId > 0)
             {
                 var target = openedPlayer.PlayerId.ToString();
                 var retry = await MainThreadDispatcher.RunAsync(() => TryOpenSquadPlayerOnMainThread(target), ct);
@@ -956,7 +958,7 @@ internal static class NativeScreenNavigation
                         excludePointers: subtabExclusions), ct);
         }
         return Fail("player_training", openedPlayer.PlayerName,
-            $"Training target #{openedPlayer.PlayerId} did not bind (visible ID {visiblePlayerId?.ToString() ?? "unknown"}).");
+            $"Training target #{openedPlayer.PlayerId} did not bind (visible ID {visiblePlayerId?.ToString() ?? "unknown"}, {binding}).");
     }
 
     /// <summary>Pointers of every shown non-NavTabDropdown dropdown that currently offers <paramref name="guid"/>.</summary>
@@ -984,8 +986,9 @@ internal static class NativeScreenNavigation
     }
 
     /// <summary>Player ID bound to a currently shown <c>EventFmxPlayerTraining*</c> dropdown, or null when none is visible.</summary>
-    private static int? ReadVisibleTrainingPlayerIdOnMainThread(string? part)
+    private static int? ReadVisibleTrainingPlayerIdOnMainThread(string? part, out string detail)
     {
+        detail = "no visible training menu";
         try
         {
             foreach (var e in NativeUiTableHelper.AllElements())
@@ -997,10 +1000,10 @@ internal static class NativeScreenNavigation
                 if (events is null || events.Count == 0) continue;
 
                 if (!GameActionExecutor.IsTrainingMenu(events, part)) continue;
-                if (GameActionExecutor.ReadTrainingPlayerId(dd, events) is { } playerId && playerId > 0) return playerId;
+                if (GameActionExecutor.ReadTrainingPlayerId(dd, events, out detail) is { } playerId && playerId > 0) return playerId;
             }
         }
-        catch { }
+        catch (Exception ex) { detail = $"training menu read failed ({ex.GetType().Name})"; }
         return null;
     }
 

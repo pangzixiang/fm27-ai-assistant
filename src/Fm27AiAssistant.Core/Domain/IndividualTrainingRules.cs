@@ -93,6 +93,29 @@ public static class IndividualTrainingRules
     public static bool IsExplicitClearLabel(string? value) =>
         value?.Trim() is "无" or "无 (None selected)" || MatchesChoiceLabel(value, "None");
 
+    // A recycled card may lose its UniqueId child when FM unmounts it. Keep the actual
+    // menu owner in a separate binding per save generation and native person reference.
+    public static string MenuOwnerPath(int generation, int combinedIndexAndType) =>
+        $"fm27ai.g{generation}.trainingMenu.person{combinedIndexAndType:X8}";
+
+    // Selection and event bindings can warm independently. Every observed owner must
+    // resolve to the same player. A missing card field is fine, a contradictory one is not.
+    public static int? ResolveMenuOwner(IEnumerable<(int? Reference, string? OwnerId, string? CardId)> owners)
+    {
+        int? player = null, reference = null;
+        foreach (var (key, owner, card) in owners)
+        {
+            if (!int.TryParse(owner, out var id) || id <= 0 ||
+                player.HasValue && player != id ||
+                reference.HasValue && key.HasValue && reference != key ||
+                !string.IsNullOrWhiteSpace(card) && (!int.TryParse(card, out var shown) || shown != id))
+                return null;
+            player = id;
+            reference ??= key;
+        }
+        return player;
+    }
+
     public static bool HasSingleTargetMenu(int? target, IEnumerable<int?> boundIds) =>
         target is > 0 && boundIds.Count(id => id == target) == 1;
 

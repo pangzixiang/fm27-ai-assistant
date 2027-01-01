@@ -22,6 +22,40 @@ public sealed class IndividualTrainingReceiptTests
     };
 
     [Fact]
+    public void RecycledTrainingCardsUseDistinctPersonBindingsWithinAndAcrossSaves()
+    {
+        var path = IndividualTrainingRules.MenuOwnerPath(3, 17);
+        Assert.Equal(path, IndividualTrainingRules.MenuOwnerPath(3, 17));
+        Assert.NotEqual(path, IndividualTrainingRules.MenuOwnerPath(3, 18));
+        Assert.NotEqual(path, IndividualTrainingRules.MenuOwnerPath(4, 17));
+    }
+
+    [Fact]
+    public void MenuOwnerSurvivesMissingTransientCardId()
+    {
+        const string player = "2002091179";
+        Assert.Equal(2002091179, IndividualTrainingRules.ResolveMenuOwner(
+            [(17, player, null), (17, player, "")]));
+        Assert.Equal(2002091179, IndividualTrainingRules.ResolveMenuOwner(
+            [(null, player, null), (17, player, player)]));
+        Assert.Equal(2002091179, IndividualTrainingRules.ResolveMenuOwner([(null, player, null)]));
+    }
+
+    [Fact]
+    public void MissingOrContradictoryTrainingOwnersCannotBeInferredFromAnotherControl()
+    {
+        const string player = "2002091179";
+        Assert.Null(IndividualTrainingRules.ResolveMenuOwner([]));
+        Assert.Null(IndividualTrainingRules.ResolveMenuOwner([(17, null, player)]));
+        Assert.Null(IndividualTrainingRules.ResolveMenuOwner([(17, "0", null)]));
+        Assert.Null(IndividualTrainingRules.ResolveMenuOwner([(17, "unknown", null)]));
+        Assert.Null(IndividualTrainingRules.ResolveMenuOwner([(17, player, Choquet.ToString())]));
+        Assert.Null(IndividualTrainingRules.ResolveMenuOwner([(17, player, null), (17, null, null)]));
+        Assert.Null(IndividualTrainingRules.ResolveMenuOwner([(17, player, null), (18, player, null)]));
+        Assert.Null(IndividualTrainingRules.ResolveMenuOwner([(17, player, null), (null, Choquet.ToString(), null)]));
+    }
+
+    [Fact]
     public void OtherPlayersMenuIsNotEvidenceThatTheNoneChoiceIsMissing()
     {
         Assert.False(IndividualTrainingRules.HasSingleTargetMenu(Choquet, [Jankovic]));

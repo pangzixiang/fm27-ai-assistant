@@ -2,6 +2,14 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.41 的个人训练页
+
+`navigate_to_screen(screen="player_training", player="球员编号")` 使用字符串形式的编号，也支持全名。先从 `get_training(section="overview", include_individual=true)` 确认同一人的编号、姓名和当前计划。
+
+训练页切换球员时，旧菜单可能暂时留在界面上。插件从当前下拉菜单和事件来源读取球员引用，按存档和引用分别查询球员编号，并在实际点击前再次核对。导航结果的 `person` 是球员引用对应的编号，`card` 是卡片上可直接读取的编号，`record` 是其他类型记录提供的编号。卡片字段暂时缺失时仍可核对关联球员。编号冲突、球员不明确或找不到唯一的目标菜单时不会提交选择。
+
+确认目标一致且 `navigated=true`、`pageReady=true` 后再调整。若姓名导航失败，可用训练表中的编号再导航一次。仍不能核实就保留原计划。球员资料返回 `source=squad`、`profileOpened=false` 只能说明资料来自名单快照，不能据此判断训练菜单的归属。变更后核对 `requestedPlayerId`、`boundPlayerId`、`observedPlayerId` 及完整训练表，避免重复写入。
+
 ## 2.3.40 的解约与弹窗
 
 用 `propose_transfer_action(section="player_status")` 解约时，按球员编号核对姓名，`expected_current` 填完整姓名。`release_free` 和 `mutual_termination` 会在点击前复查弹窗编号及球员。操作前所见的确认文字只作历史记录。

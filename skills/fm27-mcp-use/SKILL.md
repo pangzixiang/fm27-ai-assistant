@@ -116,6 +116,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
     - `team_session`（`date`, `slot_index`, `session_name`）、`team_intensity`（`condition_band`, `level`）
     - `individual_set` / `individual_clear`（支持 `target_player_id` 或 `target_player_ids` 1–30 人快捷批量）。先按 `get_training(section="overview",include_individual=true)` 逐人核实。清除时 `part="oop"` 仅无球、`"role"` 有球、`"focus"` 额外专项、`"intensity"` 恢复自动强度。设置角色用 `phase="ip"|"oop"` 配 `position_role_focus`。个人强度 -1/0/1/2 对应自动/一半/普通/双倍，团队 0/1/2/3 对应不安排/一半/普通/双倍。回读同人四项。
     - 个人训练写入前先排除已满足项。若 `trainingTargetNotBound`，先读训练表核实编号与原值。只有第一步明确未提交且后续未执行时才可对该球员单独打开 `player_training` 核对，确认同人且就绪后重新决定是否单独调整这一个字段。完成后立即读全表比对专项、双阶段角色和强度。其他步骤逐人重新评估，禁止重放整批。遇到已提交、部分执行、身份矛盾或回执不明，按原号复核，不再次写入。
+    - 若个人训练页无法绑定，改用训练表同一行的数字编号字符串导航一次。必须核对同一目标且 `navigated=true`、`pageReady=true` 才可继续。仍无编号或归属冲突时停止，保留原计划并上报，不用提案试写。球员资料可读或菜单有选项都不能证明训练页属于目标球员。
     - 个人专项和角色按该球员下拉选项原文填写，如「灵活和平衡」。`Rejected` 且未提交时检查完整列表与禁用标记。没有合适选项就保留原训练并记待办，不猜测近义项。身份不明、读取失败或回执矛盾仍按故障处理。
     - `coach` / `mentoring` / `trait`（配合 `sub_operation`：`assign|unassign|auto_assign|clear_all`、`auto_assign|create|disband`、`learn|unlearn|cancel`）。
 - **引援、转会与合同续约**：

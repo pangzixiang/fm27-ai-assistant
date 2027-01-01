@@ -2686,10 +2686,10 @@ internal static partial class GameActionExecutor
                 if (events is null || events.Count == 0) continue;
 
                 if (!IsTrainingMenu(events, part) || dropdown.m_choices is null) continue;
-                var boundId = ReadTrainingPlayerId(dropdown, events);
+                var boundId = ReadTrainingPlayerId(dropdown, events, out var identity);
                 candidates.Add((dropdown, events, boundId));
                 if (diag.Count < 4)
-                    diag.Add($"id={boundId?.ToString() ?? "null"},choices={dropdown.m_choices.Count}");
+                    diag.Add($"id={boundId?.ToString() ?? "null"},choices={dropdown.m_choices.Count},owner={identity}");
             }
         }
 
@@ -2730,7 +2730,7 @@ internal static partial class GameActionExecutor
             return new(false, playerId, string.Join("; ", diag), unavailable);
         }
 
-        if (ReadTrainingPlayerId(menu.Dropdown, menu.Events) != playerId)
+        if (ReadTrainingPlayerId(menu.Dropdown, menu.Events, out _) != playerId)
             return new(false, null, "training target changed", false);
         menu.Dropdown.OnSelectionChangedInternal(selected);
         queue.QueueEvents(menu.Events);
@@ -2884,8 +2884,9 @@ internal static partial class GameActionExecutor
         return false;
     }
 
-    internal static int? ReadTrainingPlayerId(SIDropdown dropdown, SI.Bindable.EventList events)
+    internal static int? ReadTrainingPlayerId(SIDropdown dropdown, SI.Bindable.EventList events, out string detail)
     {
+        detail = "no binding subsystem";
         var bindings = BindingAccess.Bindings;
         if (bindings is null) return null;
         var key = dropdown.m_selectionValueBindingKey;
@@ -2899,25 +2900,51 @@ internal static partial class GameActionExecutor
             var source = context.SourceKey;
             if (bindings.GetNode(ref source) is { } node) sources.Add(node);
         }
-        int? resolved = null;
+        var owners = new List<(int? Reference, string? OwnerId, string? CardId)>();
         foreach (var source in sources)
         {
-            // A card can be reused while its selection and event bindings still point to different people.
             for (var ancestor = source; ancestor is not null; ancestor = ancestor.Parent)
             {
                 var person = FindChild(ancestor, "person") ?? FindChild(ancestor, "player");
-                if (person is not { Value: { IsNull: false } }) continue;
-                var personKey = person.Key;
-                var prefix = bindings.GetPathDebug(ref personKey)?.TrimStart('.');
-                if (string.IsNullOrWhiteSpace(prefix)) return null;
-                var id = BindingAccess.TryReadOrBindString($"{prefix}.UniqueId", ref bound);
-                if (!int.TryParse(id, out var playerId) || playerId <= 0 ||
-                    resolved.HasValue && resolved != playerId) return null;
-                resolved = playerId;
+                if (person is not { Value: { IsNull: false } value }) continue;
+                if (value.Get()?.TryCast<FM.UI.PersonReference>() is { } owner)
+                {
+                    // Only pin the person from this live control. Never fill a missing
+                    // binding from the requested ID, current squad order or a player name.
+                    var card = BindingAccess.FormatTypedValue(FindChild(person, "UniqueId")?.Value);
+                    owners.Add((owner.CombinedIndexAndType, ReadTrainingOwnerId(owner, ref bound), card));
+                }
+                else
+                {
+                    // Some controls expose a record with a direct UniqueId instead.
+                    var personKey = person.Key;
+                    var prefix = bindings.GetPathDebug(ref personKey)?.TrimStart('.');
+                    var id = string.IsNullOrWhiteSpace(prefix) ? null :
+                        BindingAccess.TryReadOrBindString($"{prefix}.UniqueId", ref bound);
+                    owners.Add((null, id, null));
+                }
                 break;
             }
         }
-        return resolved;
+        detail = owners.Count == 0 ? $"no person in {sources.Count} sources" :
+            string.Join(", ", owners.Distinct().Take(3).Select(o => o.Reference.HasValue
+                ? $"person={o.OwnerId ?? "pending"},card={(string.IsNullOrEmpty(o.CardId) ? "absent" : o.CardId)}"
+                : $"record={o.OwnerId ?? "unknown"}"));
+        return IndividualTrainingRules.ResolveMenuOwner(owners);
+    }
+
+    private static string? ReadTrainingOwnerId(FM.UI.PersonReference owner, ref bool bound)
+    {
+        var reference = owner.CombinedIndexAndType;
+        var path = IndividualTrainingRules.MenuOwnerPath(GameStateReader.PullGen, reference);
+        var pinned = BindingAccess.TryGetValue(path);
+        if (pinned is null)
+        {
+            if (!BindingAccess.TrySetNode(path, TypedValue.Create(owner))) return null;
+            pinned = BindingAccess.TryGetValue(path);
+        }
+        if (pinned?.Get()?.TryCast<FM.UI.PersonReference>()?.CombinedIndexAndType != reference) return null;
+        return BindingAccess.TryReadOrBindString(path + ".UniqueId", ref bound);
     }
 
     internal static bool IsDropdownChoiceDisabled(TypedValue? choice)
