@@ -116,11 +116,20 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("navigate_to_screen(screen=inbox)，等 pageReady", text)
                 self.assertIn("建议约定是承诺协商", text)
                 self.assertIn("勿走 respond_conversation", text)
-                self.assertIn("禁止换号重答或改选", text)
                 self.assertIn(
-                    "单独读 get_active_conversation 和 get_screen_snapshot", text
+                    "respond_conversation 返回 submitted=true 且 Unverified，立即停写",
+                    text,
                 )
-                self.assertIn("同键或无明确新题就停手报障", text)
+                self.assertIn(
+                    "即使态度、对话编号和选项序号都变，也禁止换号重答或改选", text
+                )
+                self.assertIn(
+                    "依次单独读 get_active_conversation 和 get_screen_snapshot(section=text,limit=60)，"
+                    "再按原请求 report_issue 并暂停",
+                    text,
+                )
+                self.assertIn("旧版追问五步仅供历史审计", text)
+                self.assertNotIn("才按新题决策", text)
 
     async def test_ambiguous_reset_read_back_before_retry(self):
         self.c.interrupt = "lost"

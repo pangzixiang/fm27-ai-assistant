@@ -14,6 +14,9 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
     private const int MaxAuditEntries = 60;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly SemaphoreSlim _gate = new(1);
+    // Only live executions under _gate can change a review. get_status reads it outside the gate.
+    private sealed record ConversationReview(string? RequestId);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, ConversationReview> _conversationReviews = new(StringComparer.Ordinal);
     private readonly ActionExecutionEngine _engine = new(game);
     private readonly Dictionary<string, ProposalRecord> _proposals = new(StringComparer.Ordinal);
     private ProposalRecord? _activeProposal;
@@ -135,6 +138,19 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
                     message = "Gameplay paused for an open fault. Notify the player, record dispatch=pause and stop. Do not retry."
                 }), null, sw.ElapsedMilliseconds, queueWaitMs);
 
+            if (writeBranch is not null && _conversationReviews.TryGetValue(writeBranch, out var conversation))
+            {
+                var (rejection, _) = Reply(new
+                {
+                    ok = false, status = "Rejected", reason = "ConversationReview", submitted = false,
+                    blockingRequestId = conversation.RequestId,
+                    message = "A conversation answer was submitted but not verified. Do not answer again, end the talk or advance. " +
+                        "Read get_active_conversation and get_screen_snapshot(section=text), then report_issue for the original answer and stop."
+                });
+                if (identity is not null) ReserveRequest(identity, proposalId: null, writeBranch);
+                return FinishCall(name, arguments, DirectReceipt(name, rejection, identity), null, sw.ElapsedMilliseconds, queueWaitMs);
+            }
+
             RegistrationReview? registrationAnswer = null;
             if (writeBranch is not null && _registrationReviews.TryGetValue(writeBranch, out var review))
             {
@@ -213,7 +229,8 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         var client = _caller.Value!;
         var blocking = _issues.BlockingIssue(status.Save.SaveBranchKey);
         return Reply(new { ok = true, policyScope = "mcp_session", policyRevision = Interlocked.Read(ref client.Revision),
-            requestScope = client.RequestScope, blockingIssueId = blocking, gameplayPaused = blocking is not null,
+            requestScope = client.RequestScope, blockingIssueId = blocking,
+            gameplayPaused = blocking is not null || _conversationReviews.ContainsKey(status.Save.SaveBranchKey),
             busyTool = _activeProposal?.Name ?? _busyTool, activeProposalId = _activeProposal?.Proposal.ProposalId,
             directActionsEnabled = _autonomy.Policy != "assisted", stateEpoch = _stateEpoch, status.Save.IsLoaded, status.Save.GameVersion, status.Save.SaveBranchKey,
             status.Save.ClubName, status.CurrentDate, status.ContinueFlowState, status.ActiveScreen, status.CanApplyWrites,
@@ -268,11 +285,13 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         RequestIdentity? identity, RegistrationReview? registrationAnswer = null)
     {
         var started = Stopwatch.GetTimestamp();
-        if (identity is not null && !GameToolCatalog.IsProposal(name))
+        string? conversationBranch = null;
+        if (name == "respond_conversation" || identity is not null && !GameToolCatalog.IsProposal(name))
         {
             var header = await game.CaptureLightHeaderAsync(cancellationToken);
             _auditBranch = header.Save.SaveBranchKey;
-            ReserveRequest(identity, proposalId: null, header.Save.SaveBranchKey);
+            if (name == "respond_conversation") conversationBranch = header.Save.SaveBranchKey;
+            if (identity is not null) ReserveRequest(identity, proposalId: null, header.Save.SaveBranchKey);
         }
         if (name == "control_match_flow" && _autonomy.AutoCheckpointBeforeMatch &&
             arguments.TryGetProperty("action", out var actProp) && actProp.ValueKind == JsonValueKind.String &&
@@ -314,6 +333,11 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             if (invocation.Proposal is not { } proposal)
             {
                 var data = invocation.Data!.Value;
+                // The direct reply is still nested here. FinishCall flattens even cached replies.
+                if (conversationBranch is not null && data.TryGetProperty("result", out var answer) &&
+                    answer.ValueKind == JsonValueKind.Object && ReadString(answer, "status") == "Unverified" &&
+                    ReadBool(answer, "submitted", false))
+                    _conversationReviews.TryAdd(conversationBranch, new ConversationReview(identity?.Id));
                 if (registrationAnswer is not null)
                     registrationAnswer.Closed = RegistrationDialogClosed(registrationAnswer, data);
                 if (registrationRead is not null)
@@ -931,7 +955,8 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         // The session gate serializes lookup and append. A lost reply must not create a second ticket.
         if (issueKey is not null && _issues.FindIssue(header.Save.SaveBranchKey, issueKey) is { } previous)
             return (Reply(new { ok = true, issueId = previous, reused = true, active = _issues.IsActive(previous),
-                gameplayPaused = _issues.BlockingIssue(header.Save.SaveBranchKey) is not null }), null);
+                gameplayPaused = _issues.BlockingIssue(header.Save.SaveBranchKey) is not null ||
+                    _conversationReviews.ContainsKey(header.Save.SaveBranchKey) }), null);
         var issueId = Guid.NewGuid().ToString("N")[..10];
         var bundleDir = _issues.PrepareBundleDirectory(header.Save.SaveBranchKey, issueId);
 
@@ -972,14 +997,17 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
 
         var saved = _issues.SaveIssueBundle(record, logTails);
         var blocking = _issues.BlockingIssue(saved.SaveBranchKey);
-        // Only a newly filed, actually blocking fault can take over this branch's stop.
+        // A new fault transfers the conversation stop to this save's configured pause policy.
+        // Reused tickets returned above, including those from before the answer, cannot release it.
+        if (saved.Category != "feature_request") _conversationReviews.TryRemove(saved.SaveBranchKey, out _);
+        // Only a newly filed, actually blocking fault can take over this branch's registration stop.
         if (blocking == saved.IssueId) _registrationReviews.Remove(saved.SaveBranchKey);
         return (Reply(new
         {
             ok = true,
             saved.IssueId,
             active = true,
-            gameplayPaused = blocking is not null,
+            gameplayPaused = blocking is not null || _conversationReviews.ContainsKey(saved.SaveBranchKey),
             saved.Category,
             saved.Severity,
             saved.Title,

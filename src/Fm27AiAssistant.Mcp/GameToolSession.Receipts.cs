@@ -132,6 +132,7 @@ internal sealed partial class GameToolSession
             "Rejected" when reason == "RequestIdConflict" && !string.IsNullOrWhiteSpace(request) =>
                 new("inspect_original", "check_proposal", new { request_id = request, timeout_seconds = 0 }),
             "Rejected" when reason == "IssuePause" => new("stop"),
+            "Rejected" when reason == "ConversationReview" => new("verify_in_game", "get_active_conversation", new { }),
             "Rejected" when reason == "RegistrationReview" => new("verify_in_game", "get_game_flow_state", new { }),
             "Rejected" when reason == "RequestScopeMismatch" => new("verify_scope", "get_status", new { }),
             "Rejected" when !replay && UnsubmittedTraining(data) => ReadIndividualTraining(),

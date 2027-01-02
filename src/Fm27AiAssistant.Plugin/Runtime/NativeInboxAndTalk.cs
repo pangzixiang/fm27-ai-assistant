@@ -675,9 +675,15 @@ internal static class NativeInboxAndTalk
             }
             if (options.Count > 0 && continueState is not ("PressConference" or "TeamTalk" or "TunnelInterview"))
                 cash = ReadCashPanel(elements);
-            checkPressQuestion = continueState is "PressConference" or "Messages" &&
-                transcript.Count == 0 && cash is null && canEnd && options.Count >= 2 &&
-                elements.Any(e => e.name == "FinishedText" && NativeUiTableHelper.IsShown(e));
+            if (transcript.Count == 0 && cash is null && options.Count >= 2)
+            {
+                checkPressQuestion = canEnd && continueState is "PressConference" or "Messages" &&
+                    elements.Any(e => e.name == "FinishedText" && NativeUiTableHelper.IsShown(e));
+                if (!checkPressQuestion && PressConferenceQuestion.InterviewPanelTitle(continueState, canEnd) is { } expectedTitle)
+                    checkPressQuestion = elements.Any(e => e.name == "PanelTitleText" && e.TryCast<TextElement>() is { } panelTitle &&
+                        NativeUiTableHelper.IsShown(panelTitle) &&
+                        NativeUiTableHelper.ReadPlainText(panelTitle) == expectedTitle);
+            }
         }
         catch { }
 

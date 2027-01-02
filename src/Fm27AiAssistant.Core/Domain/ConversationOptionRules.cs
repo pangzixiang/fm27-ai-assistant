@@ -78,16 +78,19 @@ public static class ConversationOptionRules
         var transcriptChanged = before.TranscriptTail.Count != after.TranscriptTail.Count ||
                                 !before.TranscriptTail.SequenceEqual(after.TranscriptTail, StringComparer.Ordinal);
 
-        // A press question may mount after the buttons, disappear while a row recycles,
-        // or move between the native transcript and the visible question table.
+        // Interviews can appear as PlayerChat. A visible question may mount after
+        // the buttons or disappear while FM recycles a row. Neither is a new question.
+        var possibleInterview = before.ConversationType == "PlayerChat" && before.CanEndTalk &&
+            before.TranscriptTail.Count == 0 && after.TranscriptTail.Count == 0;
         if (before.HasVisiblePressQuestion || after.HasVisiblePressQuestion ||
-            before.ConversationType == "PressConference" && after.ConversationType == "PressConference" &&
-            before.Options.Count >= 2 && after.Options.Count >= 2)
+            (before.ConversationType == "PressConference" || possibleInterview) &&
+            after.ConversationType is "PlayerChat" or "PressConference" && before.Options.Count >= 2)
         {
             promptChanged = PressConferenceQuestion.Changed(before, after);
             transcriptChanged = false;
             optionsChanged = before.Options.Count > 0 && after.Options.Count > 0 &&
-                !before.Options.Select(o => o.Text).SequenceEqual(after.Options.Select(o => o.Text), StringComparer.Ordinal);
+                !ConversationReplyGuard.ChoiceTexts(before).SequenceEqual(
+                    ConversationReplyGuard.ChoiceTexts(after), StringComparer.Ordinal);
         }
 
         if (promptChanged || optionsChanged || transcriptChanged)

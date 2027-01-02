@@ -29,6 +29,102 @@ public sealed class PressConferenceQuestionTests
             Row("text", question, 2, 0), Row("Name", "记者乙"), Row("Publication", "比赛周刊"), Row("text", "满意")
         ], 11, null, false);
 
+    private static ScreenSnapshot Interview(string question = Question) =>
+        new("Portal", "screen", 1920, 1200,
+        [
+            Row("text", "比赛反应"), Row("PanelTitleText", "赛后球员通道采访"),
+            Row("CompetitionName", "联赛"), Row("text", "记者甲"), Row("text", "体育日报"),
+            Row("text", "肢体语言"), Row("text", "满意"), Row("text", question, 1, 0),
+            Row("Name", "记者甲"), Row("Publication", "体育日报"),
+            Row("GroupTitle", "积极", 2, 0), Row("text", "回答 0", 3, 0), Row("text", "回答 1", 3, 1),
+            Row("GroupTitle", "中立", 2, 1), Row("text", "回答 2", 4, 0),
+            Row("GroupTitle", "消极", 2, 2), Row("text", "回答 3", 5, 0), Row("text", "回答 4", 5, 1)
+        ], 18, null, false);
+
+    [Theory]
+    [InlineData("Portal")]
+    [InlineData("NeedAction")]
+    [InlineData("Messages")]
+    public void PostMatchPanelBindsOnlyTheVisibleQuestion(string page)
+    {
+        var chat = Chat("PlayerChat");
+        var frame = Interview() with { ActiveScreen = page };
+        var first = WithVisiblePrompt(chat, frame);
+        Assert.Equal(Question, first.PromptText);
+        Assert.NotEqual(chat.ConversationKey, first.ConversationKey);
+        Assert.Equal(first.ConversationKey, WithVisiblePrompt(chat, frame).ConversationKey);
+        Assert.Equal("PlayerChat", first.ConversationType);
+        Assert.Equal(VerificationStatus.Unverified, Verify(chat, first));
+        Assert.Equal(VerificationStatus.Unverified, Verify(first, chat));
+        Assert.Equal(VerificationStatus.Unverified, Verify(first, WithVisiblePrompt(chat with { Speaker = "积极" }, frame)));
+        var followup = WithVisiblePrompt(chat, Interview(Followup) with { ActiveScreen = page });
+        Assert.Equal(VerificationStatus.Applied, Verify(first, followup));
+    }
+
+    [Fact]
+    public void PreMatchInterviewRequiresPitchEntryAndItsOwnTitleAndControls()
+    {
+        Assert.Equal("球员通道采访", InterviewPanelTitle("StepOntoThePitch", false));
+        Assert.Null(InterviewPanelTitle("StepOntoThePitch", true));
+        Assert.Null(InterviewPanelTitle("TunnelInterview", false));
+        Assert.Null(InterviewPanelTitle("TunnelInterview", true));
+        Assert.Null(InterviewPanelTitle("TeamTalk", false));
+        Assert.Equal("赛后球员通道采访", InterviewPanelTitle("CanContinue", true));
+
+        var chat = Chat("PlayerChat") with { CanEndTalk = false };
+        var frame = Interview() with { ActiveScreen = "MatchDay" };
+        frame.Items[0] = Row("text", "前往场边");
+        frame.Items[1] = Row("PanelTitleText", "球员通道采访");
+        var actual = WithVisiblePrompt(chat, frame);
+        Assert.Equal(Question, actual.PromptText);
+        Assert.NotEqual(chat.ConversationKey, actual.ConversationKey);
+        Assert.False(actual.CanEndTalk);
+        Assert.Equal(VerificationStatus.Unverified, Verify(chat, actual));
+        Assert.Equal(VerificationStatus.Unverified, Verify(actual, chat));
+        foreach (var other in new[] { Chat("PlayerChat"), Chat("TeamTalk") with { CanEndTalk = false },
+                     Chat() with { CanEndTalk = false } })
+            Assert.Same(other, WithVisiblePrompt(other, frame));
+        Assert.Same(chat, WithVisiblePrompt(chat, frame with { ActiveScreen = "Portal" }));
+        Assert.Same(chat, WithVisiblePrompt(chat, Interview() with { ActiveScreen = "MatchDay" }));
+        frame.Items[0] = Row("text", "比赛反应");
+        Assert.Same(chat, WithVisiblePrompt(chat, frame));
+        frame.Items[0] = Row("text", "前往场边");
+        frame.Items.RemoveAt(11);
+        Assert.Same(chat, WithVisiblePrompt(chat, frame));
+    }
+
+    [Fact]
+    public void RejectOtherPanelsMixedScreensAndUnboundInterviewRows()
+    {
+        var chat = Chat("PlayerChat");
+        foreach (var index in new[] { 0, 1, 5, 6, 7, 11 })
+        {
+            var missing = Interview();
+            missing.Items.RemoveAt(index);
+            Assert.Same(chat, WithVisiblePrompt(chat, missing));
+            var duplicate = Interview();
+            duplicate.Items.Add(duplicate.Items[index]);
+            if (index is 1 or 5 or 7 or 11)
+                Assert.Same(chat, WithVisiblePrompt(chat, duplicate));
+        }
+        foreach (var extra in new[] { Row("MainTabText", "新闻发布会"), Row("FinishedText", "媒体问题1 (共3条)"),
+                     Row("continue-text", "离开发布会") })
+        {
+            var mixed = Interview();
+            mixed.Items.Add(extra);
+            Assert.Same(chat, WithVisiblePrompt(chat, mixed));
+        }
+        foreach (var other in new[] { Interview("这不是问题。"), Interview("回答 1"), Interview() with { NextOffset = 18 },
+                     Interview() with { ActiveScreen = "MatchDay" }, Interview() with { Scope = "dialog" },
+                     Interview() with { ScanTruncated = true }, Screen() with { ActiveScreen = "Portal" } })
+            Assert.Same(chat, WithVisiblePrompt(chat, other));
+        var otherTitle = Interview();
+        otherTitle.Items[1] = Row("PanelTitleText", "球员谈话");
+        Assert.Same(chat, WithVisiblePrompt(chat, otherTitle));
+        var formal = Chat();
+        Assert.Same(formal, WithVisiblePrompt(formal, Interview()));
+    }
+
     private static VerificationStatus Verify(ConversationSnapshot before, ConversationSnapshot after) =>
         ConversationOptionRules.EvaluateResponse("reply", before, after, null).Status;
 

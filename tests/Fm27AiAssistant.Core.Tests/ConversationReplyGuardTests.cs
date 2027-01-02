@@ -71,4 +71,47 @@ public class ConversationReplyGuardTests
             _guard.TrySubmit("career", Day, Question("Second?"), 0, () => throw new OperationCanceledException(), out _));
         Assert.Null(Send(Question("Second?")));
     }
+
+    [Fact]
+    public void PortalInterviewChangingBothMoodAndAnswerCannotBypassAnUnverifiedClick()
+    {
+        var original = Question(mood: "积极") with { ConversationType = "PlayerChat", Title = "PlayerChat" };
+        var after = original with { Speaker = "略微积极" };
+        Assert.NotEqual(original.ConversationKey, after.ConversationKey);
+        Assert.NotNull(Send(original, 2));
+        Assert.Null(Send(after, 0));
+        Assert.Null(Send(after with { PromptText = "现在你怎么看？" }, 3));
+        Assert.Null(Send(after with { Options = [] }, -1));
+        Assert.Equal(1, _clicks);
+    }
+
+    [Fact]
+    public void RemountingTheSameChoicesCannotProveProgressOrReleaseTheGuard()
+    {
+        var original = Question() with { ConversationType = "PlayerChat", Title = "PlayerChat" };
+        var reordered = original with
+        {
+            Speaker = "略微积极",
+            Options = original.Options.AsEnumerable().Reverse().Select((o, i) =>
+                o with { Index = i, Text = o.Text.Replace(" ", "　"), IsEnabled = i != 2 }).ToList()
+        };
+        Assert.Equal(VerificationStatus.Unverified,
+            ConversationOptionRules.EvaluateResponse("reply", original, reordered, null).Status);
+        Assert.NotNull(Send(original, 2));
+        Assert.Null(Send(reordered, 0));
+        Assert.Equal(1, _clicks);
+    }
+
+    [Fact]
+    public void ConfirmingAnotherQuestionDayOrBranchDoesNotDiscardAnUnresolvedAnswer()
+    {
+        var original = Question("首发吗？");
+        var prior = Send(original, 2)!;
+        _guard.Confirm(Send(original, 0, branch: "qa")!);
+        _guard.Confirm(Send(original, 0, day: "2036-04-12")!);
+        _guard.Confirm(Send(Question("有伤病吗？"), 0)!);
+        Assert.Null(Send(original, 0));
+        _guard.Confirm(prior);
+        Assert.NotNull(Send(original, 0));
+    }
 }

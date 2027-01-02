@@ -6,16 +6,27 @@ namespace Fm27AiAssistant.Core.Domain;
 
 public static class PressConferenceQuestion
 {
+    public const string PreMatchInterviewTitle = "球员通道采访";
+    public const string PostMatchInterviewTitle = "赛后球员通道采访";
+
+    // During the native TunnelInterview phase the team talk can still be mounted.
+    // The actual pre-match interview appears after proceeding to StepOntoThePitch.
+    public static string? InterviewPanelTitle(string continueState, bool canEndTalk) => (continueState, canEndTalk) switch
+    {
+        ("StepOntoThePitch", false) => PreMatchInterviewTitle,
+        ("CanContinue" or "NeedAction" or "Messages", true) => PostMatchInterviewTitle,
+        _ => null
+    };
+
     // Press conferences opened through Messages can still be reported as PlayerChat.
     // BindingAccess may return the mood of a different journalist; the current speaker's
     // question is the first table row directly following the visible body-language label.
     public static ConversationSnapshot WithVisiblePrompt(ConversationSnapshot conversation, ScreenSnapshot screen)
     {
         if (!conversation.IsActive || conversation.ConversationType is not ("PressConference" or "PlayerChat") ||
-            !conversation.CanEndTalk || conversation.Options.Count < 2 || !conversation.Options.Any(o => o.IsEnabled) ||
+            conversation.Options.Count < 2 || !conversation.Options.Any(o => o.IsEnabled) ||
             !string.IsNullOrWhiteSpace(conversation.PromptText) || conversation.TranscriptTail.Count != 0 ||
-            conversation.Note is not null || screen.Scope != "screen" || screen.ScanTruncated ||
-            screen.ActiveScreen is not ("Messages" or "PressConference"))
+            conversation.Note is not null || screen.Scope != "screen" || screen.ScanTruncated)
             return conversation;
 
         var rows = screen.Items;
@@ -26,10 +37,30 @@ public static class PressConferenceQuestion
             return matches.Length == 1 ? matches[0].Text : null;
         }
 
-        if (Unique("MainTabText") != "新闻发布会" || Unique("continue-text") != "离开发布会") return conversation;
-        var progress = Regex.Match(Unique("FinishedText") ?? "",
-            @"\A媒体问题([1-9][0-9]?) ?\(共([1-9][0-9]?)条\)\z", RegexOptions.CultureInvariant);
-        if (!progress.Success || int.Parse(progress.Groups[1].Value) > int.Parse(progress.Groups[2].Value)) return conversation;
+        // A tunnel interview has a titled panel instead of the formal
+        // conference's progress and exit controls. Bind it to the actual answer rows.
+        if (rows.Any(r => r.Name == "PanelTitleText" && r.Text is PreMatchInterviewTitle or PostMatchInterviewTitle))
+        {
+            var title = rows.FindIndex(r => r.Name == "PanelTitleText");
+            var preMatch = screen.ActiveScreen == "MatchDay";
+            if (conversation.ConversationType != "PlayerChat" || conversation.CanEndTalk == preMatch ||
+                !preMatch && screen.ActiveScreen is not ("Portal" or "Messages" or "NeedAction") ||
+                screen.NextOffset is not null || Unique("PanelTitleText") != (preMatch ? PreMatchInterviewTitle : PostMatchInterviewTitle) ||
+                title < 1 || rows[title - 1] is not { Name: "text", TableId: null, RowIndex: null } ||
+                rows[title - 1].Text != (preMatch ? "前往场边" : "比赛反应") ||
+                rows.Any(r => r.Name is "MainTabText" or "FinishedText" or "continue-text") ||
+                conversation.Options.Any(o => rows.Count(r => r is { Name: "text", TableId: > 0, RowIndex: >= 0 } &&
+                    r.Text == o.Text) != 1))
+                return conversation;
+        }
+        else
+        {
+            if (!conversation.CanEndTalk || screen.ActiveScreen is not ("Messages" or "PressConference") ||
+                Unique("MainTabText") != "新闻发布会" || Unique("continue-text") != "离开发布会") return conversation;
+            var progress = Regex.Match(Unique("FinishedText") ?? "",
+                @"\A媒体问题([1-9][0-9]?) ?\(共([1-9][0-9]?)条\)\z", RegexOptions.CultureInvariant);
+            if (!progress.Success || int.Parse(progress.Groups[1].Value) > int.Parse(progress.Groups[2].Value)) return conversation;
+        }
 
         var label = rows.FindIndex(row => row.Text == "肢体语言");
         if (label < 0 || label + 2 >= rows.Count || label != rows.FindLastIndex(row => row.Text == "肢体语言") ||

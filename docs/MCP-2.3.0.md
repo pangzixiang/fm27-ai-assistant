@@ -2,11 +2,23 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.56 的谈话与发布会答复
+
+在赛前比赛日界面，游戏报告的 `TunnelInterview` 阶段可能仍显示训话。只有在 `StepOntoThePitch` 看到“前往场边”和“球员通道采访”，且当前问题和答案都能与原生文字一一对应，才补入赛前采访题干。
+
+从比赛离场后，主界面（`Portal`）上的“赛后球员通道采访”可能显示为 `PlayerChat`。当原题和历史都为空时，插件会核对“比赛反应”标题、采访面板、唯一的“肢体语言”标签后的问题行及当前所有回答选项，只有整页文字完整且匹配时才补入 `promptText`。
+
+`respond_conversation` 返回 `submitted=true` 且 `Unverified` 时，立即停止游戏写入。即使态度、`conversationKey` 和选项序号同时变化，也禁止换号重答、改选、结束对话或推进。插件在同一进程、存档和游戏日拦截对未核实原题的重复点击。重连或重启后仍须保留原回执。
+
+先单独读 `get_active_conversation`，等回执后再读 `get_screen_snapshot(section="text",limit=60)`。用原 `requestId`、所选答案和两次读回上报 `report_issue`，记录 `dispatch=pause` 并结束本轮。即使读到明确追问也不再回答。
+
+同一 MCP 进程在收到游戏原生的已提交未核实答复后，暂停该存档的新操作，拒绝时返回 `reason=ConversationReview` 和 `submitted=false`。此时即使没有工单编号，`get_status` 也可显示 `gameplayPaused=true`。可以读取、查原回执、暂停比赛、普通保存和上报故障。新故障登记后沿用原有 `pauseOnFault` 策略。切换客户端、复用旧工单或提交功能建议均不能解除核查。
+
+[旧版追问五步](../integrations/career-archive/README.md#区分补报与交班)仅供历史审计。
+
 ## 2.3.55 的发布会答复
 
 原生对话没有题干时，插件尝试从发布会文字中定位记者当前的完整问题。题干参与对话编号。仅有态度、显示进度变化，或题干刚加载、暂时消失，均不能单独证明答复生效。
-
-若 `respond_conversation` 返回 `submitted=true` 且 `Unverified`，不要换请求号再次回答。依次单独读 `get_active_conversation` 和 `get_screen_snapshot(section="text",limit=60)`。如题目未变或缺少明确追问证据，停写并上报原请求。插件在同一进程、存档及游戏日阻止对未核实的同一题再次点击。重启后仍以原始回执为准。
 
 ## 2.3.53 的角色与课表读回
 

@@ -504,6 +504,8 @@ public sealed partial class McpBridgeAcceptanceTests
                     Assert.Equal("pending", cached.GetProperty("verification").GetString());
                     Assert.False(cached.GetProperty("canRecheck").GetBoolean());
                     RecoveryRead(cached, "Unverified", "verify_in_game", read);
+                    if (name == "respond_conversation")
+                        await client.ToolAsync("report_issue", new { category = "bug", title = "Conversation", description = "Unverified reply" });
                 }
                 game.WriteResult = game.WriteResult! with
                 {
