@@ -2061,6 +2061,25 @@ class Reports(unittest.TestCase):
         flow["activeScreen"] = "Registration"
         observe()
 
+    def registration_step_evidence(self, original, draft):
+        for row, confirm in ((5, False), (9, True)):
+            self.change_field(row, "steps.0.kind", "ManageSquadRegistration")
+            self.change_field(row, "steps.0.readbackUnsupported", confirm)
+            self.change_field(
+                row,
+                "steps.0.evidence",
+                {
+                    "operation": "confirm" if confirm else "register",
+                    "before": draft if confirm else original,
+                    "after": draft,
+                    "confirmClicked": confirm,
+                    "dialogKey": "dialog" if confirm else None,
+                    "dialogAccepted": False,
+                },
+            )
+        self.change_field(13, "receiptSource", "execution")
+        self.change_field(13, "readbackUnsupported", False)
+
     def clean_registration_additions(self, *, paired=True):
         self.reopened_registration()
         original = "draft League [1]"
@@ -2097,25 +2116,10 @@ class Reports(unittest.TestCase):
                 "hasUnconfirmedChanges": edited,
             }
 
-        for row, confirm in ((5, False), (9, True)):
-            self.change_field(row, "steps.0.kind", "ManageSquadRegistration")
-            self.change_field(row, "steps.0.readbackUnsupported", confirm)
-            self.change_field(
-                row, "steps.0.readbackBefore", changed if confirm else original
-            )
+        self.registration_step_evidence(evidence(False), evidence(True))
+        for row, before in ((5, original), (9, changed)):
+            self.change_field(row, "steps.0.readbackBefore", before)
             self.change_field(row, "steps.0.readbackAfter", snapshot)
-            self.change_field(
-                row,
-                "steps.0.evidence",
-                {
-                    "operation": "confirm" if confirm else "register",
-                    "before": evidence(confirm),
-                    "after": evidence(True),
-                    "confirmClicked": confirm,
-                    "dialogAccepted": False,
-                    "dialogKey": "dialog" if confirm else None,
-                },
-            )
         for rev, row in enumerate((11, 19, 23), start=1):
             self.change_field(row, "stateRev", rev)
             self.change_field(row, "data.continueState", "CanContinue")
@@ -2130,8 +2134,6 @@ class Reports(unittest.TestCase):
             self.change_field(11, "data." + key, value)
         self.change_field(13, "flowState.mustRespondGrouping", "0")
         self.change_field(13, "flowState.continueState", "CanContinue")
-        self.change_field(13, "receiptSource", "execution")
-        self.change_field(13, "readbackUnsupported", False)
         if paired:
             self.call(
                 "get_training",
@@ -2496,7 +2498,14 @@ class Reports(unittest.TestCase):
         self.call("respond_dialog", {"request_id": "yes"}, {"status": "Applied"})
         self.assertEqual(len(missing(self.messages, **self.round_opts)), 2)
 
-    def locked_registration(self, *, navigate=True, hide_limits=True):
+    def locked_registration(
+        self,
+        *,
+        navigate=True,
+        hide_limits=True,
+        initial_count=23,
+        submitted_limits=None,
+    ):
         self.reopened_registration()
         # The primary answer returned directly to Inbox. No stale page read.
         rows = self.messages
@@ -2505,7 +2514,7 @@ class Reports(unittest.TestCase):
         limits = ["增补球员: 0/3 最多 (OK)", "替换人员: 0/3 最多 (OK)"]
 
         def page(count):
-            pending = count == 23
+            pending = count == initial_count
             rules = [
                 f"报名人数下限: {count}/15 最少 (OK)",
                 f"报名人数上限: {count}/25 最多 (OK)",
@@ -2547,16 +2556,19 @@ class Reports(unittest.TestCase):
             draft = f"draft {competition} [{','.join(map(str, range(1, count + 1)))}]"
             self.change_field(5 if pending else 9, "steps.0.readbackBefore", draft)
             if not pending:
+                submitted_rules = (submitted_limits or limits) + rules
                 for row in (5, 9):
                     self.change_field(
                         row,
                         "steps.0.readbackAfter",
-                        f"{draft}, allRulesMet=False, canConfirm=True, selected=24/41, rules=[{'; '.join(limits + rules)}]",
+                        f"{draft}, allRulesMet=False, canConfirm=True, selected=24/41, rules=[{'; '.join(submitted_rules)}]",
                     )
 
-        page(23)
+        page(initial_count)
         page(24)
-        self.change_field(2, "player_ids", "24")
+        self.change_field(
+            2, "player_ids", ",".join(map(str, range(initial_count + 1, 25)))
+        )
         for row in (2, 6):
             self.change_field(row, "expected_competition", competition)
         self.change_field(11, "stateRev", 261)
@@ -2578,6 +2590,112 @@ class Reports(unittest.TestCase):
         self.change_field(13, "flowState.activeScreen", "Inbox")
         self.change_field(13, "flowState.mustRespondGrouping", "0")
         self.change_field(13, "flowState.continueState", "CanContinue")
+
+    def locked_quota_change(
+        self,
+        addition="增补球员: 1/3 最多 (OK)",
+        replacement="替换人员: 0/3 最多 (OK)",
+        *,
+        include_ids=True,
+    ):
+        # Two players join the list. FM may count only one against the quota.
+        self.locked_registration(
+            navigate=False, initial_count=22, submitted_limits=[addition, replacement]
+        )
+
+        def evidence(count):
+            return {
+                "competition": "欧洲冠军联赛",
+                "pageOpen": True,
+                "playerCount": 41,
+                **({"playerIds": list(range(1, 42))} if include_ids else {}),
+                "selectedIds": list(range(1, count + 1)),
+                "registeredPlayersCount": count,
+                "allRulesMet": False,
+                "hasMadeChanges": True,
+                "hasUnconfirmedChanges": True,
+            }
+
+        self.registration_step_evidence(evidence(22), evidence(24))
+
+    def test_locked_quota_can_increase_by_up_to_the_actual_additions(self):
+        for old, new in ((0, 1), (0, 2), (1, 3)):
+            with self.subTest(old=old, new=new):
+                self.locked_quota_change(f"增补球员: {new}/3 最多 (OK)")
+                self.change_field(1, "data.rules.0", f"增补球员: {old}/3 最多 (OK)")
+                self.assertTrue(missing(self.messages[:-2], **self.round_opts))
+                self.assertFalse(missing(self.messages, **self.round_opts))
+
+    def test_locked_quota_must_keep_the_same_limits_order_and_replacement_count(self):
+        unchanged = "替换人员: 0/3 最多 (OK)"
+        for old, addition, replacement in (
+            (0, "增补球员: 3/3 最多 (OK)", unchanged),
+            (2, "增补球员: 1/3 最多 (OK)", unchanged),
+            (2, "增补球员: 4/3 最多 (OK)", unchanged),
+            (0, "增补球员: 1/4 最多 (OK)", unchanged),
+            (0, "增补球员: 1/3 最多 (NOT MET)", unchanged),
+            (0, "增补球员: 1/3 最多 (OK)", "替换人员: 1/3 最多 (OK)"),
+            (0, unchanged, "增补球员: 1/3 最多 (OK)"),
+        ):
+            with self.subTest(old=old, addition=addition, replacement=replacement):
+                self.locked_quota_change(addition, replacement)
+                self.change_field(1, "data.rules.0", f"增补球员: {old}/3 最多 (OK)")
+                self.assertIn(
+                    ("propose_registration_and_numbers", "confirm", "Unverified"),
+                    missing(self.messages, **self.round_opts),
+                )
+
+    def test_locked_quota_change_requires_native_evidence_for_both_steps(self):
+        for row, field, value in (
+            (5, "steps.0.evidence", None),
+            (5, "steps.0.evidence.operation", "unregister"),
+            (5, "steps.0.evidence.before.selectedIds", list(range(1, 25))),
+            (5, "steps.0.evidence.before.playerIds", None),
+            (5, "steps.0.evidence.after.playerIds.40", 42),
+            (5, "steps.0.evidence.after.registeredPlayersCount", 23),
+            (9, "steps.0.readbackAfter", ""),
+            (9, "steps.0.evidence", None),
+            (9, "steps.0.evidence.before.competition", "League"),
+            (9, "steps.0.evidence.before.hasMadeChanges", None),
+            (9, "steps.0.evidence.before.playerCount", 40),
+            (9, "steps.0.evidence.after.pageOpen", False),
+            (9, "steps.0.evidence.after.allRulesMet", True),
+            (9, "steps.0.evidence.after.hasUnconfirmedChanges", False),
+            (9, "steps.0.evidence.after.selectedIds.23", 25),
+            (9, "steps.0.evidence.dialogKey", "other"),
+            (9, "steps.0.evidence.confirmClicked", False),
+            (9, "steps.0.evidence.dialogAccepted", True),
+            (9, "journalReplay", True),
+            (13, "journalReplay", True),
+            (15, "journalReplay", True),
+            (15, "data.saveBranchKey", "other"),
+            (15, "data.rules.4", "名单里的门将: 1/2 最少 (NOT MET)"),
+        ):
+            with self.subTest(row=row, field=field):
+                self.locked_quota_change()
+                self.change_field(row, field, value)
+                self.assertIn(
+                    ("propose_registration_and_numbers", "confirm", "Unverified"),
+                    missing(self.messages, **self.round_opts),
+                )
+
+    def test_locked_quota_change_needs_full_ids_even_with_legacy_evidence(self):
+        self.locked_quota_change(include_ids=False)
+        self.assertIn(
+            ("propose_registration_and_numbers", "confirm", "Unverified"),
+            missing(self.messages, **self.round_opts),
+        )
+        for include_ids in (False, True):
+            with self.subTest(include_ids=include_ids):
+                self.locked_quota_change(
+                    "增补球员: 0/3 最多 (OK)", include_ids=include_ids
+                )
+                self.assertFalse(missing(self.messages, **self.round_opts))
+                self.change_field(9, "steps.0.evidence.dialogKey", "other")
+                self.assertIn(
+                    ("propose_registration_and_numbers", "confirm", "Unverified"),
+                    missing(self.messages, **self.round_opts),
+                )
 
     def test_locked_registration_verifies_the_addition_after_inbox_return(self):
         for navigate in (True, False):

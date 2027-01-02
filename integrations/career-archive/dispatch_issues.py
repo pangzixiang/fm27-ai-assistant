@@ -1261,7 +1261,7 @@ def registration_receipt(trail, scope, branch):
     if selected != sorted(set(selected), key=lambda n: (len(n), n)):
         return None
     ids = registration_dialog(seen, answer, scope, branch)
-    page = read[2].get("data")
+    page = read_data(read, branch)
     if (
         not ids
         or read[1].get("section") != "registration"
@@ -1278,6 +1278,9 @@ def registration_receipt(trail, scope, branch):
             not roster
             or page.get("competitionName") != match[1]
             or selection(roster) != match[2]
+            # Only old, unstructured receipts can lack a draft on an open
+            # page. Do not bypass locked-list checks by dropping this field.
+            or (step.get("evidence") is not None and not step.get("readbackAfter"))
             or not registration_snapshot_matches(step, page, roster)
         ):
             return None
@@ -1473,28 +1476,101 @@ def remaining_places_match(initial, final, added):
     )
 
 
-def locked_registration_rules(step, initial, final, roster):
-    """A locked list may omit the editor's two temporary quota rows."""
+def registration_addition_evidence(
+    change, confirm, first, final, old, current, dialog_key, *, require_ids
+):
+    """Bind edit and confirm to the same draft, including unselected IDs since 2.3.50."""
+
+    def matches(snapshot, page, roster, changed):
+        selected = sorted(pid for pid, p in roster.items() if p["isRegistered"])
+        return (
+            isinstance(snapshot, dict)
+            and snapshot.get("competition") == page["competitionName"]
+            and snapshot.get("pageOpen") is True
+            and type(snapshot.get("playerCount")) is int
+            and snapshot["playerCount"] == len(roster)
+            and (
+                not require_ids
+                and "playerIds" not in snapshot  # before 2.3.50
+                or snapshot.get("playerIds") == sorted(roster)
+                and all(type(pid) is int for pid in snapshot["playerIds"])
+            )
+            and type(snapshot.get("registeredPlayersCount")) is int
+            and snapshot.get("selectedIds") == selected
+            and all(type(pid) is int for pid in snapshot["selectedIds"])
+            and type(page.get("allRulesMet")) is bool
+            and snapshot.get("allRulesMet") is page["allRulesMet"]
+            and snapshot.get("registeredPlayersCount")
+            == page.get("registeredPlayersCount")
+            == len(selected)
+            and snapshot.get("hasMadeChanges") is changed
+            and snapshot.get("hasUnconfirmedChanges") is changed
+        )
+
+    for step, clicked in ((change, False), (confirm, True)):
+        evidence = step.get("evidence")
+        if not (
+            step.get("kind") == "ManageSquadRegistration"
+            and step.get("readbackUnsupported") is clicked
+            and isinstance(evidence, dict)
+            and evidence.get("operation") == ("confirm" if clicked else "register")
+            and evidence.get("confirmClicked") is clicked
+            and evidence.get("dialogAccepted") is False
+            and evidence.get("dialogKey") == (dialog_key if clicked else None)
+            and matches(evidence.get("after"), final, current, True)
+            and matches(
+                evidence.get("before"),
+                final if clicked else first,
+                current if clicked else old,
+                clicked or first.get("hasMadeChanges") is True,
+            )
+        ):
+            return False
+    return True
+
+
+def locked_registration_rules(step, initial, final, roster, *, added, full_ids):
+    """Compare the two submitted quotas before FM hides them on the locked page."""
     if registration_snapshot_matches(step, final, roster):
         return True
     rules = initial.get("rules")
     remaining = final.get("rules")
+    draft = step.get("readbackAfter")
     if not (
-        isinstance(rules, list)
+        isinstance(draft, str)
+        and isinstance(rules, list)
         and isinstance(remaining, list)
         and remaining
         and len(rules) == len(remaining) + 2
         and all(isinstance(line, str) for line in rules + remaining)
     ):
         return False
-    for label, line in zip(("增补球员", "替换人员"), rules[:2], strict=True):
-        quota = re.fullmatch(label + r": ([0-9]{1,2})/([1-9][0-9]?) 最多 \(OK\)", line)
-        if not quota or int(quota[1]) > int(quota[2]):
-            return False
-    # Compare against the original submitted draft, including the exact two
-    # counters from the first read. No other missing/reordered row is allowed.
+
+    def quota(label, line):
+        match = re.fullmatch(
+            label + r": (0|[1-9][0-9]?)/([1-9][0-9]?) 最多 \(OK\)", line
+        )
+        if match and int(match[1]) <= int(match[2]):
+            return int(match[1]), int(match[2])
+
+    # An addition need not consume a place in the temporary quota. Use the
+    # actual count shared by both proposals, never infer it from the headcount.
+    submitted = draft.partition(", rules=[")[2].partition("; ")[0]
+    before = quota("增补球员", rules[0])
+    after = quota("增补球员", submitted)
+    if not (
+        before
+        and after
+        and quota("替换人员", rules[1])
+        and before[1] == after[1]
+        and 0 <= after[0] - before[0] <= added
+        and (before == after or full_ids)
+    ):
+        return False
+    # A pure addition cannot change the replacement count. Check every other
+    # rule, including order and NOT MET rows, against the locked list.
     return registration_snapshot_matches(
-        step, dict(final, rules=rules[:2] + remaining), roster
+        step, dict(final, rules=[submitted, rules[1], *remaining]), roster
     )
 
 
@@ -1566,7 +1642,11 @@ def locked_registration(trail, scope, branch):
     *prior, read = trail
     if prior[-1][0] == "navigate_to_screen":
         navigation = prior.pop()
-        if not portal_navigation(navigation) or len(prior) < 7:
+        if (
+            not portal_navigation(navigation)
+            or not read_data(navigation, branch)
+            or len(prior) < 7
+        ):
             return None
     initial, edit, applied, start, check, seen, answer = prior[-7:]
     if seen[0] != "get_game_flow_state" or edit[1].get("operation") != "register":
@@ -1603,7 +1683,41 @@ def locked_registration(trail, scope, branch):
         or not only_requested_additions(old, new, edit[1].get("player_ids"))
     ):
         return None
-    first, final = initial[2]["data"], read[2]["data"]
+    first, final = read_data(initial, branch), read_data(read, branch)
+    if not first or not final or not read_data(seen, branch):
+        return None
+    # Historical receipts with unchanged quotas can lack native evidence.
+    # Never ignore a contradiction or a partially populated pair.
+    native = [s["evidence"] for s in (change, step) if s.get("evidence") is not None]
+    full_ids = any(
+        isinstance(e, dict)
+        and isinstance(e.get(phase), dict)
+        and "playerIds" in e[phase]
+        for e in native
+        for phase in ("before", "after")
+    )
+    if native and not (
+        answer[2].get("receiptSource") == "execution"
+        and answer[2].get("readbackUnsupported") is False
+        and all(
+            not entry[2].get("journalReplay")
+            and entry[2].get("receiptSource") != "journal"
+            and entry[2].get("saveBranchKey", branch) == branch
+            and entry[2].get("requestSaveBranchKey", branch) == branch
+            for entry in (*prior[-7:], read)
+        )
+        and registration_addition_evidence(
+            change,
+            step,
+            first,
+            final,
+            old,
+            new,
+            seen[2]["data"]["activeDialog"]["dialogKey"],
+            require_ids=full_ids,
+        )
+    ):
+        return None
     before = sum(p["isRegistered"] for p in old.values())
     after = sum(p["isRegistered"] for p in new.values())
     if not (
@@ -1621,7 +1735,9 @@ def locked_registration(trail, scope, branch):
         and step.get("readbackBefore") == f"draft {competition} [{selection(new)}]"
         and change.get("readbackAfter")
         and change["readbackAfter"] == step.get("readbackAfter")
-        and locked_registration_rules(step, first, final, new)
+        and locked_registration_rules(
+            step, first, final, new, added=after - before, full_ids=full_ids
+        )
     ):
         return None
     ids.extend((edit[2]["requestId"], start[2]["requestId"]))
@@ -1952,53 +2068,16 @@ def clean_registration_additions(recent, branch, old, current):
     ):
         return False
 
-    def matches(snapshot, page, roster, changed):
-        selected = sorted(pid for pid, p in roster.items() if p["isRegistered"])
-        return (
-            isinstance(snapshot, dict)
-            and snapshot.get("competition") == page["competitionName"]
-            and snapshot.get("pageOpen") is True
-            and type(snapshot.get("playerCount")) is int
-            and snapshot["playerCount"] == len(roster)
-            and (
-                "playerIds" not in snapshot  # before 2.3.50
-                or snapshot["playerIds"] == sorted(roster)
-                and all(type(pid) is int for pid in snapshot["playerIds"])
-            )
-            and type(snapshot.get("registeredPlayersCount")) is int
-            and snapshot.get("selectedIds") == selected
-            and all(type(pid) is int for pid in snapshot["selectedIds"])
-            and type(page.get("allRulesMet")) is bool
-            and snapshot.get("allRulesMet") is page["allRulesMet"]
-            and snapshot.get("registeredPlayersCount")
-            == page["registeredPlayersCount"]
-            == len(selected)
-            and snapshot.get("hasMadeChanges") is changed
-            and snapshot.get("hasUnconfirmedChanges") is changed
-        )
-
-    for entry, clicked in ((applied, False), (check, True)):
-        step = entry[2]["steps"][0]
-        evidence = step.get("evidence")
-        if not (
-            step.get("kind") == "ManageSquadRegistration"
-            and step.get("readbackUnsupported") is clicked
-            and isinstance(evidence, dict)
-            and evidence.get("operation") == ("confirm" if clicked else "register")
-            and evidence.get("confirmClicked") is clicked
-            and evidence.get("dialogAccepted") is False
-            and evidence.get("dialogKey")
-            == (before["activeDialog"]["dialogKey"] if clicked else None)
-            and matches(evidence.get("after"), final, current, True)
-            and matches(
-                evidence.get("before"),
-                final if clicked else first,
-                current if clicked else old,
-                clicked,
-            )
-        ):
-            return False
-    return True
+    return registration_addition_evidence(
+        applied[2]["steps"][0],
+        check[2]["steps"][0],
+        first,
+        final,
+        old,
+        current,
+        before["activeDialog"]["dialogKey"],
+        require_ids=False,
+    )
 
 
 def reopened_registration(trail, scope, branch):
