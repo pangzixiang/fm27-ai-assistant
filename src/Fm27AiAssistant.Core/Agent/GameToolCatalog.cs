@@ -118,6 +118,9 @@ public static class GameToolCatalog
                     .Where(p => p.Name != "allow_navigation").ToDictionary(p => p.Name, p => p.Value));
             (targetTool, targetArguments) = McpToolConsolidation.Resolve(name, arguments);
             ValidateToolArguments(targetTool, targetArguments);
+            // Tactical changes can become a proposal batch only after projection.
+            if (targetTool == "propose_batch" && name != targetTool)
+                McpArgumentRules.Check(targetTool, targetArguments);
         }
         else
         {

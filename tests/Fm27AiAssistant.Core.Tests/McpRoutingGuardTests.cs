@@ -47,6 +47,58 @@ public sealed class McpRoutingGuardTests
         Assert.Contains(expected, nested.Message);
     }
 
+    private static object Pick(int slot, int player) => new
+    {
+        operation = "set_starter", slot_index = slot, player_id = player, player_name = $"Player {player}"
+    };
+
+    private static JsonElement TacticBatch(params object[] changes) =>
+        JsonSerializer.SerializeToElement(new { operation = "batch", title = "Selection", rationale = "Rotate", changes });
+
+    [Theory]
+    [InlineData(7, 107, "slot")]
+    [InlineData(13, 113, "player")]
+    public void BothBatchRoutesRejectConflictingLineupPicksBeforeStaging(int slot, int player, string conflict)
+    {
+        var picks = new[] { Pick(7, 113), Pick(slot, player) };
+        var explicitBatch = Batch(picks.Select(p => new { tool = "propose_tactic_change", arguments = p }).ToArray());
+        foreach (var (tool, args) in new[] { ("propose_batch", explicitBatch), ("propose_tactic_change", TacticBatch(picks)) })
+        {
+            var error = Assert.Throws<ArgumentException>(() => GameToolCatalog.ValidateCall(tool, args));
+            Assert.Contains("Batch item 2", error.Message);
+            Assert.Contains(conflict, error.Message);
+        }
+    }
+
+    [Fact]
+    public void LegacyAndPublicLineupPicksCompareNumericSlotsAcrossOtherItems()
+    {
+        var legacy = Item("propose_squad_or_training_action",
+            """{"action_kind":"ApplyPreMatchLineupSlot","target_player_id":107,"parameters":{"SlotIndex":"07","playerName":"Player 107"}}""");
+        var team = Item("propose_tactic_change", """{"operation":"set_team_instruction","instruction_id":9,"option_id":1}""");
+        var current = new { tool = "propose_tactic_change", arguments = Pick(7, 113) };
+        var error = Assert.Throws<ArgumentException>(() => GameToolCatalog.ValidateCall("propose_batch", Batch(legacy, team, current)));
+        Assert.Contains("Batch item 3", error.Message);
+        Assert.Contains("slot", error.Message);
+    }
+
+    [Fact]
+    public void SwappingAStarterAndSubstituteKeepsBothPicksInOrder()
+    {
+        var (target, args) = GameToolCatalog.ValidateCall("propose_tactic_change", TacticBatch(Pick(7, 113), Pick(13, 107)));
+        Assert.Equal("propose_batch", target);
+        var items = args.GetProperty("items").EnumerateArray().Select(i => i.GetProperty("arguments")).ToArray();
+        Assert.Equal(new[] { 7, 13 }, items.Select(i => i.GetProperty("parameters").GetProperty("slotIndex").GetInt32()));
+        Assert.Equal(new[] { 113, 107 }, items.Select(i => i.GetProperty("target_player_id").GetInt32()));
+    }
+
+    [Fact]
+    public void APlayerRoleInTheSameSlotIsNotASecondPick()
+    {
+        var batch = TacticBatch(Pick(7, 107), new { operation = "set_role", slot_index = 7, player_id = 107, role = "WM" });
+        Assert.Equal("propose_batch", GameToolCatalog.ValidateCall("propose_tactic_change", batch).Target);
+    }
+
     private const string FirstGroup = """
         {"operation":"mentoring","sub_operation":"create","group_name":"North","player_1":"7","player_2":"8","player_3":"9"}
         """;

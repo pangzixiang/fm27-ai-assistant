@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 
@@ -202,10 +203,12 @@ public sealed class ActionExecutionEngine
             var outcome = ActionReceiptRules.Observe(step, applyResult);
             outcomes.Add(outcome);
 
-            // Do not run dependent steps after a no-op or while a non-match action awaits a decision.
+            // An earlier pick can move the outgoing player into a later requested bench slot.
+            // Only a verified, independent selection may advance without a fresh submission.
             // Live changes staged for the next stoppage can still be grouped by the match engine.
             if (index + 1 < proposal.Steps.Count &&
-                (outcome.Status == VerificationStatus.Applied && !outcome.SubmittedToGame ||
+                (outcome.Status == VerificationStatus.Applied && !outcome.SubmittedToGame &&
+                    !VerifiedExistingLineupSlot(proposal.Steps, step, applyResult) ||
                  outcome.Status == VerificationStatus.PendingInGame && !IsLiveLineupAction(step)))
             {
                 return new ActionExecutionResult
@@ -323,6 +326,36 @@ public sealed class ActionExecutionEngine
             or AssistantActionKind.ApplyTeamTrainingIntensity
             or AssistantActionKind.ApplyIndividualTraining
             or AssistantActionKind.ClearIndividualTraining;
+
+    private static bool VerifiedExistingLineupSlot(IReadOnlyList<ActionStep> steps, ActionStep step, GameActionApplyResult result)
+    {
+        if (step.Kind != AssistantActionKind.ApplyPreMatchLineupSlot || result.AlreadyConfigured != true ||
+            result.ReadbackUnsupported || result.FlowStateNeedsRefresh || result.Verification is not (null or "applied") ||
+            !string.IsNullOrWhiteSpace(result.StopReason) || !string.IsNullOrWhiteSpace(result.NextAction) ||
+            string.IsNullOrWhiteSpace(result.ReadbackAfter) || result.Evidence is not { ValueKind: JsonValueKind.Object } evidence)
+            return false;
+
+        bool Matches(string key, int expected) =>
+            evidence.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.Number &&
+            value.TryGetInt32(out var actual) && actual == expected;
+
+        // A later change to the same slot or player could undo the verified selection.
+        var slots = new HashSet<int>();
+        var players = new HashSet<int>();
+        var confirmed = false;
+        foreach (var pick in steps)
+        {
+            if (pick.Kind != AssistantActionKind.ApplyPreMatchLineupSlot || !pick.RequiresOutsideMatch || pick.RequiresDuringMatch ||
+                pick.TargetPlayerId is not (> 0 and { } id) || !players.Add(id) ||
+                string.IsNullOrWhiteSpace(pick.Parameters.GetValueOrDefault("playerName")) ||
+                !int.TryParse(pick.Parameters.GetValueOrDefault("slotIndex"), out var slot) ||
+                slot is < 0 or >= PreMatchSelection.SlotCount || !slots.Add(slot))
+                return false;
+            if (pick == step)
+                confirmed = Matches("slotIndex", slot) && Matches("requestedPlayerId", id) && Matches("observedPlayerId", id);
+        }
+        return confirmed;
+    }
 
     internal static bool IsLiveLineupAction(ActionStep step) => step.RequiresDuringMatch &&
         step.Kind is AssistantActionKind.MakeMatchSubstitution or AssistantActionKind.ToggleTeamTacticalTweak

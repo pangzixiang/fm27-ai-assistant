@@ -62,15 +62,144 @@ public sealed class V133BatchProposalsTests
         var step = Assert.Single(preview.Proposal!.Steps);
         Assert.Equal("Young Gun", step.Parameters["playerName"]);
         Assert.Contains("Young Gun (#206) · ST", step.Diff!.After);
+        var wrongInBatch = wrong with { slot_index = 7, player_id = 107 }; // Creator, not Anchor
         await Assert.ThrowsAsync<InvalidOperationException>(() => GameToolCatalog.ExecuteAsync(game, "propose_tactic_change",
-            JsonSerializer.SerializeToElement(new { operation = "batch", changes = new[] { good, wrong }, args.title, args.rationale }), default));
+            JsonSerializer.SerializeToElement(new { operation = "batch", changes = new[] { good, wrongInBatch }, args.title, args.rationale }), default));
         await Assert.ThrowsAsync<InvalidOperationException>(() => GameToolCatalog.ExecuteAsync(game, "propose_batch",
             BatchJson("Pair", "Two", ("propose_tactic_change", JsonSerializer.Serialize(good)),
-                ("propose_tactic_change", JsonSerializer.Serialize(wrong))), default));
+                ("propose_tactic_change", JsonSerializer.Serialize(wrongInBatch))), default));
         game.Snapshot = game.Snapshot with { Squad = [new PlayerSnapshot { PlayerId = 206, Name = "Someone Else" }] };
         var result = await new ActionExecutionEngine(game).ConfirmAndApplyAsync(preview.Proposal);
         Assert.NotEqual(VerificationStatus.Applied, result.OverallStatus);
         Assert.Empty(game.ExecutedSteps);
+    }
+
+    // The native swap made the fourth change redundant before the batch reached it.
+    private static async Task<(BatchGateway Game, ActionProposal Proposal)> LineupSwap()
+    {
+        int[] slots = [6, 7, 9, 13, 16, 14];
+        var squad = Enumerable.Range(101, slots.Length)
+            .Select(id => new PlayerSnapshot { PlayerId = id, Name = $"Player {id}" }).ToList();
+        var game = new BatchGateway { Snapshot = PreMatchSnapshot() with { Squad = squad } };
+        var args = JsonSerializer.SerializeToElement(new
+        {
+            operation = "batch", title = "Rotate", rationale = "Rest",
+            changes = squad.Select((player, i) => new
+            {
+                operation = "set_starter", slot_index = slots[i], player_id = player.PlayerId, player_name = player.Name
+            })
+        });
+        var staged = await GameToolCatalog.ExecuteAsync(game, "propose_tactic_change", args, default);
+        game.StepResults[4] = ExistingPick(13, 104);
+        return (game, Assert.IsType<ActionProposal>(staged.Proposal));
+    }
+
+    private static GameActionApplyResult ExistingPick(int slot, int id) => new()
+    {
+        ObservedStatus = VerificationStatus.Applied, Submitted = false, AlreadyConfigured = true,
+        ReadbackAfter = $"Player {id} (#{id}) · MC", Evidence = PreMatchSelection.ExistingSlotEvidence(slot, id, id)
+    };
+
+    [Fact]
+    public async Task ExistingBenchPickDoesNotRepeatTheSwapOrSkipTheRemainingPicks()
+    {
+        var (game, proposal) = await LineupSwap();
+        var engine = new ActionExecutionEngine(game);
+        var result = await engine.ConfirmAndApplyAsync(proposal, includeReadbackSnapshot: false);
+        Assert.Equal(VerificationStatus.Applied, result.OverallStatus);
+        Assert.Equal(proposal.Steps, game.ExecutedSteps);
+        Assert.Equal(new[] { true, true, true, false, true, true }, result.StepOutcomes.Select(x => x.SubmittedToGame));
+        var existing = result.StepOutcomes[3];
+        Assert.True(existing.AlreadyConfigured);
+        Assert.Equal(13, existing.Evidence!.Value.GetProperty("slotIndex").GetInt32());
+        Assert.Equal(104, existing.Evidence.Value.GetProperty("requestedPlayerId").GetInt32());
+        Assert.Equal(104, existing.Evidence.Value.GetProperty("observedPlayerId").GetInt32());
+        var recheck = await engine.RecheckUnverifiedAsync(proposal, default, result.StepOutcomes);
+        Assert.Equal(result.StepOutcomes, recheck.StepOutcomes);
+        Assert.Equal(proposal.Steps, game.ExecutedSteps);
+    }
+
+    [Fact]
+    public async Task ExistingPicksCanStartABatchButNeverMaskALaterFailure()
+    {
+        var (game, proposal) = await LineupSwap();
+        game.StepResults[1] = ExistingPick(6, 101);
+        game.FailAtStep = 5;
+        var result = await new ActionExecutionEngine(game).ConfirmAndApplyAsync(proposal);
+        Assert.Equal(VerificationStatus.PartialStopped, result.OverallStatus);
+        Assert.Equal(proposal.Steps.Take(5), game.ExecutedSteps);
+        Assert.Equal(VerificationStatus.Failed, result.StepOutcomes[^1].Status);
+    }
+
+    [Fact]
+    public async Task UnprovenExistingPickCannotAdvanceOrBeReplayedByRecheck()
+    {
+        var (game, proposal) = await LineupSwap();
+        var existing = game.StepResults[4];
+        foreach (var invalid in new[]
+        {
+            existing with { AlreadyConfigured = null, Evidence = null }, // previous plugin
+            existing with { AlreadyConfigured = false },
+            existing with { ReadbackUnsupported = true },
+            existing with { Verification = "notApplied" },
+            existing with { FlowStateNeedsRefresh = true },
+            existing with { NextAction = "respond_dialog" },
+            existing with { StopReason = "blocked" },
+            existing with { ReadbackAfter = " " },
+            existing with { Evidence = null },
+            existing with { Evidence = Json("[]") },
+            existing with { Evidence = Json("""{"slotIndex":13,"requestedPlayerId":104}""") },
+            existing with { Evidence = Json("""{"slotIndex":"13","requestedPlayerId":104,"observedPlayerId":104}""") },
+            existing with { Evidence = PreMatchSelection.ExistingSlotEvidence(12, 104, 104) },
+            existing with { Evidence = PreMatchSelection.ExistingSlotEvidence(13, 105, 104) },
+            existing with { Evidence = PreMatchSelection.ExistingSlotEvidence(13, 104, 105) },
+            existing with { ObservedStatus = VerificationStatus.Unverified },
+            existing with { ObservedStatus = VerificationStatus.Rejected }
+        })
+        {
+            game.ExecutedSteps.Clear();
+            game.StepResults[4] = invalid;
+            var engine = new ActionExecutionEngine(game);
+            var result = await engine.ConfirmAndApplyAsync(proposal);
+            Assert.Equal(VerificationStatus.PartialStopped, result.OverallStatus);
+            var checkedAgain = await engine.RecheckUnverifiedAsync(proposal, default, result.StepOutcomes, result.OverallStatus);
+            Assert.Equal(VerificationStatus.PartialStopped, checkedAgain.OverallStatus);
+            Assert.Equal(4, checkedAgain.StepOutcomes.Count);
+            Assert.Equal(proposal.Steps.Take(4), game.ExecutedSteps);
+        }
+    }
+
+    [Fact]
+    public async Task ExistingPickCannotAdvanceMixedOrConflictingPlans()
+    {
+        var (game, proposal) = await LineupSwap();
+        var last = proposal.Steps[^1];
+        foreach (var conflict in new[]
+        {
+            last with { Kind = AssistantActionKind.ApplyPreMatchRole },
+            last with { TargetPlayerId = 104, Parameters = new() { ["slotIndex"] = "14", ["playerName"] = "Player 104" } },
+            last with { Parameters = new(last.Parameters) { ["slotIndex"] = "6" } },
+            last with { Parameters = new(last.Parameters) { ["slotIndex"] = "26" } }
+        })
+        {
+            game.ExecutedSteps.Clear();
+            proposal.Steps[^1] = conflict;
+            var result = await new ActionExecutionEngine(game).ConfirmAndApplyAsync(proposal);
+            Assert.Equal(VerificationStatus.PartialStopped, result.OverallStatus);
+            Assert.Equal(proposal.Steps.Take(4), game.ExecutedSteps);
+        }
+    }
+
+    [Fact]
+    public async Task ExistingSinglePickKeepsItsOwnAppliedReceipt()
+    {
+        var (game, proposal) = await LineupSwap();
+        game.StepResults[1] = ExistingPick(13, 104);
+        var single = proposal with { Steps = [proposal.Steps[3]] };
+        var result = await new ActionExecutionEngine(game).ConfirmAndApplyAsync(single);
+        Assert.Equal(VerificationStatus.Applied, result.OverallStatus);
+        Assert.False(Assert.Single(result.StepOutcomes).SubmittedToGame);
+        Assert.Equal(single.Steps, game.ExecutedSteps);
     }
 
     // ---------- propose_batch: homogeneous and heterogeneous batches ----------
@@ -648,6 +777,7 @@ public sealed class V133BatchProposalsTests
         public int OppositionInstructionsCalls { get; private set; }
         /// <summary>1-based index of the executed step that fails; null applies every step.</summary>
         public int? FailAtStep { get; set; }
+        public Dictionary<int, GameActionApplyResult> StepResults { get; } = new();
 
         /// <summary>Forgets the snapshot counts so a test can measure one phase on its own.</summary>
         public void ResetCaptureCounts()
@@ -833,6 +963,7 @@ public sealed class V133BatchProposalsTests
             CancellationToken cancellationToken = default)
         {
             ExecutedSteps.Add(step);
+            if (StepResults.TryGetValue(ExecutedSteps.Count, out var result)) return Task.FromResult(result);
             if (FailAtStep == ExecutedSteps.Count)
                 return Task.FromResult(new GameActionApplyResult
                 {

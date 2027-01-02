@@ -890,7 +890,7 @@ internal static partial class GameActionExecutor
                 && id == playerId;
         }, cancellationToken);
         if (existing)
-            return await VerifyLineupSlotAsync(step, expected, slotIndex, playerId, submitted: false, cancellationToken);
+            return await VerifyLineupSlotAsync(step, expected, slotIndex, playerId, submitted: false, cancellationToken, existing: true);
 
         await MainThreadDispatcher.RunAsync(() =>
         {
@@ -1014,7 +1014,7 @@ internal static partial class GameActionExecutor
         current.Tactic.ActiveSlot == expected.Tactic.ActiveSlot;
 
     private static async Task<GameActionApplyResult> VerifyLineupSlotAsync(
-        ActionStep step, GameSnapshot expected, int slot, int player, bool submitted, CancellationToken ct)
+        ActionStep step, GameSnapshot expected, int slot, int player, bool submitted, CancellationToken ct, bool existing = false)
     {
         if (slot is < 0 or >= PreMatchSelection.SlotCount || player <= 0)
             return new() { Submitted = submitted, ObservedStatus = VerificationStatus.Unverified, Message = "无法核对目标槽位或球员。" };
@@ -1047,6 +1047,8 @@ internal static partial class GameActionExecutor
                 return new()
                 {
                     Submitted = submitted, ObservedStatus = VerificationStatus.Applied,
+                    AlreadyConfigured = existing ? true : null,
+                    Evidence = existing ? PreMatchSelection.ExistingSlotEvidence(slot, player, selected.PlayerId) : null,
                     Message = $"已回读确认槽位 {slot} 为 {actual}。", ReadbackAfter = actual
                 };
             if (attempt < 3) await Task.Delay(250, ct);

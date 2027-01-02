@@ -270,12 +270,33 @@ internal sealed partial class AgentToolExecutor
         if (count > MaxBatchItems) throw new ArgumentException($"A batch accepts at most {MaxBatchItems} items.");
 
         var items = new List<(string Tool, JsonElement Arguments)>(count);
+        var lineupSlots = new HashSet<int>();
+        var lineupPlayers = new HashSet<int>();
         var hasOfferResponse = false;
         foreach (var item in itemsElement.EnumerateArray())
         {
             try
             {
                 var resolved = ResolveBatchItem(item, title, rationale, items.Count);
+                // Picking a substitute can swap both players. Only the requested destinations
+                // must be unique, regardless of where each player currently sits.
+                if (resolved.Tool == "propose_squad_or_training_action" &&
+                    Read(resolved.Arguments, "action_kind") == nameof(AssistantActionKind.ApplyPreMatchLineupSlot))
+                {
+                    if (!resolved.Arguments.TryGetProperty("target_player_id", out var target) ||
+                        !resolved.Arguments.TryGetProperty("parameters", out var parameters))
+                        throw new ArgumentException("A lineup pick requires a player and slot.");
+                    var slots = parameters.EnumerateObject()
+                        .Where(p => p.Name.Equals("slotIndex", StringComparison.OrdinalIgnoreCase)).ToArray();
+                    if (slots.Length != 1 || !int.TryParse(slots[0].Value.ToString(), out var slot) ||
+                        slot is < 0 or >= PreMatchSelection.SlotCount)
+                        throw new ArgumentException("A lineup pick requires one valid slotIndex.");
+                    if (!lineupSlots.Add(slot))
+                        throw new ArgumentException($"Two lineup picks target the same slot ({slot}).");
+                    var player = target.GetInt32();
+                    if (!lineupPlayers.Add(player))
+                        throw new ArgumentException($"The same player (#{player}) cannot occupy two lineup slots.");
+                }
                 // Replying can reorder both player cards and offer rows, including other players.
                 if (resolved.Tool == "propose_transfer_offer_response")
                 {

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Fm27AiAssistant.Core.Models;
 
 namespace Fm27AiAssistant.Core.Domain;
@@ -14,6 +15,10 @@ public sealed record PreMatchSelection(IReadOnlyDictionary<int, int> Slots, IRea
 
     public static string Identity(PlayerSnapshot player) =>
         $"{player.Name} (#{player.PlayerId})" + (string.IsNullOrWhiteSpace(player.Position) ? "" : $" · {player.Position}");
+
+    /// <summary>The existing pick was confirmed against the live slot without sending a selection event.</summary>
+    public static JsonElement ExistingSlotEvidence(int slotIndex, int requestedPlayerId, int observedPlayerId) =>
+        JsonSerializer.SerializeToElement(new { slotIndex, requestedPlayerId, observedPlayerId });
 
     public bool UnsafeQuickPick => Squad.Count == 0 || Squad.Any(Unavailable);
     public static bool Unavailable(PlayerSnapshot p) => p.IsInjured || p.IsSuspended || p.IsIneligible;

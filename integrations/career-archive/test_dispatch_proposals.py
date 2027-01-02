@@ -405,6 +405,180 @@ class ReceiptCoverage(unittest.TestCase):
                 verify(start("timeout") + item)
             self.assertTrue(problems(start("timeout") + item))
 
+    def test_timed_out_lineup_accepts_only_the_proven_existing_pick(self):
+        name = "propose_tactic_change"
+        changes = [
+            {
+                "operation": "set_starter",
+                "slot_index": slot,
+                "player_id": pid,
+                "player_name": f"Player {pid}",
+            }
+            for pid, slot in enumerate((6, 7, 9, 13, 16, 14), 101)
+        ]
+        args = {"operation": "batch", "request_id": "q28", "changes": changes}
+        proof = {"slotIndex": 13, "requestedPlayerId": 104, "observedPlayerId": 104}
+        steps = [
+            {
+                "kind": "ApplyPreMatchLineupSlot",
+                "stepId": f"s{i}",
+                "status": "Applied",
+                "submittedToGame": True,
+                "readbackUnsupported": False,
+                "readbackAfter": f"Player {i} (#{i}) · MC",
+            }
+            for i in range(101, 107)
+        ]
+        steps[3].update(submittedToGame=False, alreadyConfigured=True, evidence=proof)
+        applied = dict(
+            receipt("Applied", tuple(s["stepId"] for s in steps)),
+            steps=steps,
+            timing={"name": name, "proposalId": PID},
+            receiptSource="cached",
+        )
+
+        def rows(*, timeout=True, params=args, **override):
+            initial = pair(
+                1, name, params, status="Processing", **dict(IDENTITY, totalSteps=6)
+            )
+            if timeout:
+                initial[1]["content"] = start("timeout")[1]["content"]
+            return initial + pair(
+                2, "check_proposal", {"request_id": "q28"}, **(applied | override)
+            )
+
+        for timeout in (False, True):
+            verify(rows(timeout=timeout))
+            self.assertFalse(problems(rows(timeout=timeout)))
+        single = rows(
+            params=dict(changes[3], request_id="q28"),
+            steps=[steps[3]],
+            totalSteps=1,
+            completedSteps=1,
+        )
+        verify(single)
+        self.assertFalse(problems(single))
+        for change in (
+            {"alreadyConfigured": False},
+            {"flowStateNeedsRefresh": True},
+            {"nextAction": "respond_dialog"},
+            {"stopReason": "Busy"},
+            {"readbackUnsupported": True},
+            {"verification": "notApplied"},
+            {"submittedToGame": True},
+            {"readbackAfter": "Player 104 (#105)"},
+            {"readbackAfter": "Other (#104)"},
+            {"initialEvidence": proof},
+            {"evidence": None},
+            {"evidence": []},
+            *(
+                {"evidence": dict(proof, **{field: value})}
+                for field in proof
+                for value in (100, True, None, str(proof[field]))
+            ),
+        ):
+            broken = [*steps[:3], dict(steps[3], **change), *steps[4:]]
+            for timeout in (True, False):
+                with (
+                    self.subTest(change=change, timeout=timeout),
+                    self.assertRaises(Blocked),
+                ):
+                    verify(rows(timeout=timeout, steps=broken))
+            self.assertTrue(problems(rows(steps=broken)))
+        # Even valid evidence for an existing slot cannot complete a truncated batch.
+        partial = rows(
+            timeout=False,
+            status="PartialStopped",
+            ok=False,
+            steps=steps[:4],
+            completedSteps=4,
+        )
+        self.assertIn((name, "batch", "PartialStopped"), problems(partial))
+        self.assertIn(
+            (name, "batch", "PartialStopped"),
+            problems(partial + rows(timeout=False, receiptSource="recheck")[2:]),
+        )
+        legacy = [
+            *steps[:3],
+            dict(steps[3], evidence=None, alreadyConfigured=None),
+            *steps[4:],
+        ]
+        verify(rows(timeout=False, steps=legacy))
+        with self.assertRaises(Blocked):
+            verify(rows(steps=legacy))
+        self.assertTrue(problems(rows(steps=legacy)))
+        for other in ({"player_id": 104}, {"slot_index": 13}, {"slot_index": 26}):
+            params = dict(args, changes=[*changes[:-1], dict(changes[-1], **other)])
+            with self.subTest(other=other), self.assertRaises(Blocked):
+                verify(rows(params=params))
+        mixed = rows(
+            params=dict(args, changes=[*changes[:-1], {"operation": "set_role"}]),
+            steps=[*steps[:-1], dict(steps[-1], kind="ApplyPreMatchRole")],
+        )
+        with self.assertRaises(Blocked):
+            verify(mixed)
+        self.assertTrue(problems(mixed))
+        for bad in (
+            {"receiptSource": "journal"},
+            {"receiptSource": "unknown"},
+            {"canRecheck": True},
+            {
+                "steps": [
+                    {k: v for k, v in step.items() if k != "stepId"} for step in steps
+                ]
+            },
+        ):
+            with self.subTest(bad=bad), self.assertRaises(Blocked):
+                verify(rows(**bad))
+            self.assertTrue(problems(rows(**bad)))
+
+    def test_existing_pick_in_a_native_batch_uses_the_slot_number_and_permanent_id(
+        self,
+    ):
+        args = {
+            "action_kind": "ApplyPreMatchLineupSlot",
+            "target_player_id": 31,
+            "parameters": {"slotIndex": "0", "playerName": " First "},
+        }
+        params = {
+            "items": [{"tool": "propose_squad_or_training_action", "arguments": args}]
+        }
+        step = {
+            "kind": "ApplyPreMatchLineupSlot",
+            "stepId": "s1",
+            "status": "Applied",
+            "submittedToGame": False,
+            "alreadyConfigured": True,
+            "readbackUnsupported": False,
+            "evidence": {
+                "slotIndex": 0,
+                "requestedPlayerId": 31,
+                "observedPlayerId": 31,
+            },
+            "readbackAfter": "First (#31)",
+        }
+        self.assertTrue(steps_match("propose_batch", params, {"steps": [step]}))
+        normalized = dict(args, parameters={"SlotIndex": "+000", "PlayerName": "First"})
+        self.assertTrue(
+            steps_match(
+                "propose_squad_or_training_action", normalized, {"steps": [step]}
+            )
+        )
+        for bad in (
+            {"target_player_id": 32},
+            {"parameters": {"slotIndex": "0", "SlotIndex": "1", "playerName": "First"}},
+            {"parameters": {"slotIndex": "1", "playerName": "First"}},
+            {"parameters": {"slotIndex": False, "playerName": "First"}},
+        ):
+            with self.subTest(bad=bad):
+                self.assertFalse(
+                    steps_match(
+                        "propose_squad_or_training_action",
+                        args | bad,
+                        {"steps": [step]},
+                    )
+                )
+
     def test_timed_out_training_can_be_a_proven_no_op(self):
         name = "propose_training_change"
         params = {

@@ -2,6 +2,12 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.51 的赛前排阵
+
+同一批次中，每个目标槽位和球员只能指定一次。允许把首发和替补互换。比如第 2 项把替补 13 换到首发 7，游戏可能已经把原 7 号位球员放到了 13。后续要求该球员进入 13 时，插件会再次核对存档、日期、战术槽、球员编号和姓名，确认后无需再点击。
+
+此时步骤为 `Applied`、`submittedToGame=false`、`alreadyConfigured=true`，`evidence` 提供 `slotIndex`、`requestedPlayerId`、`observedPlayerId`。只有全批都是互不冲突的赛前选人且证据完整时，才允许越过这一步继续。复查旧提案不会代为执行剩余项。自动执教遇到 `PartialStopped` 时按故障流程停写，保留原提案号和读回，不自动补交。
+
 ## 2.3.50 的报名确认
 
 单步报名确认已经点击、回执为 `Unverified` 且取得提交前的选择证据时，MCP 在本次游戏进程内对该存档分支暂停后续写入。换连接、换请求范围和排队确认都不能绕过。被拦操作返回 `Rejected`、`reason=RegistrationReview`、`submitted=false`，`blockingProposalId` 指向原报名提案。查询旧回执不会重放操作或解除暂停。允许只读检查、导航、普通保存、暂停比赛和报障。

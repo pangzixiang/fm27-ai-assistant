@@ -234,6 +234,95 @@ def training_choice(args):
     return None, None
 
 
+LINEUP = "ApplyPreMatchLineupSlot"
+
+
+def lineup_target(args):
+    """Both set_starter and native batch items resolve to the same zero-based slot."""
+    if args.get("operation") == "set_starter":
+        slot, player, name = (
+            args.get(k) for k in ("slot_index", "player_id", "player_name")
+        )
+    else:
+        fields = args.get("parameters")
+        if not isinstance(fields, dict):
+            return None
+        # AgentToolProposals compares native parameter keys without regard to case.
+        normalized = {k.lower(): v for k, v in fields.items()}
+        if len(normalized) != len(fields):
+            return None
+        slot, player, name = (
+            normalized.get("slotindex"),
+            args.get("target_player_id"),
+            normalized.get("playername"),
+        )
+        if isinstance(slot, str) and (
+            number := re.fullmatch(r"[+]?0*([0-9]{1,2})", slot.strip())
+        ):
+            slot = int(number[1])
+    if (
+        type(slot) is int
+        and 0 <= slot < 26
+        and type(player) is int
+        and 0 < player <= 2147483647
+        and isinstance(name, str)
+        and name.strip()
+    ):
+        return slot, player, name.strip()
+
+
+def existing_lineup_pick(step, args):
+    """Only an initial verified pick carries ExistingSlotEvidence. A recheck retains the submission."""
+    target = lineup_target(args)
+    evidence = step.get("evidence")
+    after = step.get("readbackAfter")
+    if not (
+        target
+        and isinstance(evidence, dict)
+        and step.get("stepId")
+        and step.get("initialEvidence") is None
+        and step.get("status") == "Applied"
+        and step.get("alreadyConfigured") is True
+        and step.get("submittedToGame") is False
+        and step.get("readbackUnsupported") is False
+        and step.get("verification") in (None, "applied")
+        and not step.get("flowStateNeedsRefresh")
+        and not step.get("stopReason")
+        and not step.get("nextAction")
+        and isinstance(after, str)
+    ):
+        return False
+    slot, player, name = target
+    return all(
+        type(evidence.get(k)) is int and evidence[k] == value
+        for k, value in (
+            ("slotIndex", slot),
+            ("requestedPlayerId", player),
+            ("observedPlayerId", player),
+        )
+    ) and bool(
+        re.fullmatch(
+            re.escape(f"{name} (#{player})") + r"(?: · \S.*)?",
+            after.strip(),
+            re.IGNORECASE,
+        )
+    )
+
+
+def independent_lineup(expected):
+    """Only a lineup without conflicting targets can continue past an existing pick."""
+    slots, players = set(), set()
+    for kind, args in expected:
+        if kind != LINEUP or not (pick := lineup_target(args)):
+            return False
+        slot, player, _ = pick
+        if slot in slots or player in players:
+            return False
+        slots.add(slot)
+        players.add(player)
+    return True
+
+
 def target_matches(kind, params, evidence):
     """Compare stable request fields. Observed values and UI stages may change."""
     if evidence is None:
@@ -287,12 +376,21 @@ def steps_match(tool, args, result):
     expected = requested_steps(tool, args)
     if len(expected) != len(steps):
         return False
-    for step, (kind, params) in zip(steps, expected, strict=True):
+    continued_lineup = False
+    for i, (step, (kind, params)) in enumerate(zip(steps, expected, strict=True)):
         if step.get("kind") != kind or not all(
             target_matches(kind, params, step.get(field))
             for field in ("evidence", "initialEvidence")
         ):
             return False
+        if kind == LINEUP and (
+            step.get("evidence") is not None
+            or step.get("initialEvidence") is not None
+            or step.get("alreadyConfigured") is True
+        ):
+            if not existing_lineup_pick(step, params):
+                return False
+            continued_lineup |= i + 1 < len(steps)
         if step.get("status") in ("Applied", "PendingInGame"):
             if (
                 type(step.get("submittedToGame")) is not bool
@@ -329,7 +427,7 @@ def steps_match(tool, args, result):
                     type(i) is not int or i <= 0 or i != present[0] for i in present
                 ):
                     return False
-    return True
+    return not continued_lineup or independent_lineup(expected)
 
 
 def direct_matches(tool, args, reply, branch, *, final_branch=None):
@@ -510,7 +608,7 @@ def configured_training_value(part, wanted, actual):
 def resolved_timeout(tool, params, value):
     """A fresh lookup can prove a timed-out call was already configured.
 
-    Only accept native readback for an individual plan bound to that player.
+    Require native proof of the exact training plan or pre-match lineup pick.
     This does not turn an uncertain, previously submitted step into a success.
     """
     if (
@@ -529,6 +627,16 @@ def resolved_timeout(tool, params, value):
         return False
     for (kind, args), step in zip(expected, value["steps"], strict=True):
         if step.get("submittedToGame") is True:
+            continue
+        # steps_match already bound the native slot, player, and unsubmitted pick.
+        # A legacy step without that proof cannot resolve a lost response.
+        if (
+            kind == LINEUP
+            and step.get("kind") == LINEUP
+            and step.get("alreadyConfigured") is True
+            and value.get("receiptSource") in ("execution", "cached", "recheck")
+            and value.get("canRecheck", False) is False
+        ):
             continue
         evidence = step.get("evidence") or {}
         player = args.get("target_player_id")
