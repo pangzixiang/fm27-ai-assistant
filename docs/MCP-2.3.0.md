@@ -2,11 +2,11 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
-## 2.3.46 的提前出售邮件
+## 2.3.48 的立即转会
 
-球员已约定将来转会时，邮件里的「立即出售」会涉及提前离队。当前版本无法从这项操作核实新条款和实际离队日。`get_inbox(mode="message")` 保留原文、动作名称和消息编号，将这项动作标为 `isEnabled=false`，并在 `note` 中提示核对。其他报价回复、挂牌和正常转会流程保持原状。
+用 `get_inbox(mode="message")` 核实原定转会日。对可用的「立即出售」传消息号、准确动作及完整 `expected_subject`。这一步的 `Applied` 只确认打开提前转会表单。表单可跨页面保留，`get_game_flow_state` 会显示 `stage=Dialog`、`canContinue=false`。核对 `activeDialog.body` 中的球员、去向与 `immediateTransferFee`，金额、去向变化或取消后重新打开都会使旧 `dialogKey` 失效。
 
-沿用旧按钮调用 `respond_inbox_message` 会在点击前返回 `Rejected`、`submitted=false`、`verification=notApplied`。这种新拒绝仅说明本次未提交。旧请求已提交且为 `Unverified` 时，查原回执和游戏里的转会安排，保留未核实状态并停止重发。必答数为零、球员仍在队或存档成功都不足以证明原操作的结果。
+用 `respond_dialog` 明确传 `action=button_label`、`expected_dialog_key`、`expected_title` 和准确的 `button_label`。只支持按显示金额提出请求，或取消。缺少条款时不能确认。确认后另外查看对方回应和实际离队时间。原请求待核时不要重发，邮件非必答、仍在队或已保存均不足以证明交易结果。
 
 ## 2.3.45 的生涯资料和收件箱
 

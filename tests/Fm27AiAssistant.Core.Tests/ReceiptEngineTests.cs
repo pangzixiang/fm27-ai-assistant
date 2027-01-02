@@ -45,6 +45,7 @@ public sealed class ReceiptEngineTests
     [InlineData(AssistantActionKind.SubmitTransferOrLoanBid, VerificationStatus.PendingInGame, "get_transfers_and_contracts")]
     [InlineData(AssistantActionKind.ApplyManagerCareerAction, VerificationStatus.PendingInGame, "get_club_management")]
     [InlineData(AssistantActionKind.ManageSquadRegistration, VerificationStatus.Unverified, "get_registration_and_numbers")]
+    [InlineData(AssistantActionKind.RespondInboxMessage, VerificationStatus.Unverified, "get_game_flow_state")]
     public async Task UnsupportedPollPreservesOriginalStatusAndStopsRepeatedReads(
         AssistantActionKind kind, VerificationStatus status, string nextRead)
     {
@@ -204,23 +205,6 @@ public sealed class ReceiptEngineTests
         Assert.Equal(37, sub.GetProperty("incomingPlayerId").GetInt32());
         Assert.Equal(23, sub.GetProperty("observedSlotPlayerId").GetInt32());
         Assert.Equal(2, sub.GetProperty("subsRemaining").GetInt32());
-    }
-
-    [Fact]
-    public void RecheckingAnOldSalePreservesTheOriginalUnverifiedSubmission()
-    {
-        var step = new ActionStep { Kind = AssistantActionKind.RespondInboxMessage };
-        var prior = ActionReceiptRules.Observe(step, new()
-        {
-            Submitted = true, ObservedStatus = VerificationStatus.Unverified,
-            Verification = "appliedButUnconfirmed", ReadbackAfter = "mustRespondCount=0"
-        });
-        var result = ActionReceiptRules.Observe(step, InboxMessageReadRules.SaleUnavailable(readback: true), prior, readOnly: true);
-        Assert.True(result.SubmittedToGame);
-        Assert.True(result.ReadbackUnsupported);
-        Assert.Equal(VerificationStatus.Unverified, result.Status);
-        Assert.Equal(prior.Verification, result.Verification);
-        Assert.Equal(prior.ReadbackAfter, result.ReadbackAfter);
     }
 
     [Fact]

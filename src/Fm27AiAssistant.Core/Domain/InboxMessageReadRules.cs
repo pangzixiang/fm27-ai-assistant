@@ -1,4 +1,3 @@
-using Fm27AiAssistant.Core.Actions;
 using Fm27AiAssistant.Core.Models;
 
 namespace Fm27AiAssistant.Core.Domain;
@@ -124,32 +123,10 @@ public static class InboxMessageReadRules
             label.Equals("Sell Immediately", StringComparison.OrdinalIgnoreCase);
     }
 
-    private const string SaleNote =
-        "MCP cannot verify Sell Now through an inbox response. Check the agreed date and any early transfer terms in FM27. Do not retry automatically.";
-
-    public static InboxMessageDetailSnapshot ForAutomation(InboxMessageDetailSnapshot detail)
-    {
-        if (!detail.Found || !detail.Actions.Any(a => IsImmediateSale(a.ActionId))) return detail;
-        return detail with
-        {
-            Actions = detail.Actions.Select(a => IsImmediateSale(a.ActionId) ? a with { IsEnabled = false } : a).ToList(),
-            Note = string.IsNullOrWhiteSpace(detail.Note) ? SaleNote : $"{detail.Note} {SaleNote}"
-        };
-    }
-
-    public static GameActionApplyResult SaleUnavailable(bool readback = false) => new()
-    {
-        Submitted = false,
-        ObservedStatus = readback ? VerificationStatus.Unverified : VerificationStatus.Rejected,
-        ReadbackUnsupported = readback,
-        Verification = readback ? null : "notApplied",
-        Message = readback ? $"The original result is still unknown. {SaleNote}" : $"Nothing submitted. {SaleNote}"
-    };
-
     public static string? ResolveEnabledAction(InboxMessageDetailSnapshot detail, string requested)
     {
         var wanted = requested.Trim();
-        if (!detail.Found || wanted.Length == 0 || IsImmediateSale(wanted)) return null;
+        if (!detail.Found || wanted.Length == 0) return null;
         var enabled = detail.Actions.Where(a => a.IsEnabled).Select(a => a.ActionId.Trim()).ToList();
         var exact = enabled.FirstOrDefault(id => id.Equals(wanted, StringComparison.OrdinalIgnoreCase));
         if (exact != null) return exact;

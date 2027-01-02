@@ -23,13 +23,19 @@ internal static class InteractionKey
 
 public sealed record ActiveDialogSnapshot
 {
-    public string DialogKey => InteractionKey.Of(new { IsOpen, Title, Body, PrimaryLabel, SecondaryLabel, CancelLabel, Buttons });
+    public string DialogKey => ImmediateTransferInstance is null
+        ? InteractionKey.Of(new { IsOpen, Title, Body, PrimaryLabel, SecondaryLabel, CancelLabel, Buttons })
+        : InteractionKey.Of(new { IsOpen, Title, Body, PrimaryLabel, SecondaryLabel, CancelLabel, Buttons, ImmediateTransferInstance });
+    // FM can reuse the same prompt and fee after cancellation. Authorize only this opening.
+    public string? ImmediateTransferInstance { get; init; }
     public bool IsOpen { get; init; }
     public string Title { get; init; } = string.Empty;
     public string Body { get; init; } = string.Empty;
     public string? PrimaryLabel { get; init; }
     public string? SecondaryLabel { get; init; }
     public string? CancelLabel { get; init; }
+    /// <summary>Non-null only for an immediate transfer panel. Empty until the fee is available.</summary>
+    public string? ImmediateTransferFee { get; init; }
     /// <summary>FM27 semantics hint for dialogs whose buttons are easy to misread (e.g. post-goal tactical confirmation).</summary>
     public string? ActionGuidance { get; init; }
     public List<string> Buttons { get; init; } = new();

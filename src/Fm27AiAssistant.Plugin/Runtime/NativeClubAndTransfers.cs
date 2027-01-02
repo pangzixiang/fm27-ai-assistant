@@ -2192,6 +2192,9 @@ internal static partial class NativeClubAndTransfers
         string? playingTime = null;
         var clauses = new List<string>();
         var elements = NativeUiTableHelper.AllElements();
+        // The immediate transfer fee also has cash steppers, but it is not a contract.
+        if (NativeImmediateTransfer.Read(out _, out _) != null)
+            return new ContractNegotiationSnapshot { Note = "Immediate transfer terms are open. Read get_game_flow_state." };
         if (ReadStaffPanel(elements, playerQuery) is { } staff) return staff;
 
         try

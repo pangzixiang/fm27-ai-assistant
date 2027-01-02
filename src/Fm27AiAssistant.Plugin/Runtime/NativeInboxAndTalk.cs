@@ -257,9 +257,7 @@ internal static class NativeInboxAndTalk
 
         var messageId = step.Parameters.GetValueOrDefault("messageId", string.Empty);
         var actionId = step.Parameters.GetValueOrDefault("actionId", string.Empty);
-        if (InboxMessageReadRules.IsImmediateSale(actionId))
-            return InboxMessageReadRules.SaleUnavailable();
-
+        var sale = InboxMessageReadRules.IsImmediateSale(actionId);
         var expectedSubject = step.Parameters.GetValueOrDefault("expectedSubject");
 
         var detail = await ReadInboxMessageAsync(messageId, ct);
@@ -282,8 +280,8 @@ internal static class NativeInboxAndTalk
             };
         }
 
-        if (!string.IsNullOrWhiteSpace(expectedSubject) &&
-            !detail.Subject.Contains(expectedSubject, StringComparison.OrdinalIgnoreCase))
+        if (sale ? expectedSubject != detail.Subject :
+            !string.IsNullOrWhiteSpace(expectedSubject) && !detail.Subject.Contains(expectedSubject, StringComparison.OrdinalIgnoreCase))
         {
             return new GameActionApplyResult
             {
@@ -311,7 +309,9 @@ internal static class NativeInboxAndTalk
                     string.Equals(selected.Subject, detail.Subject, StringComparison.OrdinalIgnoreCase);
                 if (step.Parameters.ContainsKey("teamMeeting"))
                     canInvoke &= InboxMessageReadRules.MeetingAction(selected) == actionId;
-                return (selected, canInvoke && TryInvokeInboxActionOnMainThread(currentAction!), state);
+                return (selected, canInvoke && (sale
+                    ? state.Dialog.Matches(DialogIdentity.Empty) && TryOpenSaleOnMainThread(currentAction!)
+                    : TryInvokeInboxActionOnMainThread(currentAction!)), state);
             }, ct);
 
             // Wait if only a delegate button is mounted. Never invoke a response twice.
@@ -355,6 +355,30 @@ internal static class NativeInboxAndTalk
                 ObservedStatus = VerificationStatus.Failed,
                 Verification = notApplied,
                 Message = $"Could not invoke inbox action '{actionId}' on '{detail.Subject}'. Available actions: {available} (verification={notApplied})"
+            };
+        }
+
+        if (sale)
+        {
+            // The news stays unchanged behind the form. A pending reply count of zero,
+            // screen change or unrelated modal cannot verify the early transfer request.
+            GameFlowStateSnapshot? observed = null;
+            for (var i = 0; i < InboxResponsePolls; i++)
+            {
+                await Task.Delay(InboxResponsePollMs, ct);
+                observed = await MainThreadDispatcher.RunAsync(NativeGameFlow.ReadGameFlowStateOnMainThread, ct);
+                if (observed.ActiveDialog is not { } panel || !ImmediateTransferRules.HasReviewableTerms(panel)) continue;
+                return new GameActionApplyResult
+                {
+                    Submitted = true, ObservedStatus = VerificationStatus.Applied, FlowState = observed,
+                    Message = "Opened immediate transfer terms only. No transfer requested. Review the player, club and fee before responding.",
+                    ReadbackBefore = detail.Subject, ReadbackAfter = $"{panel.Title}: {panel.Body}", NextAction = "get_game_flow_state"
+                };
+            }
+            return new GameActionApplyResult
+            {
+                Submitted = true, ObservedStatus = VerificationStatus.Unverified, FlowState = observed,
+                Verification = "appliedButUnconfirmed", Message = "Could not verify the immediate transfer panel. Do not repeat the click."
             };
         }
 
@@ -485,7 +509,11 @@ internal static class NativeInboxAndTalk
 
         // An optional early sale never required a reply, even before the original click.
         if (InboxMessageReadRules.IsImmediateSale(step.Parameters.GetValueOrDefault("actionId")))
-            return InboxMessageReadRules.SaleUnavailable(readback: true);
+            return new GameActionApplyResult
+            {
+                ObservedStatus = VerificationStatus.Unverified, ReadbackUnsupported = true,
+                Message = "An optional inbox reply cannot establish whether a transfer was requested."
+            };
 
         var (known, awaiting, state) = await MainThreadDispatcher.RunAsync(() =>
         {
@@ -897,7 +925,7 @@ internal static class NativeInboxAndTalk
                                 ActionId = label,
                                 Label = label,
                                 IsPrimary = btn.name?.Contains("primary", StringComparison.OrdinalIgnoreCase) ?? false,
-                                IsEnabled = true
+                                IsEnabled = !InboxMessageReadRules.IsImmediateSale(label) || ev == "SpeakToActionEventContext"
                             });
                         }
                     }
@@ -918,7 +946,9 @@ internal static class NativeInboxAndTalk
                             ActionId = optionLabel,
                             Label = optionLabel,
                             IsPrimary = false,
-                            IsEnabled = !GameActionExecutor.IsDropdownChoiceDisabled(choice)
+                            // Only a dedicated SpeakToAction button can open verified sale terms.
+                            IsEnabled = !InboxMessageReadRules.IsImmediateSale(optionLabel) &&
+                                        !GameActionExecutor.IsDropdownChoiceDisabled(choice)
                         });
                     }
                 }
@@ -936,7 +966,7 @@ internal static class NativeInboxAndTalk
                 mustRespond = isUnread = false;
                 actions.Clear();
             }
-            return InboxMessageReadRules.ForAutomation(new InboxMessageDetailSnapshot
+            return new InboxMessageDetailSnapshot
             {
                 Found = true, Selected = IsNewsItemSelectedInHandlerOnMainThread(messageId),
                 MessageId = messageId,
@@ -947,13 +977,33 @@ internal static class NativeInboxAndTalk
                 IsUnread = isUnread,
                 MustRespond = mustRespond,
                 Attachments = attachments,
-                Actions = actions
-            });
+                Actions = actions,
+                Note = actions.Any(a => a.IsEnabled && InboxMessageReadRules.IsImmediateSale(a.ActionId))
+                    ? "Sell Now opens terms only. Use the exact expected_subject, then review the immediate transfer dialog." : null
+            };
         }
         catch (Exception ex)
         {
             return new InboxMessageDetailSnapshot { Found = false, MessageId = messageId, Note = ex.Message };
         }
+    }
+
+    private static bool TryOpenSaleOnMainThread(string actionId)
+    {
+        SIButton? target = null;
+        foreach (var el in NativeUiTableHelper.AllElements())
+        {
+            if (el.TryCast<SIButton>() is not { } button || !button.enabledInHierarchy ||
+                !NativeUiTableHelper.IsShown(button) || !IsInsideInboxMessagePanel(button) ||
+                NativeGameFlow.DescribeButtonEvents(button) != "SpeakToActionEventContext" ||
+                !NativeGameFlow.ReadButtonText(button).Trim().Equals(actionId, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (target != null && target.Pointer != button.Pointer) return false;
+            target = button;
+        }
+        if (target == null) return false;
+        target.SimulateButtonClick(true);
+        return true;
     }
 
     private static bool TryInvokeInboxActionOnMainThread(string actionId)

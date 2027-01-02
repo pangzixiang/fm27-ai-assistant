@@ -24,6 +24,14 @@ internal static partial class GameActionExecutor
         GameSnapshot currentSnapshot,
         CancellationToken cancellationToken)
     {
+        if (step.Kind != AssistantActionKind.RespondDialog &&
+            await MainThreadDispatcher.RunAsync(() => NativeImmediateTransfer.Read(out _, out _) != null, cancellationToken))
+            return new GameActionApplyResult
+            {
+                ObservedStatus = VerificationStatus.Rejected, Verification = "notApplied",
+                Message = "Immediate transfer terms are already open. Read get_game_flow_state and review the dialog. Nothing submitted."
+            };
+
         var result = step.Kind switch
         {
             AssistantActionKind.ToggleTeamTacticalTweak =>
@@ -84,7 +92,7 @@ internal static partial class GameActionExecutor
             AssistantActionKind.AdvanceGame =>
                 await NativeGameFlow.ExecuteAdvanceGameAsync(step, cancellationToken),
             AssistantActionKind.RespondDialog =>
-                await NativeGameFlow.ExecuteRespondDialogAsync(step, cancellationToken),
+                await NativeGameFlow.ExecuteRespondDialogAsync(step, cancellationToken, directTool: true),
             AssistantActionKind.RespondInboxMessage =>
                 await NativeInboxAndTalk.ExecuteRespondInboxMessageAsync(step, cancellationToken),
             AssistantActionKind.RespondConversation =>

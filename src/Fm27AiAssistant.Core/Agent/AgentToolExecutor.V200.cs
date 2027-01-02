@@ -342,10 +342,7 @@ internal sealed partial class AgentToolExecutor
             Parameters = parameters,
             Diff = new ActionDiffItem { Target = title, Field = kind.ToString(), After = title }
         };
-        var outcome = kind == AssistantActionKind.RespondInboxMessage &&
-                      InboxMessageReadRules.IsImmediateSale(parameters.GetValueOrDefault("actionId"))
-            ? InboxMessageReadRules.SaleUnavailable()
-            : ActionReceiptRules.NormalizeSubmission(await _gateway.ExecuteStepAsync(step, _header, ct));
+        var outcome = ActionReceiptRules.NormalizeSubmission(await _gateway.ExecuteStepAsync(step, _header, ct));
         var ok = outcome.ObservedStatus is VerificationStatus.Applied or VerificationStatus.PendingInGame;
         var flow = returnFlowState
             ? outcome.FlowState ?? (outcome.FlowStateNeedsRefresh ? null : await _gateway.QueryGameFlowStateAsync(ct))

@@ -326,7 +326,7 @@ internal static class NativeGameFlow
         }
         catch { }
 
-        return managerDialog ?? NativeIgeController.ReadMoveTerms(out _, out _);
+        return managerDialog ?? NativeImmediateTransfer.Read(out _, out _) ?? NativeIgeController.ReadMoveTerms(out _, out _);
     }
 
     internal static VisualElement? FindActiveUiDialogRootOnMainThread()
@@ -962,7 +962,7 @@ internal static class NativeGameFlow
         }, ct);
     }
 
-    public static async Task<GameActionApplyResult> ExecuteRespondDialogAsync(ActionStep step, CancellationToken ct)
+    public static async Task<GameActionApplyResult> ExecuteRespondDialogAsync(ActionStep step, CancellationToken ct, bool directTool = false)
     {
         var action = step.Parameters.GetValueOrDefault("action", "primary").Trim().ToLowerInvariant();
         var buttonLabel = step.Parameters.GetValueOrDefault("buttonLabel");
@@ -998,10 +998,19 @@ internal static class NativeGameFlow
             return new GameActionApplyResult { ObservedStatus = VerificationStatus.Stale,
                 Message = $"Dialog changed or button not unique. Available: {string.Join(" | ", before.Buttons)}",
                 FlowState = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct) };
+        var immediate = before.ImmediateTransferFee != null;
+        if (immediate && (!directTool || !ImmediateTransferRules.CanAnswer(before, key, expectedTitle, action, buttonLabel)))
+            return new GameActionApplyResult
+            {
+                ObservedStatus = VerificationStatus.Rejected, Submitted = false, Verification = "notApplied",
+                Message = "Review the immediate transfer terms. Supply the current dialog key, exact title and button_label. Nothing submitted.",
+                FlowState = await MainThreadDispatcher.RunAsync(ReadGameFlowStateOnMainThread, ct)
+            };
         var beforeIdentity = DialogIdentity.From(before);
         var submitted = await MainThreadDispatcher.RunAsync(() =>
             ReadActiveDialogOnMainThread()?.DialogKey == before.DialogKey &&
-            (NativeIgeController.AnswerMove(before, action, buttonLabel, key) ?? TryAnswerDialogOnMainThread(action, buttonLabel)), ct);
+            (immediate ? NativeImmediateTransfer.Answer(key, expectedTitle, action, buttonLabel) :
+                NativeIgeController.AnswerMove(before, action, buttonLabel, key) ?? TryAnswerDialogOnMainThread(action, buttonLabel)), ct);
         if (!submitted)
             return Fail($"Could not invoke dialog action '{action}' on '{before.Title}'.");
 
@@ -1038,6 +1047,10 @@ internal static class NativeGameFlow
         // substitutions and tactical tweaks were kept (primary/是) or discarded (secondary/否).
         var tacticalOutcomeNote = MatchDialogRules.FormatConfirmTacticalChangesOutcomeNote(action, buttonLabel, before);
 
+        if (immediate)
+            tacticalOutcomeNote = buttonLabel == before.PrimaryLabel
+                ? " Immediate transfer requested at " + before.ImmediateTransferFee + ". Verify the club's response and actual move separately."
+                : " Immediate transfer cancelled. No request sent.";
         switch (transition)
         {
             case DialogTransition.Closed:
@@ -1393,7 +1406,7 @@ internal static class NativeGameFlow
                         candidates.SingleOrDefault(b => ReadButtonText(b).Trim().Equals(buttonLabel.Trim(), StringComparison.OrdinalIgnoreCase)),
                     _ => null
                 };
-                if (target is not null)
+                if (target is not null && !DescribeButtonEvents(target).Contains("EventFmxRequestImmediateTransfer", StringComparison.Ordinal))
                     return NativeUiTableHelper.ClickButton(target);
             }
         }

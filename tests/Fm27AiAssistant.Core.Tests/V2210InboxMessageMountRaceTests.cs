@@ -11,25 +11,18 @@ public sealed class V2210InboxMessageMountRaceTests
     [InlineData(" Sell Now ")]
     [InlineData("sell immediately")]
     [InlineData("转会: 立即出售")]
-    public void OptionalEarlySaleRetainsTheNewsAndOtherResponses(string action)
+    public void ImmediateSaleLabelsResolveOnlyWhenEnabled(string action)
     {
-        var original = new InboxMessageDetailSnapshot
+        var detail = new InboxMessageDetailSnapshot
         {
             Found = true, MessageId = "42", Subject = "蓝队准备签入球员",
             Body = "转会将在7月1日进行。 待回应信息 立即出售", MustRespond = false,
-            Actions = [new() { ActionId = action, Label = action }, new() { ActionId = "查看报价" }],
-            Note = "Existing note."
+            Actions = [new() { ActionId = action, Label = action }, new() { ActionId = "查看报价" }]
         };
-        var detail = InboxMessageReadRules.ForAutomation(original);
-        Assert.True(original.Actions[0].IsEnabled);
-        Assert.Equal(original.Body, detail.Body);
-        Assert.Equal(original.MessageId, detail.MessageId);
-        Assert.False(detail.MustRespond);
-        Assert.Equal(original.Actions[0] with { IsEnabled = false }, detail.Actions[0]);
-        Assert.StartsWith(original.Note, detail.Note);
-        Assert.Contains("Sell Now", detail.Note);
-        Assert.Null(InboxMessageReadRules.ResolveEnabledAction(original, action));
-        Assert.Null(InboxMessageReadRules.ResolveEnabledAction(detail, "立即出售"));
+        Assert.True(InboxMessageReadRules.IsImmediateSale(action));
+        Assert.Equal(action.Trim(), InboxMessageReadRules.ResolveEnabledAction(detail, action));
+        detail.Actions[0] = detail.Actions[0] with { IsEnabled = false };
+        Assert.Null(InboxMessageReadRules.ResolveEnabledAction(detail, action));
         Assert.Equal("查看报价", InboxMessageReadRules.ResolveEnabledAction(detail, "查看报价"));
     }
 
@@ -44,7 +37,7 @@ public sealed class V2210InboxMessageMountRaceTests
         {
             Found = true, Subject = "立即出售", Actions = [new() { ActionId = label }]
         };
-        Assert.Same(detail, InboxMessageReadRules.ForAutomation(detail));
+        Assert.False(InboxMessageReadRules.IsImmediateSale(label));
         Assert.Equal(label, InboxMessageReadRules.ResolveEnabledAction(detail, label));
     }
 

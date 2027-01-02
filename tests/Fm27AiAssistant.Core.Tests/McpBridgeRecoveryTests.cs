@@ -422,10 +422,19 @@ public sealed partial class McpBridgeAcceptanceTests
     }
 
     [Fact]
-    public async Task SellNowRejectsStaleInboxClientsWithoutSubmittingOrReplaying()
+    public async Task SellNowOpensOneFormAndRequestLookupNeverConfirmsIt()
     {
         var directory = Directory.CreateTempSubdirectory("fm27-sale-");
-        var game = new FakeGame();
+        var dialog = ImmediateTransferRules.Create("立即转会", "你是否立刻将球员出售给蓝队?", "€2900万", "确定", "取消");
+        var game = new FakeGame
+        {
+            WriteResult = new GameActionApplyResult
+            {
+                Submitted = true, ObservedStatus = VerificationStatus.Applied,
+                Message = "Opened the immediate transfer form.",
+                FlowState = new() { IsLoaded = true, Stage = "Dialog", ActiveDialog = dialog }
+            }
+        };
         game.LeaveMatch();
         try
         {
@@ -440,14 +449,15 @@ public sealed partial class McpBridgeAcceptanceTests
                 Assert.Equal("cached", cached.GetProperty("receiptSource").GetString());
                 foreach (var reply in new[] { first, cached, repeat })
                 {
-                    Assert.Equal("Rejected", Status(reply));
-                    Assert.False(reply.GetProperty("ok").GetBoolean());
-                    Assert.False(reply.GetProperty("submitted").GetBoolean());
+                    Assert.Equal("Applied", Status(reply));
+                    Assert.True(reply.GetProperty("ok").GetBoolean());
+                    Assert.True(reply.GetProperty("submitted").GetBoolean());
                     Assert.Equal("42", reply.GetProperty("messageId").GetString());
-                    Assert.Equal("notApplied", reply.GetProperty("verification").GetString());
-                    Assert.Contains("Sell Now", reply.GetProperty("message").GetString());
+                    var form = reply.GetProperty("flowState").GetProperty("activeDialog");
+                    Assert.Equal(dialog.DialogKey, form.GetProperty("dialogKey").GetString());
+                    Assert.Equal("€2900万", form.GetProperty("immediateTransferFee").GetString());
                 }
-                Assert.Equal(0, game.Submissions);
+                Assert.Equal(1, game.Submissions);
                 Assert.Equal(0, game.Readbacks);
             });
         }
