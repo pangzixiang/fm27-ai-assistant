@@ -339,6 +339,8 @@ python3 -m pip download --only-binary=:all: --platform manylinux2014_aarch64 --p
 - 批量提案只在最外层传请求号。超时后查原号，逐次核对提案、分支、总步数与步骤顺序。仍在等待、步骤不符、重复执行或有新写入隔断时不能把超时当作已完成。缓存重读不算第二次执行。
 - 邮件过期先重读。只有明确未点击，且同一球队、分支、日期、邮件、标题和操作有独立新回执，才能结清旧拒绝。标题不符还须重新核对邮件详情。「立即出售」打开表单只证明条款可见，确认请求和球员去向另查。
 
+旧插件可能把「建议约定」识别为合同条款和普通对话。仅在原承诺页、完整按钮和球员身份均可核实时，核对旧草稿明确未发、独立的承诺建议、经纪人还价及重新核实的条款和最终提交。另一份成功报价本身无法消除待核结果。原草稿不会被记为已发送，球员是否接受须另查。新插件通过合同专用操作处理，禁止改用对话回复。
+
 对已完成但核对未通过的任务选择「核实后恢复」时，后台先检查原会话的后续操作。若仍在执行，等交班后再复核。若聊天中另有读档、推进或保存，旧任务不能直接放行。需分别核对前后两次准入、原始游戏操作、正式存档和这次保存的深度后再交接。复核时若只有该任务已经登记的工单，保留原停派和历史事件，不再将相同工单写回活跃列表。核实存档后如仍处于暂停，确认工单已处理再点「恢复续接」。新故障和待核实的回执仍按原流程处理。
 
 自动续接开启时，模型 API 失败或会话中断后，直接在原会话让助教接着做即可。可以说“继续工作”“接着来”“从刚才断的地方接着做”“把剩下的做完”“恢复自动执教”或“按原计划往下进行”。英文的 “keep going” 和 “resume” 也可以。无需点击网页按钮，连续中断也可以多次告诉助教接着做。
@@ -476,7 +478,7 @@ systemctl list-timers fm27-career-alerts.timer server-phone.timer
 
 ### 接入原会话
 
-1. 备份数据库和旧部署，在现有档案库执行 `dispatch.sql`。安装 `Dockerfile.dispatch`、`dispatcher.py`、`dispatch_proof.py`、`dispatch_staff.py`、`dispatch_issues.py`、`dispatch_receipts.py`、`dispatch_match.py`、`dispatch_writes.py`、`relay.sh` 和 `relay.py` 至应用目录，文件归 root 所有。更新 Compose、网页构建和 Nginx 的受保护 POST 路由。网页与分发容器都不挂载 Docker 套接字。
+1. 备份数据库和旧部署，在现有档案库执行 `dispatch.sql`。安装 `Dockerfile.dispatch`、`dispatcher.py`、`dispatch_proof.py`、`dispatch_staff.py`、`dispatch_issues.py`、`dispatch_receipts.py`、`dispatch_contract.py`、`dispatch_match.py`、`dispatch_writes.py`、`relay.sh` 和 `relay.py` 至应用目录，文件归 root 所有。更新 Compose、网页构建和 Nginx 的受保护 POST 路由。网页与分发容器都不挂载 Docker 套接字。
 2. 在 `/etc/server-maintain/fm27-career/dispatch.env` 以 root 0600 设置 FM27_CHAT 为原聊天稳定标识，FM27_SAVE_NAME 为正式文件名，沿用采集器的前缀和地址。核对 Compose 只读挂载与实际工作区、profile 一致。将 `fm27-career-relay.socket` 与 `fm27-career-relay@.service` 装入 `/etc/systemd/system`，执行 `systemctl daemon-reload` 和 `systemctl enable --now fm27-career-relay.socket`。只有本机固定脚本可调用 Hermes。套接字由 systemd 启动，若运行时重建挂载目录须重建分发容器。
 3. 在网关空闲时备份并移出旧 `fm27-career-rotation` 钩子和旧交接文件。用 [新的会话指引](../hermes/fm27-career-context/SOUL.md) 替换 SOUL 中旧轮换段。如果安装过按 42 万 token 轮换的 hooks/fm27-career-context，也请移出该目录。新部署只使用网关原生接口，旧会话记录保留在对应的历史段。平稳重载网关并刷新原聊天提示。
 4. 执行 `docker compose build archive dispatcher`。用 `docker compose run --rm --no-deps dispatcher python -B dispatcher.py --help` 确认运行账户能加载全部模块。核对最近一次已完成且已存档的回合。首次接入使用 `docker compose run --rm --no-deps dispatcher python dispatcher.py --seed SEQ DAY BRANCH CLUB`，四项为该回合准入序号及回合开始时的游戏日、分支与俱乐部。导入会验证当轮首尾回执和当前实机，只能在空队列执行。暂停时通过 `docker compose run --rm --no-deps dispatcher python dispatcher.py --probe` 验证连接，不提交任务。

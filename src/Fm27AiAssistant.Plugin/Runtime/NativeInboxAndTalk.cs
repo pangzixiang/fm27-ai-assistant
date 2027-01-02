@@ -572,6 +572,8 @@ internal static class NativeInboxAndTalk
         (path.Contains(".bubble", StringComparison.OrdinalIgnoreCase) &&
          (path.EndsWith(".Text", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".Speech", StringComparison.OrdinalIgnoreCase)));
 
+    private const string ContractPanelNote = "Contract negotiation is open. Review get_transfers_and_contracts(section=contract_negotiation) without navigation.";
+
     public static ConversationSnapshot ReadActiveConversationOnMainThread() => ReadActiveConversationOnMainThread(null);
 
     internal static ConversationSnapshot ReadActiveConversationOnMainThread(IEnumerable<string>? paths)
@@ -612,6 +614,15 @@ internal static class NativeInboxAndTalk
             }
 
             var elements = NativeUiTableHelper.AllElements();
+            // The negotiation owns the chat bubbles, gestures and SpeakToAction controls together.
+            // Unknown translations and cash steppers must never escape as generic conversation actions.
+            if (elements.Any(el => el.name == "ContractNegotiationTool" && NativeUiTableHelper.IsShown(el)))
+                return new ConversationSnapshot
+                {
+                    IsActive = true, ConversationType = "ContractNegotiation", Title = "ContractNegotiation",
+                    Note = ContractPanelNote
+                };
+
             // Offer controls share both SpeakToAction and cash increment/decrement events
             // with player promises. Only the bid path may press these buttons.
             if (NativeClubAndTransfers.IsOfferScreenOpenOnMainThread(elements))
@@ -747,6 +758,8 @@ internal static class NativeInboxAndTalk
         var gesture = step.Parameters.GetValueOrDefault("gesture");
 
         var before = await MainThreadDispatcher.RunAsync(ReadActiveConversationOnMainThread, ct);
+        if (before.ConversationType == "ContractNegotiation")
+            return new GameActionApplyResult { Submitted = false, ObservedStatus = VerificationStatus.Rejected, Message = ContractPanelNote };
         if (!before.IsActive)
             return new GameActionApplyResult { Submitted = false, ObservedStatus = VerificationStatus.Failed, Message = "No active conversation in FM27." };
 

@@ -94,8 +94,11 @@ internal static class NativeGameFlow
             blockers.Add(new PendingBlockerSnapshot
             {
                 Kind = "Conversation",
-                Summary = $"{conv.ConversationType}: {conv.PromptText}".Trim(),
-                SuggestedTool = "respond_conversation"
+                Summary = conv.ConversationType == "ContractNegotiation"
+                    ? conv.Note ?? "Review the open contract negotiation."
+                    : $"{conv.ConversationType}: {conv.PromptText}".Trim(),
+                SuggestedTool = conv.ConversationType == "ContractNegotiation"
+                    ? "get_transfers_and_contracts" : "respond_conversation"
             });
         }
         else if (GameFlowRules.IsPendingPressConferenceBlocker(continueState, conv.IsActive))
@@ -194,9 +197,12 @@ internal static class NativeGameFlow
             blockers.Add(new PendingBlockerSnapshot
             {
                 Kind = "MustRespondMessage",
-                Summary = $"Must-respond inbox item(s) pending ({mustRespondCount}).",
+                Summary = mustRespondCount == 0 && mustRespondGroup == "5"
+                    ? "FM27 needs a response but no required mail is visible. Check contract_negotiation without navigation. If no panel, dialog or conversation is open, navigate to inbox and read the refreshed list."
+                    : $"Must-respond inbox item(s) pending ({mustRespondCount}).",
                 GroupingCode = mustRespondGroup,
-                SuggestedTool = "get_inbox"
+                SuggestedTool = mustRespondCount == 0 && mustRespondGroup == "5"
+                    ? "get_transfers_and_contracts" : "get_inbox"
             });
         }
 

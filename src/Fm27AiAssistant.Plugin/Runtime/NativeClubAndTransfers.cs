@@ -2181,6 +2181,7 @@ internal static partial class NativeClubAndTransfers
     {
         bound = false;
         var playerPaths = new HashSet<string>(StringComparer.Ordinal);
+        var actionButtons = new HashSet<IntPtr>();
         var termsVisible = false;
         var promisesVisible = false;
         var contractControlsVisible = false;
@@ -2223,8 +2224,9 @@ internal static partial class NativeClubAndTransfers
                         NativeUiTableHelper.HasAncestorNamed(el, "ContractNegotiationTool", 70))
                     {
                         var label = NativeGameFlow.ReadButtonText(btn).Trim();
-                        if (!string.IsNullOrWhiteSpace(label) && !actions.Contains(label, StringComparer.OrdinalIgnoreCase))
-                            actions.Add(label);
+                        // Nested documents can expose the same button twice. Keep distinct buttons
+                        // with identical labels so promise selection can reject ambiguous actions.
+                        if (!string.IsNullOrWhiteSpace(label) && actionButtons.Add(btn.Pointer)) actions.Add(label);
                         if (ContractNegotiationRules.IsContractActionLabel(label) && btn.Events is { Count: > 0 } group)
                         {
                             foreach (var action in group.Events)
@@ -2385,6 +2387,30 @@ internal static partial class NativeClubAndTransfers
             PlayerMismatch = decision.PlayerMismatch,
             Note = note
         };
+    }
+
+    private static PersonMenuResult SendPromiseActionOnMainThread(string expected)
+    {
+        var elements = NativeUiTableHelper.AllElements();
+        if (elements.Where(el => el.name == "ContractNegotiationTool" && NativeUiTableHelper.IsShown(el))
+            .Select(el => el.Pointer).Distinct().Count() != 1) return default;
+
+        SIButton? target = null;
+        foreach (var el in elements)
+        {
+            if (el.name != "StandardButton" || !el.enabledInHierarchy || !NativeUiTableHelper.IsShown(el) ||
+                !NativeUiTableHelper.HasAncestorNamed(el, "ContractNegotiationTool", 70) ||
+                el.TryCast<SIButton>() is not { } button ||
+                !NativeGameFlow.DescribeButtonEvents(button).Contains("SpeakToAction", StringComparison.OrdinalIgnoreCase) ||
+                NativeGameFlow.ReadButtonText(button).Trim() != expected) continue;
+            if (target != null && target.Pointer != button.Pointer) return default;
+            target = button;
+        }
+        if (target == null) return default;
+
+        // Never queue the same event after a native exception. The handler may have run.
+        try { target.SimulateButtonClick(true); return new(true, expected); }
+        catch { return new(false, expected) { InvocationFailed = true }; }
     }
 
     private static bool ClickContractActionButtonOnMainThread(ContractActionKind targetKind, out string? clickedLabel)

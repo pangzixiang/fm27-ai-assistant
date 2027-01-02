@@ -2,6 +2,12 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.49 的合同承诺
+
+合同面板的「建议约定」属于 `Promises`，用 `propose_contract_offer(operation="set_promises")` 处理。改变上场时间可能使原来的「确定承诺」变成「建议约定」。工具在点击前重新核对球员、选项和可用按钮，建议后回到承诺页时须重读经纪人要求，重新决定。合同面板打开时，对话类型为 `ContractNegotiation`，禁止通过普通球员对话提交或用 `advance_game` 越过。「取消合同谈判」不推进承诺。
+
+当继续按钮显示「合同谈判」，必回列表却为空时，先不带球员过滤且禁止导航地读 `contract_negotiation`。确认没有活动面板、对话、弹窗或待核操作后再进入收件箱。确认页面已就绪并按邮件编号核对标题和可用操作。进入会谈后不要切页。承诺、工资与年限草稿、确认协议、球员接受是不同阶段。
+
 ## 2.3.48 的立即转会
 
 用 `get_inbox(mode="message")` 核实原定转会日。对可用的「立即出售」传消息号、准确动作及完整 `expected_subject`。这一步的 `Applied` 只确认打开提前转会表单。表单可跨页面保留，`get_game_flow_state` 会显示 `stage=Dialog`、`canContinue=false`。核对 `activeDialog.body` 中的球员、去向与 `immediateTransferFee`，金额、去向变化或取消后重新打开都会使旧 `dialogKey` 失效。

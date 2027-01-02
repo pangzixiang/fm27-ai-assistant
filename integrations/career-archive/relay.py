@@ -99,6 +99,8 @@ def prompt(day, branch, notices=(), request=None, *, interviews=()):
         "换人核 mustSubOff 的 ID 和战术槽位。换人 PendingInGame 先查面板。战术面板打开须单独用 close_panel 确认，勿先 resume，也勿用 proceed_stage 或 resume_first 代关。"
         "核已生效、剩余名额和原请求，查原提案。结果不明禁止重发。等待返回 match_changed 先串行核对 get_game_flow_state 的场次与阶段。leave_match 成功后先读 get_game_flow_state。"
         "必回查 must_respond 列表，列表空则查 alerts 的 unreadMessageItems，按 message_id 读 message 详情，勿用 advance_game 试探。"
+        "合同谈判 NeedAction 但列表空，先无筛选查 contract_negotiation。核实没有在谈、弹窗或对话后 navigate_to_screen(screen=inbox)，等 pageReady 再查必回和 all。"
+        "建议约定是承诺协商，用 set_promises 后重读本人和阶段，勿走 respond_conversation。无工资年限勿提交，只有 ReadyToFinalize 核全条款才 finalize。"
         "发布会逐题核对最新 conversationKey 串行回答，结束再读流程。对话仅 canEndTalk=true 时用 end_talk。"
         "可用回复“结束聊天”走 action=reply 和原 option_index，核 ConversationEnded。options 为空，先单独重读 get_active_conversation，已关就查流程，不再 end_talk。"
         "明确未提交并提示 No active conversation in FM27. 时不重试，依次核对 get_game_flow_state 和 get_inbox(filter=must_respond)。\n"

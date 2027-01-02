@@ -112,6 +112,10 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("Stale 或冲突先重读核实", text)
                 self.assertIn("propose_batch 仅最外层传", text)
                 self.assertIn("get_tactics 概览用 section=overview", text)
+                self.assertIn("先无筛选查 contract_negotiation", text)
+                self.assertIn("navigate_to_screen(screen=inbox)，等 pageReady", text)
+                self.assertIn("建议约定是承诺协商", text)
+                self.assertIn("勿走 respond_conversation", text)
 
     async def test_ambiguous_reset_read_back_before_retry(self):
         self.c.interrupt = "lost"

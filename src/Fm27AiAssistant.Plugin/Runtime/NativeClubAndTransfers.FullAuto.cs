@@ -1505,7 +1505,8 @@ internal static partial class NativeClubAndTransfers
 
         if (op == "set_promises")
         {
-            if (preState.Any.Stage is "Terms" or "ReadyToFinalize" or "Submitted" or "BrokenDown")
+            var originalAction = ContractNegotiationRules.UniquePromiseAction(preState.Any.AvailableActions);
+            if (preState.Any.Stage != "Promises" || originalAction == null)
             {
                 return new GameActionApplyResult
                 {
@@ -1513,61 +1514,71 @@ internal static partial class NativeClubAndTransfers
                     ObservedStatus = VerificationStatus.Rejected,
                     Evidence = ActionReceiptEvidence.Contract(step, preState.Any),
                     ReadbackAfter = preState.Any.Stage,
-                    Message = $"Cannot execute 'set_promises': negotiation for '{activePlayer}' is already in stage '{preState.Any.Stage}' (actions: [{string.Join(", ", preState.Any.AvailableActions)}]). {preState.Any.NextAction}"
+                    Message = $"Cannot verify a single promise action for '{activePlayer}' in '{preState.Any.Stage}' (actions: [{string.Join(", ", preState.Any.AvailableActions)}]). {preState.Any.NextAction}"
                 };
             }
 
+            var edited = false;
             if (!string.IsNullOrWhiteSpace(playingTime))
             {
                 var selection = await MainThreadDispatcher.RunAsync(() =>
-                    StillSamePlayer() ? SelectPlayingTime(playingTime) : (Ok: false, Changed: false), ct);
+                    CurrentPlayerPanel() is { Stage: "Promises" } current &&
+                    ContractNegotiationRules.UniquePromiseAction(current.AvailableActions) == originalAction
+                        ? SelectPlayingTime(playingTime) : (Ok: false, Changed: false), ct);
                 if (!selection.Ok)
                     return RejectRecruitment($"Cannot match a unique playing time '{playingTime}' on this player's form. No promises were confirmed.");
-                if (selection.Changed) await Task.Delay(300, ct);
+                edited = selection.Changed;
+                if (edited) await Task.Delay(300, ct);
             }
 
-            var promiseResult = await MainThreadDispatcher.RunAsync(() =>
+            // The edit can replace Confirm Promises with Suggest Promises. Observe the actual
+            // button and selected value together on the same player's current draft.
+            var sent = await MainThreadDispatcher.RunAsync(() =>
             {
-                if (!StillSamePlayer() || !string.IsNullOrWhiteSpace(playingTime) &&
-                    !ContractNegotiationRules.SamePlayingTime(ReadPlayingTime(), playingTime))
-                    return (Ok: false, Label: (string?)null);
-                var clicked = ClickContractActionButtonOnMainThread(ContractActionKind.ConfirmPromises, out var label);
-                return (Ok: clicked, Label: label);
+                var current = CurrentPlayerPanel();
+                var action = current == null ? null :
+                    ContractNegotiationRules.PromiseActionForDraft(preState.Any, current, playingTime, edited);
+                if (action == null || !string.IsNullOrWhiteSpace(playingTime) &&
+                    !ContractNegotiationRules.SamePlayingTime(ReadPlayingTime(), playingTime)) return default;
+                return SendPromiseActionOnMainThread(action);
             }, ct);
+            if (sent.InvocationFailed) return UncertainContractInvocation(step, sent.MatchedEntry);
+            if (!sent.Ok)
+                return RejectRecruitment("No promise action sent. Verify the player, current draft and unique action in contract_negotiation. Suggesting a change requires the exact playing_time.");
 
-            if (!promiseResult.Ok)
-                return RejectRecruitment("Cannot verify the current player, selected playing time or Confirm Promises button. Check contract_negotiation before proceeding.");
+            var clicked = sent.MatchedEntry;
+            var afterPromises = await PollPromiseActionAsync(clicked, 3_000, ct);
 
-            var afterPromises = await PollContractPanelTransitionAsync(
-                preState.Any.Stage, preState.Any.AvailableActions, preState.Any.AgentComment, 3_000, ct);
-
-            // After clicking 「确定承诺」, FM27 shows an intermediate 「合同谈判」 ("Contract Negotiations") button
-            // before opening the Terms form. Advance through it automatically so set_promises lands directly on Terms.
+            // Only an explicit navigation button after confirmation is part of the same operation.
+            // The agent's proposed alternative always requires a new review.
             string? secondStepLabel = null;
             if (afterPromises.Stage == "Promises" &&
-                afterPromises.AvailableActions.Any(a => ContractNegotiationRules.ClassifyActionButton(a) == ContractActionKind.ConfirmPromises &&
-                    !string.Equals(a, promiseResult.Label, StringComparison.OrdinalIgnoreCase)))
+                ContractNegotiationRules.MatchesTarget(afterPromises, playerId, activePlayer) &&
+                ContractNegotiationRules.CanAdvanceAfterPromises(clicked, afterPromises.AvailableActions))
             {
-                var step2 = await MainThreadDispatcher.RunAsync(() =>
-                    StillSamePlayer() && ClickContractActionButtonOnMainThread(ContractActionKind.ConfirmPromises, out var lbl)
-                        ? (Ok: true, Label: lbl)
-                        : (Ok: false, Label: (string?)null), ct);
-                if (step2.Ok)
+                var next = ContractNegotiationRules.UniquePromiseAction(afterPromises.AvailableActions)!;
+                var navigation = await MainThreadDispatcher.RunAsync(() =>
+                    CurrentPlayerPanel() is { Stage: "Promises" } current &&
+                    ContractNegotiationRules.UniquePromiseAction(current.AvailableActions) == next
+                        ? SendPromiseActionOnMainThread(next) : default, ct);
+                if (navigation.InvocationFailed) return UncertainContractInvocation(step, next);
+                if (navigation.Ok)
                 {
-                    secondStepLabel = step2.Label;
-                    afterPromises = await PollContractPanelTransitionAsync(
-                        afterPromises.Stage, afterPromises.AvailableActions, afterPromises.AgentComment, 5_000, ct, waitForPanelVisible: true);
+                    secondStepLabel = next;
+                    afterPromises = await PollPromiseActionAsync(next, 5_000, ct);
                 }
             }
 
+            var review = afterPromises.Stage == "Promises" &&
+                ContractNegotiationRules.ReachedPromiseReview(clicked, afterPromises.AvailableActions);
             if (!ContractNegotiationRules.MatchesTarget(afterPromises, playerId, activePlayer) ||
-                afterPromises.Stage is not ("Terms" or "ReadyToFinalize" or "BrokenDown"))
+                !review && !ReachedTermsOrBreakdown(afterPromises))
                 return new GameActionApplyResult
                 {
                     Submitted = true, ObservedStatus = VerificationStatus.Unverified,
                     Evidence = ActionReceiptEvidence.Contract(step, afterPromises),
                     ReadbackAfter = afterPromises.Stage,
-                    Message = "Promise action sent. Cannot verify the next stage for the same player. Inspect contract_negotiation before another action."
+                    Message = "Promise action sent. Cannot verify the next stage for the same player. Inspect contract_negotiation before any other action."
                 };
 
             RecordContractProposal(step, "set_promises", submitted: false, finalizedOverride: false,
@@ -1577,14 +1588,17 @@ internal static partial class NativeClubAndTransfers
                 agentComment: afterPromises.AgentComment);
 
             var ptNote = !string.IsNullOrWhiteSpace(playingTime) ? $" (playing_time='{playingTime}')" : string.Empty;
-            var viaPath = secondStepLabel is not null ? $"{promiseResult.Label} -> {secondStepLabel}" : promiseResult.Label;
+            var viaPath = secondStepLabel is not null ? $"{clicked} -> {secondStepLabel}" : clicked;
+            var suggested = ContractNegotiationRules.ClassifyActionButton(clicked) == ContractActionKind.SuggestPromises;
             return new GameActionApplyResult
             {
                 Submitted = true,
                 ObservedStatus = afterPromises.Stage == "BrokenDown" ? VerificationStatus.Rejected : VerificationStatus.Applied,
                 Evidence = ActionReceiptEvidence.Contract(step, afterPromises),
                 ReadbackAfter = afterPromises.Stage,
-                Message = $"Confirmed promises for '{activePlayer}' via '{viaPath}'{ptNote}. Stage is now '{afterPromises.Stage}'{FormatContractDetailsSuffix(afterPromises)}. {afterPromises.NextAction}"
+                NextAction = review ? "get_transfers_and_contracts" : null,
+                Message = $"{(suggested ? "Suggested" : "Confirmed")} promises for '{activePlayer}' via '{viaPath}'{ptNote}. Stage is now '{afterPromises.Stage}'{FormatContractDetailsSuffix(afterPromises)}. " +
+                    (review ? "The agent returned promises for review. No promises confirmed. Re-read contract_negotiation before deciding." : afterPromises.NextAction)
             };
         }
 
@@ -1628,7 +1642,7 @@ internal static partial class NativeClubAndTransfers
                 var prepared = await MainThreadDispatcher.RunAsync(() =>
                 {
                     var current = CurrentPlayerPanel();
-                    if (current is null) return VerificationStatus.Unverified;
+                    if (current is null || current.Stage == "Promises") return VerificationStatus.Unverified;
                     if (lengthYears is { } years && preState.Any.AvailableLengthYears.Length > 0 &&
                         !preState.Any.AvailableLengthYears.Contains(years))
                         return ContractNegotiationRules.ConfirmsUnavailableLength(preState.Any, current, years)
@@ -1661,7 +1675,7 @@ internal static partial class NativeClubAndTransfers
             var submitClick = await MainThreadDispatcher.RunAsync(() =>
             {
                 var latest = ReadContractNegotiationOnMainThread(playerName);
-                if (!IsNegotiationPanelOpen(latest) || !ContractNegotiationRules.MatchesTarget(latest, playerId, activePlayer) ||
+                if (latest.Stage == "Promises" || !IsNegotiationPanelOpen(latest) || !ContractNegotiationRules.MatchesTarget(latest, playerId, activePlayer) ||
                     NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true } ||
                     !NativeFormAndPersonHelper.CheckContractTerms(wage, lengthYears, edit: false))
                     return (Ok: false, Label: (string?)"unverified", ReadyToFinalizeAlready: false, Snap: (ContractNegotiationSnapshot?)latest);
@@ -1703,8 +1717,10 @@ internal static partial class NativeClubAndTransfers
                 };
             }
 
-            var afterSubmit = await PollContractPanelTransitionAsync(
-                preState.Any.Stage, preState.Any.AvailableActions, preState.Any.AgentComment, 3_500, ct);
+            var afterSubmit = await PollContractPanelTransitionAsync(3_500, ct, latest =>
+                !IsNegotiationPanelOpen(latest) || latest.Stage != preState.Any.Stage ||
+                !latest.AvailableActions.SequenceEqual(preState.Any.AvailableActions) ||
+                (latest.AgentComment ?? string.Empty) != (preState.Any.AgentComment ?? string.Empty));
 
             if (!ContractNegotiationRules.MatchesTarget(afterSubmit, playerId, activePlayer))
                 return new GameActionApplyResult
@@ -1768,7 +1784,7 @@ internal static partial class NativeClubAndTransfers
 
             var finalizeClick = await MainThreadDispatcher.RunAsync(() =>
             {
-                if (!StillSamePlayer()) return (Ok: false, Label: (string?)null);
+                if (CurrentPlayerPanel() is null or { Stage: "Promises" }) return (Ok: false, Label: (string?)null);
                 if (ClickContractActionButtonOnMainThread(ContractActionKind.ConfirmDeal, out var label))
                     return (Ok: true, Label: label);
                 if (ClickButtonWithEvent("EventFmxConfirmTerms"))
@@ -1844,28 +1860,30 @@ internal static partial class NativeClubAndTransfers
         return Fail($"Unsupported contract negotiation operation '{op}'.");
     }
 
+    private static bool ReachedTermsOrBreakdown(ContractNegotiationSnapshot panel) =>
+        panel.Stage is "ReadyToFinalize" or "BrokenDown" ||
+        panel.Stage == "Terms" && panel.AvailableActions.Any(label =>
+            ContractNegotiationRules.IsTargetButtonForOperation("submit_offer", label));
+
+    // A cash control or an agent bubble can appear before the next action is mounted.
+    private static Task<ContractNegotiationSnapshot> PollPromiseActionAsync(
+        string clicked, int timeoutMs, CancellationToken ct) =>
+        PollContractPanelTransitionAsync(timeoutMs, ct, latest =>
+            latest.PlayerId > 0 && (ReachedTermsOrBreakdown(latest) ||
+            latest.Stage == "Promises" && (
+                ContractNegotiationRules.ReachedPromiseReview(clicked, latest.AvailableActions) ||
+                ContractNegotiationRules.CanAdvanceAfterPromises(clicked, latest.AvailableActions))));
+
     private static async Task<ContractNegotiationSnapshot> PollContractPanelTransitionAsync(
-        string previousStage,
-        List<string> previousActions,
-        string? previousComment,
-        int timeoutMs,
-        CancellationToken ct,
-        bool waitForPanelVisible = false)
+        int timeoutMs, CancellationToken ct, Func<ContractNegotiationSnapshot, bool> transitioned)
     {
-        var prevActionsKey = string.Join("|", previousActions);
-        ContractNegotiationSnapshot latest = new();
+        ContractNegotiationSnapshot latest;
         var deadline = Environment.TickCount64 + timeoutMs;
         do
         {
             await Task.Delay(300, ct);
             latest = await Fm27GameGateway.ReadWithBindingWarmupAsync((out bool bound) => ReadContractNegotiationOnMainThread(null, out bound), ct);
-            var panelOpen = IsNegotiationPanelOpen(latest);
-            if (waitForPanelVisible && !panelOpen) continue;
-            var actionsChanged = !string.Equals(string.Join("|", latest.AvailableActions), prevActionsKey, StringComparison.Ordinal);
-            var stageChanged = !string.Equals(latest.Stage, previousStage, StringComparison.Ordinal);
-            var commentChanged = !string.Equals(latest.AgentComment ?? string.Empty, previousComment ?? string.Empty, StringComparison.Ordinal);
-            if ((!waitForPanelVisible && !panelOpen) || actionsChanged || stageChanged || commentChanged)
-                break;
+            if (transitioned(latest)) break;
         }
         while (Environment.TickCount64 < deadline);
         return latest;

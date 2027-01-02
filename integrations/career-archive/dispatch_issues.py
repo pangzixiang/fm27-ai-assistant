@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from datetime import date
 
 from collector import MCP
+from dispatch_contract import FAULT as CONTRACT_FAULT
+from dispatch_contract import contract_recoveries
 from dispatch_proof import (
     Blocked,
     original_observation,
@@ -3393,6 +3395,8 @@ def missing(messages, *, request=None, branch=None):
     for window in release_windows:
         if proof := release_dialog(window, observations, actions):
             confirmed.append(proof)
+    if any(key[:3] == CONTRACT_FAULT for key in problems):
+        confirmed.extend(contract_recoveries(rows, ambiguous, actions))
     for key, message, ids in confirmed:
         if (
             key in problems

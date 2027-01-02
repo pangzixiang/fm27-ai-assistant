@@ -11,7 +11,8 @@ public enum ContractActionKind
     ConfirmDeal,
     CancelNegotiation,
     ExitTalks,
-    AdjustBudget
+    AdjustBudget,
+    SuggestPromises
 }
 
 public sealed record ContractPanelClassification
@@ -65,10 +66,19 @@ public static class ContractNegotiationRules
         (id is null || panel.PlayerId == id) &&
         (string.IsNullOrWhiteSpace(name) || SamePlayer(panel.PlayerName, name));
 
+    private static readonly string[] SuggestPromisesLabels =
+    [
+        "建议约定", "建议承诺", "提供承诺", "Suggest Promises"
+    ];
+
     private static readonly string[] ConfirmPromisesLabels =
     [
-        "确定承诺", "确认承诺", "进入合同谈判", "进行合同谈判", "合同谈判", "建议承诺", "提供承诺",
-        "Confirm Promises", "Finalize Promises", "Suggest Promises", "Proceed to Contract Negotiations",
+        "确定承诺", "确认承诺", "Confirm Promises", "Finalize Promises"
+    ];
+
+    private static readonly string[] EnterTermsLabels =
+    [
+        "进入合同谈判", "进行合同谈判", "合同谈判", "Proceed to Contract Negotiations",
         "Proceed to Contract", "Start Contract Negotiations", "Contract Negotiations"
     ];
 
@@ -137,7 +147,9 @@ public static class ContractNegotiationRules
 
         if (MatchesAny(text, ConfirmDealLabels)) return ContractActionKind.ConfirmDeal;
         if (MatchesAny(text, SuggestTermsLabels)) return ContractActionKind.SuggestTerms;
-        if (MatchesAny(text, ConfirmPromisesLabels)) return ContractActionKind.ConfirmPromises;
+        if (MatchesAny(text, SuggestPromisesLabels)) return ContractActionKind.SuggestPromises;
+        if (MatchesAny(text, ConfirmPromisesLabels) || MatchesAny(text, EnterTermsLabels))
+            return ContractActionKind.ConfirmPromises;
         if (MatchesAny(text, ExitTalksLabels)) return ContractActionKind.ExitTalks;
         if (MatchesAny(text, CancelNegotiationLabels)) return ContractActionKind.CancelNegotiation;
         if (MatchesAny(text, AdjustBudgetLabels)) return ContractActionKind.AdjustBudget;
@@ -152,13 +164,57 @@ public static class ContractNegotiationRules
         var kind = ClassifyActionButton(label);
         return operation.Trim().ToLowerInvariant() switch
         {
-            "set_promises" => kind == ContractActionKind.ConfirmPromises,
+            "set_promises" => kind is ContractActionKind.SuggestPromises or ContractActionKind.ConfirmPromises,
             "submit_offer" => kind == ContractActionKind.SuggestTerms,
             "finalize" => kind == ContractActionKind.ConfirmDeal,
             "walk_away" => kind is ContractActionKind.ExitTalks or ContractActionKind.CancelNegotiation,
             _ => false
         };
     }
+
+    // A visible offer button alongside a promise action can be a panel transition.
+    // Never resolve ambiguous buttons by taking the first one, even for identical labels.
+    public static string? UniquePromiseAction(IReadOnlyList<string>? actions)
+    {
+        string? choice = null;
+        foreach (var label in actions ?? Array.Empty<string>())
+        {
+            var kind = ClassifyActionButton(label);
+            if (kind is ContractActionKind.SuggestTerms or ContractActionKind.ConfirmDeal) return null;
+            if (kind is not (ContractActionKind.SuggestPromises or ContractActionKind.ConfirmPromises)) continue;
+            if (choice != null) return null;
+            choice = label.Trim();
+        }
+        return choice;
+    }
+
+    public static string? PromiseActionForDraft(ContractNegotiationSnapshot before,
+        ContractNegotiationSnapshot current, string? playingTime, bool edited)
+    {
+        if (before.Stage != "Promises" || current.Stage != "Promises" ||
+            !MatchesTarget(before, current.PlayerId, current.PlayerName) ||
+            !MatchesTarget(current, before.PlayerId, before.PlayerName)) return null;
+
+        var original = UniquePromiseAction(before.AvailableActions);
+        var action = UniquePromiseAction(current.AvailableActions);
+        if (original == null || action == null) return null;
+        var specified = !string.IsNullOrWhiteSpace(playingTime);
+        if (specified && !SamePlayingTime(current.PlayingTime, playingTime)) return null;
+        if (!specified && (edited || MatchesAny(action, SuggestPromisesLabels))) return null;
+        if (!edited && before.PlayingTime != current.PlayingTime) return null;
+
+        // Editing the selected playing time can turn Confirm Promises into Suggest Promises.
+        // Never turn a suggestion into acceptance or navigation after the player's draft changes.
+        if (original == action) return action;
+        return edited && MatchesAny(original, ConfirmPromisesLabels) && MatchesAny(action, SuggestPromisesLabels)
+            ? action : null;
+    }
+
+    public static bool CanAdvanceAfterPromises(string? clicked, IReadOnlyList<string>? actions) =>
+        MatchesAny(clicked, ConfirmPromisesLabels) && MatchesAny(UniquePromiseAction(actions), EnterTermsLabels);
+
+    public static bool ReachedPromiseReview(string? clicked, IReadOnlyList<string>? actions) =>
+        MatchesAny(clicked, SuggestPromisesLabels) && MatchesAny(UniquePromiseAction(actions), ConfirmPromisesLabels);
 
     public static bool IsPositiveSubmissionComment(string? comment) =>
         ContainsAny(comment, PositiveSubmissionMarkers);
@@ -179,11 +235,27 @@ public static class ContractNegotiationRules
         var actions = availableActions ?? Array.Empty<string>();
         var kinds = actions.Select(ClassifyActionButton).ToList();
 
-        var hasConfirmPromises = kinds.Contains(ContractActionKind.ConfirmPromises);
+        var hasPromiseAction = kinds.Any(k => k is ContractActionKind.SuggestPromises or ContractActionKind.ConfirmPromises);
         var hasSuggestTerms = kinds.Contains(ContractActionKind.SuggestTerms);
         var hasConfirmDeal = kinds.Contains(ContractActionKind.ConfirmDeal);
         var hasExitTalks = kinds.Contains(ContractActionKind.ExitTalks);
         var hasCancel = kinds.Contains(ContractActionKind.CancelNegotiation);
+
+        // The promises form can also contain cash controls and elements ending in -term.
+        // Only the enabled action establishes whether the agent is reviewing promises.
+        if (hasPromiseAction)
+        {
+            var action = UniquePromiseAction(actions);
+            return new ContractPanelClassification
+            {
+                Stage = ContractNegotiationStage.Promises,
+                NextAction = action is null
+                    ? "Ambiguous contract actions. Re-read contract_negotiation before acting."
+                    : ClassifyActionButton(action) == ContractActionKind.SuggestPromises
+                        ? "Review the promises. Use propose_contract_offer(set_promises) with the exact playing_time to suggest once, then re-read contract_negotiation."
+                        : "propose_contract_offer(set_promises)"
+            };
+        }
 
         if (hasConfirmDeal)
         {
@@ -194,7 +266,7 @@ public static class ContractNegotiationRules
             };
         }
 
-        if (hasConfirmPromises || (promisesVisible && !termsVisible && !hasSuggestTerms && !hasExitTalks))
+        if (promisesVisible && !termsVisible && !hasSuggestTerms && !hasExitTalks)
         {
             return new ContractPanelClassification
             {
@@ -280,7 +352,9 @@ public static class ContractNegotiationRules
         var stripList = new List<string>(actionLabels ?? Array.Empty<string>());
         stripList.AddRange(ConfirmDealLabels);
         stripList.AddRange(SuggestTermsLabels);
+        stripList.AddRange(SuggestPromisesLabels);
         stripList.AddRange(ConfirmPromisesLabels);
+        stripList.AddRange(EnterTermsLabels);
         stripList.AddRange(CancelNegotiationLabels);
         stripList.AddRange(ExitTalksLabels);
         stripList.AddRange(AdjustBudgetLabels);
@@ -437,16 +511,9 @@ public static class ContractNegotiationRules
         token.EndsWith("岁", StringComparison.Ordinal) ||
         token.StartsWith("(", StringComparison.Ordinal);
 
-    private static bool MatchesAny(string text, string[] candidates)
-    {
-        foreach (var candidate in candidates)
-            if (text.Equals(candidate, StringComparison.OrdinalIgnoreCase))
-                return true;
-        foreach (var candidate in candidates)
-            if (text.Contains(candidate, StringComparison.OrdinalIgnoreCase))
-                return true;
-        return false;
-    }
+    // For example, 取消合同谈判 contains 合同谈判 but is the opposite action.
+    private static bool MatchesAny(string? text, string[] candidates) =>
+        text != null && candidates.Contains(text.Trim(), StringComparer.OrdinalIgnoreCase);
 
     private static bool ContainsAny(string? text, string[] markers)
     {
