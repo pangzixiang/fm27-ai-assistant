@@ -49,7 +49,7 @@ public static class ExistingSettings
     internal static bool CanContinue(IReadOnlyList<ActionStep> steps, ActionStep step, GameActionApplyResult result,
         JsonElement evidence)
     {
-        if (result.ReadbackBefore != result.ReadbackAfter) return false;
+        if (step.Kind != Kind.ApplyPreMatchRole && result.ReadbackBefore != result.ReadbackAfter) return false;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in steps)
         {
@@ -74,7 +74,8 @@ public static class ExistingSettings
                 Number("observedPlayerId", step.TargetPlayerId) && Text("phase") == (p.GetValueOrDefault("phase") ?? "ip") &&
                 Same("role", p.GetValueOrDefault("role") ?? p.GetValueOrDefault("value")) &&
                 ulong.TryParse(Text("requestedMask"), out var mask) && mask > 0 && Text("observedMask") == Text("requestedMask") &&
-                Text("roleName") == result.ReadbackAfter,
+                Text("roleName") == result.ReadbackAfter && !string.IsNullOrWhiteSpace(result.ReadbackBefore) &&
+                Text("beforeRoleName") == result.ReadbackBefore && Text("beforeMask") == Text("requestedMask"),
             Kind.ApplyTeamTrainingSession => Number("slotIndex", int.Parse(p["slotIndex"])) && Text("date") == p["date"] &&
                 Same("sessionName", p["sessionName"]) && Text("sessionName") == result.ReadbackAfter,
             Kind.ApplyTeamTrainingIntensity => Number("conditionBand", int.Parse(p["conditionBand"])) &&

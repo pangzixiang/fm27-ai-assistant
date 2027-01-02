@@ -158,6 +158,7 @@ def existing_setting(step, args, *, terminal=False):
     a = native_arguments(args)
     key = control(kind, args)
     e = step.get("evidence")
+    before = step.get("readbackBefore")
     after = step.get("readbackAfter")
     # Captaincy and penalty order are terminal results only. Neither can
     # authorize another step or resolve an uncertain earlier delivery.
@@ -182,7 +183,7 @@ def existing_setting(step, args, *, terminal=False):
         and not step.get("journalReplay")
         and step.get("initialEvidence") is None
         and text(after)
-        and step.get("readbackBefore") == after
+        and (kind == ROLE or before == after)
     ):
         return False
 
@@ -191,9 +192,16 @@ def existing_setting(step, args, *, terminal=False):
 
     if kind == ROLE:
         mask = e.get("requestedMask")
+        if not isinstance(mask, str) or not text(before):
+            return False
+        # The game can localize the same role between the two native reads.
+        if "beforeRoleName" in e or "beforeMask" in e:
+            if not equal(beforeRoleName=before, beforeMask=mask):
+                return False
+        elif before != after:
+            return False
         return (
-            isinstance(mask, str)
-            and re.fullmatch("[1-9][0-9]{0,19}", mask) is not None
+            re.fullmatch("[1-9][0-9]{0,19}", mask) is not None
             and int(mask) < 2**64
             and text(e.get("role")) == text(a["role"])
             and equal(

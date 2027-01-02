@@ -40,7 +40,7 @@ public class ExistingSettingsTests
         Kind.ApplyPreMatchRole => ExistingSettings.Confirmed("Midfielder", "", new
         {
             slotIndex = 1, role = "MC", phase = "ip", observedPlayerId = 41,
-            roleName = "Midfielder", requestedMask = "128", observedMask = "128"
+            roleName = "Midfielder", beforeRoleName = "Midfielder", beforeMask = "128", requestedMask = "128", observedMask = "128"
         }),
         Kind.ApplyTeamTrainingSession => ExistingSettings.Session("2036-02-29", 1, "Tactics"),
         Kind.ApplyTeamTrainingIntensity => ExistingSettings.Confirmed("Normal", "", new { conditionBand = 1, level = 2, displayName = "Normal" }),
@@ -85,6 +85,24 @@ public class ExistingSettingsTests
                 .ToDictionary(x => x.Name, x => x.Value);
             await Run(first, next, proof with { Evidence = JsonSerializer.SerializeToElement(data) }, false);
         }
+    }
+
+    [Fact]
+    public async Task NativeRoleSurvivesTranslationWhileBindingTheDropdown()
+    {
+        const Kind kind = Kind.ApplyPreMatchRole;
+        var first = Step(kind, 1);
+        first.Parameters["role"] = "Centre Back";
+        GameActionApplyResult Localized(string before) =>
+            ExistingSettings.Confirmed("中后卫", "", new
+            {
+                slotIndex = 1, role = "Centre Back", phase = "ip", observedPlayerId = 41,
+                beforeRoleName = "Centre Back", roleName = "中后卫", beforeMask = before,
+                requestedMask = "2", observedMask = "2"
+            }) with { ReadbackBefore = "Centre Back" };
+        await Run(first, Step(kind, 2), Localized("2"), true);
+        await Run(first, Step(kind, 2), Localized("4"), false);
+        await Run(first, Step(kind, 2), Localized("2") with { ReadbackBefore = "Anchor" }, false);
     }
 
     [Fact]

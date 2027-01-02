@@ -340,6 +340,74 @@ class ExistingSettings(unittest.TestCase):
                     ROLE.tool, ROLE.args, receipt(ROLE.step(evidence=proof)), valid
                 )
 
+    def test_localized_role_requires_matching_native_masks_and_both_labels(self):
+        role = ROLE.variant(
+            {"role": "Centre Back"},
+            {"role": "Centre Back", "roleName": "中后卫"},
+            "中后卫",
+        )
+        for before in ("Centre Back", "中后卫"):
+            proof = dict(role.proof, beforeRoleName=before, beforeMask="16")
+            step = role.step(readbackBefore=before, evidence=proof)
+            with self.subTest(before=before):
+                self.check(role.tool, role.args, receipt(step))
+                self.check(
+                    *batch(
+                        role,
+                        ROLE.variant({"phase": "oop"}, {}),
+                        readbackBefore=before,
+                        evidence=proof,
+                    )
+                )
+                # A legacy role without either field still requires identical labels.
+                self.check(
+                    role.tool,
+                    role.args,
+                    receipt(dict(step, evidence=role.proof)),
+                    before == role.display,
+                )
+            for invalid in (
+                dict(proof, beforeRoleName="Anchor"),
+                dict(proof, roleName="Anchor"),
+                dict(proof, beforeMask="8"),
+                dict(proof, beforeMask=16),
+                dict(proof, requestedMask="8"),
+                dict(proof, observedMask="8"),
+                *(
+                    {k: v for k, v in proof.items() if k != missing}
+                    for missing in ("beforeMask", "beforeRoleName")
+                ),
+            ):
+                with self.subTest(before=before, proof=invalid):
+                    self.check(
+                        role.tool,
+                        role.args,
+                        receipt(dict(step, evidence=invalid)),
+                        False,
+                    )
+        for before in ("  ", None):
+            proof = dict(role.proof, beforeRoleName=before, beforeMask="16")
+            self.check(
+                role.tool,
+                role.args,
+                receipt(role.step(readbackBefore=before, evidence=proof)),
+                False,
+            )
+        # Role-specific evidence cannot relax the rule for a different control.
+        proof = dict(
+            SESSION.proof,
+            beforeRoleName="恢复",
+            beforeMask="16",
+            requestedMask="16",
+            observedMask="16",
+        )
+        self.check(
+            SESSION.tool,
+            SESSION.args,
+            receipt(SESSION.step(readbackBefore="恢复", evidence=proof)),
+            False,
+        )
+
     def test_reverse_and_alternative_settings(self):
         for setting in [
             ROLE.variant({"slot_index": 0}, {"slotIndex": 0}),

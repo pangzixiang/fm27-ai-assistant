@@ -2222,26 +2222,67 @@ internal static partial class GameActionExecutor
         GameActionApplyResult Failed(string message) => new() { ObservedStatus = VerificationStatus.Failed, Message = message };
         var desired = step.Parameters.GetValueOrDefault("sessionName", string.Empty);
         if (string.IsNullOrWhiteSpace(desired)) return Failed("缺少训练课程名称。");
-        var trainingEditor = await MainThreadDispatcher.RunAsync(() =>
-            (Visible: TrainingCalendarControls().Count > 0,
-             Editing: HasVisibleTrainingEditor()), ct);
-        if (trainingEditor.Editing)
-            return Failed("FM27 已打开训练编辑器，请先完成当前编辑。");
-        if (!trainingEditor.Visible && await NativeTeamTrainingWriter.TryExecuteAsync(step, snapshot, ct) is { } result)
-            return result;
-        var calendar = await MainThreadDispatcher.RunAsync(() =>
+        bool ValidContext()
         {
             var header = GameStateReader.CaptureLightHeaderOnMainThread();
-            if (header.Save.SaveBranchKey != snapshot.Save.SaveBranchKey || header.CurrentDate != snapshot.CurrentDate ||
-                !header.CanApplyWrites || header.Match.IsDuringMatch) return null;
-            var control = TrainingCalendarControls().FirstOrDefault(entry => IsTrainingSlot(step, entry.Slot));
-            if (control is null || control.Slot.IsLocked || control.Slot.IsMatchSlot || control.Slot.IsRecoverySlot)
-                return null;
-            if (!control.Slot.SessionName.Equals(desired, StringComparison.OrdinalIgnoreCase))
-                BindingAccess.UiEvents?.QueueEvents(control.Events);
-            return control.Slot.SessionName;
+            return header.Save.SaveBranchKey == snapshot.Save.SaveBranchKey && header.CurrentDate == snapshot.CurrentDate &&
+                header.CanApplyWrites && !header.Match.IsDuringMatch && !HasVisibleTrainingEditor();
+        }
+        static bool Editable(TrainingSessionSlot slot) =>
+            !slot.IsLocked && !slot.IsMatchSlot && !slot.IsRecoverySlot && !string.IsNullOrWhiteSpace(slot.SessionName);
+
+        var initial = await MainThreadDispatcher.RunAsync(() =>
+        {
+            if (!ValidContext()) return (Ready: false, Visible: false, Existing: (TrainingSessionSlot?)null);
+            var visible = TrainingCalendarControls().Any(entry => IsTrainingSlot(step, entry.Slot));
+            if (visible) return (Ready: true, Visible: true, Existing: (TrainingSessionSlot?)null);
+            // The global calendar can prove an existing setting even when its week is off screen.
+            // This read does not authorize off-screen edits on newer builds.
+            var bound = false;
+            var slots = NativeTrainingCalendar.Read(snapshot.CurrentDate, ref bound).Where(slot => IsTrainingSlot(step, slot)).ToList();
+            var existing = slots.Count == 1 && Editable(slots[0]) &&
+                slots[0].SessionName.Equals(desired, StringComparison.OrdinalIgnoreCase) ? slots[0] : null;
+            return (Ready: true, Visible: false, Existing: existing);
         }, ct);
-        if (calendar is null) return Failed("请打开训练总览，核对日期和可编辑课次后重试。");
+        if (!initial.Ready) return Failed("存档状态已变化或训练编辑器尚未关闭。");
+        if (initial.Existing is { } existing)
+            return ExistingSettings.Session(existing.Date, existing.SlotIndex, existing.SessionName);
+        if (!initial.Visible)
+        {
+            if (await NativeTeamTrainingWriter.TryExecuteAsync(step, snapshot, ct) is { } result)
+                return result;
+            if (!await MainThreadDispatcher.RunAsync(ValidContext, ct) ||
+                !(await NativeScreenNavigation.NavigateAsync("training", null, ct)).Navigated)
+                return Failed("未能打开训练总览，未提交课表修改。");
+        }
+
+        // PageReady describes the screen, not the target card. Never retain a control across frames.
+        string? calendar = null;
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            if (attempt > 0) await Task.Delay(200, ct);
+            var card = await MainThreadDispatcher.RunAsync(() =>
+            {
+                if (!ValidContext()) return (Retry: false, Name: (string?)null);
+                var controls = TrainingCalendarControls().Where(entry => IsTrainingSlot(step, entry.Slot)).ToList();
+                if (controls.Count == 0) return (Retry: true, Name: (string?)null);
+                var control = controls[0];
+                var name = control.Slot.SessionName;
+                if (!Editable(control.Slot) || controls.Any(other => !Editable(other.Slot) || other.Slot.SessionName != name))
+                    return (Retry: false, Name: (string?)null);
+                if (!name.Equals(desired, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!name.Equals(step.Diff.Before, StringComparison.OrdinalIgnoreCase) || BindingAccess.UiEvents is not { } queue)
+                        return (Retry: false, Name: (string?)null);
+                    queue.QueueEvents(control.Events);
+                }
+                return (Retry: false, Name: (string?)name);
+            }, ct);
+            if (card.Retry) continue;
+            calendar = card.Name;
+            break;
+        }
+        if (calendar is null) return Failed("未核实训练总览中的原日期、课次和可编辑状态，未提交修改。");
         if (calendar.Equals(desired, StringComparison.OrdinalIgnoreCase))
             return ExistingSettings.Session(step.Parameters["date"], int.Parse(step.Parameters["slotIndex"]), calendar);
 
@@ -2441,6 +2482,7 @@ internal static partial class GameActionExecutor
         await MainThreadDispatcher.RunAsync(() => PrepareRoleBinding(slotIndex, withoutBall), cancellationToken);
         await Task.Delay(320, cancellationToken);
 
+        ulong beforeMask = 0;
         var unavailable = false;
         var submit = await MainThreadDispatcher.RunAsync<(bool Submitted, string? Error, string? Before, string? RoleCode)>(() =>
         {
@@ -2479,7 +2521,8 @@ internal static partial class GameActionExecutor
             }
 
             var existingCode = GameStateReader.ReadNativeRoleCode(slotIndex, withoutBall);
-            if (RoleCodeMatches(existingCode, roleMask))
+            beforeMask = GameStateReader.ReadRoleBits(existingCode);
+            if (roleMask > 0 && beforeMask == roleMask)
                 return (false, "目标角色已经生效。", currentRole, roleMask.ToString());
 
             if (options.ContainsKey(roleMask) && BindingAccess.TrySetNumericNode(rolePath, unchecked((long)roleMask)))
@@ -2524,7 +2567,8 @@ internal static partial class GameActionExecutor
                             continue;
                         }
 
-                        if (roleCode == GameStateReader.ReadNativeRoleCode(slotIndex, withoutBall))
+                        beforeMask = GameStateReader.ReadRoleBits(GameStateReader.ReadNativeRoleCode(slotIndex, withoutBall));
+                        if (beforeMask == roleMask)
                             return (false, "目标角色已经生效。", currentRole, roleMask.ToString());
                         dropdown.OnSelectionChangedInternal(i);
                         queue.QueueEvents(events);
@@ -2562,12 +2606,15 @@ internal static partial class GameActionExecutor
                 RoleCodeMatches(actualCode, expectedMask);
             if (!submit.Submitted)
             {
-                if (matched && actual == submit.Before)
+                // Opening role choices can populate the translation cache between the two reads.
+                // Keep both labels and prove identity using the native role bits from each read.
+                if (matched && beforeMask > 0 && beforeMask.ToString() == submit.RoleCode)
                     return ExistingSettings.Confirmed(actual!, "目标角色已经生效。", new
                     {
                         slotIndex, phase, role = wantedRole, observedPlayerId = slot!.PlayerId, roleName = actual,
+                        beforeRoleName = submit.Before, beforeMask = beforeMask.ToString(),
                         requestedMask = submit.RoleCode, observedMask = GameStateReader.ReadRoleBits(actualCode).ToString()
-                    });
+                    }) with { ReadbackBefore = submit.Before };
                 return new GameActionApplyResult
                 {
                     ObservedStatus = VerificationStatus.Unverified, ReadbackBefore = submit.Before, ReadbackAfter = actual,
