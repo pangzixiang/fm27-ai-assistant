@@ -299,101 +299,87 @@ internal static partial class GameActionExecutor
             if (string.IsNullOrEmpty(recordName)) return Failed($"未知训练区：{areaKey}");
             var turnOn = operation == "assign";
 
-            var result = await MainThreadDispatcher.RunAsync(() => ToggleCoachAreaCheckboxOnMainThread(coachQuery, recordName, turnOn), ct);
-            if (!result.Ok) return Failed(result.Error ?? "无法修改该教练分工。", result.Before);
+            if (coachQuery.Length == 0) return Failed("缺少教练姓名。");
+            var candidates = beforeSnap.Coaches.Where(c => c.Name.Equals(coachQuery, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (candidates.Count == 0)
+                candidates = beforeSnap.Coaches.Where(c => c.Name.Contains(coachQuery, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (candidates.Count != 1) return Failed("未能唯一匹配教练，请重新读取名单并提供完整姓名。");
+            var coachName = candidates[0].Name;
+            var cellBefore = candidates[0].Areas.Single(a => a.AreaKey == areaKey);
+            if (!cellBefore.Enabled) return Failed($"{coachName} 的岗位不允许分配到 {recordName}。");
+            if (cellBefore.Assigned == turnOn)
+                return ExistingSetPieceOrCoach.CheckCoach(step, beforeSnap, await ReadCoachesSettledAsync(ct));
+
+            var rowIndex = beforeSnap.Coaches.IndexOf(candidates[0]);
+            var result = await MainThreadDispatcher.RunAsync(() =>
+                ToggleCoachAreaCheckboxOnMainThread(rowIndex, coachName, recordName, turnOn), ct);
+            if (result.Clicked is null) return Failed(result.Error ?? "无法修改该教练分工。", result.Before);
+            if (result.Clicked == false)
+                return ExistingSetPieceOrCoach.CheckCoach(step, beforeSnap, await ReadCoachesSettledAsync(ct));
 
             // Wait for stars & workload to settle after checkbox click.
             for (var i = 0; i < 12; i++)
             {
                 await Task.Delay(300, ct);
                 var now = await NativeCoachAssignments.ReadAsync(ct);
-                var row = now.Coaches.FirstOrDefault(c => c.Name.Equals(result.CoachName, StringComparison.OrdinalIgnoreCase));
+                var row = now.Coaches.FirstOrDefault(c => c.Name.Equals(coachName, StringComparison.OrdinalIgnoreCase));
                 var cell = row?.Areas.FirstOrDefault(a => a.AreaKey == areaKey);
                 if (cell is not null && cell.Assigned == turnOn && (cell.Stars > 0) == turnOn) break;
             }
-            return await ReadbackCoachAssignmentsAsync(step, result.Before, submitted: true, ct, result.CoachName);
+            return await ReadbackCoachAssignmentsAsync(step, result.Before, submitted: true, ct, coachName);
         }
 
         return Failed($"不支持的教练分工操作：{operation}");
     }
 
-    private static (bool Ok, string? CoachName, string? Before, string? Error) ToggleCoachAreaCheckboxOnMainThread(
-        string coachQuery, string recordName, bool turnOn)
+    private static (bool? Clicked, string? Before, string? Error) ToggleCoachAreaCheckboxOnMainThread(
+        int rowIndex, string coachName, string recordName, bool turnOn)
     {
-        // Locate the training grid by its Person.Name anchors and category checkboxes.
-        VisualElement? bestRoot = null;
-        var bestCount = 0;
-        foreach (var e in NativeUiTableHelper.AllElements())
+        // ReadAsync merges the full table in native index order. Bind the control back to that
+        // exact row and name, even when the game has recycled some of the visible rows.
+        if (NativeCoachAssignments.FindTable()?.m_boundElements is not { } bound)
+            return (null, null, "未找到教练分工网格。");
+        VisualElement? row = null;
+        var iterator = bound.GetEnumerator();
+        while (iterator.MoveNext())
         {
-            if (!NativeUiTableHelper.IsShown(e)) continue;
-            var t = e.TryCast<TextElement>();
-            if (t is null || !string.Equals(NativeUiTableHelper.TextBindingPath(t), "Person.Name", StringComparison.Ordinal))
-                continue;
-            var root = e;
-            for (var up = 0; up < 14 && root.hierarchy.parent is not null; up++) root = root.hierarchy.parent;
-            var count = CountCheckboxesUnder(root);
-            if (count > bestCount) { bestCount = count; bestRoot = root; }
+            var (root, index) = (iterator.Current.Key, iterator.Current.Value);
+            if (index != rowIndex || root?.panel is null || root.worldBound.width <= 0) continue;
+            if (row is not null) return (null, null, "教练分工表格行不唯一。");
+            row = root;
         }
-        if (bestRoot is null) return (false, null, null, "未找到教练分工网格。");
-
-        string? currentCoach = null;
+        if (row is null) return (null, null, $"未找到教练「{coachName}」的当前行。");
+        string? name = null;
+        SICheckBox? found = null;
         var stack = new Stack<VisualElement>();
-        stack.Push(bestRoot);
+        stack.Push(row);
         while (stack.Count > 0)
         {
             var e = stack.Pop();
-            try
+            if (e.resolvedStyle.display == DisplayStyle.None || e.panel is null) continue;
+            if (e.TryCast<TextElement>() is { } text && e.worldBound.width > 0 &&
+                NativeUiTableHelper.TextBindingPath(text) == "Person.Name")
             {
-                if (e.resolvedStyle.display == DisplayStyle.None || e.panel is null) continue;
-                if (e.TryCast<TextElement>() is { } text &&
-                    string.Equals(NativeUiTableHelper.TextBindingPath(text), "Person.Name", StringComparison.Ordinal))
-                {
-                    currentCoach = NativeUiTableHelper.ReadPlainText(text);
-                }
-                else if (e.TryCast<SICheckBox>() is { } box && !string.IsNullOrWhiteSpace(currentCoach))
-                {
-                    if (currentCoach.Equals(coachQuery, StringComparison.OrdinalIgnoreCase) ||
-                        currentCoach.Contains(coachQuery, StringComparison.OrdinalIgnoreCase))
-                    {
-                        var held = NativeUiTableHelper.HeldAsPropertyName(box.m_valueKey);
-                        if (string.Equals(held, recordName, StringComparison.OrdinalIgnoreCase))
-                        {
-                            if (!box.enabledInHierarchy)
-                                return (false, currentCoach, null, $"{currentCoach} 的岗位不允许分配到 {recordName}。");
-                            var before = $"{currentCoach}: {(box.value ? "assigned" : "unassigned")}";
-                            if (box.value != turnOn) box.SimulateCheckboxClick();
-                            return (true, currentCoach, before, null);
-                        }
-                    }
-                    continue;
-                }
-
-                var h = e.hierarchy;
-                for (var i = h.childCount - 1; i >= 0; i--) stack.Push(h.ElementAt(i));
+                if (name is not null) return (null, null, "教练分工表格行姓名不唯一。");
+                name = NativeUiTableHelper.ReadPlainText(text);
             }
-            catch { }
-        }
-        return (false, null, null, $"未在教练分工网格中找到教练「{coachQuery}」的 {recordName} 复选框。");
-    }
-
-    private static int CountCheckboxesUnder(VisualElement root)
-    {
-        var count = 0;
-        var stack = new Stack<VisualElement>();
-        stack.Push(root);
-        var seen = 0;
-        while (stack.Count > 0 && seen++ < 2500)
-        {
-            var e = stack.Pop();
-            try
+            else if (e.TryCast<SICheckBox>() is { } box &&
+                string.Equals(NativeUiTableHelper.HeldAsPropertyName(box.m_valueKey), recordName, StringComparison.OrdinalIgnoreCase))
             {
-                if (e.TryCast<SICheckBox>() is not null) count++;
-                var h = e.hierarchy;
-                for (var i = h.childCount - 1; i >= 0; i--) stack.Push(h.ElementAt(i));
+                if (found is not null) return (null, null, $"教练「{coachName}」的 {recordName} 复选框不唯一。");
+                found = box;
             }
-            catch { }
+
+            var h = e.hierarchy;
+            for (var i = h.childCount - 1; i >= 0; i--) stack.Push(h.ElementAt(i));
         }
-        return count;
+        if (name != coachName || found is not { enabledInHierarchy: true })
+            return (null, null, $"无法确认教练「{coachName}」的 {recordName} 复选框。");
+        var assigned = found.value;
+        var before = $"{coachName}: {(assigned ? "assigned" : "unassigned")}";
+        if (assigned == turnOn) return (false, before, null);
+        found.SimulateCheckboxClick();
+        return (true, before, null);
     }
 
     private static async Task<CoachAssignmentsSnapshot> ReadCoachesSettledAsync(CancellationToken ct)
@@ -415,8 +401,8 @@ internal static partial class GameActionExecutor
             var coachQuery = resolvedCoach ?? step.Parameters.GetValueOrDefault("coach", string.Empty);
             var areaKey = step.Parameters.GetValueOrDefault("area", string.Empty).ToLowerInvariant();
             var wanted = operation == "assign";
-            var row = snap.Coaches.FirstOrDefault(c => c.Name.Equals(coachQuery, StringComparison.OrdinalIgnoreCase))
-                      ?? snap.Coaches.FirstOrDefault(c => c.Name.Contains(coachQuery, StringComparison.OrdinalIgnoreCase));
+            var matches = snap.Coaches.Where(c => c.Name.Equals(coachQuery, StringComparison.OrdinalIgnoreCase)).ToList();
+            var row = matches.Count == 1 ? matches[0] : null;
             var cell = row?.Areas.FirstOrDefault(a => a.AreaKey == areaKey);
             var ok = cell is not null && cell.Assigned == wanted;
             var after = cell is null ? "未读到" : $"{row!.Name} {areaKey}: {(cell.Assigned ? $"assigned ({cell.Stars:0.#}★)" : "unassigned")}";

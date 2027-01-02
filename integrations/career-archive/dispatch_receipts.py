@@ -2,6 +2,8 @@
 
 import re
 
+from dispatch_settings import SETTINGS, existing_setting, independent_settings
+
 
 def scoped_request(scope, args):
     """Expand only a valid local key or a full key already in this dispatch."""
@@ -215,23 +217,83 @@ def requested_steps(tool, args, *, nested=False):
 
 
 def training_choice(args):
-    """Mirror the part selected by AgentToolProposals, not the localized display label."""
+    """Resolve one public or native training request to its canonical field and value."""
+    invalid = (None, None)
+    if not isinstance(args, dict):
+        return invalid
     op = args.get("operation")
+    native = "action_kind" in args
+    if native:
+        kind = str(args["action_kind"]).lower()
+        raw = args.get("parameters", {})
+        if "operation" in args or not isinstance(raw, dict):
+            return invalid
+        # Native batch parameters use an ordinal case-insensitive dictionary.
+        fields = {str(k).lower(): v for k, v in raw.items()}
+        if "bindingpath" in fields or len(fields) != len(raw):
+            return invalid
+        op = {
+            "applyindividualtraining": "individual_set",
+            "clearindividualtraining": "individual_clear",
+        }.get(kind)
+        default = "focus" if op == "individual_clear" else None
+        part = fields.get("part", default)
+        if isinstance(part, str):
+            part = part.strip().lower()
+        aliases = {
+            "additionalfocus": "focus",
+            "focus": "focus",
+            "positionrolefocus": "role",
+            "intensitylevel": "intensity",
+            "value": part or "focus",
+        }
+    else:
+        fields, part = args, args.get("part")
+        aliases = {
+            "additional_focus": "focus",
+            "position_role_focus": "role",
+            "intensity_level": "intensity",
+        }
+    if part == "position":
+        part = "role"
+    choices = [(aliases[key], fields[key]) for key in aliases if key in fields]
     if op == "individual_clear":
-        part = args.get("part")
-        if part == "position":
-            part = "role"
+        if (
+            choices
+            or "phase" in fields
+            or part not in ("focus", "role", "oop", "intensity")
+        ):
+            return invalid
         return part, "-1" if part == "intensity" else "None"
-    if op == "individual_set":
-        if type(args.get("intensity_level")) is int:
-            return "intensity", str(args["intensity_level"])
-        if isinstance(args.get("position_role_focus"), str):
-            return "oop" if args.get("phase") == "oop" else "role", args[
-                "position_role_focus"
-            ].strip()
-        if isinstance(args.get("additional_focus"), str):
-            return "focus", args["additional_focus"].strip()
-    return None, None
+    if op != "individual_set" or len(choices) != 1:
+        return invalid
+    field, value = choices[0]
+    if field == "position":
+        field = "role"
+    phase = fields.get("phase")
+    if phase is not None and (
+        phase not in ("ip", "oop") or field not in ("role", "oop")
+    ):
+        return invalid
+    if field == "role" and phase == "oop":
+        field = "oop"
+    if field not in ("focus", "role", "oop", "intensity") or (
+        part is not None and part != field
+    ):
+        return invalid
+    if field == "intensity":
+        if (
+            native
+            and isinstance(value, str)
+            and re.fullmatch(r"[+-]?0{0,9}[0-2]", value.strip())
+        ):
+            value = int(value)
+        return (
+            (field, str(value)) if type(value) is int and -1 <= value <= 2 else invalid
+        )
+    return (
+        (field, value.strip()) if isinstance(value, str) and value.strip() else invalid
+    )
 
 
 LINEUP = "ApplyPreMatchLineupSlot"
@@ -376,13 +438,46 @@ def steps_match(tool, args, result):
     expected = requested_steps(tool, args)
     if len(expected) != len(steps):
         return False
-    continued_lineup = False
+    continued_lineup = continued_training = continued_settings = False
     for i, (step, (kind, params)) in enumerate(zip(steps, expected, strict=True)):
         if step.get("kind") != kind or not all(
             target_matches(kind, params, step.get(field))
             for field in ("evidence", "initialEvidence")
         ):
             return False
+        if (
+            step.get("alreadyConfigured") is True
+            and step.get("submittedToGame") is False
+        ):
+            if (
+                i + 1 < len(steps)
+                and kind != LINEUP
+                and kind not in INDIVIDUAL
+                and kind not in SETTINGS
+            ):
+                # Linked controls, confirmations and editor actions still stop at a no-op.
+                return False
+            detail = step.get("evidence")
+            if isinstance(detail, dict) and len({k.lower() for k in detail}) != len(
+                detail
+            ):
+                return False
+        # Only verified independent controls may precede additional operations.
+        # Older last-step receipts can lack evidence, but cannot settle a lost response.
+        if (
+            kind in SETTINGS
+            and step.get("status") == "Applied"
+            and step.get("submittedToGame") is False
+            and (
+                step.get("alreadyConfigured") is True
+                or step.get("evidence") is not None
+                or step.get("initialEvidence") is not None
+                or i + 1 < len(steps)
+            )
+        ):
+            if not existing_setting(step, params, terminal=i + 1 == len(steps)):
+                return False
+            continued_settings |= i + 1 < len(steps)
         if kind == LINEUP and (
             step.get("evidence") is not None
             or step.get("initialEvidence") is not None
@@ -391,6 +486,21 @@ def steps_match(tool, args, result):
             if not existing_lineup_pick(step, params):
                 return False
             continued_lineup |= i + 1 < len(steps)
+        if (
+            kind in INDIVIDUAL
+            and step.get("status") == "Applied"
+            and step.get("submittedToGame") is False
+        ):
+            if (
+                not existing_individual(step, params)
+                or step.get("initialEvidence") is not None
+                or step.get("stopReason")
+            ):
+                return False
+            if i + 1 < len(steps):
+                if step.get("readbackBefore") != step.get("readbackAfter"):
+                    return False
+                continued_training = True
         if step.get("status") in ("Applied", "PendingInGame"):
             if (
                 type(step.get("submittedToGame")) is not bool
@@ -427,6 +537,26 @@ def steps_match(tool, args, result):
                     type(i) is not int or i <= 0 or i != present[0] for i in present
                 ):
                     return False
+    if (continued_settings or continued_training or continued_lineup) and (
+        not all(s.get("stepId") for s in steps)
+        or len({s["stepId"].lower() for s in steps}) != len(steps)
+    ):
+        return False
+    if continued_settings and not independent_settings(expected):
+        return False
+    if continued_training:
+        players = set()
+        for kind, params in expected:
+            player = params.get("target_player_id")
+            if (
+                kind not in INDIVIDUAL
+                or type(player) is not int
+                or not 0 < player <= 2147483647
+                or player in players
+                or not training_choice(params)[0]
+            ):
+                return False
+            players.add(player)
     return not continued_lineup or independent_lineup(expected)
 
 
@@ -588,27 +718,80 @@ def wholly_applied(value):
     )
 
 
-def configured_training_value(part, wanted, actual):
-    """Use the labels emitted by IndividualTrainingRules for verified no-ops."""
-    if not isinstance(actual, str) or not actual.strip():
+def configured_training_value(part, wanted, actual, evidence=None):
+    """Automatic intensity and a manual level can have the same underlying numeric code."""
+    if not isinstance(actual, str) or not actual.strip() or not isinstance(wanted, str):
         return False
-    actual = actual.strip().lower()
     if part == "intensity":
-        return actual in {
-            "-1": ("automatic",),
-            "0": ("half intensity", "一半强度"),
-            "1": ("normal intensity", "普通强度"),
-            "2": ("double intensity", "双倍强度"),
-        }.get(wanted, ())
-    if wanted == "None":
-        return actual in ("none", "无", "无 (none selected)")
-    return actual == wanted.lower()
+        if not isinstance(evidence, dict) or "intensityCode" not in evidence:
+            return False
+        level = evidence["intensityCode"]
+        auto = evidence.get("isIntensityAutomatic")
+        if wanted == "-1":
+            return (
+                auto is True
+                and actual == "Automatic"
+                and (level is None or type(level) is int and -1 <= level <= 2)
+            )
+        return (
+            auto is False
+            and type(level) is int
+            and 0 <= level <= 2
+            and wanted == str(level)
+            and actual != "Automatic"
+        )
+    if wanted == "None" and (evidence or {}).get("operation") != "individual_set":
+        return (
+            actual.strip() in ("无", "无 (None selected)")
+            or actual.strip().lower() == "none"
+        )
+    return actual.strip().lower() == wanted.lower()
+
+
+def existing_individual(step, args):
+    """Only a live no-op can establish an already configured training target."""
+    kind = step.get("kind")
+    data = step.get("evidence")
+    if kind not in INDIVIDUAL or not isinstance(data, dict):
+        return False
+    operation = (
+        "individual_set" if kind == "ApplyIndividualTraining" else "individual_clear"
+    )
+    player = args.get("target_player_id")
+    part, wanted = training_choice(args)
+    actual = data.get("actualValue")
+    bound = data.get("boundPlayerId")
+    return (
+        step.get("status") == "Applied"
+        and step.get("alreadyConfigured") is True
+        and step.get("submittedToGame") is False
+        and step.get("readbackUnsupported") is False
+        and step.get("verification") in (None, "applied")
+        and not step.get("nextAction")
+        and not step.get("flowStateNeedsRefresh")
+        and not step.get("journalReplay")
+        and type(player) is int
+        and player > 0
+        and all(
+            type(data.get(k)) is int and data[k] == player
+            for k in ("requestedPlayerId", "observedPlayerId")
+        )
+        and "boundPlayerId" in data
+        and (bound is None or type(bound) is int and bound == player)
+        and str(args.get("action_kind", kind)).lower() == kind.lower()
+        and args.get("operation", operation) == data.get("operation") == operation
+        and part is not None
+        and data.get("part") == part
+        and data.get("requestedValue") == wanted
+        and configured_training_value(part, wanted, actual, data)
+        and step.get("readbackBefore", actual) == step.get("readbackAfter") == actual
+    )
 
 
 def resolved_timeout(tool, params, value):
     """A fresh lookup can prove a timed-out call was already configured.
 
-    Require native proof of the exact training plan or pre-match lineup pick.
+    Require native proof of the exact target, including identity and observed setting.
     This does not turn an uncertain, previously submitted step into a success.
     """
     if (
@@ -628,39 +811,23 @@ def resolved_timeout(tool, params, value):
     for (kind, args), step in zip(expected, value["steps"], strict=True):
         if step.get("submittedToGame") is True:
             continue
-        # steps_match already bound the native slot, player, and unsubmitted pick.
+        # steps_match already bound the native target and unsubmitted action.
         # A legacy step without that proof cannot resolve a lost response.
         if (
-            kind == LINEUP
-            and step.get("kind") == LINEUP
+            (kind == LINEUP or kind in SETTINGS and existing_setting(step, args))
+            and step.get("kind") == kind
             and step.get("alreadyConfigured") is True
             and value.get("receiptSource") in ("execution", "cached", "recheck")
             and value.get("canRecheck", False) is False
         ):
             continue
-        evidence = step.get("evidence") or {}
-        player = args.get("target_player_id")
-        part, wanted = training_choice(args)
-        if not (
+        if (
             kind in INDIVIDUAL
             and step.get("kind") == kind
-            and step.get("alreadyConfigured") is True
-            and step.get("submittedToGame") is False
-            and step.get("readbackUnsupported") is False
-            and type(player) is int
-            and player > 0
-            and evidence.get("observedPlayerId")
-            == evidence.get("requestedPlayerId")
-            == player
-            and evidence.get("operation") == args.get("operation")
-            and part in ("focus", "role", "oop", "intensity")
-            and wanted
-            and evidence.get("part") == part
-            and evidence.get("requestedValue") == wanted
-            and configured_training_value(part, wanted, evidence.get("actualValue"))
-            and step.get("readbackAfter") == evidence.get("actualValue")
+            and existing_individual(step, args)
         ):
-            return False
+            continue
+        return False
     return True
 
 

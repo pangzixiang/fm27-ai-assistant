@@ -1211,6 +1211,159 @@ class ProofTests(unittest.TestCase):
             with self.assertRaises(proof.Blocked):
                 verify(unread, bad)
 
+    def test_interrupted_numbered_advance_stopped_by_unread_messages(self):
+        scope = "a" * 32
+        request = "fm27-site-" + scope
+        before, after, _ = interrupted_match(request)
+        branch = START["branch"]
+        args = {"mode": "until_date", "target_date": "2032-06-29", "max_days": 3}
+        first, last = "2032-06-28", args["target_date"]
+        flow = {
+            **status(START),
+            "currentDate": first,
+            "stage": "Daily",
+            "isProcessing": False,
+            "isSaving": False,
+            "continueState": "Messages",
+            "mustRespondCount": 0,
+            "unreadInboxCount": 2,
+            "blockers": [],
+            "canContinue": True,
+        }
+        shared = {
+            "submitted": True,
+            "receiptSource": "execution",
+            "requestTool": "advance_game",
+            "requestSaveBranchKey": branch,
+            "readbackUnsupported": False,
+            "canRecheck": False,
+            "daysElapsed": 1,
+        }
+        first_result = dict(
+            shared,
+            ok=False,
+            status="Rejected",
+            targetReached=False,
+            flowState=flow,
+            requestId=scope + ".q01",
+            readbackBefore="2032-06-27 (CanContinue)",
+            readbackAfter=f"{first} (Daily / Messages)",
+            nextAction="get_inbox",
+            stopReason=f"Continue was triggered at {first} (Messages), but state did not advance.",
+            message=f"Continue did not advance at {first} (Messages). FM27 holds Continue until these unread messages are read and handled: "
+            """'A' (id 101); 'B' (id 102). Read each with get_inbox(mode="message"), answer with respond_inbox_message where a response is offered, then call advance_game again.""",
+        )
+        last_result = dict(
+            shared,
+            status="Applied",
+            targetReached=True,
+            flowState=dict(flow, currentDate=last),
+            requestId=scope + ".q02",
+            readbackBefore=f"{first} (CanContinue)",
+            readbackAfter=f"{last} (Daily / Messages)",
+            stopReason="Reached target date.",
+            message="Reached target date.",
+        )
+        details = [
+            {
+                "messageId": n,
+                "subject": title,
+                "found": True,
+                "isUnread": False,
+                "mustRespond": False,
+                "actions": [],
+            }
+            for n, title in (("101", "A"), ("102", "B"))
+        ]
+
+        def read(k, query=None, **change):
+            data = details[k] | change
+            return pair(
+                "mail" + str(k),
+                "get_inbox",
+                {"mode": "message", "message_id": query or data["messageId"]},
+                data=data,
+            )
+
+        def grouped(a, b):
+            calls = json.loads(a[0]["tool_calls"]) + json.loads(b[0]["tool_calls"])
+            return [dict(a[0], tool_calls=json.dumps(calls)), a[1], b[1]]
+
+        def chain(initial=None, reads=None, retry=None, query=None):
+            return (
+                pair(
+                    "start",
+                    "advance_game",
+                    dict(args, request_id="q01"),
+                    **(first_result | (initial or {})),
+                )
+                + (grouped(read(0), read(1)) if reads is None else reads)
+                + pair(
+                    "finish",
+                    "advance_game",
+                    dict(args, request_id="q02", max_days=2) | (query or {}),
+                    **(last_result | (retry or {})),
+                )
+            )
+
+        def verify(rows, tail=None):
+            proof.verify_continued_writes(
+                (before[:6] + rows, after[2:] if tail is None else tail),
+                request,
+                branch,
+                FILE,
+            )
+
+        verify(chain())
+        verify(chain(reads=read(0) + read(1)))
+        for rows in (
+            chain()[:-2],
+            chain(reads=[]),
+            chain(reads=read(0)),
+            chain(reads=read(0) + read(1, messageId="101")),
+            chain(reads=read(0, query="103") + read(1)),
+            chain(reads=read(0, subject="C") + read(1)),
+            chain(reads=read(0, isUnread=True) + read(1)),
+            chain(reads=read(0, mustRespond=True) + read(1)),
+            chain(reads=read(0, actions=[{}]) + read(1)),
+            chain(reads=read(0, transient=True) + read(1)),
+            chain(reads=read(0, requestSaveBranchKey="other") + read(1)),
+            chain(reads=read(0, submitted=True) + read(1)),
+            chain(initial={"flowState": dict(flow, mustRespondCount=False)}),
+            chain(reads=read(0) + read(1) + pair("other", "get_squad")),
+            chain(reads=read(0) + grouped(read(1), chain()[-2:]))[:-2],
+            chain(query={"target_date": "2032-06-30"}),
+            chain(query={"request_id": "q01"}, retry={"requestId": scope + ".q01"}),
+            chain(initial={"readbackBefore": "2032-06-28 (CanContinue)"}),
+            chain(
+                initial={"message": first_result["message"].replace("id 101", "id 103")}
+            ),
+            chain(initial={"flowState": dict(flow, unreadInboxCount=3)}),
+            chain(retry={"readbackBefore": f"{first} (Messages)"}),
+            chain(retry={"flowState": dict(flow, currentDate=last, clubName="Other")}),
+            chain(retry={"targetReached": False}),
+            *(
+                chain(**{side: {key: value}})
+                for side in ("initial", "retry")
+                for key, value in (
+                    ("submitted", False),
+                    ("daysElapsed", True),
+                    ("receiptSource", "cached"),
+                    ("journalReplay", True),
+                    ("transient", True),
+                    ("requestSaveBranchKey", "other"),
+                    ("requestTool", "respond_dialog"),
+                    ("readbackUnsupported", True),
+                )
+            ),
+        ):
+            with self.assertRaises(proof.Blocked):
+                verify(rows)
+        with self.assertRaises(proof.Blocked):
+            verify(chain(), [])
+        with self.assertRaises(proof.Blocked):
+            verify(chain()[:5], chain()[5:] + after[2:])
+
     def test_interrupted_renewals_require_verified_transfer_locks_and_a_fresh_save(
         self,
     ):

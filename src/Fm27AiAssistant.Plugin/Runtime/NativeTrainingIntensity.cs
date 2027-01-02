@@ -1,6 +1,7 @@
 using FM.GamePlugin;
 using FM.UI;
 using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 using SI.Bindable;
 using SI.Core;
@@ -71,7 +72,11 @@ internal static class NativeTrainingIntensity
                 return new GameActionApplyResult { ObservedStatus = VerificationStatus.Failed, Message = "当前无法核对球队训练强度或已离开原存档状态。" };
             }
             if (target.Setting.Level == level)
-                return Verify(step, target.Setting, target.Setting.DisplayName, submitted: false);
+                return ExistingSettings.Confirmed(target.Setting.DisplayName, "球队训练强度已达到目标。", new
+                {
+                    conditionBand = target.Setting.ConditionBand, level = target.Setting.Level,
+                    displayName = target.Setting.DisplayName
+                });
 
             var values = BindingAccess.TryGetValueList(BindingAccess.TryGetOrBindValue($"{target.Path}.TrainingIntensities", ref bound));
             if (values is not null)

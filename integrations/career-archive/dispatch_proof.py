@@ -392,13 +392,133 @@ def refused_renewal(args, reply, branch, day):
     )
 
 
+def verified_mail_advance(held, retry, final):
+    """A numbered until_date stopped on read-only mail, then reached the same date."""
+    args, first, reads = held
+    branch = first.get("requestSaveBranchKey")
+    before, after = first.get("flowState"), final.get("flowState")
+    club, day = continuation_flow(before, branch)
+    other, target = continuation_flow(after, branch)
+    if not (
+        branch
+        and club == other
+        and day < target
+        and before.get("continueState") == "Messages"
+        and type(before.get("unreadInboxCount")) is int
+        and 1 <= len(reads) == before["unreadInboxCount"] <= 6
+        and first.get("ok") is False
+        and first.get("status") == "Rejected"
+        and first.get("targetReached") is False
+        and first.get("nextAction") == "get_inbox"
+        and first.get("stopReason")
+        == f"Continue was triggered at {day} (Messages), but state did not advance."
+        and final.get("ok") is True
+        and final.get("status") == "Applied"
+        and final.get("targetReached") is True
+        and final.get("daysElapsed") == (target - day).days
+        and final.get("readbackBefore") == f"{day} (CanContinue)"
+        and final.get("stopReason") == final.get("message") == "Reached target date."
+    ):
+        return False
+    for query, receipt, flow in ((args, first, before), (retry, final, after)):
+        if not (
+            query.get("mode") == "until_date"
+            and query.get("target_date") == target.isoformat()
+            and query.keys() == {"request_id", "mode", "target_date", "max_days"}
+            and type(query.get("max_days")) is int
+            and type(receipt.get("daysElapsed")) is int
+            and 0 < receipt["daysElapsed"] <= query["max_days"] <= 60
+            and (receipt is final or receipt["daysElapsed"] < query["max_days"])
+            and receipt.get("requestTool") == "advance_game"
+            and receipt.get("requestSaveBranchKey") == branch
+            and receipt.get("submitted") is True
+            and receipt.get("receiptSource") == "execution"
+            and receipt.get("canRecheck") is False
+            and receipt.get("readbackUnsupported") is False
+            and not any(
+                receipt.get(k)
+                for k in (
+                    "journalReplay",
+                    "flowStateNeedsRefresh",
+                    "transient",
+                    "proposalId",
+                    "steps",
+                    "result",
+                    "error",
+                )
+            )
+            and flow.get("stage") == "Daily"
+            and flow.get("continueState") in ("Messages", "CanContinue")
+            and flow.get("canContinue") is True
+            and flow.get("blockers") == []
+            and type(flow.get("mustRespondCount")) is int
+            and flow["mustRespondCount"] == 0
+            and not flow.get("activeDialog")
+            and not flow.get("activeConversationType")
+            and receipt.get("readbackAfter")
+            == f"{flow['currentDate']} (Daily / {flow['continueState']})"
+        ):
+            return False
+
+    titles = {}
+    for query, reply in reads:
+        item = reply.get("data")
+        mid = query.get("message_id")
+        if not (
+            isinstance(mid, str)
+            and re.fullmatch("[1-9][0-9]*", mid)
+            and mid not in titles
+            and query == {"mode": "message", "message_id": mid}
+            and reply.get("ok") is True
+            and isinstance(item, dict)
+            and all(
+                layer.get("saveBranchKey", branch) == branch
+                and layer.get("requestSaveBranchKey", branch) == branch
+                and no_submission_flags(layer)
+                and not layer.get("transient")
+                and not layer.get("journalReplay")
+                and not layer.get("receiptSource")
+                for layer in (reply, item)
+            )
+            and item.get("found") is True
+            and item.get("messageId") == mid
+            and isinstance(item.get("subject"), str)
+            and item["subject"].strip()
+            and item.get("isUnread") is False
+            and item.get("mustRespond") is False
+            and item.get("actions") == []
+        ):
+            return False
+        titles[mid] = item["subject"]
+    # Reconstruct the native list exactly, including all IDs. An action or a
+    # truncated list cannot be settled by passive reads.
+    listed = "; ".join(f"'{title}' (id {mid})" for mid, title in titles.items())
+    return first.get("message") == (
+        f"Continue did not advance at {day} (Messages). FM27 holds Continue until these unread messages are read and handled: {listed}. "
+        'Read each with get_inbox(mode="message"), answer with respond_inbox_message where a response is offered, then call advance_game again.'
+    )
+
+
 def continued_calls(messages, seen):
     """Keep both sides of each FM call in one admission, even across the interruption."""
     calls = {}
+    held = None
     error = "中断前后有缺失、重复或无法配对的游戏回执。"
     for m in messages:
         if m["role"] == "assistant":
-            for item in json.loads(m["tool_calls"] or "[]"):
+            items = json.loads(m["tool_calls"] or "[]")
+            serial = len(items) == 1 and not calls
+            if held:
+                require(
+                    not calls
+                    and all(
+                        item["function"]["name"]
+                        in ("mcp__fm27__get_inbox", "mcp__fm27__advance_game")
+                        for item in items
+                    ),
+                    error,
+                )
+            for item in items:
                 fn = item["function"]
                 if not fn["name"].startswith("mcp__fm27__"):
                     continue
@@ -409,11 +529,30 @@ def continued_calls(messages, seen):
                 calls[key] = (
                     fn["name"],
                     json.loads(args) if isinstance(args, str) else args,
+                    serial,
                 )
             continue
         call = calls.pop(m["tool_call_id"], None)
         require(call and call[0] == m["tool_name"], error)
         name = call[0].removeprefix("mcp__fm27__")
+        if held:
+            previous, stopped, reads = held
+            result = unpack(m["content"])
+            require(isinstance(result, dict), error)
+            if name == "get_inbox":
+                reads.append((call[1], result))
+                continue
+            require(
+                name == "advance_game"
+                and call[2]
+                and verified_mail_advance(held, call[1], result),
+                "未核实同一日期目标的邮件阻塞、逐封读回及后续推进。",
+            )
+            # Preserve both original statuses and IDs for the normal ownership checks.
+            yield "advance_game", previous, stopped
+            yield name, call[1], result
+            held = None
+            continue
         # Hermes can compact old read-only output. Save, status and flow are
         # independently read from the ledger by receipts() and verify_round().
         if name == "wait_for_match_event" and is_direct_write(name, call[1]):
@@ -439,6 +578,14 @@ def continued_calls(messages, seen):
                     yield name, call[1], read
             continue
         result = unpack(m["content"])
+        if (
+            name == "advance_game"
+            and "request_id" in call[1]
+            and result.get("status") == "Rejected"
+        ):
+            require(call[2] and not calls, error)
+            held = call[1], result, []
+            continue
         require(
             result.get("ok") is True
             # Negative proposal results still have to match their pending request
@@ -456,11 +603,11 @@ def continued_calls(messages, seen):
             error,
         )
         yield name, call[1], result
-    require(not calls, error)
+    require(not calls and not held, error)
 
 
 def continuation_flow(flow, branch):
-    """Native, unjournalled actions have to prove their own loaded save."""
+    """A native action must prove its own loaded, idle save."""
     require(
         isinstance(flow, dict)
         and flow.get("saveBranchKey") == branch
@@ -847,6 +994,19 @@ def verify_continued_writes(segments, request, branch, filename):
                         require(result.get("status") == "Processing", error)
                     proposals[pid] = rid
                     owners[pid] = (name, args, result.get("totalSteps"))
+                elif name == "advance_game" and result.get("status") == "Rejected":
+                    # continued_calls yields this only with all mail and the
+                    # successful next advance. Both retain normal request checks.
+                    flow = result["flowState"]
+                    _, stopped = continuation_flow(flow, branch)
+                    require(
+                        last_day
+                        and (stopped - last_day).days == result["daysElapsed"]
+                        and result.get("readbackBefore") == f"{last_day} (CanContinue)",
+                        error,
+                    )
+                    track(flow)
+                    continue
                 elif name == "advance_game" and timed_advance(result):
                     waiting = pending_target(
                         args, result, branch, last_policy.get("stateEpoch")

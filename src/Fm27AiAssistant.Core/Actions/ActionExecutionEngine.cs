@@ -203,12 +203,12 @@ public sealed class ActionExecutionEngine
             var outcome = ActionReceiptRules.Observe(step, applyResult);
             outcomes.Add(outcome);
 
-            // An earlier pick can move the outgoing player into a later requested bench slot.
-            // Only a verified, independent selection may advance without a fresh submission.
+            // A lineup swap may fill a later bench slot, or a player's training may already match.
+            // Only independently verified targets may advance without a fresh submission.
             // Live changes staged for the next stoppage can still be grouped by the match engine.
             if (index + 1 < proposal.Steps.Count &&
                 (outcome.Status == VerificationStatus.Applied && !outcome.SubmittedToGame &&
-                    !VerifiedExistingLineupSlot(proposal.Steps, step, applyResult) ||
+                    !VerifiedExistingTarget(proposal.Steps, step, applyResult) ||
                  outcome.Status == VerificationStatus.PendingInGame && !IsLiveLineupAction(step)))
             {
                 return new ActionExecutionResult
@@ -327,13 +327,25 @@ public sealed class ActionExecutionEngine
             or AssistantActionKind.ApplyIndividualTraining
             or AssistantActionKind.ClearIndividualTraining;
 
-    private static bool VerifiedExistingLineupSlot(IReadOnlyList<ActionStep> steps, ActionStep step, GameActionApplyResult result)
+    private static bool VerifiedExistingTarget(IReadOnlyList<ActionStep> steps, ActionStep step, GameActionApplyResult result)
     {
-        if (step.Kind != AssistantActionKind.ApplyPreMatchLineupSlot || result.AlreadyConfigured != true ||
+        if (result.AlreadyConfigured != true || result.Submitted || result.ObservedStatus != VerificationStatus.Applied ||
+            steps.Any(s => string.IsNullOrWhiteSpace(s.StepId) || s.Parameters.ContainsKey("bindingPath")) ||
+            steps.Select(s => s.StepId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != steps.Count ||
             result.ReadbackUnsupported || result.FlowStateNeedsRefresh || result.Verification is not (null or "applied") ||
             !string.IsNullOrWhiteSpace(result.StopReason) || !string.IsNullOrWhiteSpace(result.NextAction) ||
-            string.IsNullOrWhiteSpace(result.ReadbackAfter) || result.Evidence is not { ValueKind: JsonValueKind.Object } evidence)
+            string.IsNullOrWhiteSpace(result.ReadbackAfter) || result.Evidence is not { ValueKind: JsonValueKind.Object } evidence ||
+            evidence.EnumerateObject().GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Any(g => g.Count() != 1))
             return false;
+
+        if (step.Kind is AssistantActionKind.ApplyIndividualTraining or AssistantActionKind.ClearIndividualTraining)
+            return result.ReadbackBefore == result.ReadbackAfter &&
+                   IndividualTrainingRules.VerifiedExistingBatchTarget(steps, step, evidence, result.ReadbackAfter);
+        if (step.Kind is AssistantActionKind.ManageSetPieceTakers or AssistantActionKind.ManagePenalties
+            or AssistantActionKind.ManageCoachAssignments)
+            return ExistingSetPieceOrCoach.CanContinue(steps, step, result);
+        if (step.Kind != AssistantActionKind.ApplyPreMatchLineupSlot)
+            return ExistingSettings.CanContinue(steps, step, result, evidence);
 
         bool Matches(string key, int expected) =>
             evidence.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.Number &&

@@ -141,15 +141,90 @@ public static class IndividualTrainingRules
             : code is >= 0 and <= 2 && plan.IntensityCode == code && plan.IsIntensityAutomatic == false);
     }
 
+    private static string Operation(ActionStep step) =>
+        step.Kind == AssistantActionKind.ClearIndividualTraining ? "individual_clear" : "individual_set";
+
     private static JsonElement Evidence(ActionStep step, IndividualTrainingRecord? plan, int? boundPlayerId)
     {
         var part = NormalizePart(step.Parameters.GetValueOrDefault("part"));
-        return JsonSerializer.SerializeToElement(new
+        var evidence = new Dictionary<string, object?>
         {
-            operation = step.Kind == AssistantActionKind.ClearIndividualTraining ? "individual_clear" : "individual_set",
-            requestedPlayerId = step.TargetPlayerId, part, observedPlayerId = plan?.PlayerId, boundPlayerId,
-            requestedValue = RequestedValue(step), actualValue = plan == null ? null : ExtractPartValue(plan, part)
-        });
+            ["operation"] = Operation(step), ["part"] = part, ["requestedPlayerId"] = step.TargetPlayerId,
+            ["observedPlayerId"] = plan?.PlayerId, ["boundPlayerId"] = boundPlayerId,
+            ["requestedValue"] = RequestedValue(step), ["actualValue"] = plan is null ? null : ExtractPartValue(plan, part)
+        };
+        if (part == Intensity)
+        {
+            // An automatic setting can still expose the underlying numeric level.
+            evidence["intensityCode"] = plan?.IntensityCode;
+            evidence["isIntensityAutomatic"] = plan?.IsIntensityAutomatic;
+        }
+        return JsonSerializer.SerializeToElement(evidence);
+    }
+
+    // The consolidated MCP normalizes role and intensity into part/value, while
+    // raw batch items can still include the original native parameter names.
+    private static bool ConsistentTarget(ActionStep step)
+    {
+        var fields = step.Parameters;
+        var part = fields.GetValueOrDefault("part", Focus).Trim().ToLowerInvariant();
+        if (part is not (Focus or Role or "position" or Oop or Intensity)) return false;
+        var wanted = RequestedValue(step);
+        if (string.IsNullOrWhiteSpace(wanted) || part == Intensity && wanted is not ("-1" or "0" or "1" or "2"))
+            return false;
+
+        bool Consistent(string key, bool allowed) =>
+            !fields.TryGetValue(key, out var value) ||
+            step.Kind == AssistantActionKind.ApplyIndividualTraining && allowed && MatchesChoiceLabel(value, wanted);
+
+        return Consistent("additionalFocus", part == Focus) && Consistent("focus", part == Focus) &&
+               Consistent("positionRoleFocus", part is Role or "position" or Oop) &&
+               Consistent("intensityLevel", part == Intensity) && Consistent("value", true) &&
+               (!fields.TryGetValue("phase", out var phase) ||
+                step.Kind == AssistantActionKind.ApplyIndividualTraining && part is Role or "position" or Oop &&
+                phase == (part == Oop ? "oop" : "ip"));
+    }
+
+    internal static bool VerifiedExistingBatchTarget(
+        IReadOnlyList<ActionStep> steps, ActionStep step, JsonElement evidence, string actual)
+    {
+        // Each native receipt covers only one part. A later edit to the same
+        // player does not re-verify the other parts of that player's plan.
+        var players = new HashSet<int>();
+        foreach (var item in steps)
+        {
+            if (item.Kind is not (AssistantActionKind.ApplyIndividualTraining or AssistantActionKind.ClearIndividualTraining) ||
+                !item.RequiresOutsideMatch || item.RequiresDuringMatch || item.Parameters.ContainsKey("bindingPath") ||
+                item.TargetPlayerId is not (> 0 and { } id) || !players.Add(id)) return false;
+            if (!ConsistentTarget(item)) return false;
+        }
+
+        bool Text(string key, string expected) =>
+            evidence.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String && value.GetString() == expected;
+        bool Player(JsonElement value) =>
+            value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var id) && id == step.TargetPlayerId;
+
+        var part = NormalizePart(step.Parameters.GetValueOrDefault("part"));
+        var wanted = RequestedValue(step);
+        if (!evidence.TryGetProperty("requestedPlayerId", out var target) || !Player(target) ||
+            !evidence.TryGetProperty("observedPlayerId", out var observed) || !Player(observed) ||
+            !evidence.TryGetProperty("boundPlayerId", out var bound) || bound.ValueKind != JsonValueKind.Null && !Player(bound) ||
+            !Text("operation", Operation(step)) || !Text("part", part) ||
+            !Text("requestedValue", wanted) || !Text("actualValue", actual))
+            return false;
+
+        if (part != Intensity)
+            return step.Kind == AssistantActionKind.ClearIndividualTraining
+                ? IsExplicitClearLabel(actual) : MatchesChoiceLabel(actual, wanted);
+
+        if (!evidence.TryGetProperty("isIntensityAutomatic", out var auto) ||
+            !evidence.TryGetProperty("intensityCode", out var code)) return false;
+        if (wanted == "-1")
+            return auto.ValueKind == JsonValueKind.True && actual == "Automatic" &&
+                   (code.ValueKind == JsonValueKind.Null ||
+                    code.ValueKind == JsonValueKind.Number && code.TryGetInt32(out var level) && level is >= -1 and <= 2);
+        return auto.ValueKind == JsonValueKind.False && actual != "Automatic" &&
+               code.ValueKind == JsonValueKind.Number && code.TryGetInt32(out var manual) && manual.ToString() == wanted;
     }
 
     public static GameActionApplyResult Unsubmitted(ActionStep step, string? before, int? boundPlayerId,

@@ -238,12 +238,7 @@ internal static partial class GameActionExecutor
                 return Failed($"to_order 须在 1–{beforeSide.Count} 之间。", beforeText);
             var targetIdx = targetOrder - 1;
             if (targetIdx == matchIdx)
-                return new GameActionApplyResult
-                {
-                    Submitted = false, ObservedStatus = VerificationStatus.Applied,
-                    Message = $"{targetTaker.Name} 已在第 {targetOrder} 位。",
-                    ReadbackBefore = beforeText, ReadbackAfter = beforeText
-                };
+                return ExistingSetPieceOrCoach.CheckSetPieceOrder(step, beforeSnap, await ReadSetPieceTakersSettledAsync(kind, ct));
             var moved = await MainThreadDispatcher.RunAsync(() => MoveSetPieceTakerOnMainThread(side, matchIdx, targetIdx), ct);
             if (!moved) return Failed("未找到对应的定位球主罚者表格。", beforeText);
             await Task.Delay(700, ct);
@@ -363,7 +358,8 @@ internal static partial class GameActionExecutor
         if (operation == "set_rule")
         {
             var rule = step.Parameters.GetValueOrDefault("rule", string.Empty).Trim().ToLowerInvariant();
-            var wanted = string.Equals(step.Parameters.GetValueOrDefault("enabled"), "true", StringComparison.OrdinalIgnoreCase);
+            if (!bool.TryParse(step.Parameters.GetValueOrDefault("enabled"), out var wanted))
+                return Failed("缺少有效的点球规则开关值。");
             var binding = rule switch
             {
                 "allow_two_goals" => "setpiece.PenaltyAllowTwoGoalsScorers",
@@ -377,21 +373,21 @@ internal static partial class GameActionExecutor
 
             var clicked = await MainThreadDispatcher.RunAsync(() =>
             {
-                foreach (var e in NativeUiTableHelper.AllElements())
-                {
-                    if (!NativeUiTableHelper.IsShown(e)) continue;
-                    var box = e.TryCast<SICheckBox>();
-                    if (box is null || !box.enabledInHierarchy) continue;
-                    string path;
-                    try { path = box.SelectionBinding?.Path ?? string.Empty; }
-                    catch { continue; }
-                    if (!string.Equals(path, binding, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (box.value != wanted) box.SimulateCheckboxClick();
-                    return true;
-                }
-                return false;
+                var box = FindPenaltyRuleOnMainThread(binding);
+                if (box is null) return (bool?)null;
+                if (box.value == wanted) return false;
+                box.SimulateCheckboxClick();
+                return true;
             }, ct);
-            if (!clicked) return Failed($"未在点球页面找到规则开关 {rule}。", beforeText);
+            if (clicked is null) return Failed($"未在点球页面找到唯一可用的规则开关 {rule}。", beforeText);
+            if (clicked == false)
+            {
+                var after = await ReadPenaltiesSettledAsync(ct);
+                // The general reader defaults unreadable checkboxes to false. Confirm the live value independently.
+                if (!await MainThreadDispatcher.RunAsync(() => FindPenaltyRuleOnMainThread(binding)?.value == wanted, ct))
+                    return Failed($"点球规则开关 {rule} 已变化或无法确认。", beforeText);
+                return ExistingSetPieceOrCoach.CheckRule(step, beforeSnap, after);
+            }
 
             await Task.Delay(500, ct);
             return await ReadbackPenaltiesAsync(step, beforeText, submitted: true, ct);
@@ -478,12 +474,7 @@ internal static partial class GameActionExecutor
                 return Failed($"to_order 须在 1–{beforeSnap.Takers.Count} 之间。", beforeTextTakers);
             var targetIdx = targetOrder - 1;
             if (targetIdx == matchIdx)
-                return new GameActionApplyResult
-                {
-                    Submitted = false, ObservedStatus = VerificationStatus.Applied,
-                    Message = $"{targetTaker.Name} 已在点球第 {targetOrder} 位。",
-                    ReadbackBefore = beforeTextTakers, ReadbackAfter = beforeTextTakers
-                };
+                return ExistingSetPieceOrCoach.CheckPenaltyOrder(step, beforeSnap, await ReadPenaltiesSettledAsync(ct));
             var moved = await MainThreadDispatcher.RunAsync(() => MovePenaltyTakerOnMainThread(matchIdx, targetIdx), ct);
             if (!moved) return Failed("未找到点球主罚者表格。", beforeTextTakers);
             await Task.Delay(700, ct);
@@ -491,6 +482,22 @@ internal static partial class GameActionExecutor
         }
 
         return Failed($"不支持的点球操作：{operation}");
+    }
+
+    private static SICheckBox? FindPenaltyRuleOnMainThread(string binding)
+    {
+        SICheckBox? found = null;
+        foreach (var e in NativeUiTableHelper.AllElements())
+        {
+            if (!NativeUiTableHelper.IsShown(e) || e.TryCast<SICheckBox>() is not { } box) continue;
+            string path;
+            try { path = box.SelectionBinding?.Path ?? string.Empty; }
+            catch { continue; }
+            if (!string.Equals(path, binding, StringComparison.OrdinalIgnoreCase)) continue;
+            if (found is not null || !box.enabledInHierarchy) return null;
+            found = box;
+        }
+        return found;
     }
 
     private static async Task<PenaltiesSnapshot> ReadPenaltiesSettledAsync(CancellationToken ct)
@@ -582,16 +589,7 @@ internal static partial class GameActionExecutor
                 ? await MainThreadDispatcher.RunAsync(() => ResolveSquadPlayer(player).PlayerName ?? player, ct)
                 : CaptainChoiceRules.Name(player);
             if (PlayerNameMatching.MatchesExact(beforeName, wantedName))
-            {
-                return new GameActionApplyResult
-                {
-                    Submitted = false,
-                    ObservedStatus = VerificationStatus.Applied,
-                    Message = $"{beforeName} 已是当前{(isCaptain ? "队长" : "副队长")}。",
-                    ReadbackBefore = beforeName,
-                    ReadbackAfter = beforeName
-                };
-            }
+                return ExistingSetPieceOrCoach.CheckCaptain(step, beforeSnap, await ReadCaptainsSettledAsync(ct));
             var sourceSuffix = isCaptain ? ".ChangeCaptain" : ".ChangeViceCaptain";
 
             var waitingForChoices = await MainThreadDispatcher.RunAsync(() =>

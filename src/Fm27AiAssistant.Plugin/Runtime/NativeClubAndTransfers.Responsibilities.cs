@@ -303,11 +303,8 @@ internal static partial class NativeClubAndTransfers
                 return Reject("A clean editor and a single, exact duty match are required. No changes sent.");
             before = $"{target.Id.Duty}: {(target.Human ? "human" : "delegate " + target.Holder)}";
             if (target.Human == take)
-                return new GameActionApplyResult
-                {
-                    ObservedStatus = VerificationStatus.Applied, ReadbackBefore = before, ReadbackAfter = before,
-                    Message = "The requested control state already holds. No changes sent."
-                };
+                return ExistingSettings.Confirmed(before, "The requested control state already holds. No changes sent.",
+                    new { duty = target.Id.Duty, human = target.Human, clean = initial.CanRevert == false });
             if (!StaffResponsibilityRules.CanToggle(target, take, initial.CanRevert))
                 return Reject("FM27 does not permit this duty change.");
             if (initial.SelectedTab != target.Id.Tab)

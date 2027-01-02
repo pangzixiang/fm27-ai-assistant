@@ -1,6 +1,7 @@
 using System.Globalization;
 using FM.GamePlugin;
 using Fm27AiAssistant.Core.Actions;
+using Fm27AiAssistant.Core.Domain;
 using Fm27AiAssistant.Core.Models;
 using SI.Bindable;
 using SI.Interop;
@@ -72,7 +73,7 @@ internal static class NativeTeamTrainingWriter
         if (begin.Stale) return Result(VerificationStatus.Stale, "日期、课次或存档状态已变化。", begin.Before);
         if (!begin.Started)
             return string.Equals(begin.Before, wanted, StringComparison.OrdinalIgnoreCase)
-                ? Result(VerificationStatus.Applied, "原生训练日历已是该课程。", begin.Before, begin.Before)
+                ? ExistingSettings.Session(dateText, slotIndex, begin.Before!)
                 : null;
 
         var submitted = false;

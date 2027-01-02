@@ -53,7 +53,7 @@ internal static partial class GameActionExecutor
             AssistantActionKind.ApplyPreMatchRole when currentSnapshot.Match.IsDuringMatch =>
                 await ExecuteMatchRoleAsync(step, currentSnapshot, true, cancellationToken),
             AssistantActionKind.ApplyPreMatchRole =>
-                await ExecutePreMatchRoleAsync(step, cancellationToken),
+                await ExecutePreMatchRoleAsync(step, currentSnapshot, cancellationToken),
             AssistantActionKind.ApplyTeamTrainingSession when !step.Parameters.ContainsKey("bindingPath") =>
                 await ExecuteTeamTrainingAsync(step, currentSnapshot, cancellationToken),
             AssistantActionKind.SetTacticStyle or AssistantActionKind.SetTacticMentality =>
@@ -2231,6 +2231,9 @@ internal static partial class GameActionExecutor
             return result;
         var calendar = await MainThreadDispatcher.RunAsync(() =>
         {
+            var header = GameStateReader.CaptureLightHeaderOnMainThread();
+            if (header.Save.SaveBranchKey != snapshot.Save.SaveBranchKey || header.CurrentDate != snapshot.CurrentDate ||
+                !header.CanApplyWrites || header.Match.IsDuringMatch) return null;
             var control = TrainingCalendarControls().FirstOrDefault(entry => IsTrainingSlot(step, entry.Slot));
             if (control is null || control.Slot.IsLocked || control.Slot.IsMatchSlot || control.Slot.IsRecoverySlot)
                 return null;
@@ -2240,7 +2243,7 @@ internal static partial class GameActionExecutor
         }, ct);
         if (calendar is null) return Failed("请打开训练总览，核对日期和可编辑课次后重试。");
         if (calendar.Equals(desired, StringComparison.OrdinalIgnoreCase))
-            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Applied, ReadbackAfter = calendar, Message = "课表已是该课程。" };
+            return ExistingSettings.Session(step.Parameters["date"], int.Parse(step.Parameters["slotIndex"]), calendar);
 
         await Task.Delay(SettleDelayMs, ct);
         const string categoryList = "TrainingSessionCategoryOnlyDropdown";
@@ -2405,7 +2408,7 @@ internal static partial class GameActionExecutor
     /// guessing, because a wrong role list belongs to another slot or phase.
     /// </summary>
     private static async Task<GameActionApplyResult> ExecutePreMatchRoleAsync(
-        ActionStep step,
+        ActionStep step, GameSnapshot expected,
         CancellationToken cancellationToken)
     {
         if (!int.TryParse(step.Parameters.GetValueOrDefault("slotIndex"), out var slotIndex) || slotIndex is < 0 or > 10)
@@ -2447,7 +2450,7 @@ internal static partial class GameActionExecutor
             {
                 return (false, $"当前战术未读到槽位 {slotIndex}，请打开 FM27 战术页后重试。", null, null);
             }
-            if (snap.Match.IsDuringMatch || !snap.CanApplyWrites || step.TargetPlayerId is not > 0 || step.TargetPlayerId != slot.PlayerId)
+            if (!SameLineupContext(expected, snap) || !snap.CanApplyWrites || step.TargetPlayerId is not > 0 || step.TargetPlayerId != slot.PlayerId)
                 return (false, "场景或槽位球员已变更，请重新生成角色提案。", null, null);
 
             var currentRole = withoutBall ? slot.OutOfPossessionRole : slot.InPossessionRole;
@@ -2522,7 +2525,7 @@ internal static partial class GameActionExecutor
                         }
 
                         if (roleCode == GameStateReader.ReadNativeRoleCode(slotIndex, withoutBall))
-                            return (false, "目标角色已经生效。", currentRole, roleCode);
+                            return (false, "目标角色已经生效。", currentRole, roleMask.ToString());
                         dropdown.OnSelectionChangedInternal(i);
                         queue.QueueEvents(events);
                         Plugin.Log?.LogInfo($"[Fm27AiAssistant] Pre-match role slot {slotIndex} {(withoutBall ? "OOP" : "IP")} {currentRole} -> {label}");
@@ -2536,15 +2539,13 @@ internal static partial class GameActionExecutor
                 currentRole, null);
         }, cancellationToken);
 
-        if (!submit.Submitted)
+        if (!submit.Submitted && submit.RoleCode is null)
         {
             return new GameActionApplyResult
             {
                 Submitted = false,
-                ObservedStatus = unavailable ? VerificationStatus.Rejected :
-                    submit.RoleCode is null ? VerificationStatus.Failed : VerificationStatus.Applied,
+                ObservedStatus = unavailable ? VerificationStatus.Rejected : VerificationStatus.Failed,
                 Message = submit.Error ?? "赛前角色写入失败。",
-                ReadbackAfter = submit.RoleCode is null ? null : submit.Before,
                 ReadbackBefore = submit.Before
             };
         }
@@ -2556,8 +2557,23 @@ internal static partial class GameActionExecutor
             var slot = snap.Tactic.Starters.FirstOrDefault(s => s.SlotIndex == slotIndex);
             var actual = slot is null ? null : withoutBall ? slot.OutOfPossessionRole : slot.InPossessionRole;
             var actualCode = GameStateReader.ReadNativeRoleCode(slotIndex, withoutBall);
-            var matched = slot?.PlayerId == step.TargetPlayerId &&
-                ulong.TryParse(submit.RoleCode, out var expectedMask) && RoleCodeMatches(actualCode, expectedMask);
+            var matched = SameLineupContext(expected, snap) && slot?.PlayerId == step.TargetPlayerId &&
+                !string.IsNullOrWhiteSpace(actual) && ulong.TryParse(submit.RoleCode, out var expectedMask) &&
+                RoleCodeMatches(actualCode, expectedMask);
+            if (!submit.Submitted)
+            {
+                if (matched && actual == submit.Before)
+                    return ExistingSettings.Confirmed(actual!, "目标角色已经生效。", new
+                    {
+                        slotIndex, phase, role = wantedRole, observedPlayerId = slot!.PlayerId, roleName = actual,
+                        requestedMask = submit.RoleCode, observedMask = GameStateReader.ReadRoleBits(actualCode).ToString()
+                    });
+                return new GameActionApplyResult
+                {
+                    ObservedStatus = VerificationStatus.Unverified, ReadbackBefore = submit.Before, ReadbackAfter = actual,
+                    Message = "复查时无法确认同一球员与目标角色，未提交角色变更。"
+                };
+            }
             return new GameActionApplyResult
             {
                 Submitted = true,

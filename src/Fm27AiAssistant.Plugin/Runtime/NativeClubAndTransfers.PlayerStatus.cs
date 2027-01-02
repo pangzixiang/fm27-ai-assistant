@@ -102,8 +102,8 @@ internal static partial class NativeClubAndTransfers
             return RejectRecruitment($"The current squad name for player {playerId} does not match '{expectedName}'. Check get_squad. No action submitted.");
         bool? Listed(PlayerSearchResultEntry? row) => loan ? row?.IsLoanListed : row?.IsTransferListed;
         if (!offer && wanted && Listed(status) == true)
-            return new GameActionApplyResult { ObservedStatus = VerificationStatus.Applied, Submitted = false,
-                Message = $"{status.Name} already has the requested status ({operation}).", ReadbackAfter = operation };
+            return ExistingSettings.Confirmed(operation, $"{status.Name} already has the requested status ({operation}).",
+                new { operation, observedPlayerId = status.PlayerId, observedPlayerName = status.Name, listed = Listed(status) });
 
         if (!await NativeFormAndPersonHelper.OpenPersonProfileAsync(playerId, status.Name, ct))
             return Fail($"Could not open the profile for {status.Name} ({playerId}).");

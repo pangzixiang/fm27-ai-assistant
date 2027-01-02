@@ -212,6 +212,7 @@ internal static partial class NativeIgeController
         }
         var rows = new List<string>();
         var sent = false;
+        var unchanged = false;
         var verified = 0;
         foreach (var (op, label, alias, value) in requests)
         {
@@ -220,26 +221,28 @@ internal static partial class NativeIgeController
             {
                 if (NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true } ||
                     !MatchesPanel(target, expectedName, expectedId ?? player))
-                    return (Ok: false, Name: label, Before: "blocked or target changed");
+                    return (Ok: false, Submitted: false, Name: label, Before: "blocked or target changed");
                 var panel = ReadCurrentIgePanelOnMainThread(target);
                 if (panel.TargetTitle != initial.TargetTitle || !panel.ActiveTabs.SequenceEqual(initial.ActiveTabs))
-                    return (Ok: false, Name: label, Before: "editor target or tab changed");
+                    return (Ok: false, Submitted: false, Name: label, Before: "editor target or tab changed");
                 bool Match(string s) => label.Equals(s, StringComparison.OrdinalIgnoreCase) || alias.Equals(s, StringComparison.OrdinalIgnoreCase);
                 var controls = panel.Fields.Where(f => Match(f.Label) && IgeFieldRules.Matches(op, f.Kind)).ToArray();
                 if (op != "click_action" && controls.Length != 1 || op == "click_action" && panel.Actions.Count(Match) != 1)
-                    return (Ok: false, Name: label, Before: "missing or ambiguous");
+                    return (Ok: false, Submitted: false, Name: label, Before: "missing or ambiguous");
                 if (op != "click_action" && !IgeFieldRules.Accepts(controls[0], op, value))
-                    return (Ok: false, Name: label, Before: "invalid value or outside the displayed range");
+                    return (Ok: false, Submitted: false, Name: label, Before: "invalid value or outside the displayed range");
                 var name = op == "click_action" ? panel.Actions.Single(Match) : controls[0].Label;
                 var edited = ApplyIgeControlEditOnMainThread(op, name, value);
-                return (Ok: edited.Ok, Name: name, Before: edited.Ok ? controls.FirstOrDefault()?.CurrentValue ?? "action" : edited.Message);
+                return (edited.Ok, edited.Submitted, Name: name,
+                    Before: edited.Ok ? controls.FirstOrDefault()?.CurrentValue ?? "action" : edited.Message);
             }, ct);
             if (!outcome.Ok)
             {
                 rows.Add($"{label}: not submitted ({outcome.Before})");
                 continue;
             }
-            sent = true;
+            sent |= outcome.Submitted;
+            unchanged |= !outcome.Submitted;
             await Task.Delay(450, ct);
             var after = await MainThreadDispatcher.RunAsync(() =>
             {
@@ -263,8 +266,9 @@ internal static partial class NativeIgeController
         {
             Submitted = sent, ReadbackAfter = string.Join(" | ", rows),
             ObservedStatus = verified > 0 && verified == requests.Count ? VerificationStatus.Applied :
-                sent ? VerificationStatus.Unverified : VerificationStatus.Rejected,
-            Message = verified == requests.Count && sent ? $"IGE verified {verified}/{requests.Count} controls." :
+                sent || unchanged ? VerificationStatus.Unverified : VerificationStatus.Rejected,
+            Message = unchanged && !sent && verified == requests.Count ? "IGE switch already matched. No edit submitted." :
+                verified == requests.Count && sent ? $"IGE verified {verified}/{requests.Count} controls." :
                 $"IGE verified {verified}/{requests.Count} controls. {string.Join(" | ", rows)}"
         };
     }
@@ -338,7 +342,7 @@ internal static partial class NativeIgeController
                     applied.Add("cohesion_boosted");
                 if (await ClickAnyMatchingIgeActionAsync(new[] { "移除所有不满", "Remove All Unhappiness" }, ct))
                     applied.Add("unhappiness_removed");
-                var (moraleOk, _) = await MainThreadDispatcher.RunAsync(
+                var (moraleOk, _, _) = await MainThreadDispatcher.RunAsync(
                     () => GameStateReader.IsEnglishGame
                         ? ApplyIgeControlEditOnMainThread("select_option", "Change All Morale", "Superb")
                         : ApplyIgeControlEditOnMainThread("select_option", "修改所有士气", "完美"), ct);
@@ -666,15 +670,16 @@ internal static partial class NativeIgeController
         };
     }
 
-    private static (bool Ok, string Message) ApplyIgeControlEditOnMainThread(string op, string fieldName, string value)
+    private static (bool Ok, bool Submitted, string Message) ApplyIgeControlEditOnMainThread(string op, string fieldName, string value)
     {
         if (NativeGameFlow.ReadActiveDialogOnMainThread() is { IsOpen: true })
-            return (false, "Review the active dialog first.");
+            return (false, false, "Review the active dialog first.");
         var root = FindIgePanelRootOnMainThread();
         if (root is null || string.IsNullOrWhiteSpace(fieldName))
-            return (false, "Official IGE panel or exact field is unavailable.");
+            return (false, false, "Official IGE panel or exact field is unavailable.");
 
         var matched = false;
+        var unchanged = false;
         var message = $"Field or action '{fieldName}' was not found on the current Official IGE panel.";
 
         WalkSubtree(root, el =>
@@ -695,7 +700,8 @@ internal static partial class NativeIgeController
             else if (op == "toggle" && ActionCheckbox(el) is { } check &&
                      check.Label.Equals(fieldName, StringComparison.OrdinalIgnoreCase) && bool.TryParse(value, out var desired))
             {
-                matched = check.Checked == desired || NativeUiTableHelper.ClickButton(check.Button);
+                unchanged = check.Checked == desired;
+                matched = unchanged || NativeUiTableHelper.ClickButton(check.Button);
                 message = $"Official IGE switch '{fieldName}' requested={desired}";
             }
             else if (op == "toggle" && el.TryCast<SICheckBox>() is { } cb)
@@ -704,9 +710,10 @@ internal static partial class NativeIgeController
                 if (label.Equals(fieldName, StringComparison.OrdinalIgnoreCase))
                 {
                     if (!bool.TryParse(value, out var want)) return;
-                    if (cb.value != want) cb.SimulateCheckboxClick();
+                    unchanged = cb.value == want;
+                    if (!unchanged) cb.SimulateCheckboxClick();
                     matched = true;
-                    message = $"Toggled Official IGE '{label}' -> {want}.";
+                    message = $"Official IGE switch '{label}' requested={want}";
                 }
             }
             else if (op == "set_field" && el.TryCast<BindableIntEditBox>() is { m_textField: not null } number &&
@@ -764,15 +771,16 @@ internal static partial class NativeIgeController
             }
         });
 
-        if (matched) GameStateReader.ClearOmniscientCache();
-        return (matched, message);
+        var submitted = matched && !unchanged;
+        if (submitted) GameStateReader.ClearOmniscientCache();
+        return (matched, submitted, message);
     }
 
     private static async Task<bool> ClickAnyMatchingIgeActionAsync(string[] keywords, CancellationToken ct)
     {
         foreach (var kw in keywords)
         {
-            var (ok, _) = await MainThreadDispatcher.RunAsync(() => ApplyIgeControlEditOnMainThread("click_action", kw, string.Empty), ct);
+            var (ok, _, _) = await MainThreadDispatcher.RunAsync(() => ApplyIgeControlEditOnMainThread("click_action", kw, string.Empty), ct);
             if (ok)
             {
                 await Task.Delay(450, ct);
