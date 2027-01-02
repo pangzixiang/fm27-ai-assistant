@@ -312,10 +312,15 @@ class ExistingSettings(unittest.TestCase):
             # A historical terminal step without evidence may be read but cannot resolve lost delivery.
             legacy = setting.step()
             del legacy["alreadyConfigured"], legacy["evidence"]
-            self.assertTrue(steps_match(setting.tool, setting.args, receipt(legacy)))
-            self.assertFalse(
-                resolved_timeout(setting.tool, setting.args, receipt(legacy))
-            )
+            for key in (None, "kind"):
+                if key:
+                    del legacy[key]
+                self.assertTrue(
+                    steps_match(setting.tool, setting.args, receipt(legacy))
+                )
+                self.assertFalse(
+                    resolved_timeout(setting.tool, setting.args, receipt(legacy))
+                )
 
     def test_tactic_batch_can_prove_both_phases_for_one_slot(self):
         other = ROLE.variant({"phase": "oop"}, {"phase": "oop"})
@@ -613,3 +618,27 @@ class ExistingSettings(unittest.TestCase):
                 resolved_timeout(captain.tool, captain.args, receipt(captain.step()))
             )
             self.check(*batch(captain, PENALTIES), False)
+            self.assertTrue(
+                steps_match(captain.tool, captain.args, receipt(captain.step()))
+            )
+            for player, valid in [
+                ("18", False),
+                ("已选 Mina·Ray（队长）", True),
+                ("Mina", False),
+            ]:
+                named = captain.variant({"player": player}, {"player": player})
+                self.assertEqual(
+                    steps_match(named.tool, named.args, receipt(named.step())), valid
+                )
+                self.assertFalse(
+                    resolved_timeout(named.tool, named.args, receipt(named.step()))
+                )
+            for wrong in [
+                {"operation": "move"},
+                {"observedPlayerId": 19},
+                {"observedPlayerName": "Jo"},
+            ]:
+                bad = captain.variant({}, wrong)
+                self.assertFalse(
+                    steps_match(captain.tool, captain.args, receipt(bad.step()))
+                )

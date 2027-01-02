@@ -11,7 +11,8 @@ LISTING = "ManagePlayerTransferStatus"
 TAKERS = "ManageSetPieceTakers"
 PENALTIES = "ManagePenalties"
 COACH = "ManageCoachAssignments"
-SETTINGS = (ROLE, SESSION, INTENSITY, DUTY, LISTING, TAKERS, PENALTIES, COACH)
+CAPTAINS = "ManageCaptains"
+SETTINGS = (CAPTAINS, ROLE, SESSION, INTENSITY, DUTY, LISTING, TAKERS, PENALTIES, COACH)
 AREAS = (
     "att_tact",
     "att_tech",
@@ -153,16 +154,21 @@ def independent_settings(expected):
 
 
 def existing_setting(step, args, *, terminal=False):
-    kind = step["kind"]
+    kind = step.get("kind")
     a = native_arguments(args)
     key = control(kind, args)
     e = step.get("evidence")
     after = step.get("readbackAfter")
-    # A confirmed penalty order is only a terminal result. It cannot
+    # Captaincy and penalty order are terminal results only. Neither can
     # authorize another step or resolve an uncertain earlier delivery.
+    captain = (
+        terminal
+        and kind == CAPTAINS
+        and a.get("operation") in ("set_captain", "set_vice_captain")
+    )
     penalty_order = terminal and kind == PENALTIES and a.get("operation") == "move"
     if not (
-        (key is not None or penalty_order)
+        (key is not None or penalty_order or captain)
         and isinstance(e, dict)
         and step.get("stepId")
         and step.get("status") == "Applied"
@@ -247,6 +253,31 @@ def existing_setting(step, args, *, terminal=False):
             and after
             == f"{observed} / {key[0]}: {'assigned' if assigned else 'unassigned'}"
         )
+    if captain:
+        selector = a.get("player")
+        actual = e.get("observedPlayerId")
+        if not (
+            text(selector)
+            and number(actual, 1, 2147483647)
+            and equal(
+                operation=a["operation"], player=selector, observedPlayerName=after
+            )
+        ):
+            return False
+        numeric = re.fullmatch(r"\+?0*([0-9]{1,10})", selector.strip())
+        if numeric:
+            return int(numeric[1]) == actual
+        # Match CaptainChoiceRules.Name and PlayerNameMatching.MatchesExact.
+        name = re.sub(
+            r"(?:\s*[（(][^()（）]*[）)])+\s*$",
+            "",
+            selector.strip().removeprefix("已选"),
+        ).strip()
+
+        def normalize(value):
+            return re.sub(r"[\s·•・‧∙⋅.-]", "", text(value))
+
+        return bool(normalize(name)) and normalize(after) == normalize(name)
     if kind == TAKERS or penalty_order:
         order = a.get("to_order")
         source = a.get("from_order")
