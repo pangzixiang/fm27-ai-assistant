@@ -80,7 +80,90 @@ def unsubmitted(pid):
     )
 
 
+def current(fixture, pid):
+    """The gateway adds request-only Contract evidence when the panel is absent."""
+    result = fixture(pid)
+    result.update(receiptSource="cached", canRecheck=False)
+    approach = fixture is refusal
+    result["steps"][0].update(
+        stepId="s" + pid,
+        kind="ManageStaffAction" if approach else "ManageContractOffer",
+        readbackUnsupported=False,
+        evidence={
+            "operation": "renew" if approach else "walk_away",
+            "requestedStaffId": 72,
+            "observedStaffId": 72 if approach else None,
+            "stage": "BrokenDown" if approach else None,
+            "offerSubmitted": False if approach else None,
+        },
+    )
+    return result
+
+
 class StaffReceipts(unittest.TestCase):
+    def test_legacy_failure_summary_identifies_only_an_unclicked_exit(self):
+        old = unsubmitted("a")
+        old["steps"][0]["stepId"] = "s1"
+        old["summary"] = "应用「退出」失败：" + old["steps"][0]["message"]
+        tool = "propose_contract_offer"
+        self.assertEqual(staff_rejection(tool, exit_talks, old), "unsubmitted")
+        self.assertFalse(staff_exit(renew, exit_talks, old))
+        new = current(unsubmitted, "b")
+        new["summary"] = old["summary"]
+        self.assertIsNone(staff_rejection(tool, exit_talks, new))
+        old["steps"][0]["submittedToGame"] = True
+        self.assertIsNone(staff_rejection(tool, exit_talks, old))
+
+    def test_staff_panel_allows_grouped_amount_but_requires_a_decline(self):
+        tool = "propose_club_management"
+        reply = current(refusal, "a")
+        step = reply["steps"][0]
+        step["readbackAfter"] = step["readbackAfter"].replace("€0", "€1,900")
+        self.assertEqual(staff_rejection(tool, renew, reply), "declined")
+        for data, key in (
+            (step, "readbackAfter"),
+            (step, "message"),
+            (reply, "summary"),
+        ):
+            data[key] = data[key].replace("没有兴趣", "我会尽快做出决定")
+        self.assertIsNone(staff_rejection(tool, renew, reply))
+
+    def test_contract_evidence_is_bound_to_the_exact_operation_and_staff(self):
+        for fixture, args, outcome in (
+            (refusal, renew, "declined"),
+            (closed, exit_talks, True),
+            (unsubmitted, exit_talks, "unsubmitted"),
+        ):
+
+            def verify(reply, fixture=fixture, args=args):
+                if fixture is closed:
+                    return staff_exit(renew, args, reply)
+                return staff_rejection(reply["timing"]["name"], args, reply)
+
+            self.assertEqual(verify(current(fixture, "a")), outcome)
+            for key, value in (
+                ("operation", "finalize"),
+                ("requestedStaffId", 73),
+                ("requestedStaffId", 72.0),
+                ("observedStaffId", 73),
+                ("requestedPlayerId", 72),
+                ("observedPlayerId", 72),
+                ("stage", "Submitted"),
+                ("offerSubmitted", True),
+                ("reason", "dialogOpen"),
+                ("dialogKey", "other"),
+                ("termsMatch", False),
+            ):
+                with self.subTest(fixture=fixture.__name__, key=key):
+                    result = current(fixture, "a")
+                    result["steps"][0]["evidence"][key] = value
+                    self.assertFalse(verify(result))
+            for key in ("kind", "stepId", "readbackUnsupported", "evidence"):
+                with self.subTest(fixture=fixture.__name__, missing=key):
+                    result = current(fixture, "a")
+                    del result["steps"][0][key]
+                    self.assertFalse(verify(result))
+
     def test_decline_and_close(self):
         reply = refusal("a")
         tool = "propose_club_management"
@@ -137,6 +220,11 @@ class StaffReceipts(unittest.TestCase):
                 ("ok", None),
                 ("status", "Unverified"),
                 ("summary", ""),
+                ("receiptSource", "journal"),
+                ("journalReplay", True),
+                ("canRecheck", True),
+                ("requestTool", "other"),
+                ("recovery", {"resubmit": True}),
                 ("totalSteps", 2),
                 ("totalSteps", True),
                 ("firstFailedStep", 2),
@@ -149,6 +237,12 @@ class StaffReceipts(unittest.TestCase):
                 ("staleReason", "other"),
                 ("step.submittedToGame", fixture is unsubmitted),
                 ("step.title", "other"),
+                ("step.stepId", " "),
+                ("step.kind", "ManagePlayerTransferStatus"),
+                ("step.verification", "notApplied"),
+                ("step.readbackUnsupported", True),
+                ("step.alreadyConfigured", True),
+                ("step.initialEvidence", {"offerSubmitted": True}),
                 ("step.message", ""),
                 ("step.status", "Failed"),
             ):

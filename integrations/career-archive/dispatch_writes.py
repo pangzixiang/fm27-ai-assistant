@@ -5,16 +5,19 @@ import re
 from datetime import date
 
 from dispatch_issues import refreshed_inbox
-from dispatch_match import verified_handover
+from dispatch_match import verified_handover, verified_panel_close
 from dispatch_proof import require, unpack
 from dispatch_receipts import (
+    confirmed_steps,
+    direct_matches,
     distinct_steps,
     is_direct_write,
     lookup_key_matches,
     lookup_matches,
+    resolved_timeout,
     scoped_request,
+    steps_match,
     wait_hint,
-    wholly_applied,
 )
 
 PREFIX = "mcp__fm27__"
@@ -768,7 +771,7 @@ def paired_actions(messages):
     return actions, serial_runs
 
 
-def verified_timeout(tool, rid, scope, branch, following):
+def verified_timeout(tool, params, rid, scope, branch, following):
     """A transport timeout needs a complete, consistent result before any new write."""
     pid = total = ids = None
     for name, args, receipt in following:
@@ -794,7 +797,12 @@ def verified_timeout(tool, rid, scope, branch, following):
                 ):
                     return False
                 continue
-            if not lookup_matches(args, receipt, scope, branch, tool, pid, rid):
+            if not (
+                lookup_matches(args, receipt, scope, branch, tool, pid, rid)
+                and steps_match(tool, params, receipt)
+                and not receipt.get("journalReplay")
+                and receipt.get("receiptSource") != "journal"
+            ):
                 return False
             if status == "PendingInGame":
                 if not (
@@ -810,7 +818,7 @@ def verified_timeout(tool, rid, scope, branch, following):
                     return False
                 ids = current
                 continue
-            return wholly_applied(receipt) and (
+            return resolved_timeout(tool, params, receipt) and (
                 ids is None or ids == [s.get("stepId") for s in receipt["steps"]]
             )
         if (
@@ -841,31 +849,6 @@ def pending_lookup(query, reply, scope, branch, tool, pid, rid):
         and not reply.get("staleReason")
         and not reply.get("steps")
         and not reply.get("completedSteps")
-    )
-
-
-def confirmed_steps(result):
-    """Pending and applied proposals must account for every step of the batch."""
-    steps = result.get("steps")
-    return (
-        distinct_steps(steps)
-        and type(result.get("totalSteps")) is int
-        and type(result.get("completedSteps")) is int
-        and result.get("totalSteps") == result.get("completedSteps") == len(steps)
-        and result.get("firstFailedStep") is None
-        and all(
-            isinstance(step, dict)
-            and (
-                step.get("status") == "Applied"
-                or (
-                    step.get("status") == "PendingInGame"
-                    and step.get("submittedToGame") is True
-                )
-            )
-            for step in steps
-        )
-        and (result.get("status") == "PendingInGame")
-        == any(step["status"] == "PendingInGame" for step in steps)
     )
 
 
@@ -906,11 +889,7 @@ def verify_completed_writes(messages, request, branch, final_branch):
             and not schema_refusal(tool, args, result)
         ):
             require(
-                playback
-                and status == "Applied"
-                and result.get("submitted") is True
-                and "panelClosed=True" in str(result.get("readbackBefore"))
-                and (result.get("matchDayFlow") or {}).get("isPanelOpen") is False,
+                playback and verified_panel_close(result, branch),
                 "战术面板可能已提交，须核实关闭结果和实际战术，禁止重发。",
             )
         panel = (
@@ -922,6 +901,12 @@ def verify_completed_writes(messages, request, branch, final_branch):
             isinstance(panel, dict)
             and result.get("ok") is True
             and not result.get("transient")
+            and not result.get("journalReplay")
+            and not result.get("flowStateNeedsRefresh")
+            and not result.get("cached")
+            and result.get("saveBranchKey", branch)
+            == panel.get("saveBranchKey", branch)
+            == branch
             and result.get("receiptSource") not in ("cached", "journal")
             and type(panel.get("isPanelOpen")) is bool
         ):
@@ -943,21 +928,49 @@ def verify_completed_writes(messages, request, branch, final_branch):
             and isinstance(pid, str)
             and pid in observed
         ):
-            owner, key, original, ids = observed[pid]
+            owner, key, original, ids, params = observed[pid]
             require(
                 lookup_matches(args, result, scope, original, owner, pid, key)
                 and distinct_steps(result.get("steps"))
                 and ids == [step.get("stepId") for step in result["steps"]]
+                and steps_match(owner, params, result)
                 and (
                     status == "Unverified"
                     or (result.get("ok") is True and confirmed_steps(result))
                 ),
                 f"{owner} 复查与原提案或步骤不一致。",
             )
+        if tool in ("confirm_proposal", "cancel_proposal") and status == "Processing":
+            # GameToolSession.Show(active) echoes the existing operation. This
+            # does not prove a second submission, a cancellation, or a result.
+            require(
+                isinstance(pid, str)
+                and pid in pending
+                and args.get("proposal_id") == pid
+                and (
+                    tool == "cancel_proposal"
+                    and set(args) == {"proposal_id"}
+                    or tool == "confirm_proposal"
+                    and type(args.get("preview_version")) is int
+                    and args["preview_version"] == 1
+                    and args.keys()
+                    <= {"proposal_id", "preview_version", "queue_if_busy"}
+                ),
+                "提案控制回执与当前提案不符。",
+            )
+            name, rid, original, total, _ = pending[pid]
+            require(
+                pending_lookup(
+                    {"proposal_id": pid}, result, scope, original, name, pid, rid
+                )
+                and (total is None or total == result.get("totalSteps")),
+                "提案控制没有返回原请求的处理中状态。",
+            )
+            continue
         if tool == "check_proposal":
             if not isinstance(pid, str) or pid not in pending:
                 continue
-            name, rid, original, total = pending[pid]
+            name, rid, original, total, params = pending[pid]
             if status in ("Processing", "Queued"):
                 require(
                     pending_lookup(args, result, scope, original, name, pid, rid)
@@ -967,6 +980,8 @@ def verify_completed_writes(messages, request, branch, final_branch):
                 continue
             require(
                 lookup_matches(args, result, scope, original, name, pid, rid)
+                and not result.get("journalReplay")
+                and result.get("receiptSource") != "journal"
                 and status
                 in (
                     "Applied",
@@ -983,6 +998,7 @@ def verify_completed_writes(messages, request, branch, final_branch):
                     status not in ("Applied", "PendingInGame")
                     or (
                         confirmed_steps(result)
+                        and steps_match(name, params, result)
                         and (total is None or total == result.get("totalSteps"))
                     )
                 ),
@@ -996,10 +1012,15 @@ def verify_completed_writes(messages, request, branch, final_branch):
                     rid,
                     original,
                     [step.get("stepId") for step in result["steps"]],
+                    params,
                 )
             del pending[pid]
             continue
         if tool == "manage_save_game" and args.get("operation") == "save":
+            require(
+                direct_matches(tool, args, result, final_branch),
+                "正式保存的工具、分支或来源不符。",
+            )
             require(not pending, "正式保存时还有未取得执行结果的提案。")
             if scope and "request_id" in args:
                 key = scoped_request(scope, args)
@@ -1033,7 +1054,9 @@ def verify_completed_writes(messages, request, branch, final_branch):
             require(
                 index < last_save
                 and rid not in requests
-                and verified_timeout(tool, rid, scope, branch, actions[index + 1 :]),
+                and verified_timeout(
+                    tool, args, rid, scope, branch, actions[index + 1 :]
+                ),
                 f"{tool} 超时且未核实全部步骤，须查原请求。",
             )
             requests[rid] = (tool, args)
@@ -1103,6 +1126,12 @@ def verify_completed_writes(messages, request, branch, final_branch):
                 and isinstance(pid, str)
                 and pid
                 and pid not in pending
+                and pid not in observed
+                and wait_hint(result, scope, pid, rid)
+                and not result.get("steps")
+                and not result.get("completedSteps")
+                and not result.get("submitted")
+                and not result.get("submittedToGame")
                 and rid
                 and rid == recorded
                 and result.get("ok") is True
@@ -1114,7 +1143,7 @@ def verify_completed_writes(messages, request, branch, final_branch):
                 total is None or (type(total) is int and total > 0),
                 f"{tool} 提案步骤数无效。",
             )
-            pending[pid] = (tool, rid, actual, total)
+            pending[pid] = (tool, rid, actual, total, args)
         require(
             status
             in (
@@ -1165,13 +1194,24 @@ def verify_completed_writes(messages, request, branch, final_branch):
                 recorded,
                 actual,
                 [step.get("stepId") for step in result["steps"]],
+                args,
             )
             require(
                 observed.setdefault(pid, evidence) == evidence,
                 "同一提案出现不一致的步骤。",
             )
         if proposal and status in ("Applied", "PendingInGame"):
-            require(confirmed_steps(result), f"{tool} 提案步骤不完整或未提交。")
+            require(
+                confirmed_steps(result) and steps_match(tool, args, result),
+                f"{tool} 提案步骤与原请求不符或未提交。",
+            )
+        if not proposal and status in ("Applied", "PendingInGame", "Unverified"):
+            require(
+                direct_matches(
+                    tool, args, result, actual or branch, final_branch=final_branch
+                ),
+                f"{tool} 原生回执与请求、分支或外层状态不一致。",
+            )
         if status == "PendingInGame":
             require(
                 result.get("submitted") is not False,

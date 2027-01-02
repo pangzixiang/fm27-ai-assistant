@@ -1,10 +1,10 @@
-"""Verify an unsubmitted kickoff during a transient loss of the save binding."""
+"""Cross-check native match flow, tactics and injury receipts."""
 
 import re
 from collections import Counter
 from datetime import date
 
-from dispatch_receipts import scoped_request
+from dispatch_receipts import direct_matches, scoped_request
 
 CONTROL = "control_match_flow"
 TRANSITION = "KickoffTransition"
@@ -32,10 +32,24 @@ def _require(condition):
         raise ValueError("Incomplete match handover")
 
 
+def _opening_args(args):
+    # Full auto inserts pause_on_start=true. MCP clients can also send the
+    # documented defaults for close_panel and reset_tweaks on other actions.
+    return (
+        args.keys()
+        <= {"action", "request_id", "pause_on_start", "confirm_changes", "scope"}
+        and args.get("pause_on_start", True) is True
+        and args.get("confirm_changes", True) is True
+        and args.get("scope", "all") == "all"
+    )
+
+
 def _read(reply):
     _require(
         reply["ok"] is True
         and not reply.get("transient")
+        and not reply.get("flowStateNeedsRefresh")
+        and not reply.get("cached")
         and not reply.get("journalReplay")
         and "status" not in reply
         and not (reply.keys() & WRITE_FIELDS)
@@ -45,15 +59,25 @@ def _read(reply):
 def _execution(call, scope, branch, uses, *, refused=False):
     tool, args, reply = call
     key = scoped_request(scope, args)
-    allowed = (branch, "no-save") if refused else (branch,)
     _require(
         key
         and uses[key] == 1
         and reply["requestId"] == key
-        and reply["requestTool"] == tool
-        and reply["receiptSource"] == "execution"
-        and reply["canRecheck"] is False
-        and reply["requestSaveBranchKey"] in allowed
+        and (REQUEST | {"canRecheck"}) <= reply.keys()
+        and (refused or reply["readbackUnsupported"] is False)
+    )
+    _executed(reply, tool, branch, refused)
+    return reply
+
+
+def _executed(reply, tool, branch, refused=False):
+    # Embedded game results and older MCP wrappers omit request annotations.
+    allowed = (branch, "no-save") if refused else (branch,)
+    _require(
+        reply.get("requestTool", tool) == tool
+        and reply.get("receiptSource", "execution") == "execution"
+        and reply.get("canRecheck", False) is False
+        and reply.get("requestSaveBranchKey", branch) in allowed
         and reply.get("saveBranchKey", branch) == branch
         and not reply.get("requiresRefreshAndRegenerate")
         and not reply.get("staleReason")
@@ -63,21 +87,22 @@ def _execution(call, scope, branch, uses, *, refused=False):
         and not (reply.keys() & PROPOSAL)
         and not reply.get("journalReplay")
         and not reply.get("transient")
+        and not reply.get("flowStateNeedsRefresh")
+        and not reply.get("cached")
     )
     if not refused:
-        _require(reply["readbackUnsupported"] is False and "reason" not in reply)
+        _require(
+            reply.get("readbackUnsupported", False) is False
+            and reply.get("verification") in (None, "applied")
+            and "reason" not in reply
+        )
         if tool != CONTROL:
             _require("result" not in reply)
-    return reply
 
 
 def _refusal(call, scope, branch, uses):
     tool, args, _ = call
-    _require(
-        tool == CONTROL
-        and args.keys() == {"request_id", "action"}
-        and args["action"] == "kick_off"
-    )
+    _require(tool == CONTROL and _opening_args(args) and args["action"] == "kick_off")
     reply = _execution(call, scope, branch, uses, refused=True)
     # GameToolCatalog returns this before invoking the executor. A missing save
     # binding alone says nothing about submission.
@@ -86,6 +111,7 @@ def _refusal(call, scope, branch, uses):
         and reply["phase"] == reply["readiness"] == TRANSITION
         and reply["nextAction"] == "get_match_day_flow"
         and not (reply.keys() & OUTCOMES)
+        and reply.get("verification") in (None, "notApplied")
         and not reply.get("readbackUnsupported")
     )
     if "recovery" in reply:
@@ -124,26 +150,197 @@ def _flow(flow, branch, *, live):
     return day, club, opponent
 
 
+def _control_result(reply, branch):
+    # FinishCall promotes status and submission flags but leaves native
+    # readback text inside result. Contradictory copies cannot prove a click.
+    result = reply["result"]
+    _executed(result, CONTROL, branch)
+    _require(
+        result.get("flowState") is None
+        and reply.get("flowState") is None
+        and result.get("requestId", reply.get("requestId")) == reply.get("requestId")
+        and ("readbackUnsupported" in result) == ("readbackUnsupported" in reply)
+        and all(
+            reply[key] == result.get(key)
+            for key in ("readbackBefore", "readbackAfter", "teamSubmitted")
+            if key in reply
+        )
+    )
+    return result
+
+
 def _applied(call, scope, branch, uses):
     reply = _execution(call, scope, branch, uses)
-    result = reply["result"]
-    _require(
-        result["ok"] is True
-        and result["submitted"] is True
-        and result["status"] == "Applied"
-        and result["readbackUnsupported"] is False
-        and not (result.keys() & PROPOSAL)
-        and "reason" not in result
-        and not result.get("journalReplay")
-        and result.get("requestTool", CONTROL) == CONTROL
-        and result.get("receiptSource", "execution") == "execution"
-        and not result.get("transient")
-        and result.get("requestSaveBranchKey", branch)
-        == result.get("saveBranchKey", branch)
-        == branch
-        and result.get("requestId", reply["requestId"]) == reply["requestId"]
+    return reply["matchDayFlow"], _control_result(reply, branch)
+
+
+def verified_panel_close(reply, branch=None):
+    """Require the native confirmation and playback readback, even on older MCPs."""
+    try:
+        if branch is None:
+            branch = reply.get("requestSaveBranchKey")
+        # Old wrappers provided either no request metadata or just ID + branch.
+        # The caller also matches these fields against the original arguments.
+        fields = REQUEST | {"canRecheck"}
+        present = fields.intersection(reply)
+        if present:
+            _require(
+                branch
+                and reply["requestId"]
+                and (
+                    present == {"requestId", "requestSaveBranchKey"}
+                    or present == fields
+                    and reply["readbackUnsupported"] is False
+                )
+            )
+        _require(branch != "no-save")
+        _executed(reply, CONTROL, branch)
+        panel = reply["matchDayFlow"]
+        result = _control_result(reply, branch)
+        return (
+            panel["isDuringMatch"] is True
+            and type(panel["isPaused"]) is bool
+            and panel.get("saveBranchKey", branch) == branch
+            and panel["isPanelOpen"] is False
+            and not panel.get("panelCloseAvailable")
+            and not panel.get("activeDialog")
+            and re.fullmatch(
+                r"\w+ \(paused=(?:True|False), panelClosed=True\)",
+                result["readbackBefore"],
+            )
+            is not None
+            and result["readbackAfter"]
+            == f"{panel['phase']} (paused={panel['isPaused']})"
+        )
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def _injury_observation(evidence, start, target, stage):
+    """Validate native substitution evidence at the paused injury stoppage."""
+    slot, off, on = target
+    source = "tacticsTableBeforeChange" if stage == "stagedInTactics" else "binding"
+    return (
+        isinstance(evidence, dict)
+        and evidence.get("matchId") == start["matchId"]
+        and evidence.get("stage") == stage
+        and evidence.get("source") == source
+        and evidence.get("hasLiveLineupReadback") is True
+        and all(
+            type(evidence.get(field)) is int and evidence[field] == expected
+            for field, expected in (
+                ("slotIndex", slot),
+                ("outgoingPlayerId", off),
+                ("incomingPlayerId", on),
+                ("minute", start["minute"]),
+                ("subsRemaining", start["subsRemaining"]),
+                ("stoppagesRemaining", start["substitutionStoppagesRemaining"]),
+            )
+        )
     )
-    return reply["matchDayFlow"], result
+
+
+def verified_injury_steps(entries, panel, branch, start, target):
+    """Check the two pending drafts and the lost original against one forced exit.
+
+    The caller separately proves both proposal identities, the injury dialog,
+    the vacant position and the actual XI before and after the change.
+    """
+    if not start.get("matchId"):
+        return False
+    for tool, args, reply, _ in entries + ([panel] if panel else []):
+        if tool in (CONTROL, "respond_dialog") and not direct_matches(
+            tool, args, reply, branch
+        ):
+            return False
+        check = tool == "check_proposal"
+        expected = "propose_match_substitution" if check else tool
+        for layer in (
+            reply,
+            reply.get("result"),
+            reply.get("data"),
+            reply.get("liveState"),
+            reply.get("flowState"),
+            reply.get("matchDayFlow"),
+        ):
+            if layer is None:
+                continue
+            if (
+                not isinstance(layer, dict)
+                or layer.get("saveBranchKey", branch) != branch
+                or layer.get("requestSaveBranchKey", branch) != branch
+                or layer.get("requestTool", expected) != expected
+                or layer.get("matchId", start["matchId"]) != start["matchId"]
+                or layer.get("journalReplay")
+                or layer.get("receiptSource") == "journal"
+                or (
+                    not check
+                    and (
+                        layer.get("cached")
+                        or layer.get("receiptSource", "execution") != "execution"
+                    )
+                )
+                or layer.get("staleReason")
+                or layer.get("transient")
+                or layer.get("flowStateNeedsRefresh")
+            ):
+                return False
+
+    slot, off, on = target
+    pending = f"#{on}（待生效）"
+    checks = [reply for tool, _, reply, _ in entries if tool == "check_proposal"]
+    if len(checks) != 3:
+        return False
+    steps = [reply["steps"][0] for reply in checks]
+    # Rechecking a draft may change its current status, never its initial readback.
+    if any(
+        steps[0][field] != steps[1].get(field)
+        for field in ("readbackBefore", "initialReadbackAfter", "initialEvidence")
+        if field in steps[0]
+    ):
+        return False
+    # Older builds had only the two native ID strings. Once evidence exists
+    # every check must identify both players, the slot and the same fixture.
+    native = any(
+        "kind" in s
+        or s.get("evidence") is not None
+        or s.get("initialEvidence") is not None
+        for s in steps
+    )
+    for step in steps:
+        lost = step["status"] == "Unverified"
+        if (
+            (native and step.get("kind") != "MakeMatchSubstitution")
+            or step.get("alreadyConfigured")
+            or step.get("verification") == "notApplied"
+            or step.get("readbackUnsupported")
+            or step.get("readbackAfter") != (None if lost else pending)
+        ):
+            return False
+        if native and not _injury_observation(
+            step.get("evidence"), start, target, "unknown" if lost else "pendingInMatch"
+        ):
+            return False
+        initial = step.get("initialEvidence")
+        staged = isinstance(initial, dict) and initial.get("stage") == "stagedInTactics"
+        if initial is not None and not _injury_observation(
+            initial, start, target, "stagedInTactics" if staged else "pendingInMatch"
+        ):
+            return False
+        if staged:
+            # The tactics table returns names before the binding recheck.
+            # The compressed ten-man lineup may show another player in this slot.
+            if step.get("readbackBefore") != start["lineup"][slot][1] or not any(
+                row[0] == on and row[1] == step.get("initialReadbackAfter")
+                for row in start["bench"]
+            ):
+                return False
+        elif (
+            step.get("readbackBefore") != f"#{off}"
+            or step.get("initialReadbackAfter", pending) != pending
+        ):
+            return False
+    return True
 
 
 def _lineup(submit, answer, scope, branch, uses):
@@ -151,7 +348,7 @@ def _lineup(submit, answer, scope, branch, uses):
     _require(
         submit[0] == CONTROL
         and submit[1]["action"] == "submit_team"
-        and submit[1].keys() <= {"action", "request_id", "confirm_changes"}
+        and _opening_args(submit[1])
         and answer[0] == "respond_dialog"
         and answer[1].keys() <= DIALOG_ARGS
     )
@@ -162,6 +359,10 @@ def _lineup(submit, answer, scope, branch, uses):
     method = answer[1]["action"], answer[1].get("button_label")
     _require(
         panel["phase"] == "PreMatchLineup"
+        and panel.get("saveBranchKey", branch) == branch
+        and result.get("teamSubmitted", False) is False
+        and not panel.get("isPanelOpen")
+        and not panel.get("panelCloseAvailable")
         and panel["isMatchDay"] is True
         and panel["isDuringMatch"] is False
         and panel["availableFlowActions"] == ["respond_dialog"]
@@ -192,6 +393,7 @@ def _panel(panel, score):
         and panel["isPaused"] is True
         and not panel.get("activeDialog")
         and panel["isPanelOpen"] is False
+        and not panel.get("panelCloseAvailable")
         and panel["score"] == score
         and type(panel["minute"]) is int
         and panel["minute"] in (0, 1)
@@ -261,6 +463,7 @@ def _separate(calls, serial, branch, club, day, epoch, *, before):
             result.get("ok") is True
             and result.get("transient") is False
             and result.get("stateEpoch") == epoch
+            and result.get("saveBranchKey", branch) == branch
             and flow.get("stage") == "Daily"
             and flow.get("isLoaded") is True
             and flow.get("isDuringMatch") is False
@@ -339,12 +542,7 @@ def _verify(actions, serial, index, last_save, scope, branch):
             ready = phase == READY
             revision, stage = updated, phase
             continue
-        _require(
-            name == CONTROL
-            and args.keys() == {"action", "request_id"}
-            and epoch
-            and stage != HALF
-        )
+        _require(name == CONTROL and _opening_args(args) and epoch and stage != HALF)
         panel, result = _applied(actions[n], scope, branch, uses)
         phase = _panel(panel, score)
         _require(

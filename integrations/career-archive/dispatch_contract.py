@@ -4,7 +4,14 @@ from datetime import date
 from itertools import pairwise
 
 from dispatch_proof import no_submission_flags, unpack
-from dispatch_receipts import lookup_matches, scoped_request, wait_hint, wholly_applied
+from dispatch_receipts import (
+    direct_matches,
+    lookup_matches,
+    scoped_request,
+    steps_match,
+    wait_hint,
+    wholly_applied,
+)
 
 OFFER = "propose_contract_offer"
 PANEL = "get_transfers_and_contracts"
@@ -99,8 +106,10 @@ def panel(entry, branch, player, name, *, promises=False):
         and type(data.get("playerId")) is int
         and data["playerId"] == player
         and data.get("playerName") == name
-        and not data.get("staffId")
+        and data.get("staffId") is None
         and not data.get("staffName")
+        and not data.get("staffRole")
+        and not data.get("note")
         and data.get("stage") == ("Promises" if promises else "Terms")
         and data.get("submittedToGame") is False
         and data.get("availableLengthYears") == []
@@ -111,6 +120,7 @@ def panel(entry, branch, player, name, *, promises=False):
                 "contractLength",
                 "pendingInboxMessageId",
                 "lastProposalId",
+                "lastProposalOperation",
             )
         )
         and data.get("availableActions")
@@ -132,6 +142,8 @@ def promise_page(pages, branch, name, playing_time):
         items = data.get("items")
         if not (
             args.get("section") == "text"
+            and args.keys() <= {"section", "offset", "limit"}
+            and type(args.get("offset", 0)) is int
             and args.get("offset", 0) == len(texts)
             and data.get("activeScreen") == "Portal"
             and data.get("scope") == "screen"
@@ -152,6 +164,7 @@ def promise_page(pages, branch, name, playing_time):
         and {"合同谈判", name, "承诺", "增加承诺", "附加承诺", "建议约定", "取消协商"}
         <= set(texts)
         and not {"推荐条款", "确认协议", "提交报价", "合同期限"} & set(texts)
+        and all(texts.count(t) == 1 for t in ("建议约定", "出场时间", "球员报告"))
         and ("出场时间", playing_time) in pairwise(texts)
         and ("球员报告", name) in pairwise(texts)
     )
@@ -164,23 +177,38 @@ def contract_step(start, check, actions, op, stage, player, name):
     rid = scoped_request(actions.scope, args)
     sent = op != "submit_offer"
     final = op == "finalize"
+    fields = {
+        "request_id",
+        "title",
+        "operation",
+        "rationale",
+        "player_id",
+        "player_name",
+    }
+    if not sent:
+        fields.update(("wage", "length_years"))
+    elif not final:
+        fields.add("playing_time")
     if not (
         rid
         and args.get("operation") == op
-        and args.get("title")
+        and args.keys() <= fields
+        and isinstance(args.get("title"), str)
+        and args["title"].strip()
+        and type(args.get("player_id", player)) is int
         and args.get("player_id", player) == player
         and args.get("player_name", name) == name
-        and "staff_id" not in args
-        and "staff_name" not in args
         and wait.get("ok") is True
         and wait.get("status") == "Processing"
         and wait.get("requestId") == rid
         and wait.get("saveBranchKey") == actions.branch
         and wait.get("requestSaveBranchKey", actions.branch) == actions.branch
         and wait.get("requestTool", OFFER) == OFFER
+        and not wait.get("staleReason")
         and not wait.get("steps")
-        and not wait.get("completedSteps")
-        and not wait.get("firstFailedStep")
+        and type(wait.get("completedSteps", 0)) is int
+        and wait.get("completedSteps", 0) == 0
+        and wait.get("firstFailedStep") is None
         and no_submission_flags(wait)
         and wait_hint(wait, actions.scope, pid, rid)
         and lookup_matches(
@@ -194,17 +222,21 @@ def contract_step(start, check, actions, op, stage, player, name):
         and type(result.get("completedSteps")) is int
         and result["completedSteps"] == int(sent)
         and result.get("ok") is sent
-        and result.get("firstFailedStep") == (None if sent else 1)
+        and (
+            result.get("firstFailedStep") is None
+            if sent
+            else type(result.get("firstFailedStep")) is int
+            and result["firstFailedStep"] == 1
+        )
         and result.get("status") == ("Applied" if sent else "Unverified")
-        and isinstance(result.get("steps"), list)
+        and steps_match(OFFER, args, result)
         and len(result["steps"]) == 1
     ):
         return
     step = result["steps"][0]
     evidence = step.get("evidence")
     if not (
-        step.get("kind") == "ManageContractOffer"
-        and step.get("title") == args["title"]
+        step.get("title") == args["title"]
         and step.get("status") == result["status"]
         and step.get("submitted", sent) is sent
         and result.get("submitted", sent) is sent
@@ -212,39 +244,55 @@ def contract_step(start, check, actions, op, stage, player, name):
         and step.get("submittedToGame") is sent
         and step.get("readbackUnsupported") is (not sent)
         and step.get("readbackAfter") == stage
-        and isinstance(step.get("stepId"), str)
-        and step["stepId"].strip()
-        and not step.get("alreadyConfigured")
-        and not any(
-            step.get(k)
+        and step.get("readbackBefore") is None
+        and step.get("verification") is None
+        and step.get("nextAction") == (None if sent else PANEL)
+        and "stepId" in step
+        and step.get("alreadyConfigured") is (False if final else None)
+        and all(
+            step.get(k) is None
             for k in ("initialEvidence", "initialMessage", "initialReadbackAfter")
         )
         and isinstance(evidence, dict)
         and evidence.get("operation") == op
-        and evidence.get("requestedPlayerId")
-        == evidence.get("observedPlayerId")
-        == player
+        and all(
+            type(evidence.get(k)) is int and evidence[k] == player
+            for k in ("requestedPlayerId", "observedPlayerId")
+        )
         and evidence.get("stage") == stage
         and evidence.get("offerSubmitted") is final
         and all(
             evidence.get(k) is None
-            for k in ("dialogKey", "reason", "requestedStaffId", "observedStaffId")
+            for k in (
+                "dialogKey",
+                "reason",
+                "requestedStaffId",
+                "observedStaffId",
+                "termsMatch",
+            )
         )
     ):
         return
     if sent:
-        if wholly_applied(result) and (
-            not final or step.get("alreadyConfigured") is False
+        if (
+            wholly_applied(result)
+            and result.get("nextAction") is None
+            and result.get("recovery") is None
+            and result.get("summary") in (None, "已全部应用并回读确认（共 1 项）。")
         ):
             return step
     elif (
         all(type(args.get(k)) is int and args[k] > 0 for k in ("wage", "length_years"))
         and no_submission_flags(result)
         and no_submission_flags(step)
-        and result["timing"].get("submitMs") == 0
+        and type(result["timing"].get("submitMs")) is int
+        and result["timing"]["submitMs"] == 0
         and step.get("message") == NOT_SENT
+        and result.get("nextAction", FLOW) == FLOW
         and result.get("recovery", {}).get("resubmit") is False
-        and step.get("nextAction") == PANEL
+        and result["recovery"].get("code", "verify_in_game") == "verify_in_game"
+        and result["recovery"].get("tool", FLOW) == FLOW
+        and result["recovery"].get("arguments", {}) == {}
         and result.get("summary")
         == f"「{args['title']}」未核实，未提交报价。{NOT_SENT}"
     ):
@@ -256,33 +304,50 @@ def agreed_promises(chat, answer, actions):
     args, result, _ = answer
     key = current.get("conversationKey")
     rid = scoped_request(actions.scope, args)
+    ended = "Submitted 'reply'; conversation ended."
     return (
         current.get("isActive") is True
         and current.get("conversationType") == "PlayerChat"
-        and key
+        and isinstance(key, str)
+        and key.strip()
+        and not current.get("speaker")
+        and not current.get("promptText")
+        and type(current["options"][0].get("index")) is int
         and current["options"][0].get("isEnabled") is True
         and current.get("options")
         == [{"index": 0, "text": "建议约定", "isEnabled": True}]
+        and args.keys()
+        == {"action", "expected_conversation_key", "option_index", "request_id"}
         and args.get("action") == "reply"
         and args.get("expected_conversation_key") == key
         and type(args.get("option_index")) is int
         and args["option_index"] == 0
         and rid
+        and direct_matches(REPLY, args, result, actions.branch)
         and result.get("requestId") == rid
         and result.get("requestTool") == REPLY
         and result.get("requestSaveBranchKey") == actions.branch
-        and result.get("saveBranchKey", actions.branch) == actions.branch
         and result.get("receiptSource") == "execution"
         and result.get("canRecheck") is False
         and all(
             layer.get("ok") is True
             and layer.get("status") == "Applied"
             and layer.get("submitted") is True
+            and layer.get("submittedToGame", True) is True
             and layer.get("readbackUnsupported") is False
+            and layer.get("receiptSource", "execution") == "execution"
+            and not layer.get("journalReplay")
+            and not layer.get("error")
+            and layer.get("canRecheck", False) is False
+            and layer.get("readbackBefore") in (None, "")
+            and layer.get("readbackAfter", "ConversationEnded") == "ConversationEnded"
+            and layer.get("message", ended) == ended
             for layer in (result, result.get("result"))
         )
         and result["result"].get("readbackAfter") == "ConversationEnded"
         and result.get("conversation", {}).get("isActive") is False
+        and result["conversation"].get("conversationType", "None") == "None"
+        and result["conversation"].get("options", []) == []
     )
 
 
@@ -315,7 +380,9 @@ def same_day(entries, branch):
             and not flow.get("activeDialog")
             and flow.get("canContinue") is done
             and flow.get("continueState") == ("CanContinue" if done else "NeedAction")
-            and flow.get("mustRespondCount") == int(not done)
+            and type(flow.get("mustRespondCount")) is int
+            and flow["mustRespondCount"] == int(not done)
+            and flow.get("activeScreen", "Portal") == "Portal"
             and [b.get("kind") for b in flow.get("blockers")]
             == (
                 []
@@ -379,14 +446,15 @@ def recovery(entries, actions):
     playing = promise[0].get("playing_time")
     prefix = f"Confirmed promises for '{name}' via '确定承诺 -> 合同谈判' (playing_time='{playing}'). Stage is now 'ReadyToFinalize'; wage="
     wage, sep, rest = accepted["message"].removeprefix(prefix).partition(", length=")
-    length = rest.partition(", agent=")[0]
+    length, agent, _ = rest.partition(", agent=")
     if not (
         playing
         and current["playingTime"] == playing + " (推荐)"
         and accepted["message"].startswith(prefix)
         and sep
-        and wage
-        and length
+        and wage.strip()
+        and agent
+        and length.strip()
         and submitted["message"].startswith(
             f"Contract offer finalized and submitted to '{name}' via '确认协议' (wage={wage}; length={length}; agent="
         )

@@ -11,7 +11,14 @@ from itertools import pairwise
 from pathlib import Path
 
 from collector import MCP
-from dispatch_receipts import is_direct_write, lookup_key_matches, scoped_request
+from dispatch_receipts import (
+    confirmed_steps,
+    direct_matches,
+    is_direct_write,
+    lookup_key_matches,
+    scoped_request,
+    steps_match,
+)
 from dispatch_staff import staff_exit, staff_rejection
 
 PROFILE = Path("/profile")
@@ -635,6 +642,8 @@ def verify_continued_writes(segments, request, branch, filename):
     scope = request[-32:]
     seen, requests, proposals = set(), set(), {}
     sealed = set()
+    owners = {}
+    observations = {}
     origin = declined = last_policy = None
     authorized = False
     revision = pending = waiting = None
@@ -755,6 +764,8 @@ def verify_continued_writes(segments, request, branch, filename):
                 # invalidate the earlier checkpoint even if the game date is unchanged.
                 require(listed and index > saved_at, error)
                 saved_at, listed = None, False
+            if is_direct_write(name, args):
+                require(direct_matches(name, args, result, branch), error)
             if name == "wait_for_match_event":
                 require(not pending and not waiting, error)
                 continue
@@ -835,6 +846,7 @@ def verify_continued_writes(segments, request, branch, filename):
                     if declined:
                         require(result.get("status") == "Processing", error)
                     proposals[pid] = rid
+                    owners[pid] = (name, args, result.get("totalSteps"))
                 elif name == "advance_game" and timed_advance(result):
                     waiting = pending_target(
                         args, result, branch, last_policy.get("stateEpoch")
@@ -867,13 +879,62 @@ def verify_continued_writes(segments, request, branch, filename):
                         saved_at = index
                     continue
             require(not pending or pending == pid, error)
+            tool, params, total = owners[pid]
+            status = result.get("status")
+            timing = result.get("timing")
             require(
-                result.get("status") in ("Processing", "Applied", "PendingInGame"),
+                status in ("Processing", "Queued", "Applied", "PendingInGame")
+                and result.get("requestTool", tool) == tool
+                and (
+                    timing is None
+                    or (
+                        isinstance(timing, dict)
+                        and timing.get("name") == tool
+                        and timing.get("proposalId") == pid
+                    )
+                )
+                and not result.get("journalReplay")
+                and result.get("receiptSource") != "journal"
+                and not result.get("staleReason")
+                and not result.get("requiresRefreshAndRegenerate")
+                and (
+                    total is None
+                    or (
+                        type(total) is int
+                        and total > 0
+                        and result.get("totalSteps") == total
+                    )
+                ),
                 error,
             )
-            if result["status"] != "Processing":
+            if status in ("Applied", "PendingInGame"):
+                # The first protocol did not include step metadata. When announced
+                # or observed, every later check must preserve the ordered identity.
+                if (
+                    total is not None
+                    or pid in observations
+                    or any(
+                        k in result
+                        for k in ("steps", "completedSteps", "totalSteps", "timing")
+                    )
+                ):
+                    require(
+                        confirmed_steps(result) and steps_match(tool, params, result),
+                        error,
+                    )
+                    ids = tuple(
+                        (step.get("stepId"), step.get("kind"))
+                        for step in result["steps"]
+                    )
+                    require(observations.setdefault(pid, ids) == ids, error)
                 pending = origin = None
                 continue
+            require(
+                not result.get("steps")
+                and not result.get("completedSteps")
+                and no_submission_flags(result),
+                error,
+            )
             if name != "check_proposal":
                 pending = pid
                 origin = name, args
@@ -1157,6 +1218,9 @@ def verify_round(job, live, evidence, filename):
                 item.get("ok") is True
                 and item.get("status") == "Applied"
                 and provenance
+                and direct_matches(
+                    "manage_save_game", {"operation": "save"}, item, branch
+                )
                 and branch == new
                 and when == day
                 and flow.get("isDuringMatch") is False

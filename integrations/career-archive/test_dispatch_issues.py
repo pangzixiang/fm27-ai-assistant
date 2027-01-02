@@ -178,6 +178,25 @@ class Reports(unittest.TestCase):
             roster(team)
             roster(team[1:])
 
+    def test_release_recheck_must_not_contradict_native_identity_or_outcome(self):
+        facts = {
+            "requestedPlayerId": 18,
+            "freeAgentVerified": True,
+            "stillInSquad": False,
+        }
+        for key, value in (
+            ("requestedPlayerId", 99),
+            ("stillInSquad", True),
+            ("freeAgentVerified", False),
+            ("activeDialogKey", "new"),
+        ):
+            with self.subTest(key=key):
+                self.released_player(recheck=True)
+                self.change_field(13, "steps.0.evidence", facts)
+                self.assertFalse(missing(self.messages, **self.round_opts))
+                self.change_field(13, f"steps.0.evidence.{key}", value)
+                self.assertTrue(missing(self.messages, **self.round_opts))
+
     def test_no_dialog_after_release_needs_independent_evidence(self):
         self.released_player()
         self.assertFalse(missing(self.messages, **self.round_opts))
@@ -610,6 +629,21 @@ class Reports(unittest.TestCase):
             respond("r07", "previous", chat, index=0)
         respond("r08", "chat", chat)
         respond("r09", "chat", ended, index=2)
+
+    def test_chat_resolution_requires_live_matching_receipts(self):
+        for row, key, value in (
+            (1, "requestTool", "respond_dialog"),
+            (3, "journalReplay", True),
+            (3, "saveBranchKey", "other"),
+            (5, "receiptSource", "cached"),
+            (5, "flowStateNeedsRefresh", True),
+            (5, "result.flowStateNeedsRefresh", True),
+            (5, "readbackAfter", "Still active"),
+        ):
+            with self.subTest(row=row, key=key):
+                self.chat_close()
+                self.change_field(row, key, value)
+                self.assertTrue(missing(self.messages, **self.round_opts))
 
     def test_only_unsubmitted_end_talk_followed_by_the_closing_reply_is_settled(self):
         for read in (True, False):
@@ -1050,22 +1084,38 @@ class Reports(unittest.TestCase):
             "isActive": True,
             "conversationType": "PlayerChat",
             "conversationKey": "q1",
+            "options": [{"index": 0, "isEnabled": True}],
         }
         read("get_active_conversation", chat)
+        result = {"ok": True, "status": "Applied", "submitted": True}
         self.call(
             "respond_conversation",
-            {"request_id": "a3", "action": "reply", "expected_conversation_key": "q1"},
-            receipt("a3", conversation=dict(chat, conversationKey="q2")),
+            {
+                "request_id": "a3",
+                "action": "reply",
+                "expected_conversation_key": "q1",
+                "option_index": 0,
+            },
+            receipt(
+                "a3",
+                conversation=dict(chat, conversationKey="q2"),
+                result=dict(result, readbackAfter=""),
+            ),
         )
         end = receipt(
             "a4",
             conversation={"isActive": False},
-            result={"readbackAfter": "ConversationEnded"},
+            result=dict(result, readbackAfter="ConversationEnded"),
         )
         end.update(answer or {})
         self.call(
             "respond_conversation",
-            {"request_id": "a4", "action": "reply", "expected_conversation_key": "q2"},
+            {
+                "request_id": "a4",
+                "action": "reply",
+                "expected_conversation_key": "q2",
+                "option_index": 0,
+            },
             end,
         )
         clear = dict(base, stage="Daily", mustRespondCount=0, blockers=[])
@@ -1079,6 +1129,41 @@ class Reports(unittest.TestCase):
                 json.loads(row["tool_calls"]) + json.loads(other["tool_calls"])
             )
         return missing(self.messages, **self.round_opts)
+
+    def test_press_recovery_binds_enabled_options_and_both_reply_layers(self):
+        def live():
+            self.press()
+            for row in (13, 15):
+                self.change_field(row, "requestTool", "respond_conversation")
+                self.change_field(row, "receiptSource", "execution")
+
+        live()
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        for row, key, value in (
+            (1, "requestTool", "respond_dialog"),
+            (3, "journalReplay", True),
+            (
+                7,
+                "data.actions",
+                [{"actionId": "出席新闻发布会", "isEnabled": True}] * 2,
+            ),
+            (9, "receiptSource", "cached"),
+            (11, "data.options.0.isEnabled", False),
+            (12, "option_index", 8),
+            (13, "conversation", "broken"),
+            (13, "result.status", "Failed"),
+            (13, "result.readbackAfter", "ConversationEnded"),
+            (13, "result.submitted", False),
+            (14, "expected_conversation_key", "q1"),
+            (15, "requestTool", "respond_dialog"),
+            (15, "result.ok", False),
+            (15, "result", {"readbackAfter": "ConversationEnded"}),
+            (17, "transient", True),
+        ):
+            with self.subTest(row=row, key=key):
+                live()
+                self.change_field(row, key, value)
+                self.assertTrue(missing(self.messages, **self.round_opts))
 
     def test_press_step_closed_by_exact_invitation_and_serial_interview(self):
         self.assertFalse(self.press())
@@ -1231,6 +1316,21 @@ class Reports(unittest.TestCase):
             self.assertTrue(missing(self.messages, **opts))
         self.inbox("a4", success=True)
         self.assertFalse(missing(self.messages, **opts))
+
+    def test_inbox_lookup_cannot_be_cleared_by_replay_or_unstable_flow(self):
+        for key, value in (
+            ("journalReplay", True),
+            ("receiptSource", "cached"),
+            ("flowStateNeedsRefresh", True),
+            ("transient", True),
+            ("result", {"submitted": False}),
+            ("submittedToGame", True),
+        ):
+            with self.subTest(key=key):
+                self.messages.clear()
+                self.inbox("old")
+                self.inbox("new", success=True, result={key: value})
+                self.assertTrue(missing(self.messages, **self.round_opts))
 
     def test_distinct_or_uncertain_inbox_actions_are_never_coalesced(self):
         opts = {"request": "fm27-site-" + "a" * 32, "branch": "main"}
@@ -1578,6 +1678,63 @@ class Reports(unittest.TestCase):
         )
         self.assertTrue(missing(self.messages))
 
+    def test_renewal_lock_does_not_cover_another_player_or_submission(self):
+        from dispatch_proof import RENEWAL_MENU, TRANSFER_LOCK
+
+        tool = "propose_contract_offer"
+        args = {"operation": "start_renewal", "player_id": 42, "player_name": "Lee"}
+        reply = {
+            "status": "Failed",
+            "ok": False,
+            "totalSteps": 1,
+            "completedSteps": 0,
+            "firstFailedStep": 1,
+            "saveBranchKey": "main",
+            "proposalId": "a" * 10,
+            "steps": [
+                {
+                    "kind": "ManageContractOffer",
+                    "status": "Failed",
+                    "submittedToGame": False,
+                    "message": f"{RENEWAL_MENU}'Lee' on 2033-05-29 (CanContinue). {TRANSFER_LOCK}",
+                    "evidence": {
+                        "operation": "start_renewal",
+                        "requestedPlayerId": 42,
+                        "offerSubmitted": None,
+                    },
+                }
+            ],
+        }
+        self.call(tool, args, reply)
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        for key, value in (
+            ("saveBranchKey", "other"),
+            ("ok", True),
+            ("submitted", True),
+            ("totalSteps", True),
+            ("steps.0.kind", "ManageStaffAction"),
+            ("steps.0.evidence.operation", "submit_offer"),
+            ("steps.0.evidence.requestedPlayerId", 43),
+            ("steps.0.evidence.observedPlayerId", 43),
+            ("steps.0.evidence.offerSubmitted", True),
+        ):
+            with self.subTest(key=key):
+                self.messages.clear()
+                self.call(tool, args, reply)
+                self.change_field(1, key, value)
+                self.assertTrue(missing(self.messages, **self.round_opts))
+
+        for player in (None, 42):
+            reply["steps"][0]["evidence"]["requestedPlayerId"] = player
+            for label in ("Lee", "Another"):
+                self.messages.clear()
+                self.call(
+                    tool, {"operation": "start_renewal", "player_name": label}, reply
+                )
+                self.assertEqual(
+                    bool(missing(self.messages, **self.round_opts)), label != "Lee"
+                )
+
     def test_scout_abbreviation_only_clears_after_verified_read_of_same_player(self):
         tool = "manage_shortlist_and_scouting"
         args = {
@@ -1790,6 +1947,79 @@ class Reports(unittest.TestCase):
             with self.subTest(field=field):
                 self.registration()
                 self.change_field(row, field, value)
+                self.assertTrue(missing(self.messages, **self.round_opts))
+
+    def test_native_confirmation_requires_its_dialog_and_exact_full_list(self):
+        def native():
+            self.registration()
+            draft = {
+                "competition": "League",
+                "pageOpen": True,
+                "playerCount": 3,
+                "playerIds": [1, 8, 23],
+                "selectedIds": [1, 23],
+                "registeredPlayersCount": 2,
+                "hasMadeChanges": True,
+                "hasUnconfirmedChanges": True,
+                "allRulesMet": False,
+            }
+            self.change_field(
+                7, "receiptSource", "cached"
+            )  # first query of a completed proposal
+            self.change_field(7, "steps.0.kind", "ManageSquadRegistration")
+            self.change_field(7, "steps.0.readbackUnsupported", True)
+            self.change_field(
+                7,
+                "steps.0.readbackAfter",
+                "draft League [1,23], allRulesMet=False, canConfirm=True, selected=2/3, rules=[pending]",
+            )
+            self.change_field(
+                7,
+                "steps.0.evidence",
+                {
+                    "operation": "confirm",
+                    "before": draft,
+                    "after": draft,
+                    "confirmClicked": True,
+                    "dialogAccepted": False,
+                    "dialogKey": "dialog",
+                },
+            )
+            self.change_field(11, "receiptSource", "execution")
+            self.change_field(11, "readbackUnsupported", False)
+            self.change_field(12, "allow_navigation", True)
+            for key, value in (
+                ("hasMadeChanges", False),
+                ("registeredPlayersCount", 2),
+                ("rules", ["pending"]),
+                ("allRulesMet", False),
+                ("canConfirm", False),
+            ):
+                self.change_field(13, "data." + key, value)
+
+        native()
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        for row, key, value in (
+            (5, "submitted", True),
+            (7, "journalReplay", True),
+            (7, "receiptSource", "journal"),
+            (7, "steps.0.kind", "ManageShirtNumbers"),
+            (7, "steps.0.evidence.dialogKey", "another"),
+            (7, "steps.0.evidence.confirmClicked", False),
+            (7, "steps.0.evidence.dialogAccepted", True),
+            (7, "steps.0.evidence.before.selectedIds", [1, 8]),
+            (7, "steps.0.evidence.after.playerIds", [1, 9, 23]),
+            (9, "transient", True),
+            (11, "receiptSource", "cached"),
+            (11, "flowStateNeedsRefresh", True),
+            (12, "allow_navigation", False),
+            (13, "data.registeredPlayersCount", 1),
+            (13, "data.hasMadeChanges", None),
+            (13, "data.players.1.playerId", 88),
+        ):
+            with self.subTest(row=row, key=key):
+                native()
+                self.change_field(row, key, value)
                 self.assertTrue(missing(self.messages, **self.round_opts))
 
     def test_registration_snapshot_preserves_draft_ids_counts_and_rules(self):
@@ -2187,6 +2417,15 @@ class Reports(unittest.TestCase):
                 self.clean_registration_additions()
                 self.change_field(row, field, value)
                 self.assertTrue(missing(self.messages, **self.round_opts))
+
+    def test_reopened_roster_ids_are_present_on_all_four_snapshots_or_none(self):
+        self.clean_registration_additions()
+        self.assertFalse(missing(self.messages, **self.round_opts))
+        for i, (row, phase) in enumerate(
+            ((5, "before"), (5, "after"), (9, "before"), (9, "after"))
+        ):
+            self.change_field(row, f"steps.0.evidence.{phase}.playerIds", [1, 8, 23])
+            self.assertEqual(bool(missing(self.messages, **self.round_opts)), i != 3)
 
     def test_proving_one_of_two_lists_preserves_the_other_issue_key(self):
         self.clean_registration_additions(paired=False)

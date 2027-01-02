@@ -11,8 +11,11 @@ from datetime import date
 from collector import MCP
 from dispatch_contract import FAULT as CONTRACT_FAULT
 from dispatch_contract import contract_recoveries
+from dispatch_match import verified_injury_steps
 from dispatch_proof import (
+    RENEWAL_MENU,
     Blocked,
+    no_submission_flags,
     original_observation,
     transfer_lock,
     unpack,
@@ -23,6 +26,7 @@ from dispatch_receipts import (
     full_batch_recheck,
     is_direct_write,
     lookup_matches,
+    resolved_timeout,
     same_wait,
     scoped_request,
     wait_hint,
@@ -140,7 +144,7 @@ def report_receipts(db, admission):
     return list(found.values())
 
 
-def agreed_transfer_refusal(tool, op, value):
+def agreed_transfer_refusal(tool, op, value, args, branch):
     """A single verified renewal menu can report a transfer lock as Failed."""
     # A receipt for an earlier turn has no matching proposal in this transcript.
     timing = value.get("timing")
@@ -151,15 +155,109 @@ def agreed_transfer_refusal(tool, op, value):
         and isinstance(timing, dict)
         and timing.get("name") == "propose_contract_offer"
     )
-    return (renewal or historical) and transfer_lock(value)
+    if not (
+        (renewal or historical)
+        and transfer_lock(value)
+        and value.get("ok", False) is False
+        and no_submission_flags(value)
+        and all(
+            type(value[k]) is int
+            for k in ("totalSteps", "completedSteps", "firstFailedStep")
+        )
+        and (
+            not branch
+            or all(
+                value.get(k, branch) == branch
+                for k in ("saveBranchKey", "requestSaveBranchKey")
+            )
+        )
+        and value.get("requestTool", "propose_contract_offer")
+        == "propose_contract_offer"
+        and (
+            timing is None
+            or isinstance(timing, dict)
+            and timing.get("name") == "propose_contract_offer"
+            and timing.get("proposalId", value.get("proposalId"))
+            == value.get("proposalId")
+        )
+    ):
+        return False
+    step = value["steps"][0]
+    if (
+        not no_submission_flags(step)
+        or step.get("kind", "ManageContractOffer") != "ManageContractOffer"
+    ):
+        return False
+    evidence = step.get("evidence")
+    player, label = args.get("player_id"), args.get("player_name")
+    # Older proposals identify the player only in the verified menu text.
+    # Name-only renewals may gain a resolved ID inside the game.
+    if (
+        not historical
+        and (evidence is None or player is None)
+        and label is not None
+        and not (
+            isinstance(label, str)
+            and label.strip()
+            and step["message"].startswith(f"{RENEWAL_MENU}'{label.strip()}' on ")
+        )
+    ):
+        return False
+    if evidence is None:
+        return True
+    if not isinstance(evidence, dict):
+        return False
+    requested = evidence.get("requestedPlayerId")
+    observed = evidence.get("observedPlayerId")
+    return (
+        evidence.get("operation") == "start_renewal"
+        and (
+            evidence.get("offerSubmitted") is None
+            or evidence["offerSubmitted"] is False
+        )
+        and (requested is None or type(requested) is int and requested > 0)
+        and (observed is None or type(observed) is int and observed == requested)
+        and (
+            historical
+            or type(player) is int
+            and player == requested
+            or player is None
+            and label is not None
+        )
+    )
 
 
-def confirms_timeout(branch, tool, query, value, scope):
+def confirms_timeout(branch, tool, params, query, value, scope):
     """A later check may settle a transport timeout, never a reported fault."""
     pid, rid = value.get("proposalId"), value.get("requestId")
     return lookup_matches(
         query, value, scope, branch, tool, pid, rid
-    ) and wholly_applied(value)
+    ) and resolved_timeout(tool, params, value)
+
+
+def live_action(value, tool, branch):
+    """A cached proposal lookup is valid. A replay is not a fresh button press."""
+    return (
+        value.get("requestTool", tool) == tool
+        and value.get("requestSaveBranchKey") == branch
+        and value.get("saveBranchKey", branch) == branch
+        and value.get("receiptSource", "execution") == "execution"
+        and value.get("canRecheck", False) is False
+        and (tool == "respond_conversation" or not value.get("result"))
+        and not any(
+            value.get(k)
+            for k in (
+                "journalReplay",
+                "transient",
+                "flowStateNeedsRefresh",
+                "submittedToGame",
+                "proposalId",
+                "steps",
+                "error",
+                "reopened",
+            )
+        )
+    )
 
 
 def inbox_target(args, value, scope, branch):
@@ -177,13 +275,11 @@ def inbox_target(args, value, scope, branch):
         or not re.fullmatch(r"[1-9][0-9]*", mid)
         or value.get("messageId") != mid
         or args.get("mark_all_read", False) is not False
-        or value.get("requestTool", "respond_inbox_message") != "respond_inbox_message"
-        or value.get("saveBranchKey", branch) != branch
+        or not live_action(value, "respond_inbox_message", branch)
         or not all(isinstance(x, str) and x.strip() for x in (subject, action))
         or not isinstance(flow, dict)
         or flow.get("isLoaded") is not True
         or flow.get("saveBranchKey") != branch
-        or value.get("requestSaveBranchKey") != branch
         or not isinstance(flow.get("currentDate"), str)
         or not flow["currentDate"]
     ):
@@ -402,6 +498,14 @@ def submitted_step(start, check, scope, branch, kind, status):
         and result.get("saveBranchKey") == reply.get("saveBranchKey") == branch
         and result.get("ok") is True
         and result.get("status") in ("Processing", "Queued")
+        and no_submission_flags(result)
+        and not result.get("steps")
+        and not result.get("completedSteps")
+        and not result.get("firstFailedStep")
+        and all(
+            not obj.get("journalReplay") and obj.get("receiptSource") != "journal"
+            for obj in (result, reply)
+        )
         and result.get("requestSaveBranchKey", branch) == branch
         and result.get("requestTool", kind) == kind
         and not result.get("staleReason")
@@ -633,6 +737,16 @@ def release_dialog(trail, observations, actions):
                 and value.get("receiptSource") == "recheck"
                 and not value.get("journalReplay")
                 and value.get("canRecheck") is (status == "PendingInGame")
+            ):
+                return
+            evidence = checked.get("evidence")
+            if evidence is not None and not (
+                isinstance(evidence, dict)
+                and type(evidence.get("requestedPlayerId")) is int
+                and evidence["requestedPlayerId"] == player
+                and evidence.get("freeAgentVerified") is (status == "Applied")
+                and not evidence.get("activeDialogKey")
+                and (status != "Applied" or evidence.get("stillInSquad") is False)
             ):
                 return
             if checked == step and not applied:
@@ -893,17 +1007,46 @@ def recovered_training_focus(trail, final, scope, branch):
 
 
 def registration_step(start, check, scope, branch, status):
-    if start[1].get("section") == "registration":
-        return submitted_step(start, check, scope, branch, REGISTRATION, status)
+    if start[1].get("section") != "registration":
+        return None
+    step = submitted_step(start, check, scope, branch, REGISTRATION, status)
+    if (
+        not step
+        or step.get("kind", "ManageSquadRegistration") != "ManageSquadRegistration"
+    ):
+        return None
+    evidence = step.get("evidence")
+    op = start[1].get("operation")
+    if evidence is not None and not (
+        isinstance(evidence, dict)
+        and step.get("kind") == "ManageSquadRegistration"
+        and evidence.get("operation") == op
+        and evidence.get("confirmClicked") is (op == "confirm")
+        and evidence.get("dialogAccepted") is False
+        and step.get("readbackUnsupported") is (status == "Unverified")
+    ):
+        return None
+    return step
 
 
-def registration_dialog(observation, answer, scope, branch, *, stage="Daily"):
+def registration_dialog(observation, answer, scope, branch, step, *, stage="Daily"):
     """Match the specific list dialog, not just a generic confirmation title."""
     tool, args, seen, _ = observation
     action, chosen, result, _ = answer
     ids = [scoped_request(scope, chosen)]
+    if not step or not live_action(result, "respond_dialog", branch):
+        return None
+    evidence = step.get("evidence")
+    if evidence is not None and not (
+        evidence.get("dialogKey") == chosen.get("expected_dialog_key")
+        and result.get("receiptSource") == "execution"
+        and result.get("readbackUnsupported") is False
+    ):
+        return None
     if tool == "get_game_flow_state":
-        before = seen.get("data")
+        if seen.get("transient", False) is not False:
+            return None
+        before = read_data(observation, branch)
     elif (
         tool == "respond_inbox_message"
         and args.get("action_id") == "确定选择"
@@ -988,6 +1131,27 @@ def selection(roster):
 def registration_snapshot_matches(step, page, roster, *, removed=frozenset()):
     """Check the submitted draft against the roster, not the post-dialog button state."""
     after = step.get("readbackAfter")
+    # A plain open-page read can also close the issue. It must not bypass the
+    # native identifiers checked by the locked-list and portal paths.
+    evidence = step.get("evidence")
+    if evidence is not None:
+        initial, final = evidence.get("before"), evidence.get("after")
+        if not (
+            isinstance(initial, dict)
+            and isinstance(final, dict)
+            and after
+            and type(page.get("registeredPlayersCount")) is int
+            and all(
+                registration_selection(
+                    snapshot,
+                    page,
+                    roster,
+                    require_ids="playerIds" in initial or "playerIds" in final,
+                )
+                for snapshot in (initial, final)
+            )
+        ):
+            return False
     if after in (None, ""):
         return True
     rules = page.get("rules")
@@ -1147,7 +1311,7 @@ def matchday_registration(trail, scope, branch):
         return None
     prior = registration_step(edit, applied, scope, branch, "Applied")
     step = registration_step(start, check, scope, branch, "Unverified")
-    ids = registration_dialog(seen, answer, scope, branch, stage="MatchDay")
+    ids = registration_dialog(seen, answer, scope, branch, step, stage="MatchDay")
     if not (prior and step and ids):
         return None
     before, after = seen[2]["data"], answer[2]["flowState"]
@@ -1260,7 +1424,7 @@ def registration_receipt(trail, scope, branch):
     selected = match[2].split(",")
     if selected != sorted(set(selected), key=lambda n: (len(n), n)):
         return None
-    ids = registration_dialog(seen, answer, scope, branch)
+    ids = registration_dialog(seen, answer, scope, branch, step)
     page = read_data(read, branch)
     if (
         not ids
@@ -1274,6 +1438,12 @@ def registration_receipt(trail, scope, branch):
     ids.append(start[2]["requestId"])
     if page.get("isPageOpen") is True:
         roster = registration_roster(page)
+        if step.get("evidence") is not None and (
+            read[1].get("allow_navigation") is not True
+            or page.get("hasMadeChanges") is not False
+            or page.get("note")
+        ):
+            return None
         if (
             not roster
             or page.get("competitionName") != match[1]
@@ -1288,7 +1458,8 @@ def registration_receipt(trail, scope, branch):
         # FM27 can dismiss the page on acceptance. Require the preceding
         # applied draft, the exact same selection, and a cleared mandatory reply.
         if (
-            step.get("readbackAfter") not in (None, "")
+            step.get("evidence") is not None
+            or step.get("readbackAfter") not in (None, "")
             or len(trail) != 7
             or seen[0] != "get_game_flow_state"
             or seen[2]["data"].get("mustRespondCount") != 1
@@ -1476,36 +1647,49 @@ def remaining_places_match(initial, final, added):
     )
 
 
+def has_registration_ids(*steps):
+    """The four native snapshots gained full roster IDs together in 2.3.50."""
+    return any(
+        isinstance(evidence := step.get("evidence"), dict)
+        and isinstance(evidence.get(phase), dict)
+        and "playerIds" in evidence[phase]
+        for step in steps
+        for phase in ("before", "after")
+    )
+
+
+def registration_selection(snapshot, page, roster, changed=None, *, require_ids):
+    selected = sorted(pid for pid, p in roster.items() if p["isRegistered"])
+    return (
+        isinstance(snapshot, dict)
+        and snapshot.get("competition") == page["competitionName"]
+        and snapshot.get("pageOpen") is True
+        and type(snapshot.get("playerCount")) is int
+        and snapshot["playerCount"] == len(roster)
+        and (
+            not require_ids
+            and "playerIds" not in snapshot  # before 2.3.50
+            or snapshot.get("playerIds") == sorted(roster)
+            and all(type(pid) is int for pid in snapshot["playerIds"])
+        )
+        and type(snapshot.get("registeredPlayersCount")) is int
+        and snapshot.get("selectedIds") == selected
+        and all(type(pid) is int for pid in snapshot["selectedIds"])
+        and type(page.get("allRulesMet")) is bool
+        and snapshot.get("allRulesMet") is page["allRulesMet"]
+        and snapshot.get("registeredPlayersCount")
+        == page.get("registeredPlayersCount")
+        == len(selected)
+        and type(edited := snapshot.get("hasMadeChanges")) is bool
+        and snapshot.get("hasUnconfirmedChanges") is edited
+        and (changed is None or edited is changed)
+    )
+
+
 def registration_addition_evidence(
     change, confirm, first, final, old, current, dialog_key, *, require_ids
 ):
     """Bind edit and confirm to the same draft, including unselected IDs since 2.3.50."""
-
-    def matches(snapshot, page, roster, changed):
-        selected = sorted(pid for pid, p in roster.items() if p["isRegistered"])
-        return (
-            isinstance(snapshot, dict)
-            and snapshot.get("competition") == page["competitionName"]
-            and snapshot.get("pageOpen") is True
-            and type(snapshot.get("playerCount")) is int
-            and snapshot["playerCount"] == len(roster)
-            and (
-                not require_ids
-                and "playerIds" not in snapshot  # before 2.3.50
-                or snapshot.get("playerIds") == sorted(roster)
-                and all(type(pid) is int for pid in snapshot["playerIds"])
-            )
-            and type(snapshot.get("registeredPlayersCount")) is int
-            and snapshot.get("selectedIds") == selected
-            and all(type(pid) is int for pid in snapshot["selectedIds"])
-            and type(page.get("allRulesMet")) is bool
-            and snapshot.get("allRulesMet") is page["allRulesMet"]
-            and snapshot.get("registeredPlayersCount")
-            == page.get("registeredPlayersCount")
-            == len(selected)
-            and snapshot.get("hasMadeChanges") is changed
-            and snapshot.get("hasUnconfirmedChanges") is changed
-        )
 
     for step, clicked in ((change, False), (confirm, True)):
         evidence = step.get("evidence")
@@ -1517,12 +1701,15 @@ def registration_addition_evidence(
             and evidence.get("confirmClicked") is clicked
             and evidence.get("dialogAccepted") is False
             and evidence.get("dialogKey") == (dialog_key if clicked else None)
-            and matches(evidence.get("after"), final, current, True)
-            and matches(
+            and registration_selection(
+                evidence.get("after"), final, current, True, require_ids=require_ids
+            )
+            and registration_selection(
                 evidence.get("before"),
                 final if clicked else first,
                 current if clicked else old,
                 clicked or first.get("hasMadeChanges") is True,
+                require_ids=require_ids,
             )
         ):
             return False
@@ -1653,7 +1840,7 @@ def locked_registration(trail, scope, branch):
         return None
     change = registration_step(edit, applied, scope, branch, "Applied")
     step = registration_step(start, check, scope, branch, "Unverified")
-    ids = registration_dialog(seen, answer, scope, branch)
+    ids = registration_dialog(seen, answer, scope, branch, step)
     competition = start[1].get("expected_competition")
     if not (
         change
@@ -1689,13 +1876,7 @@ def locked_registration(trail, scope, branch):
     # Historical receipts with unchanged quotas can lack native evidence.
     # Never ignore a contradiction or a partially populated pair.
     native = [s["evidence"] for s in (change, step) if s.get("evidence") is not None]
-    full_ids = any(
-        isinstance(e, dict)
-        and isinstance(e.get(phase), dict)
-        and "playerIds" in e[phase]
-        for e in native
-        for phase in ("before", "after")
-    )
+    full_ids = has_registration_ids(change, step)
     if native and not (
         answer[2].get("receiptSource") == "execution"
         and answer[2].get("readbackUnsupported") is False
@@ -1935,7 +2116,7 @@ def reopened_edited_registration(trail, scope, branch):
     ):
         return None
     step = registration_step(start, check, scope, branch, "Unverified")
-    ids = registration_dialog(seen, answer, scope, branch)
+    ids = registration_dialog(seen, answer, scope, branch, step)
     roster = full_registration_roster(read, competition, pending=False)
     if not step or not ids or not roster:
         return None
@@ -2068,15 +2249,16 @@ def clean_registration_additions(recent, branch, old, current):
     ):
         return False
 
+    change, confirm = applied[2]["steps"][0], check[2]["steps"][0]
     return registration_addition_evidence(
-        applied[2]["steps"][0],
-        check[2]["steps"][0],
+        change,
+        confirm,
         first,
         final,
         old,
         current,
         before["activeDialog"]["dialogKey"],
-        require_ids=False,
+        require_ids=has_registration_ids(change, confirm),
     )
 
 
@@ -2220,7 +2402,7 @@ def revised_registration(trail, final_proof, scope, branch):
     initial, start, first, dialog, accepted, pending = prior[-6:]
     latest = repeats[0] if repeats else first
     old = registration_step(start, latest, scope, branch, "Unverified")
-    ids = registration_dialog(dialog, accepted, scope, branch)
+    ids = registration_dialog(dialog, accepted, scope, branch, old)
     if not (
         old
         and ids
@@ -2454,12 +2636,6 @@ def forced_exit_receipt(trail, scope, branch):
         and old["stepId"] == failed.get("stepId")
         and new.get("stepId")
         and new["stepId"] != old["stepId"]
-        and old.get("readbackBefore")
-        == failed.get("readbackBefore")
-        == new.get("readbackBefore")
-        == f"#{off}"
-        and old.get("readbackAfter") == new.get("readbackAfter") == f"#{on}（待生效）"
-        and failed.get("readbackAfter") is None
     ):
         return None
 
@@ -2467,6 +2643,8 @@ def forced_exit_receipt(trail, scope, branch):
     if not lineups:
         return None
     start, end = lineups
+    if not verified_injury_steps(entries, panel, branch, start, target):
+        return None
     ids = [first[2]["requestId"], second[2]["requestId"]]
 
     def action(entry, verb, status):
@@ -2572,14 +2750,21 @@ def chat_action(args, value, scope, branch, *, failure=None):
     return (
         rid
         and value.get("requestId") == rid
-        and value.get("requestSaveBranchKey") == branch
+        and live_action(value, "respond_conversation", branch)
         and all(
             isinstance(layer, dict)
+            and not layer.get("flowStateNeedsRefresh")
+            and not layer.get("journalReplay")
+            and layer.get("saveBranchKey", branch) == branch
             and layer.get("ok") is applied
             and layer.get("submitted") is applied
             and layer.get("status") == ("Applied" if applied else "Failed")
             and (applied or layer.get("message") == failure)
             for layer in (value, value.get("result"))
+        )
+        and all(
+            key not in value or value[key] == value["result"].get(key)
+            for key in ("message", "readbackAfter")
         )
     )
 
@@ -2687,6 +2872,33 @@ def auto_closed_chat_receipt(trail, scope, branch):
         )
 
 
+def chat_reply(chat, args, value, scope, branch):
+    """One enabled option in the current conversation, followed by a different prompt or exit."""
+    index = args.get("option_index")
+    return (
+        args.get("action") == "reply"
+        and set(args)
+        == {"action", "expected_conversation_key", "option_index", "request_id"}
+        and isinstance(chat, dict)
+        and chat.get("isActive") is True
+        and chat.get("conversationType") == "PlayerChat"
+        and isinstance(key := chat.get("conversationKey"), str)
+        and key
+        and key == args.get("expected_conversation_key")
+        and type(index) is int
+        and 0 <= index <= 100
+        and isinstance(options := chat.get("options"), list)
+        and index < len(options)
+        and isinstance(options[index], dict)
+        and type(options[index].get("index")) is int
+        and options[index]["index"] == index
+        and options[index].get("isEnabled") is True
+        and chat_action(args, value, scope, branch)
+        and isinstance(value.get("conversation"), dict)
+        and value["conversation"].get("conversationKey") != key
+    )
+
+
 def chat_replies(actions, scope, branch, end_key):
     """Follow each enabled choice from the initial read to the last, empty chat."""
     if actions and actions[0][0] == "get_schedule_and_standings":
@@ -2704,34 +2916,14 @@ def chat_replies(actions, scope, branch, end_key):
         recheck = actions.pop()[2]
     ids = []
     for name, args, value, _ in actions:
-        index = args.get("option_index")
         if not (
             name == "respond_conversation"
-            and args.get("action") == "reply"
-            and set(args)
-            == {"action", "expected_conversation_key", "option_index", "request_id"}
-            and isinstance(chat, dict)
-            and chat.get("isActive") is True
-            and chat.get("conversationType") == "PlayerChat"
-            and isinstance(key := chat.get("conversationKey"), str)
-            and key
-            and key == args.get("expected_conversation_key")
-            and type(index) is int
-            and 0 <= index <= 100
-            and isinstance(options := chat.get("options"), list)
-            and index < len(options)
-            and isinstance(options[index], dict)
-            and type(options[index].get("index")) is int
-            and options[index]["index"] == index
-            and options[index].get("isEnabled") is True
-            and chat_action(args, value, scope, branch)
+            and chat_reply(chat, args, value, scope, branch)
             and value["result"].get("readbackAfter") == ""
         ):
             return None
         ids.append(value["requestId"])
-        chat = value.get("conversation")
-        if not isinstance(chat, dict) or chat.get("conversationKey") == key:
-            return None
+        chat = value["conversation"]
 
     if (
         ids
@@ -2853,7 +3045,7 @@ def press_receipt(trail, final, scope, branch):
         advance.get("mode", "step") == "step"
         and rid
         and failure.get("requestId") == rid
-        and failure.get("requestSaveBranchKey") == branch
+        and live_action(failure, "advance_game", branch)
         and failure.get("status") == "Failed"
         and failure.get("ok") is False
         and failure.get("submitted") is False
@@ -2884,30 +3076,20 @@ def press_receipt(trail, final, scope, branch):
         f"Inbox message '{subject}' ({mid}) has an available response. Choose it with respond_inbox_message.",
     ):
         return None
-    if not press_lookup(rest[:split], mid, subject, action):
+    if not press_lookup(rest[:split], mid, subject, action, branch):
         return None
-
-    def applied(call, reply):
-        request = scoped_request(scope, call)
-        return (
-            request
-            and request == reply.get("requestId")
-            and reply.get("requestSaveBranchKey") == branch
-            and reply.get("ok") is True
-            and reply.get("submitted") is True
-            and reply.get("status") == "Applied"
-        )
 
     opened = result["flowState"]
     after = final.get("data")
     if not (
-        applied(args, result)
-        and result.get("message") == f"Submitted '{action}' on '{subject}': PlayerChat."
+        inbox_applied(target, result)
         and result.get("readbackAfter") == "PlayerChat"
         and opened.get("stage") == "Conversation"
         and opened.get("activeConversationType") == "PlayerChat"
         and opened.get("mustRespondCount") == 0
         and final.get("ok") is True
+        and final.get("transient", False) is False
+        and not final.get("journalReplay")
         and isinstance(after, dict)
         and after.get("stage") == "Daily"
         and after.get("mustRespondCount") == 0
@@ -2928,33 +3110,22 @@ def press_receipt(trail, final, scope, branch):
     ):
         return None
     name, _, read, _ = rest[split + 1]
-    conversation = read.get("data")
+    conversation = read_data(rest[split + 1], branch)
     if name != "get_active_conversation" or read.get("ok") is not True:
         return None
     ids = [rid, result["requestId"]]
     replies = rest[split + 2 :]
-    for tool, call, reply, _ in replies:
+    for pos, (tool, call, reply, _) in enumerate(replies):
+        expected = "ConversationEnded" if pos == len(replies) - 1 else ""
         if not (
             tool == "respond_conversation"
-            and call.get("action") == "reply"
-            and isinstance(conversation, dict)
-            and conversation.get("isActive") is True
-            and conversation.get("conversationType") == "PlayerChat"
-            and isinstance(conversation.get("conversationKey"), str)
-            and conversation["conversationKey"]
-            and conversation["conversationKey"] == call.get("expected_conversation_key")
-            and applied(call, reply)
+            and chat_reply(conversation, call, reply, scope, branch)
+            and reply["result"].get("readbackAfter") == expected
         ):
             return None
         ids.append(reply["requestId"])
-        conversation = reply.get("conversation")
-    end = replies[-1][2].get("result")
-    if (
-        isinstance(conversation, dict)
-        and conversation.get("isActive") is False
-        and isinstance(end, dict)
-        and end.get("readbackAfter") == "ConversationEnded"
-    ):
+        conversation = reply["conversation"]
+    if conversation.get("isActive") is False:
         return (
             ("advance_game", "", "Failed", (scoped_request(scope, advance), None)),
             message,
@@ -2962,12 +3133,12 @@ def press_receipt(trail, final, scope, branch):
         )
 
 
-def press_lookup(reads, mid, subject, action):
+def press_lookup(reads, mid, subject, action, branch):
     """List may lag behind alerts. Require an enabled action on the actual message."""
     _, lookup, detail, _ = reads[-1]
-    for _, query, reply, _ in reads[:-1]:
-        data = reply.get("data")
-        if reply.get("ok") is not True or not isinstance(data, dict):
+    for entry in reads[:-1]:
+        query, data = entry[1], read_data(entry, branch)
+        if not data:
             return False
         if query.get("mode") == "list" and query.get("filter") == "must_respond":
             items = data.get("messages")
@@ -2992,7 +3163,7 @@ def press_lookup(reads, mid, subject, action):
                 return False
         else:
             return False
-    item = detail.get("data")
+    item = read_data(reads[-1], branch)
     return (
         lookup.get("mode") == "message"
         and lookup.get("message_id") == mid
@@ -3005,12 +3176,13 @@ def press_lookup(reads, mid, subject, action):
         and subject in ("赛前新闻发布会即将开始", "赛后新闻发布会即将开始")
         and action == "出席新闻发布会"
         and isinstance(item.get("actions"), list)
-        and any(
+        and sum(
             isinstance(button, dict)
             and button.get("actionId") == action
             and button.get("isEnabled") is True
             for button in item["actions"]
         )
+        == 1
     )
 
 
@@ -3401,8 +3573,8 @@ def missing(messages, *, request=None, branch=None):
                 continue
             rid = value.get("requestId")
             if unique and isinstance(rid, str) and rid in timeouts and uses[rid] == 1:
-                original = timeouts[rid]
-                if confirms_timeout(branch, original[0], args, value, scope):
+                original, params = timeouts[rid]
+                if confirms_timeout(branch, original[0], params, args, value, scope):
                     problems.pop(original, None)
             if pid in actions.proposals:
                 settled = unique and actions.can_settle(args, value, uses)
@@ -3476,7 +3648,7 @@ def missing(messages, *, request=None, branch=None):
                 and inbox_applied(target, value)
             ):
                 problems.pop((tool, op, "Failed", target), None)
-        if agreed_transfer_refusal(tool, op, value):
+        if agreed_transfer_refusal(tool, op, value, args, branch):
             problems.pop((tool, op, "Unverified", pid), None)
             if pid in partial and full_batch_recheck(partial[pid], value):
                 problems.pop((tool, op, "PartialStopped", pid), None)
@@ -3584,7 +3756,7 @@ def missing(messages, *, request=None, branch=None):
                 and unique
                 and (rid := scoped_request(scope, args))
             ):
-                timeouts[rid] = key
+                timeouts[rid] = key, args
 
     confirmed.extend(
         proof for proof, pids in training_proofs if not pids & actions.disputed

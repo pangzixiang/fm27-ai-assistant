@@ -274,8 +274,16 @@ class ContractRecovery(unittest.TestCase):
             (1, 0, "data.scanTruncated", True),
             (2, 0, "data.items.2.text", "其他人"),
             (3, 0, "saveBranchKey", "away"),
+            (3, 0, "staleReason", "wrong player"),
+            (3, 0, "completedSteps", False),
             (4, 0, "requestId", SCOPE + ".other"),
             (4, 0, "timing.submitMs", 8),
+            (4, 0, "timing.submitMs", False),
+            (4, 0, "firstFailedStep", True),
+            (4, 0, "recovery.tool", OFFER),
+            (4, 0, "steps.0.readbackBefore", "Submitted"),
+            (4, 0, "steps.0.evidence.termsMatch", True),
+            (4, 0, "steps.0.evidence.observedPlayerId", 42.0),
             (4, 0, "canRecheck", True),
             (4, 0, "steps.0.submittedToGame", True),
             (4, 0, "steps.0.message", "The draft may have changed."),
@@ -286,18 +294,39 @@ class ContractRecovery(unittest.TestCase):
             (5, 0, "data.availableActions", ["推荐条款"]),
             (5, 1, "data.activeDialog", {"isOpen": True}),
             (6, 0, "data.options.0.text", "确认协议"),
+            (6, 0, "data.options.0.index", False),
+            (6, 0, "data.speaker", "另一人"),
             (7, 0, "result.submitted", False),
             (7, 0, "receiptSource", "cached"),
+            (7, 0, "result.requestSaveBranchKey", "away"),
+            (7, 0, "result.requestId", SCOPE + ".other"),
+            (7, 0, "result.requestTool", "respond_dialog"),
+            (7, 0, "result.journalReplay", True),
+            (7, 0, "result.readbackBefore", "Submitted"),
+            (7, 0, "result.submittedToGame", False),
+            (7, 0, "conversation.options", [{"text": "确认协议"}]),
+            (8, 0, "data.staffRole", "教练"),
+            (8, 0, "data.lastProposalOperation", "finalize"),
+            (8, 0, "data.note", "Dialog open"),
             (8, 0, "data.playerName", "其他人"),
             (8, 0, "data.playerId", 55),
             (8, 1, "stateEpoch", "c" * 32),
             (10, 0, "steps.0.evidence.stage", "Terms"),
+            (10, 0, "steps.0.nextAction", PANEL),
+            (10, 0, "steps.0.verification", "notApplied"),
+            (10, 0, "steps.0.initialEvidence", {}),
+            (10, 0, "steps.0.evidence.termsMatch", False),
             (10, 0, "steps.0.evidence.observedPlayerId", 55),
             (12, 0, "steps.0.alreadyConfigured", True),
+            (12, 0, "recovery", {"resubmit": True}),
+            (12, 0, "summary", "拒绝报价"),
+            (12, 0, "steps.0.evidence.termsMatch", False),
             (12, 0, "steps.0.message", "Another player"),
             (12, 0, "steps.0.evidence.offerSubmitted", False),
             (13, 0, "data.currentDate", "2032-06-15"),
             (13, 0, "data.canContinue", False),
+            (13, 0, "data.mustRespondCount", False),
+            (13, 0, "data.activeScreen", "Other"),
             (13, 0, "data.saveBranchKey", "away"),
         ):
             with self.subTest(group=group, path=path):
@@ -308,6 +337,24 @@ class ContractRecovery(unittest.TestCase):
                     node = node[int(k) if k.isdigit() else k]
                 node[last] = change
                 self.assertIn(ISSUE, problems(groups))
+
+    def test_explicit_player_id_is_compatible_but_unrelated_terms_are_not(self):
+        groups = example()
+        for idx in (3, 9, 11):
+            groups[idx][0][1].update(player_id=42, player_name=PLAYER)
+        self.assertFalse(problems(groups))
+        for idx, key, value in (
+            (1, "filter", "建议约定"),
+            (3, "player_id", 42.0),
+            (7, "gesture", "smile"),
+            (9, "wage", 700),
+            (11, "length_years", 4),
+            (11, "role", "教练"),
+        ):
+            with self.subTest(index=idx, key=key):
+                changed = deepcopy(groups)
+                changed[idx][0][1][key] = value
+                self.assertIn(ISSUE, problems(changed))
 
     def test_other_failure_and_explicit_fault_are_never_suppressed(self):
         failure = [("get_squad", {}, {"status": "Failed", "ok": False})]

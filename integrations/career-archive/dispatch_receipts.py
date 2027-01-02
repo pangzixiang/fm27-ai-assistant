@@ -43,6 +43,367 @@ def is_direct_write(tool, args):
     )
 
 
+# Match McpToolConsolidation.Resolve and AgentToolProposals. Order matters:
+# both batches and multi-player training flatten into individual native steps.
+ROUTES = {
+    "propose_tactic_change": (
+        "operation",
+        {
+            "set_style": "SetTacticStyle",
+            "set_mentality": "SetTacticMentality",
+            "set_team_instruction": "ApplyPreMatchTeamInstruction",
+            "set_player_instruction": "ApplyPlayerInstruction",
+            "switch_slot": "SwitchTacticSlot",
+            "copy_slot": "CopyTacticSlot",
+            "clear_slot": "ClearTacticSlot",
+            "delete_file": "DeleteSavedTactic",
+            "set_starter": "ApplyPreMatchLineupSlot",
+            "set_role": "ApplyPreMatchRole",
+            "set_opposition": "ManageOppositionInstructions",
+        },
+    ),
+    "propose_training_change": (
+        "operation",
+        {
+            "week_style": "SetTrainingWeekStyle",
+            "team_session": "ApplyTeamTrainingSession",
+            "team_intensity": "ApplyTeamTrainingIntensity",
+            "individual_set": "ApplyIndividualTraining",
+            "individual_clear": "ClearIndividualTraining",
+            "coach": "ManageCoachAssignments",
+            "mentoring": "ManageMentoringGroups",
+            "trait": "ManagePlayerTrait",
+        },
+    ),
+    "propose_set_pieces_and_roles": (
+        "section",
+        {
+            "routine": "ApplySetPieceRoutine",
+            "takers": "ManageSetPieceTakers",
+            "penalties": "ManagePenalties",
+            "captains": "ManageCaptains",
+        },
+    ),
+    "propose_transfer_action": (
+        "section",
+        {
+            "bid": "SubmitTransferOrLoanBid",
+            "respond_offer": "RespondTransferOffer",
+            "player_status": "ManagePlayerTransferStatus",
+        },
+    ),
+    "propose_registration_and_numbers": (
+        "section",
+        {
+            "registration": "ManageSquadRegistration",
+            "shirt_numbers": "ManageShirtNumbers",
+        },
+    ),
+    "propose_club_management": (
+        "section",
+        {
+            "responsibility": "ManageStaffResponsibility",
+            "staff": "ManageStaffAction",
+            "board": "SubmitBoardRequest",
+            "interaction": "ManagePlayerInteraction",
+            "career": "ApplyManagerCareerAction",
+        },
+    ),
+    "propose_ige": (
+        "mode",
+        {"edit": "ApplyIgeEdit", "quick_action": "ApplyIgeQuickAction"},
+    ),
+    "propose_match_tweak": (
+        "scope",
+        {"team": "ToggleTeamTacticalTweak", "player": "TogglePlayerTacticalTweak"},
+    ),
+    "propose_setup_wizard": (
+        "target",
+        {"tactics": "InitializeTacticAndLineup", "set_pieces": "InitializeSetPieces"},
+    ),
+}
+# Registry names are also legal inside a native batch.
+SINGLE = {
+    "propose_match_substitution": "MakeMatchSubstitution",
+    "propose_contract_offer": "ManageContractOffer",
+    "propose_board_request": "SubmitBoardRequest",
+    "propose_captains_change": "ManageCaptains",
+    "propose_coach_assignments_change": "ManageCoachAssignments",
+    "propose_ige_edit": "ApplyIgeEdit",
+    "propose_ige_quick_action": "ApplyIgeQuickAction",
+    "propose_live_tweak": "ToggleTeamTacticalTweak",
+    "propose_manager_career_action": "ApplyManagerCareerAction",
+    "propose_mentoring_change": "ManageMentoringGroups",
+    "propose_opposition_instructions_change": "ManageOppositionInstructions",
+    "propose_penalties_change": "ManagePenalties",
+    "propose_player_interaction": "ManagePlayerInteraction",
+    "propose_player_trait_change": "ManagePlayerTrait",
+    "propose_player_transfer_status": "ManagePlayerTransferStatus",
+    "propose_player_tweak": "TogglePlayerTacticalTweak",
+    "propose_set_piece_change": "ApplySetPieceRoutine",
+    "propose_set_piece_takers_change": "ManageSetPieceTakers",
+    "propose_shirt_numbers": "ManageShirtNumbers",
+    "propose_squad_registration": "ManageSquadRegistration",
+    "propose_staff_action": "ManageStaffAction",
+    "propose_staff_responsibility": "ManageStaffResponsibility",
+    "propose_training_week_style": "SetTrainingWeekStyle",
+    "propose_transfer_offer_response": "RespondTransferOffer",
+    "propose_transfer_or_loan_bid": "SubmitTransferOrLoanBid",
+}
+INDIVIDUAL = ("ApplyIndividualTraining", "ClearIndividualTraining")
+
+
+def requested_steps(tool, args, *, nested=False):
+    """Return the ordered native kinds and target parameters of the original request."""
+    if not isinstance(tool, str) or not isinstance(args, dict):
+        return []
+    tool = tool.strip()
+    batch = tool == "propose_batch"
+    if batch or (tool == "propose_tactic_change" and args.get("operation") == "batch"):
+        items = args.get("items" if batch else "changes")
+        if nested or not isinstance(items, list) or not 1 <= len(items) <= 30:
+            return []
+        flat = []
+        for item in items:
+            if not isinstance(item, dict):
+                return []
+            name, params = (
+                (item.get("tool"), item.get("arguments")) if batch else (tool, item)
+            )
+            steps = requested_steps(name, params, nested=True)
+            if not steps or len(flat) + len(steps) > 30:
+                return []
+            flat.extend(steps)
+        return flat
+    if tool in ROUTES:
+        key, choices = ROUTES[tool]
+        value = args.get(key, "team" if tool == "propose_match_tweak" else None)
+        kind = choices.get(value) if isinstance(value, str) else None
+    elif tool == "propose_squad_or_training_action":
+        kind = next(
+            (
+                k
+                for k in (
+                    *INDIVIDUAL,
+                    "ApplyTeamTrainingSession",
+                    "ApplyTeamTrainingIntensity",
+                    "ApplyPreMatchLineupSlot",
+                    "ApplyPreMatchRole",
+                    "ApplyPreMatchTacticSlot",
+                    "ApplyPreMatchTeamInstruction",
+                )
+                if k.lower() == str(args.get("action_kind")).lower()
+            ),
+            None,
+        )
+    else:
+        kind = SINGLE.get(tool)
+    if not kind:
+        return []
+    if kind in INDIVIDUAL and "target_player_ids" in args:
+        targets = args["target_player_ids"]
+        if (
+            "target_player_id" in args
+            or not isinstance(targets, list)
+            or not 1 <= len(targets) <= 30
+            or not all(type(p) is int and p > 0 for p in targets)
+            or len(set(targets)) != len(targets)
+        ):
+            return []
+        return [(kind, dict(args, target_player_id=p)) for p in targets]
+    return [(kind, args)]
+
+
+def training_choice(args):
+    """Mirror the part selected by AgentToolProposals, not the localized display label."""
+    op = args.get("operation")
+    if op == "individual_clear":
+        part = args.get("part")
+        if part == "position":
+            part = "role"
+        return part, "-1" if part == "intensity" else "None"
+    if op == "individual_set":
+        if type(args.get("intensity_level")) is int:
+            return "intensity", str(args["intensity_level"])
+        if isinstance(args.get("position_role_focus"), str):
+            return "oop" if args.get("phase") == "oop" else "role", args[
+                "position_role_focus"
+            ].strip()
+        if isinstance(args.get("additional_focus"), str):
+            return "focus", args["additional_focus"].strip()
+    return None, None
+
+
+def target_matches(kind, params, evidence):
+    """Compare stable request fields. Observed values and UI stages may change."""
+    if evidence is None:
+        return True
+    if not isinstance(evidence, dict):
+        return False
+    fields = {}
+    if kind == "MakeMatchSubstitution":
+        fields = {
+            "slotIndex": "slot_index",
+            "incomingPlayerId": "on_player_id",
+            "outgoingPlayerId": "off_player_id",
+        }
+    elif kind in INDIVIDUAL:
+        part, requested = training_choice(params)
+        if part and (
+            evidence.get("part", part) != part
+            or evidence.get("requestedValue", requested) != requested
+        ):
+            return False
+        fields = {"requestedPlayerId": "target_player_id", "operation": "operation"}
+    elif kind in (
+        "ManageContractOffer",
+        "ManagePlayerTransferStatus",
+        "ManageStaffAction",
+    ):
+        fields = {
+            "requestedPlayerId": "player_id",
+            "requestedStaffId": "staff_id",
+            "operation": "operation",
+        }
+    elif kind == "ManageSquadRegistration":
+        fields = {"operation": "operation"}
+    return all(
+        type(evidence[field]) is type(params[key]) and evidence[field] == params[key]
+        for field, key in fields.items()
+        if field in evidence and key in params
+    )
+
+
+def steps_match(tool, args, result):
+    """Older MCPs omit kind across the entire result. A mixed result is not legacy."""
+    steps = result.get("steps")
+    if not distinct_steps(steps):
+        return False
+    if all("kind" not in s for s in steps):
+        return all(
+            s.get("evidence") is None and s.get("initialEvidence") is None
+            for s in steps
+        )
+    expected = requested_steps(tool, args)
+    if len(expected) != len(steps):
+        return False
+    for step, (kind, params) in zip(steps, expected, strict=True):
+        if step.get("kind") != kind or not all(
+            target_matches(kind, params, step.get(field))
+            for field in ("evidence", "initialEvidence")
+        ):
+            return False
+        if step.get("status") in ("Applied", "PendingInGame"):
+            if (
+                type(step.get("submittedToGame")) is not bool
+                or step.get("verification") == "notApplied"
+                or (
+                    step.get("alreadyConfigured") is True
+                    and step.get("submittedToGame") is not False
+                )
+            ):
+                return False
+            detail = step.get("evidence") or {}
+            if kind in INDIVIDUAL:
+                ids = (
+                    (
+                        "target_player_id",
+                        "requestedPlayerId",
+                        "observedPlayerId",
+                        "boundPlayerId",
+                    ),
+                )
+            elif kind in ("ManageContractOffer", "ManageStaffAction"):
+                ids = (
+                    ("player_id", "requestedPlayerId", "observedPlayerId"),
+                    ("staff_id", "requestedStaffId", "observedStaffId"),
+                )
+            else:
+                ids = ()
+            # A follow-up may have only a live negotiation target. In that
+            # case the native requested and observed identities still have to agree.
+            for key, *fields in ids:
+                supplied = (params.get(key), *(detail.get(field) for field in fields))
+                present = [i for i in supplied if i is not None]
+                if any(
+                    type(i) is not int or i <= 0 or i != present[0] for i in present
+                ):
+                    return False
+    return True
+
+
+def direct_matches(tool, args, reply, branch, *, final_branch=None):
+    """Outer annotations may omit native fields. Reject contradictory duplicates."""
+    nested = reply.get("result")
+    if nested is None:
+        nested = {}
+    if not isinstance(nested, dict):
+        return False
+    for key in (
+        "status",
+        "submitted",
+        "teamSubmitted",
+        "verification",
+        "alreadyConfigured",
+        "readbackUnsupported",
+        "targetReached",
+        "daysElapsed",
+        "stopReason",
+        "flowStateNeedsRefresh",
+        "changedSlot",
+        "evidence",
+        "requestId",
+    ):
+        if (
+            key in nested
+            and key in reply
+            and (type(nested[key]) is not type(reply[key]) or reply[key] != nested[key])
+        ):
+            return False
+    for data in (reply, nested):
+        if data.get("requestTool", tool) != tool:
+            return False
+        if data.get("verification") == "notApplied" and reply.get("status") in (
+            "Applied",
+            "PendingInGame",
+        ):
+            return False
+        flow = data.get("flowState")
+        if flow is not None and not isinstance(flow, dict):
+            return False
+        if branch and (
+            data.get("requestSaveBranchKey", branch) != branch
+            or data.get("saveBranchKey", branch) != branch
+            or (flow or {}).get("saveBranchKey", branch)
+            not in (branch, final_branch or branch)
+        ):
+            return False
+        if (
+            tool == "respond_inbox_message"
+            and "messageId" in data
+            and str(data["messageId"]) != str(args.get("message_id"))
+        ):
+            return False
+    if tool == "manage_save_game" and args.get("operation") == "save":
+        return (
+            not reply.get("journalReplay")
+            and reply.get("receiptSource") in (None, "execution")
+            and not reply.get("flowStateNeedsRefresh")
+        )
+    if (
+        tool in ("manage_shortlist_and_scouting", "move_player_squad")
+        and isinstance(reply.get("details"), dict)
+        and "player_id" in args
+    ):
+        details = reply["details"]
+        key = "playerId" if tool == "move_player_squad" else "id"
+        if key in details and (
+            type(details[key]) is not int or details[key] != args["player_id"]
+        ):
+            return False
+    return True
+
+
 def lookup_key_matches(query, scope, pid, rid):
     if "timeout_seconds" in query:
         timeout = query["timeout_seconds"]
@@ -94,24 +455,105 @@ def distinct_steps(steps):
     )
 
 
+def confirmed_steps(result):
+    """Pending and applied proposals must account for every step of the batch."""
+    steps = result.get("steps")
+    return (
+        distinct_steps(steps)
+        and type(result.get("totalSteps")) is int
+        and type(result.get("completedSteps")) is int
+        and result.get("totalSteps") == result.get("completedSteps") == len(steps)
+        and result.get("firstFailedStep") is None
+        and all(
+            isinstance(step, dict)
+            and (
+                step.get("status") == "Applied"
+                or (
+                    step.get("status") == "PendingInGame"
+                    and step.get("submittedToGame") is True
+                )
+            )
+            for step in steps
+        )
+        and (result.get("status") == "PendingInGame")
+        == any(step["status"] == "PendingInGame" for step in steps)
+    )
+
+
 def wholly_applied(value):
-    """Only fully submitted, verified steps can settle an uncertain write."""
-    steps = value.get("steps")
+    """Only verified submissions resolve a prior uncertain write."""
     return (
         value.get("ok") is True
         and value.get("status") == "Applied"
-        and distinct_steps(steps)
-        and type(value.get("totalSteps")) is int
-        and type(value.get("completedSteps")) is int
-        and value["completedSteps"] == value["totalSteps"] == len(steps)
-        and value.get("firstFailedStep") is None
-        and all(
-            isinstance(step, dict)
-            and step.get("status") == "Applied"
-            and step.get("submittedToGame") is True
-            for step in steps
-        )
+        and confirmed_steps(value)
+        and all(s.get("submittedToGame") is True for s in value["steps"])
     )
+
+
+def configured_training_value(part, wanted, actual):
+    """Use the labels emitted by IndividualTrainingRules for verified no-ops."""
+    if not isinstance(actual, str) or not actual.strip():
+        return False
+    actual = actual.strip().lower()
+    if part == "intensity":
+        return actual in {
+            "-1": ("automatic",),
+            "0": ("half intensity", "一半强度"),
+            "1": ("normal intensity", "普通强度"),
+            "2": ("double intensity", "双倍强度"),
+        }.get(wanted, ())
+    if wanted == "None":
+        return actual in ("none", "无", "无 (none selected)")
+    return actual == wanted.lower()
+
+
+def resolved_timeout(tool, params, value):
+    """A fresh lookup can prove a timed-out call was already configured.
+
+    Only accept native readback for an individual plan bound to that player.
+    This does not turn an uncertain, previously submitted step into a success.
+    """
+    if (
+        value.get("journalReplay")
+        or value.get("receiptSource") == "journal"
+        or not steps_match(tool, params, value)
+        or value.get("status") != "Applied"
+        or value.get("ok") is not True
+        or not confirmed_steps(value)
+    ):
+        return False
+    if all(s.get("submittedToGame") is True for s in value["steps"]):
+        return True
+    expected = requested_steps(tool, params)
+    if len(expected) != len(value["steps"]):
+        return False
+    for (kind, args), step in zip(expected, value["steps"], strict=True):
+        if step.get("submittedToGame") is True:
+            continue
+        evidence = step.get("evidence") or {}
+        player = args.get("target_player_id")
+        part, wanted = training_choice(args)
+        if not (
+            kind in INDIVIDUAL
+            and step.get("kind") == kind
+            and step.get("alreadyConfigured") is True
+            and step.get("submittedToGame") is False
+            and step.get("readbackUnsupported") is False
+            and type(player) is int
+            and player > 0
+            and evidence.get("observedPlayerId")
+            == evidence.get("requestedPlayerId")
+            == player
+            and evidence.get("operation") == args.get("operation")
+            and part in ("focus", "role", "oop", "intensity")
+            and wanted
+            and evidence.get("part") == part
+            and evidence.get("requestedValue") == wanted
+            and configured_training_value(part, wanted, evidence.get("actualValue"))
+            and step.get("readbackAfter") == evidence.get("actualValue")
+        ):
+            return False
+    return True
 
 
 def wait_hint(receipt, scope, pid, rid):
@@ -187,7 +629,8 @@ class Actions:
         if reply.get("status") not in ("PendingInGame", "Unverified"):
             return
         steps = reply.get("steps")
-        if not distinct_steps(steps):
+        tool, args, _ = self.proposals[pid]
+        if not steps_match(tool, args, reply):
             self.disputed.add(pid)
             return
         ids = tuple(step.get("stepId") for step in steps)
@@ -288,6 +731,7 @@ class Actions:
             and reply.get("receiptSource") not in ("cached", "journal")
             and lookup_matches(query, reply, self.scope, self.branch, tool, pid, rid)
             and wholly_applied(reply)
+            and steps_match(tool, args, reply)
             and (
                 pid not in self.step_ids
                 or self.step_ids[pid] == tuple(s.get("stepId") for s in reply["steps"])
