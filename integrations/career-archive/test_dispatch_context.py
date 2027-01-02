@@ -95,6 +95,24 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(submit["submission_id"], self.job["request"])
         self.assertTrue(all(x["omit_messages"] for x in self.calls("session.resume")))
 
+    async def test_fresh_and_reset_prompts_gate_kickoff_on_live_match_flow(self):
+        for count in (0, 464):
+            with self.subTest(message_count=count):
+                self.c = FakeClient()
+                self.c.view["message_count"] = count
+                self.assertEqual(await self.send(), "accepted")
+                (submit,) = self.calls("prompt.submit")
+                text = submit["text"]
+                self.assertIn("关闭「阵容选择」后先读 get_match_day_flow", text)
+                self.assertIn("wait_for_state_change(until=match_ready)", text)
+                self.assertIn(
+                    "phase=KickOffReady 且 availableFlowActions 含 kick_off", text
+                )
+                self.assertIn("MatchHandover 先核分支", text)
+                self.assertIn("Stale 或冲突先重读核实", text)
+                self.assertIn("propose_batch 仅最外层传", text)
+                self.assertIn("get_tactics 概览用 section=overview", text)
+
     async def test_ambiguous_reset_read_back_before_retry(self):
         self.c.interrupt = "lost"
         self.assertEqual(await self.send(), "context")

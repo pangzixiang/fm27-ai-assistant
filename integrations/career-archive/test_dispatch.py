@@ -768,6 +768,13 @@ class ProofTests(unittest.TestCase):
         start = step(1, 0) + pair(2, "get_inbox")
         end = step(3, 2)
         self.verify_writes(start + end)
+        implicit = [
+            dict(row, tool_calls=row["tool_calls"].replace('"mode": "step", ', ""))
+            if "tool_calls" in row
+            else row
+            for row in start + end
+        ]
+        self.verify_writes(implicit)
         for tail in [
             [],
             step(3, 1),
@@ -778,29 +785,46 @@ class ProofTests(unittest.TestCase):
             with self.assertRaises(proof.Blocked):
                 self.verify_writes(start + tail)
 
-    def test_match_changed_is_a_noop_only_without_side_effects(self):
+    def test_wait_exits_before_native_resume_need_explicit_no_effect(self):
         wait = "wait_for_match_event"
         args = {"resume_first": True}
         obs = {
-            "ok": False,
-            "reason": "match_changed",
-            "matchId": "day1",
             "triggered": False,
             "isDuringMatch": False,
             "resumedBeforeWait": False,
             "pausedByTrigger": False,
+            "isPaused": False,
+            "minute": 0,
+            "events": [],
+            "matchId": "",
         }
-        self.verify_writes(pair(1, wait, args, **obs))
-        for key in [
-            "resumedBeforeWait",
-            "isDuringMatch",
-            "triggered",
-            "pausedByTrigger",
-            "submitted",
-        ]:
-            with self.assertRaises(proof.Blocked):
-                self.verify_writes(pair(1, wait, args, **(obs | {key: True})))
         save = pair(2, "manage_save_game", {"operation": "save"})
+        for reason in ("not_in_match", "match_changed"):
+            receipt = dict(obs, reason=reason, ok=reason == "not_in_match")
+            self.verify_writes(save + pair(3, wait, args, **receipt))
+            for key in (
+                "resumedBeforeWait",
+                "isDuringMatch",
+                "triggered",
+                "pausedByTrigger",
+                "submitted",
+                "submittedToGame",
+            ):
+                with (
+                    self.subTest(reason=reason, key=key),
+                    self.assertRaises(proof.Blocked),
+                ):
+                    self.verify_writes(pair(1, wait, args, **(receipt | {key: True})))
+            for changes in (
+                {"ok": not receipt["ok"]},
+                {"events": [{}]},
+                {"status": "UnknownOutcome"},
+                {"matchId": "other"},
+                {"minute": 1},
+                {"activeDialog": {"isOpen": True}},
+            ):
+                with self.subTest(changes=changes), self.assertRaises(proof.Blocked):
+                    self.verify_writes(pair(1, wait, args, **(receipt | changes)))
         action = pair(3, "respond_dialog", status="Applied", submitted=True)
         self.verify_writes(
             save + action + pair(4, "manage_save_game", {"operation": "save"})
@@ -808,6 +832,125 @@ class ProofTests(unittest.TestCase):
         with self.assertRaises(proof.Blocked):
             self.verify_writes(save + action)
         self.verify_writes(save + pair(4, wait, {"timeout_seconds": 0}, ok=True))
+
+    def test_auto_close_may_have_confirmed_even_if_playback_was_rejected(self):
+        panel = {"isDuringMatch": True, "isPanelOpen": True}
+        opened = pair(1, "get_match_day_flow", data=panel)
+        save = pair(4, "manage_save_game", {"operation": "save"})
+        for action in ("resume", "proceed_stage"):
+            resume = pair(
+                3,
+                "control_match_flow",
+                {"action": action},
+                ok=False,
+                status="Rejected",
+                submitted=False,
+            )
+            with self.assertRaises(proof.Blocked):
+                self.verify_writes(opened + resume + save)
+            closed = pair(
+                2,
+                "control_match_flow",
+                {"action": "close_panel"},
+                status="Applied",
+                submitted=True,
+                matchDayFlow=dict(panel, isPanelOpen=False),
+            )
+            self.verify_writes(opened + closed + resume + save)
+        with self.assertRaises(proof.Blocked):
+            self.verify_writes(
+                opened
+                + pair(
+                    2,
+                    "wait_for_match_event",
+                    {"resume_first": True},
+                    matchId="a",
+                    pausedByTrigger=True,
+                    resumedBeforeWait=False,
+                )
+                + save
+            )
+
+    def test_late_wait_exit_requires_live_match_break_and_later_save(self):
+        wait = "wait_for_match_event"
+        args = {"resume_first": True}
+        teams = START["club"] + "_vs_蓝队"
+        match = teams + "_" + START["day"].isoformat()
+        before = pair(
+            1,
+            wait,
+            args,
+            reason="checkpoint",
+            isDuringMatch=True,
+            matchId=match,
+            triggered=True,
+            pausedByTrigger=True,
+            resumedBeforeWait=True,
+        )
+        flow = dict(
+            status(START),
+            isProcessing=False,
+            isSaving=False,
+            isDuringMatch=True,
+            matchId=match,
+            matchPeriod="FullTime",
+            matchIsPaused=True,
+            nextMatchOpponent="蓝队",
+        )
+
+        def read(**change):
+            return pair(3, "get_game_flow_state", transient=False, data=flow | change)
+
+        save = pair(
+            4,
+            "manage_save_game",
+            {"operation": "save"},
+            status="Applied",
+            submitted=True,
+        )
+        for reason in ("match_changed", "match_ended"):
+            ended = reason == "match_ended"
+            result = {
+                "ok": ended,
+                "triggered": ended,
+                "reason": reason,
+                "matchId": "" if ended else teams,
+                "pausedByTrigger": False,
+                "resumedBeforeWait": ended,
+                "isDuringMatch": False,
+            }
+            receipt = pair(2, wait, args, **result)
+            self.verify_writes(before + receipt + read() + save)
+            halftime = read(matchPeriod="HalfTime")
+            if ended:
+                with self.assertRaises(proof.Blocked):
+                    self.verify_writes(before + receipt + halftime + save)
+            else:
+                self.verify_writes(before + receipt + halftime + save)
+                panel = pair(
+                    8,
+                    "get_match_day_flow",
+                    data={"isDuringMatch": True, "isPaused": True, "phase": "FullTime"},
+                )
+                self.verify_writes(before + receipt + panel + read() + save)
+                with self.assertRaises(proof.Blocked):
+                    self.verify_writes(before + receipt + panel + halftime + save)
+            for rows in (
+                receipt,
+                receipt + read() + save,
+                before + receipt + read(),
+                before + save + receipt + read(),
+                before + receipt + save,
+                before + receipt + read(saveBranchKey="other") + save,
+                before + receipt + read(matchId="other") + save,
+                before + receipt + read(matchPeriod="FirstHalf") + save,
+                before
+                + pair(2, wait, args, **dict(result, matchId="other"))
+                + read()
+                + save,
+            ):
+                with self.subTest(reason=reason), self.assertRaises(proof.Blocked):
+                    self.verify_writes(rows)
 
     def test_lost_direct_write_is_not_a_schema_error_or_a_cached_success(self):
         rows = pair(1, "wait_for_match_event", {"start_seq": 12})

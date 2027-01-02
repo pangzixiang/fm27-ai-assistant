@@ -78,14 +78,29 @@ def lookup_matches(query, reply, scope, branch, tool, pid, rid):
     )
 
 
+def distinct_steps(steps):
+    """Legacy results can omit all ids. Never accept duplicates or partial identities."""
+    if (
+        not isinstance(steps, list)
+        or not steps
+        or not all(isinstance(s, dict) for s in steps)
+    ):
+        return False
+    if all("stepId" not in s for s in steps):
+        return True
+    ids = [s.get("stepId") for s in steps]
+    return all(isinstance(k, str) and k.strip() for k in ids) and len(set(ids)) == len(
+        ids
+    )
+
+
 def wholly_applied(value):
     """Only fully submitted, verified steps can settle an uncertain write."""
     steps = value.get("steps")
     return (
         value.get("ok") is True
         and value.get("status") == "Applied"
-        and isinstance(steps, list)
-        and len(steps) > 0
+        and distinct_steps(steps)
         and type(value.get("totalSteps")) is int
         and type(value.get("completedSteps")) is int
         and value["completedSteps"] == value["totalSteps"] == len(steps)
@@ -164,6 +179,20 @@ class Actions:
         self.disputed = set()
         self.direct = {}
         self.observations = {}
+        self.step_ids = {}
+
+    def _track_steps(self, pid, reply):
+        # A Processing response has no steps. Bind the first pending observation
+        # separately from the latest cache entry so later reads cannot replace it.
+        if reply.get("status") not in ("PendingInGame", "Unverified"):
+            return
+        steps = reply.get("steps")
+        if not distinct_steps(steps):
+            self.disputed.add(pid)
+            return
+        ids = tuple(step.get("stepId") for step in steps)
+        if self.step_ids.setdefault(pid, ids) != ids:
+            self.disputed.add(pid)
 
     def remember(self, tool, args, reply):
         if reply.get("status") == "Busy" or reply.get("reason") == "RequestIdConflict":
@@ -173,6 +202,8 @@ class Actions:
             owner = self.proposals.setdefault(pid, (tool, args, reply))
             if owner[:2] != (tool, args):
                 self.disputed.add(pid)
+            else:
+                self._track_steps(pid, reply)
         elif not pid and (is_direct_write(tool, args) or tool == "move_player_squad"):
             rid = scoped_request(self.scope, args)
             if (
@@ -223,6 +254,7 @@ class Actions:
             and lookup_matches(query, reply, self.scope, self.branch, tool, pid, rid)
         ):
             return False
+        self._track_steps(pid, reply)
         previous = self.observations.get(pid, start)
         self.observations[pid] = reply
         wire = {
@@ -256,6 +288,10 @@ class Actions:
             and reply.get("receiptSource") not in ("cached", "journal")
             and lookup_matches(query, reply, self.scope, self.branch, tool, pid, rid)
             and wholly_applied(reply)
+            and (
+                pid not in self.step_ids
+                or self.step_ids[pid] == tuple(s.get("stepId") for s in reply["steps"])
+            )
         )
 
 

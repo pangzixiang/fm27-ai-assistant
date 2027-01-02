@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import unicodedata
 from collections import Counter, deque
 from dataclasses import dataclass
 from datetime import date
@@ -173,6 +174,9 @@ def inbox_target(args, value, scope, branch):
         or not isinstance(mid, str)
         or not re.fullmatch(r"[1-9][0-9]*", mid)
         or value.get("messageId") != mid
+        or args.get("mark_all_read", False) is not False
+        or value.get("requestTool", "respond_inbox_message") != "respond_inbox_message"
+        or value.get("saveBranchKey", branch) != branch
         or not all(isinstance(x, str) and x.strip() for x in (subject, action))
         or not isinstance(flow, dict)
         or flow.get("isLoaded") is not True
@@ -183,6 +187,198 @@ def inbox_target(args, value, scope, branch):
     ):
         return None
     return ("inbox_lookup", flow["currentDate"], mid, subject, action)
+
+
+def immediate_sale(action):
+    return action.rsplit(": ", 1)[-1].strip().lower() in (
+        "立即出售",
+        "sell now",
+        "sell immediately",
+    )
+
+
+def fresh_inbox(value):
+    """A live, scoped reply. Called only after inbox_target has bound the message."""
+    flow = value["flowState"]
+    try:
+        if date.fromisoformat(flow["currentDate"]).isoformat() != flow["currentDate"]:
+            return False
+    except ValueError:
+        return False
+    return (
+        value.get("requestTool") == "respond_inbox_message"
+        and value.get("receiptSource") == "execution"
+        and value.get("canRecheck") is False
+        and value.get("readbackUnsupported") is False
+        and isinstance(flow.get("clubName"), str)
+        and flow["clubName"].strip()
+        and all(
+            flow.get(k) is False for k in ("isProcessing", "isSaving", "isDuringMatch")
+        )
+        and not any(
+            value.get(k)
+            for k in (
+                "proposalId",
+                "steps",
+                "submittedToGame",
+                "result",
+                "transient",
+                "journalReplay",
+                "flowStateNeedsRefresh",
+                "verification",
+                "alreadyConfigured",
+                "error",
+                "reason",
+            )
+        )
+    )
+
+
+def inbox_applied(target, value):
+    """The native sale button opens terms. It never proves a transfer was requested."""
+    _, _, _, subject, action = target
+    after = value.get("readbackAfter")
+    if not (
+        value.get("status") == "Applied"
+        and value.get("ok") is True
+        and value.get("submitted") is True
+        and isinstance(after, str)
+        and after.strip()
+    ):
+        return False
+    if not immediate_sale(action):
+        return value.get("message") == f"Submitted '{action}' on '{subject}': {after}."
+
+    flow = value["flowState"]
+    panel = flow.get("activeDialog")
+    if not (
+        fresh_inbox(value)
+        and value.get("message")
+        == "Opened immediate transfer terms only. No transfer requested. Review the player, club and fee before responding."
+        and value.get("readbackBefore") == subject
+        and value.get("nextAction") == "get_game_flow_state"
+        and flow.get("stage") == "Dialog"
+        and isinstance(panel, dict)
+        and panel.get("isOpen") is True
+        and all(
+            isinstance(panel.get(k), str) and panel[k].strip()
+            for k in (
+                "title",
+                "body",
+                "dialogKey",
+                "immediateTransferInstance",
+                "immediateTransferFee",
+                "primaryLabel",
+                "cancelLabel",
+            )
+        )
+    ):
+        return False
+    primary, cancel = panel["primaryLabel"], panel["cancelLabel"]
+    description, _, amount = panel["body"].rpartition("\n")
+    return (
+        re.fullmatch("[A-F0-9]{24}", panel["dialogKey"])
+        and re.fullmatch("[a-f0-9]{32}", panel["immediateTransferInstance"])
+        and description.strip()
+        and amount == panel["immediateTransferFee"]
+        and 1 < len(amount) <= 32
+        and any(c.isdecimal() for c in amount)
+        and any(unicodedata.category(c) == "Sc" for c in amount)
+        and all(
+            unicodedata.category(c) in ("Sc", "Nd")
+            or c.isspace()
+            or c in ".,万亿千百萬億KkMmBb"
+            for c in amount
+        )
+        and primary.casefold() != cancel.casefold()
+        and panel.get("secondaryLabel") == cancel
+        and panel.get("buttons") == [primary, cancel]
+        and after == f"{panel['title']}: {panel['body']}"
+    )
+
+
+def refreshed_inbox(args, stale, following, scope, branch):
+    """A pre-click miss followed by the same mail action on a distinct request."""
+    target = inbox_target(args, stale, scope, branch)
+    if not (
+        target
+        and fresh_inbox(stale)
+        and stale.get("status") == "Stale"
+        and stale.get("ok") is False
+        and stale.get("submitted") is False
+        and stale.get("readbackAfter") is None
+    ):
+        return False
+    _, day, mid, subject, action = target
+    before = stale.get("readbackBefore")
+    # If FM displayed another title, require an independent detail read correcting it.
+    if before is not None:
+        if not (
+            isinstance(before, str)
+            and before.strip()
+            and before != subject
+            and (immediate_sale(action) or subject.casefold() not in before.casefold())
+            and stale.get("message")
+            == f"Message subject '{before}' did not match expected '{subject}'."
+        ):
+            return False
+    elif stale.get("message") not in (
+        f"Message '{mid}' is absent from the current inbox list. Refresh get_inbox and verify the exact item and action. For transfer offers check the current offer ID. No response was sent.",
+        f"Inbox selection changed before responding to '{mid}'. Recheck the message and enabled actions. No response was sent.",
+    ):
+        return False
+    club = stale["flowState"]["clubName"]
+    reread = False
+    for name, query, result in following:
+        data = result.get("data")
+        if name == "get_game_flow_state":
+            if not (
+                result.get("ok") is True
+                and result.get("transient") is False
+                and isinstance(data, dict)
+                and data.get("isLoaded") is True
+                and data.get("saveBranchKey") == branch
+                and data.get("currentDate") == day
+                and data.get("clubName") == club
+                and all(
+                    data.get(k) is False
+                    for k in ("isSaving", "isProcessing", "isDuringMatch")
+                )
+            ):
+                return False
+            continue
+        if name == "get_inbox":
+            if result.get("ok") is not True or not isinstance(data, dict):
+                return False
+            if query.get("mode", "list") in ("list", "alerts"):
+                continue
+            if not (
+                query.get("mode") == "message"
+                and query.get("message_id") == data.get("messageId") == mid
+                and data.get("found") is True
+                and data.get("subject") == subject
+                and isinstance(data.get("actions"), list)
+                and sum(
+                    isinstance(item, dict)
+                    and item.get("actionId") == action
+                    and item.get("isEnabled") is True
+                    for item in data["actions"]
+                )
+                == 1
+            ):
+                return False
+            reread = True
+            continue
+        return (
+            name == "respond_inbox_message"
+            and (before is None or reread)
+            and inbox_target(query, result, scope, branch) == target
+            and fresh_inbox(result)
+            and result["requestId"] != stale["requestId"]
+            and result["flowState"]["clubName"] == club
+            and inbox_applied(target, result)
+        )
+    return False
 
 
 REGISTRATION = "propose_registration_and_numbers"
@@ -2474,7 +2670,7 @@ def press_receipt(trail, final, scope, branch):
     blockers = before.get("blockers") if isinstance(before, dict) else None
     rid = scoped_request(scope, advance)
     if not (
-        advance.get("mode") == "step"
+        advance.get("mode", "step") == "step"
         and rid
         and failure.get("requestId") == rid
         and failure.get("requestSaveBranchKey") == branch
@@ -3054,7 +3250,7 @@ def missing(messages, *, request=None, branch=None):
         if tool == "respond_inbox_message" and (
             target := inbox_target(args, value, scope, branch)
         ):
-            _, _, mid, subject, action = target
+            _, _, mid, _, action = target
             if (
                 status == "Failed"
                 and value.get("ok") is False
@@ -3064,17 +3260,21 @@ def missing(messages, *, request=None, branch=None):
                     f"Inbox message '{mid}' not found.",
                     f"Cannot verify inbox message '{mid}' and its content. Check the Messages pane and get_game_flow_state. No response was sent.",
                 )
+                and (
+                    not immediate_sale(action)
+                    or (
+                        unique
+                        and uses[value["requestId"]] == 1
+                        and fresh_inbox(value)
+                        and value.get("readbackAfter") is None
+                    )
+                )
             ):
                 pid = target
             elif (
-                status == "Applied"
-                and value.get("ok") is True
-                and value.get("submitted") is True
-                and value.get("readbackAfter")
-                and value.get("message")
-                == f"Submitted '{action}' on '{subject}': {value['readbackAfter']}."
-                and unique
+                unique
                 and uses[value["requestId"]] == 1
+                and inbox_applied(target, value)
             ):
                 problems.pop((tool, op, "Failed", target), None)
         if agreed_transfer_refusal(tool, op, value):

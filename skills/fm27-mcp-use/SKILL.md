@@ -14,7 +14,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 - **授权范围** `assisted` 允许预览和显式确认。推进、读写存档、比赛控制等直接动作需 `supervised` 或 `full_auto`，其中 `full_auto` 还会自动确认提案。列出存档可在辅助模式执行。同一会话再次设置策略时，省略赛前备份开关会保留已明确设置的值。
 - **预览确认与批量**：
   - 写入前先调 `propose_*` 生成预览，确认后带原 `proposalId` + `previewVersion` 调 `confirm_proposal`（`full_auto` 下自动确认）；未提交前可 `cancel_proposal`。
-  - 同一次决策的多个独立改动用 `propose_batch`（`items[{tool, arguments}]` 裸工具名，≤ 30 项，禁嵌套、禁混比赛内外）；纯战术/首发/角色/对手指令批量可直接用 `propose_tactic_change(operation="batch", changes=[...])`。
+  - 同一次决策的多个独立改动用 `propose_batch`（`items[{tool, arguments}]` 裸工具名，≤ 30 项，禁嵌套、禁混比赛内外）。`request_id` 只传给最外层，勿放进子项的 `arguments`。纯战术/首发/角色/对手指令批量可直接用 `propose_tactic_change(operation="batch", changes=[...])`。
   - 先核原分支、请求范围、对象与步骤，再按 `recovery.tool` 和 `arguments` 做下一次只读检查。`resubmit=false` 禁止重发。步骤内的 `nextAction` 和历史游戏提示只作线索，不能据此提交。`Busy` 的 `blockingProposalId` 或旧 `proposalId` 属于阻塞者。先查 `get_status`，再按自己的原号核对。
   - `Processing` 或 `Queued` 用 `check_proposal(timeout_seconds=25)`，原 `proposal_id` 和 `request_id` 二选一。等待到时仍在处理不证明失败。传输超时先停写，重连核实原档、授权和原号，查 `timeout_seconds=0`。无新证据勿循环，无法核实停手。审批超时、被拒或未获确认立即停止报告。
   - `receiptSource=execution` 是原调用结果，`recheck` 表示有步骤进行了实际复查。`cached`、`journal` 或 `journalReplay=true` 只提供既有记录。`canRecheck=false` 或步骤 `readbackUnsupported=true` 时不反复查同号，转查对应游戏状态。保留 `initialMessage`、`initialReadbackAfter`、`initialEvidence` 与新观测，不能用缺项覆盖原证据。
@@ -23,7 +23,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 - **请求号** 续接时在 `set_autonomy_policy` 带上派发给出的 `request_scope`，核对原样回执。本轮写入用递增短编号（最多 63 个 ASCII 字符）。其他连接使用全局唯一编号。相同操作保留原号。跨回合查 `check_proposal` 时使用完整 `requestId`。`RequestIdConflict` 表示不同参数占用了同一请求号，本次未提交。核对原回执和状态，不靠换号处理超时或未知结果。
 - **谈话金额** 出现 `确认当前金额` 时，用 `get_active_conversation` 核对提案和金额。仅当原授权明确涵盖该条件，才可用当前 `expected_conversation_key` 和展示的选项确认。未获授权停下询问。勿重按原发言，勿为退出而改选别的承诺。
 - **人员编号** 只用正整数。遇到编号为空、为 0 或 `unresolvedNames`，按全名重新查询并核对本人。球员名单 `squadTruncated=true` 时不能据此判定离队。职员先查 `search_database(entity="staff",query=全名)`，去掉岗位筛选。不得用同名人员或其他行的编号补位，不凭俱乐部空白判定自由身。
-- **核对操作对象** 弹窗和对话优先带回 `expected_dialog_key`、`expected_conversation_key`。回复必须传本题的 `option_index`，回执已有下一题时沿用新选项和键。报名提案逐次传实读赛事 `expected_competition`，职员操作尽量传 `staff_id`。指定日期推进要传真实的 `target_date`，游戏一次继续可能跨多天，核对实际日期。等待状态变化时成对传 `after_rev` 和 `state_epoch`。
+- **核对操作对象** 按下文「弹窗核验」确认当前弹窗。对话带回本题的 `expected_conversation_key`。回复必须传本题的 `option_index`，回执已有下一题时沿用新选项和键。报名提案逐次传实读赛事 `expected_competition`，职员操作尽量传 `staff_id`。指定日期推进要传真实的 `target_date`，游戏一次继续可能跨多天，核对实际日期。等待状态变化时成对传 `after_rev` 和 `state_epoch`。
 - **名单与个人调整** 按 ID 去重。分页核对 `rosterKey`，遇到 `squadTruncated` 保留上次完整名单。个人临场调整同时传 `scope="player"`、`player_id` 和 `slot_index`。赛前按 `teamSubmitted` 和当前阶段判断是否真正提交。
 - **事件增量** 历史回放传 `timeout_seconds=0, history_mode="incremental"`，从上次 `cursorSeq` 继续，按 `hasMore` 逐页读取。遇到 `gap`、`cursorReset`、进程或比赛变化时重建基线。长等待可回传 `lineup_key`，遇到 `lineupUnchanged` 时复用上一份阵容。
 
@@ -47,7 +47,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 - **收件箱与全局提醒**：`get_inbox(mode="list", filter="all"|"unread"|"must_respond"|"tasks")` 列表；`get_inbox(mode="message", message_id=...)` 读正文与动作；`get_inbox(mode="alerts")` 查伤病、停赛、外租、财政债务与全局提醒。下拉型邮件的 `actions` 展开为 `"<菜单>: <选项>"`；遇到 `NativeResponseRequired` 或必答信无动作且 `grouping=0` 时调一次 `advance_game(mode="step")`。
 - **立即出售**。先按邮件记录原定转会日。仅在有意提前出售且有权限时，用原信数字编号、完整 `expected_subject` 和准确按钮名打开条款一次。邮件 `Applied` 只表示已开窗。单独读 `get_game_flow_state`，核对 `activeDialog` 的球员、去向、`immediateTransferFee` 和当前 `dialogKey`。确认或取消均须 `respond_dialog(action="button_label",expected_dialog_key=当前编号,expected_title=完整标题,button_label=准确按钮文字)`。按原授权和显示金额决策，无法接受该金额可取消。不得用裸 primary 或重复点击邮件。确认只送出请求，后续查收件箱、转会及球员去向，不能仅凭关窗判定成交。已有 `Unverified` 时保留原回执，不得重发。
 - **核对未读**。只用数字消息编号。遇到 `Messages` 阻塞先逐封读游戏列出的编号，再查 `get_game_flow_state`。需要补查时用 `get_inbox(mode="list",filter="unread")` 和 `get_inbox(mode="alerts")`，只把 `isUnread=true` 的消息当作未读。门户列表可能保留已读项。没有必回或其他阻塞且已能继续时，按原计划推进，不为清空列表反复标读。批量标读后先核回执和游戏流程，未核实就停下复查。
-- **弹窗核验** 先看最新流程的 `activeDialog`。只有 `isOpen=true`、标题、正文、目标和按钮均与本次决定一致时，才带当前 `expected_dialog_key` 和 `expected_title` 点击一次。`initialReadbackAfter` 是历史记录。无弹窗时禁止试点或用 `close_panel` 探测。若未提交，先核实流程和原业务结果，勿重放点击。
+- **弹窗核验** 先看最新流程的 `activeDialog`。只有 `isOpen=true`、标题、正文、目标和按钮均与本次决定一致时，才带当前 `expected_dialog_key` 和 `expected_title` 点击一次。`initialReadbackAfter` 是历史记录。无弹窗时禁止试点或用 `close_panel` 探测。遇到 `Stale`、冲突或未提交，重读 `get_game_flow_state` 和原业务结果。正文或键已变时重新判断，不沿用旧决定或换号重发。
 - **弹窗**：`respond_dialog` 若同一弹窗重弹返回 `Rejected`（`reopened=true`），需游戏内处理勿死循环；若弹出下一个不同弹窗则按 `flowState.activeDialog` 继续应答。
 - **结束球员对话** 仅在 `canEndTalk=true` 时使用 `end_talk`。若“结束聊天”在 `options` 中且 `isEnabled=true`，调用 `respond_conversation(action="reply", option_index=该项的index, expected_conversation_key=最新的conversationKey)`。核对 `Applied`、`result.readbackAfter="ConversationEnded"` 和 `conversation.isActive=false`。回执不明时先读 `get_active_conversation`，禁止盲目重发。
 - **赛后对话自行关闭** 若 `reply` 已生效，返回的对话仍开且 `options=[]`，先单独重读 `get_active_conversation`。已关就核实流程，不再调用 `end_talk`。若变成新问题，按新快照处理。只有同一对话仍无选项且 `canEndTalk=true` 才结束一次。若结束请求明确未提交，提示 `No active conversation in FM27.` 且返回无活动对话，禁止重发。依次读 `get_game_flow_state` 和 `get_inbox(filter="must_respond")`，核对同分支、同队、同日回到可继续的 `Daily`，无活动对话、弹窗、阻塞或必回。证据不全或冲突时停手报障。
@@ -58,11 +58,11 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 
 ## 3. 战术、新建空槽、首发与定位球
 
-- **读战术**：`get_tactics(section="overview"|"instructions"|"opposition")`（默认 `overview`；`instructions` 查球队与单槽位指令 ID；`opposition` 查对手针对指令）。
+- **读战术** 用 `get_tactics(section="overview")` 读默认概览。`overview` 不能传给 `scope`。查球队与单槽位指令 ID 用 `section="instructions"`，范围为 `scope="team"|"players"|"all"`。查对手针对指令用 `section="opposition"`。
 - **改战术/首发/角色/对手指令**：统一用 `propose_tactic_change`：
   - 原生操作：`set_style`、`set_mentality`、`set_team_instruction`、`set_player_instruction`、`switch_slot`、`copy_slot`、`clear_slot`（需 `expected_current`，最后一个战术不可删）、`delete_file`、`batch`。
   - 赛前先读 `get_match_day_flow.lineupIssues`。首发 0–10，替补 11–25 以实际席位为准。用 `get_tactics`、`get_squad` 选未入选且健康合规的人，`propose_tactic_change(operation="set_starter", slot_index=原槽号, player_id=新球员ID, player_name=对应姓名, title=..., rationale=...)` 可单换该席。提交时如已单独移出受伤替补，先核对阵容并决定是否补选，再提交。因伤无法出场的确定键只关闭提示。勿反复确认或用快速挑选重排全队。
-  - 首发与角色：`operation="set_starter"`（`slot_index`, `player_id`, `player_name`）、`operation="set_role"`（`slot_index`, `role`, `phase="ip"|"oop"`）。
+  - 首发与角色：`operation="set_starter"`（`slot_index`, `player_id`, `player_name`）、`operation="set_role"`（必传 `slot_index` 0–10、`player_id`、`role`，可选 `phase="ip"|"oop"`）。
   - 对手针对指令：`operation="set_opposition"`（`op_action="apply_advice"|"clear"|"set_player"`, `player`, `field`, `value`, `expected_current`）。
   - `set_starter` 包括批量排阵，逐项传同一条 `get_squad` 的姓名和编号。先核对位置，执行后读名单核对人选，不能由位置推断惯用脚。
 - **新建战术到空槽（含三中卫等不同阵型）**：`propose_setup_wizard(target="tactics", style=..., ip_formation=..., oop_formation=..., quick_pick=false)` 同时支持**新档初始化**与**已有战术时向空槽位（槽 2/3）新建不同阵型战术**（3 槽全满时先 `clear_slot`）。有球和无球阵型使用不同的原生列表。遇到不支持的阵型时，根据回执标明的阶段更换对应参数，完成后用 `get_tactics` 核对两个阵型。
@@ -74,7 +74,10 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
 
 ## 4. 比赛日、实时监控与精彩片段回放
 
-- **开球交接** 先查 `get_match_day_flow`。赛前谈话完成后仅在可用时用 `proceed_stage`。只在 `KickOffReady` 且动作可用时 `kick_off`。`MatchHandover` 表示未提交。`PendingInGame` 表示等待核实。两者都先观察，不重复点击。`FirstHalf` 已开球。
+- **开球交接** 提交名单、关闭「阵容选择」后先读 `get_match_day_flow`。`MatchDay` 本身不能证明可开球。
+  - 加载或 `KickoffTransition` 时用 `wait_for_state_change(until="match_ready")` 带当前 `expected_save_branch` 等待再读。赛前讲话、入场仅在可用时用 `proceed_stage`，每步重读。
+  - 仅当无弹窗、`phase=KickOffReady` 且 `availableFlowActions` 含 `kick_off` 时开球一次。`FirstHalf` 已开球。
+  - `MatchHandover` 且 `submitted=false` 时先等分支恢复，核实同一场比赛和当前阶段再决策。`PendingInGame` 先核实原结果。勿盲目重发。
 - **比赛监控与事件回放**：
   - 阻塞等待用 `wait_for_match_event`（默认 `watch_events` 含进球/红黄牌/伤病/体能/阶段切换/弹窗，`timeout_seconds` 建议 25≤45，续调必传上次 `cursorSeq` 到 `since_seq`）。
   - 非阻塞读取历史事件流水用 `wait_for_match_event(timeout_seconds=0, since_seq=0, limit=50)`。
@@ -88,6 +91,7 @@ description: Connect an Agent to Football Manager 27 MCP, verify the active save
   - 个人微调传当前场上同一行的 `slot_index`（0–10）和 `player_id`。按 `targetPlayerId` 和 `tweakId` 核对待生效和已生效列表。比赛名单编号 `targetPlayerIndex` 跳过空替补席，换上场后保持不变。请用球员 ID 核对，勿按替补席槽号查人。批量回执逐项核对 `submittedToGame`，遇到 `Unverified` 停止新写入，查原提案，禁止重发。
   - 重置微调与处理助教建议卡：`control_match_flow(action="reset_tweaks", scope="team"|"individual"|"all")` 与 `control_match_flow(action="dugout_advice", dugout_action="apply"|"dismiss"|"dismiss_all", card_index=...)`。
   - 比赛中支持 `propose_tactic_change(operation="set_mentality" | "switch_slot")`：底栏下拉不可见时会自动打开比赛内战术浮层（绝不切到 Portal 战术页）、应用、确认并关闭。
+  - 等待返回 `match_changed` 时先单独读 `get_game_flow_state`，核对分支、日期、场次和阶段。战术面板打开时先核对草稿、单独关闭并读回，勿用 `resume`、`proceed_stage` 或 `resume_first` 代关。
   - 强制伤退先读 `get_match_day_flow` 和 `get_live_match_state`。不足十一人时核对 `injuredPlayers` 中 `mustSubOff=true` 的球员 ID 和 `source=tactics-table` 的 `slotIndex`，别把压缩后同一行的队友换下。换人 `PendingInGame` 时先查面板，若 `InMatchTactics` 仍打开，核对草稿后用 `control_match_flow(action="close_panel", confirm_changes=true)` 确认，勿先 `resume`。仅在明确要丢弃整份调整时使用 `confirm_changes=false`。
   - 遇到强制离场事件但伤员列表为空、同一行出现其他球员或换下者被拒，先按事件编号和战术表姓名、现状、位置核查。无法确认伤员编号和原位置时停手报障，禁止改用同一行的队友试提交。确认补位后比赛可能已继续，先查暂停状态再决定是否恢复。
   - 若确认被「有受伤的球员」弹窗拒绝，先按弹窗编号和标题应答，重读伤员、阵容、`pendingSubstitutions`、`usedSubstituteIds`、剩余名额和原提案。仅凭 `Unverified` 或伤员消失无法断定草稿已取消，结果不明禁止重发。生效后核对换入者的 ID、实际槽位和换人次数。
