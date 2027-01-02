@@ -1183,6 +1183,231 @@ public sealed partial class McpBridgeAcceptanceTests
         finally { directory.Delete(recursive: true); }
     }
 
+    private static (FakeGame Game, ActiveDialogSnapshot Dialog) RegistrationFixture()
+    {
+        var dialog = new ActiveDialogSnapshot
+        {
+            IsOpen = true, Title = "请确定", Body = "提交这个阵容名单吗?",
+            PrimaryLabel = "确定", CancelLabel = "取消", Buttons = ["确定", "取消"]
+        };
+        var first = new RegistrationPlayerEntry { PlayerId = 42, Name = "Tom", IsRegistered = true };
+        var second = new RegistrationPlayerEntry { PlayerId = 37, Name = "Leo", IsRegistered = true };
+        var other = new RegistrationPlayerEntry { PlayerId = 28, Name = "Sam" };
+        var draft = new SquadRegistrationSnapshot
+        {
+            IsPageOpen = true, CompetitionName = "League", CanConfirm = true, IsWindowOpen = true,
+            HasMadeChanges = true, HasUnconfirmedChanges = true, RegisteredPlayersCount = 2,
+            Players = [first, second, other]
+        };
+        var game = new FakeGame
+        {
+            Registration = draft,
+            WriteResult = new GameActionApplyResult
+            {
+                Submitted = true, ObservedStatus = VerificationStatus.Unverified,
+                Evidence = ActionReceiptEvidence.Registration("confirm", draft, draft, true, dialog.DialogKey, false)
+            },
+            ReadbackResult = new GameActionApplyResult
+            {
+                ReadbackUnsupported = true, ObservedStatus = VerificationStatus.Unverified
+            }
+        };
+        game.LeaveMatch();
+        return (game, dialog);
+    }
+
+    [Fact]
+    public async Task PendingRegistrationBlocksNewWritesAcrossSessionsUntilTheExactListIsClean()
+    {
+        using var owner = Process.GetCurrentProcess();
+        var directory = Directory.CreateTempSubdirectory("fm27-mcp-registration-");
+        var port = UnusedPort();
+        var (game, dialog) = RegistrationFixture();
+        var draft = game.Registration;
+        var first = draft.Players[0];
+        var second = draft.Players[1];
+        var other = draft.Players[2];
+        var clean = draft with { HasMadeChanges = false, HasUnconfirmedChanges = false, Players = [other, second, first] };
+        try
+        {
+            using var fixture = new CompanionFixture(owner, game, directory.FullName, port);
+            await fixture.WaitForStartupAsync();
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
+            var client = new JsonRpcClient(http);
+            await client.InitializeAsync();
+            var branch = (await client.ToolAsync("get_status", new { })).GetProperty("saveBranchKey").GetString()!;
+            var policy = new { policy = "full_auto", request_scope = new string('a', 32) };
+            await client.ToolAsync("set_autonomy_policy", policy);
+            const string registration = "propose_registration_and_numbers";
+            var confirm = new { section = "registration", operation = "confirm", expected_competition = "League",
+                title = "Submit", rationale = "Deadline", request_id = "reg" };
+            var pending = await client.ToolAsync(registration, confirm);
+            if (Status(pending) == "Processing")
+                pending = await client.ToolAsync("check_proposal", new { request_id = "reg", timeout_seconds = 10 });
+            Assert.Equal("Unverified", Status(pending));
+            Assert.True(Assert.Single(pending.GetProperty("steps").EnumerateArray()).GetProperty("submittedToGame").GetBoolean());
+            Assert.Equal(1, game.Submissions);
+
+            var writer = new JsonRpcClient(http);
+            await writer.InitializeAsync();
+            var scope = new string('b', 32);
+            await writer.ToolAsync("set_autonomy_policy", policy with { request_scope = scope });
+            game.WriteResult = new GameActionApplyResult
+            {
+                Submitted = true, ObservedStatus = VerificationStatus.Applied, ReadbackAfter = "Closed",
+                FlowState = await game.QueryGameFlowStateAsync()
+            };
+
+            async Task Blocked(string tool, object args, string source = "execution")
+            {
+                var sent = game.Submissions;
+                var result = await writer.ToolAsync(tool, args);
+                Assert.Equal(sent, game.Submissions);
+                Assert.Equal("Rejected", Status(result));
+                Assert.Equal("RegistrationReview", result.GetProperty("reason").GetString());
+                Assert.Equal(pending.GetProperty("proposalId").GetString(), result.GetProperty("blockingProposalId").GetString());
+                Assert.False(result.GetProperty("submitted").GetBoolean());
+                Assert.Equal(scope + "." + JsonSerializer.SerializeToElement(args).GetProperty("request_id").GetString(),
+                    result.GetProperty("requestId").GetString());
+                Assert.Equal(branch, result.GetProperty("requestSaveBranchKey").GetString());
+                Assert.Equal(tool, result.GetProperty("requestTool").GetString());
+                Assert.Equal(source, result.GetProperty("receiptSource").GetString());
+            }
+
+            async Task Read(SquadRegistrationSnapshot page, bool navigate = true)
+            {
+                game.Registration = page;
+                var result = await writer.ToolAsync("get_registration_and_numbers",
+                    new { section = "registration", allow_navigation = navigate });
+                Assert.True(result.GetProperty("ok").GetBoolean());
+                Assert.Equal(page.Players.Count, result.GetProperty("data").GetProperty("players").GetArrayLength());
+            }
+
+            var advance = new { mode = "step", request_id = "day" };
+            await Blocked("advance_game", advance);
+            await Blocked(registration, confirm with { request_id = "resubmit" });
+            await Blocked(registration, new { section = "registration", operation = "register", player_ids = "28",
+                expected_competition = "League", title = "Add", rationale = "New player", request_id = "edit" });
+            await Read(clean); // A snapshot before closing the original dialog must not unlock anything.
+            var answer = new { action = "primary", expected_dialog_key = dialog.DialogKey, expected_title = dialog.Title, request_id = "answer" };
+            await Blocked("respond_dialog", answer with { request_id = "absent" });
+            game.Dialog = dialog;
+            await Blocked("respond_dialog", answer with { expected_dialog_key = "different", request_id = "wrong" });
+            await Blocked("respond_dialog", answer with { expected_title = "Other", request_id = "title" });
+            await Blocked("respond_dialog", answer with { action = "cancel", request_id = "cancel" });
+            var answered = await writer.ToolAsync("respond_dialog", answer);
+            Assert.Equal("Applied", Status(answered));
+            Assert.Equal(2, game.Submissions);
+            await Blocked("respond_dialog", answer with { request_id = "again" });
+            game.Dialog = null;
+            await Blocked("respond_inbox_message", new { message_id = "51", action_id = "确定选择",
+                expected_subject = "转会截止日已过", request_id = "mail" });
+
+            var saved = await writer.ToolAsync("manage_save_game", new { operation = "save", request_id = "save" });
+            Assert.Equal("Applied", Status(saved));
+            Assert.Equal(3, game.Submissions);
+            var issue = await writer.ToolAsync("report_issue", new { category = "bug", title = "Registration", description = "Review" });
+            Assert.True(issue.GetProperty("ok").GetBoolean());
+            await Blocked("manage_save_game", new { operation = "save_as", save_name = "other.fm", request_id = "fork" });
+            game.ChangeSaveName("other.fm");
+            await Read(clean);
+            game.ChangeSaveName("fixture.fm");
+            await Blocked("advance_game", advance with { request_id = "wrong-branch" });
+            game.ChangeDate("2026-12-02");
+            await Read(clean);
+            game.ChangeDate("2026-12-01");
+            await Blocked("advance_game", advance with { request_id = "wrong-day" });
+            await Read(clean, navigate: false);
+            await Blocked("advance_game", advance with { request_id = "passive" });
+            var invalid = new[]
+            {
+                draft, clean with { HasMadeChanges = true }, clean with { HasMadeChanges = null },
+                clean with { HasUnconfirmedChanges = true }, clean with { CompetitionName = "Cup" },
+                clean with { IsPageOpen = false }, clean with { RegisteredPlayersCount = 1 },
+                clean with { RegisteredPlayersCount = null },
+                clean with { Players = [first, second] }, clean with { Players = [first, second, second] },
+                clean with { Players = [first, second, other with { PlayerId = 999 }] },
+                clean with { Players = [first, second with { IsRegistered = false }, other with { IsRegistered = true }] }
+            };
+            for (var i = 0; i < invalid.Length; i++)
+            {
+                await Read(invalid[i]);
+                await Blocked("advance_game", advance with { request_id = $"invalid-{i}" });
+            }
+
+            await Read(clean);
+            await Blocked("advance_game", advance, "cached");
+            var old = await client.ToolAsync("check_proposal", new { request_id = "reg" });
+            Assert.Equal("Unverified", Status(old));
+            var resumed = await client.ToolAsync("advance_game", advance with { request_id = "fresh" });
+            Assert.Equal("Applied", Status(resumed));
+            Assert.Equal(4, game.Submissions);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task PendingRegistrationStopsQueuedApprovalAndOnlyABlockingFaultTakesOver()
+    {
+        var directory = Directory.CreateTempSubdirectory("fm27-mcp-registration-queue-");
+        var (game, _) = RegistrationFixture();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        game.RegistrationBarrier = release.Task;
+        try
+        {
+            await RecoverySession(game, directory.FullName, async client =>
+            {
+                var branch = (await client.ToolAsync("get_status", new { })).GetProperty("saveBranchKey").GetString()!;
+                var issues = Directory.CreateDirectory(Path.Combine(directory.FullName, "issues"));
+                var path = Path.Combine(issues.FullName, "STATUS.json");
+                File.WriteAllText(path, JsonSerializer.Serialize(new { pauseOnFault = new[] { branch } }));
+                await client.ToolAsync("set_autonomy_policy", new { policy = "supervised" });
+                var registration = await client.ToolAsync("propose_registration_and_numbers", new
+                {
+                    section = "registration", operation = "confirm", expected_competition = "League",
+                    title = "Submit", rationale = "Deadline", request_id = "reg"
+                });
+                var other = await client.ToolAsync("propose_tactic_change", new
+                {
+                    operation = "set_team_instruction", instruction_id = 9, option_id = 1,
+                    title = "Tactic", rationale = "Fixture", request_id = "tactic"
+                });
+                var id = registration.GetProperty("proposalId").GetString();
+                var next = other.GetProperty("proposalId").GetString();
+                var started = await client.ToolAsync("confirm_proposal", new { proposal_id = id, preview_version = 1 });
+                Assert.Equal("Processing", Status(started));
+                var queued = await client.ToolAsync("confirm_proposal",
+                    new { proposal_id = next, preview_version = 1, queue_if_busy = true });
+                Assert.Equal("Queued", Status(queued));
+                release.SetResult();
+                var result = await client.ToolAsync("check_proposal", new { proposal_id = next, timeout_seconds = 10 });
+                Assert.Equal("Rejected", Status(result));
+                Assert.Equal("RegistrationReview", result.GetProperty("reason").GetString());
+                Assert.Equal(id, result.GetProperty("blockingProposalId").GetString());
+                Assert.Equal("tactic", result.GetProperty("requestId").GetString());
+                Assert.Equal(branch, result.GetProperty("requestSaveBranchKey").GetString());
+                Assert.False(result.GetProperty("submitted").GetBoolean());
+
+                var report = new { category = "feature_request", title = "Review", description = "Inspect list", issue_key = "feature" };
+                var feature = await client.ToolAsync("report_issue", report);
+                Assert.False(feature.GetProperty("gameplayPaused").GetBoolean());
+                var review = await client.ToolAsync("advance_game", new { request_id = "day" });
+                Assert.Equal("RegistrationReview", review.GetProperty("reason").GetString());
+                var bug = await client.ToolAsync("report_issue", report with { category = "bug", issue_key = "registration" });
+                Assert.True(bug.GetProperty("gameplayPaused").GetBoolean());
+                var paused = await client.ToolAsync("advance_game", new { request_id = "paused" });
+                Assert.Equal("IssuePause", paused.GetProperty("reason").GetString());
+                Assert.Equal(bug.GetProperty("issueId").GetString(), paused.GetProperty("issueId").GetString());
+                Assert.Equal(1, game.Submissions);
+            });
+        }
+        finally
+        {
+            release.TrySetResult();
+            directory.Delete(recursive: true);
+        }
+    }
+
     private sealed class CompanionFixture : IDisposable
     {
         private readonly GamePipeServer _server;
@@ -1415,10 +1640,18 @@ public sealed partial class McpBridgeAcceptanceTests
 
         public void ChangeDate(string date) => _snapshot = _snapshot with { CurrentDate = date };
 
+        public void ChangeSaveName(string name) => _snapshot = _snapshot with { Save = _snapshot.Save with { SaveFileName = name } };
+
+        public Task? RegistrationBarrier { get; set; }
+        public SquadRegistrationSnapshot Registration { get; set; } = new();
+        public Task<SquadRegistrationSnapshot> QuerySquadRegistrationAsync(CancellationToken ct = default) =>
+            Task.FromResult(Registration);
+
+        public ActiveDialogSnapshot? Dialog { get; set; }
         public Task<GameFlowStateSnapshot> QueryGameFlowStateAsync(CancellationToken ct = default) =>
             Task.FromResult(new GameFlowStateSnapshot
             {
-                IsLoaded = true, CurrentDate = _snapshot.CurrentDate, SaveBranchKey = _snapshot.Save.SaveBranchKey
+                IsLoaded = true, CurrentDate = _snapshot.CurrentDate, SaveBranchKey = _snapshot.Save.SaveBranchKey, ActiveDialog = Dialog
             });
 
         public void ChangeScore(int score) => _snapshot = _snapshot with { Match = _snapshot.Match with { HomeScore = score } };
@@ -1645,6 +1878,8 @@ public sealed partial class McpBridgeAcceptanceTests
                 return new GameActionApplyResult { ObservedStatus = VerificationStatus.Applied };
             }
             Interlocked.Increment(ref _submissions);
+            if (step.Kind == AssistantActionKind.ManageSquadRegistration && RegistrationBarrier is { } barrier)
+                await barrier.WaitAsync(cancellationToken);
             if (_simulatePlayback && step.Kind == AssistantActionKind.ControlMatchFlow)
             {
                 var pause = step.Parameters["action"] == "pause";

@@ -2061,6 +2061,194 @@ class Reports(unittest.TestCase):
         flow["activeScreen"] = "Registration"
         observe()
 
+    def clean_registration_additions(self, *, paired=True):
+        self.reopened_registration()
+        original = "draft League [1]"
+        changed = "draft League [1,8,23]"
+        snapshot = (
+            changed
+            + ", allRulesMet=False, canConfirm=True, selected=3/3, rules=[pending]"
+        )
+        self.change_field(2, "player_ids", "23,8")
+        for row in (1, 15, 21):
+            self.change_field(row, "data.hasUnconfirmedChanges", row == 15)
+            self.change_field(row, "data.hasMadeChanges", None if row == 15 else False)
+            self.change_field(row, "data.registeredPlayersCount", 1 if row == 1 else 3)
+            if row != 1:
+                self.change_field(row, "data.players.1.isRegistered", True)
+        self.change_field(
+            15,
+            "data.note",
+            "Registration editor or selected IDs could not be verified. Treat the selection as a possible draft.",
+        )
+        fn = json.loads(self.messages[14]["tool_calls"])
+        fn[0]["function"]["arguments"] = json.dumps({"section": "registration"})
+        self.messages[14]["tool_calls"] = json.dumps(fn)
+
+        def evidence(edited):
+            return {
+                "pageOpen": True,
+                "competition": "League",
+                "playerCount": 3,
+                "selectedIds": [1, 8, 23] if edited else [1],
+                "registeredPlayersCount": 3 if edited else 1,
+                "allRulesMet": False,
+                "hasMadeChanges": edited,
+                "hasUnconfirmedChanges": edited,
+            }
+
+        for row, confirm in ((5, False), (9, True)):
+            self.change_field(row, "steps.0.kind", "ManageSquadRegistration")
+            self.change_field(row, "steps.0.readbackUnsupported", confirm)
+            self.change_field(
+                row, "steps.0.readbackBefore", changed if confirm else original
+            )
+            self.change_field(row, "steps.0.readbackAfter", snapshot)
+            self.change_field(
+                row,
+                "steps.0.evidence",
+                {
+                    "operation": "confirm" if confirm else "register",
+                    "before": evidence(confirm),
+                    "after": evidence(True),
+                    "confirmClicked": confirm,
+                    "dialogAccepted": False,
+                    "dialogKey": "dialog" if confirm else None,
+                },
+            )
+        for rev, row in enumerate((11, 19, 23), start=1):
+            self.change_field(row, "stateRev", rev)
+            self.change_field(row, "data.continueState", "CanContinue")
+        for key, value in (
+            ("canContinue", False),
+            ("isProcessing", False),
+            ("isSaving", False),
+            ("mustRespondGrouping", "0"),
+            ("blockers", [{"kind": "Dialog"}]),
+            ("activeDialog.buttons", ["确定", "取消"]),
+        ):
+            self.change_field(11, "data." + key, value)
+        self.change_field(13, "flowState.mustRespondGrouping", "0")
+        self.change_field(13, "flowState.continueState", "CanContinue")
+        self.change_field(13, "receiptSource", "execution")
+        self.change_field(13, "readbackUnsupported", False)
+        if paired:
+            self.call(
+                "get_training",
+                {"section": "overview", "include_individual": True},
+                {"ok": True, "data": {"matchesThisWeek": 1}},
+            )
+            first, second = self.messages[22], self.messages.pop(24)
+            first["tool_calls"] = json.dumps(
+                json.loads(first["tool_calls"]) + json.loads(second["tool_calls"])
+            )
+
+    def test_clean_additions_require_the_same_reopened_list_and_dialog(self):
+        for paired in (True, False):
+            self.clean_registration_additions(paired=paired)
+            self.assertFalse(missing(self.messages, **self.round_opts))
+            self.assertTrue(missing(self.messages[:22], **self.round_opts))
+        for row, field, value in (
+            (0, "allow_navigation", False),
+            (1, "data.hasMadeChanges", True),
+            (1, "data.hasUnconfirmedChanges", True),
+            (2, "player_ids", "8"),
+            (2, "player_ids", "8,23,23"),
+            (5, "steps.0.evidence.before.playerIds", [1, 9, 23]),
+            (9, "steps.0.evidence.after.playerIds", [True, 8, 23]),
+            (5, "steps.0.evidence.before.selectedIds", [8]),
+            (5, "steps.0.evidence.after.registeredPlayersCount", 2),
+            (9, "steps.0.evidence.dialogKey", "another"),
+            (9, "steps.0.evidence.confirmClicked", False),
+            (9, "steps.0.evidence.dialogAccepted", True),
+            (9, "steps.0.evidence.after.selectedIds", [1, 23]),
+            (11, "data.activeDialog.body", "其他操作"),
+            (13, "receiptSource", "cached"),
+            (14, "allow_navigation", False),
+            (15, "data.hasMadeChanges", True),
+            (15, "data.players.0.name", "other"),
+            (15, "data.registeredPlayersCount", 4),
+            (19, "stateEpoch", "other"),
+            (20, "allow_navigation", False),
+            (21, "data.hasUnconfirmedChanges", True),
+            (21, "data.hasMadeChanges", True),
+            (21, "data.registeredPlayersCount", 2),
+            (21, "data.players.2.isRegistered", False),
+            (21, "data.competitionName", "Cup"),
+            (23, "stateRev", 2),
+            (24, "ok", False),
+            (24, "data.saveBranchKey", "other"),
+            (23, "data.saveBranchKey", "other"),
+            (23, "data.currentDate", "2032-07-03"),
+        ):
+            with self.subTest(row=row, field=field):
+                self.clean_registration_additions()
+                self.change_field(row, field, value)
+                self.assertTrue(missing(self.messages, **self.round_opts))
+
+    def test_proving_one_of_two_lists_preserves_the_other_issue_key(self):
+        self.clean_registration_additions(paired=False)
+        for i in (6, 8):
+            fn = json.loads(self.messages[i]["tool_calls"])[0]["function"]
+            args = (
+                fn["arguments"]
+                .replace("final", "next")
+                .replace("3333333333", "4444444444")
+            )
+            raw = (
+                self.messages[i + 1]["content"]
+                .replace(".final", ".next")
+                .replace("3333333333", "4444444444")
+            )
+            self.call(
+                fn["name"].removeprefix(PREFIX),
+                json.loads(args),
+                json.loads(json.loads(raw)["result"]),
+            )
+        one = missing(self.messages, **self.round_opts)
+        self.change_field(21, "data.hasMadeChanges", True)
+        both = missing(self.messages, **self.round_opts)
+        self.assertEqual(len(both), 2)
+        remaining = (
+            "propose_registration_and_numbers",
+            "confirm",
+            "Unverified",
+            "4444444444",
+        )
+        self.assertEqual(one, {remaining: both[remaining]})
+        self.assertEqual(
+            list(missing(self.messages[24:], **self.round_opts)), [remaining[:3]]
+        )
+
+    def test_dirty_reopen_or_unordered_last_read_is_not_confirmation(self):
+        self.clean_registration_additions()
+        self.messages[23], self.messages[24] = self.messages[24], self.messages[23]
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.clean_registration_additions()
+        self.messages.pop()
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.clean_registration_additions()
+        self.call("respond_dialog", {"request_id": "again"}, {"status": "Applied"})
+        self.assertTrue(missing(self.messages, **self.round_opts))
+        self.clean_registration_additions(paired=False)
+        for row in (1, 15, 21):
+            self.change_field(row, "data.hasMadeChanges", True)
+            self.change_field(row, "data.hasUnconfirmedChanges", True)
+        self.call(
+            "navigate_to_screen",
+            {"screen": "portal"},
+            {
+                "ok": True,
+                "data": {"navigated": True, "pageReady": True, "screen": "portal"},
+            },
+        )
+        self.call(
+            "get_registration_and_numbers",
+            {"section": "registration"},
+            json.loads(json.loads(self.messages[21]["content"])["result"]),
+        )
+        self.assertTrue(missing(self.messages, **self.round_opts))
+
     def test_unknown_daily_draft_needs_a_new_clean_editor(self):
         for next_day in (False, True):
             self.reopened_registration(next_day)

@@ -2,6 +2,14 @@
 
 共 50 个公开工具。保留原有名称。客户端可以按 `tools/list` 探测新增参数，旧版服务端可能拒绝未知字段。
 
+## 2.3.50 的报名确认
+
+单步报名确认已经点击、回执为 `Unverified` 且取得提交前的选择证据时，MCP 在本次游戏进程内对该存档分支暂停后续写入。换连接、换请求范围和排队确认都不能绕过。被拦操作返回 `Rejected`、`reason=RegistrationReview`、`submitted=false`，`blockingProposalId` 指向原报名提案。查询旧回执不会重放操作或解除暂停。允许只读检查、导航、普通保存、暂停比赛和报障。
+
+1. 查 `get_game_flow_state`，核实存档、日期及当前弹窗的标题、正文、按钮和键。只有本人授权的本次提交可用 `respond_dialog(action="primary",expected_title=...,expected_dialog_key=...)` 回答一次。不同名单可能出现完全相同的弹窗键。
+2. 答框后用 `get_registration_and_numbers(section="registration",allow_navigation=true)` 读取同赛事全表。回执的 `before.playerIds` 和 `after.playerIds` 包括未勾选的球员。逐人核对永久编号、勾选集合、已选人数与规则。旧页数据不确定且当前日常流程允许离开时，回经理中心，查流程，重开全表，再查流程。只复查一次。
+3. 工具核对同分支同日、同赛事、答框关闭、全表编号、已选集合、计数和两项明确为假的草稿标志。不能证实时，保留原回执，`report_issue` 并停手。已触发分支故障暂停的工单接管阻断。禁止再次确认、改点邮件或推进日期。通过核对仅表示这份选择已无待提交改动，球员参赛资格另核。
+
 ## 2.3.49 的合同承诺
 
 合同面板的「建议约定」属于 `Promises`，用 `propose_contract_offer(operation="set_promises")` 处理。改变上场时间可能使原来的「确定承诺」变成「建议约定」。工具在点击前重新核对球员、选项和可用按钮，建议后回到承诺页时须重读经纪人要求，重新决定。合同面板打开时，对话类型为 `ContractNegotiation`，禁止通过普通球员对话提交或用 `advance_game` 越过。「取消合同谈判」不推进承诺。

@@ -1671,6 +1671,30 @@ class ProofTests(unittest.TestCase):
         self.assertIn("portal、查流程、重读名单、再查流程", text)
         self.assertIn("hasMadeChanges=false 且 hasUnconfirmedChanges=false", text)
 
+    def test_registration_prompt_distinguishes_first_edit_from_pending_submission(self):
+        text = relay.prompt(
+            "2036-02-01", START["branch"], request="fm27-site-" + "a" * 32
+        )
+        before, after = text.split("报名提交后", 1)
+        for instruction in (
+            "人员变化后重读全表",
+            "转会关窗不等于报名截止",
+            "首读任一草稿标志为真或缺失",
+            "只读并留带日期的【报名】待办",
+            "同赛事必回、实际报名截止或临赛确需，且无待核提交",
+            "核原回执、全表和授权",
+        ):
+            self.assertIn(instruction, before)
+        for instruction in (
+            "答完先在原页读全表",
+            "按顺序复查一次",
+            "单独 report_issue 并写 dispatch=pause",
+            "不得以待办代替暂停",
+            "禁止 advance_game、比赛或改名单",
+            "即使后来出现必回也不得改点邮件「确定选择」",
+        ):
+            self.assertIn(instruction, after)
+
     def test_recovery_prompt_distinguishes_waiting_from_faults(self):
         text = relay.prompt("2035-08-25", START["branch"])
         for instruction in (

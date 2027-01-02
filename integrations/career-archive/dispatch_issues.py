@@ -1117,14 +1117,14 @@ def outside_age_exemption(initial, final, day, age):
     return cutoff <= today and age - birthdays > 21
 
 
-def full_registration_roster(entry, competition, *, pending):
+def full_registration_roster(entry, competition, *, pending, default_navigation=False):
     """Require a full scroll. Only a pending draft must still be editable."""
     tool, args, result, _ = entry
     page = result.get("data")
     if (
         tool == "get_registration_and_numbers"
         and args.get("section") == "registration"
-        and args.get("allow_navigation") is True
+        and args.get("allow_navigation", default_navigation) is True
         and result.get("ok") is True
         and isinstance(page, dict)
         and page.get("competitionName") == competition
@@ -1910,8 +1910,99 @@ def reopened_edited_registration(trail, scope, branch):
         )
 
 
+def clean_registration_additions(recent, branch, old, current):
+    """Bind the native draft and dialog to a previously clean editable list."""
+    initial, _, applied, _, check, seen, answer, pending = recent[:8]
+    leave, away, read, end = recent[8:]
+    first, interim, final = (
+        read_data(page, branch) for page in (initial, pending, read)
+    )
+    if not (first and interim and final):
+        return False
+    before, after = seen[2]["data"], answer[2]["flowState"]
+    revs = [e[2].get("stateRev") for e in (seen, away, end)]
+    if not (
+        portal_navigation(leave)
+        and deadline_flow(before, after, branch, blocker=None)
+        and away[2]["data"].get("activeScreen") == "Portal"
+        and all(type(rev) is int for rev in revs)
+        and revs[0] < revs[1] < revs[2]
+        and all(e[2]["data"].get("continueState") == "CanContinue" for e in (away, end))
+        and answer[2].get("receiptSource") == "execution"
+        and answer[2].get("readbackUnsupported") is False
+        and all(
+            not e[2].get("journalReplay")
+            and e[2].get("saveBranchKey", branch) == branch
+            and e[2].get("requestSaveBranchKey", branch) == branch
+            for e in recent
+        )
+        and all(
+            p.get("isWindowOpen") is True
+            and p.get("canConfirm") is True
+            and type(p.get("registeredPlayersCount")) is int
+            for p in (first, interim, final)
+        )
+        and not first.get("note")
+        and not final.get("note")
+        and str(interim.get("note", "")).startswith(
+            "Registration editor or selected IDs could not be verified."
+        )
+        and interim.get("additionalRules") == final.get("additionalRules")
+        and interim["registeredPlayersCount"] == final["registeredPlayersCount"]
+    ):
+        return False
+
+    def matches(snapshot, page, roster, changed):
+        selected = sorted(pid for pid, p in roster.items() if p["isRegistered"])
+        return (
+            isinstance(snapshot, dict)
+            and snapshot.get("competition") == page["competitionName"]
+            and snapshot.get("pageOpen") is True
+            and type(snapshot.get("playerCount")) is int
+            and snapshot["playerCount"] == len(roster)
+            and (
+                "playerIds" not in snapshot  # before 2.3.50
+                or snapshot["playerIds"] == sorted(roster)
+                and all(type(pid) is int for pid in snapshot["playerIds"])
+            )
+            and type(snapshot.get("registeredPlayersCount")) is int
+            and snapshot.get("selectedIds") == selected
+            and all(type(pid) is int for pid in snapshot["selectedIds"])
+            and type(page.get("allRulesMet")) is bool
+            and snapshot.get("allRulesMet") is page["allRulesMet"]
+            and snapshot.get("registeredPlayersCount")
+            == page["registeredPlayersCount"]
+            == len(selected)
+            and snapshot.get("hasMadeChanges") is changed
+            and snapshot.get("hasUnconfirmedChanges") is changed
+        )
+
+    for entry, clicked in ((applied, False), (check, True)):
+        step = entry[2]["steps"][0]
+        evidence = step.get("evidence")
+        if not (
+            step.get("kind") == "ManageSquadRegistration"
+            and step.get("readbackUnsupported") is clicked
+            and isinstance(evidence, dict)
+            and evidence.get("operation") == ("confirm" if clicked else "register")
+            and evidence.get("confirmClicked") is clicked
+            and evidence.get("dialogAccepted") is False
+            and evidence.get("dialogKey")
+            == (before["activeDialog"]["dialogKey"] if clicked else None)
+            and matches(evidence.get("after"), final, current, True)
+            and matches(
+                evidence.get("before"),
+                final if clicked else first,
+                current if clicked else old,
+                clicked,
+            )
+        ):
+            return False
+    return True
+
+
 def reopened_registration(trail, scope, branch):
-    """A single Daily addition was ambiguous until a fresh editor proved it clean."""
+    """A Daily addition was ambiguous until a fresh editor proved it clean."""
     if len(trail) < 12 or trail[-2][0] != "get_registration_and_numbers":
         return None
     recent = list(trail)[-12:]
@@ -1924,8 +2015,14 @@ def reopened_registration(trail, scope, branch):
     competition = start[1].get("expected_competition")
     if not proof or not change or not competition:
         return None
-    old = full_registration_roster(initial, competition, pending=True)
-    draft = full_registration_roster(pending, competition, pending=True)
+    first_page = read_data(initial, branch)
+    clean = bool(first_page and first_page.get("hasMadeChanges") is False)
+    old = full_registration_roster(initial, competition, pending=not clean)
+    # Only the intermediate observation can omit the default navigation flag.
+    # Both independent full lists still require explicit navigation.
+    draft = full_registration_roster(
+        pending, competition, pending=True, default_navigation=clean
+    )
     current = full_registration_roster(read, competition, pending=False)
     requested = edit[1].get("player_ids")
     step = check[2]["steps"][0]
@@ -1934,14 +2031,14 @@ def reopened_registration(trail, scope, branch):
         and current
         and draft == current
         and initial[2]["data"].get("canUndoChanges") is True
-        and initial[2]["data"].get("hasMadeChanges") is None
+        and (clean or initial[2]["data"].get("hasMadeChanges") is None)
         and pending[2]["data"].get("hasMadeChanges") is None
         and read[2]["data"].get("hasMadeChanges") is False
         and edit[1].get("operation") == "register"
         and edit[1].get("expected_competition") == competition
         and edit[2]["proposalId"] != start[2]["proposalId"]
         and isinstance(requested, str)
-        and "," not in requested
+        and (clean or "," not in requested)
         and only_requested_additions(old, current, requested)
         and change.get("readbackBefore") == f"draft {competition} [{selection(old)}]"
         and change.get("readbackAfter")
@@ -1971,6 +2068,8 @@ def reopened_registration(trail, scope, branch):
         and final.get("currentDate") == day
         and leave[2].get("ok") is True
     ):
+        return None
+    if clean and not clean_registration_additions(recent, branch, old, current):
         return None
     proof[2].append(edit[2]["requestId"])
     # Never advance the game for this check. If normal play already advanced
@@ -2861,6 +2960,20 @@ def ordered_read_pair(items, calls, trail):
         return True
     if pair == (PREFIX + "get_player_detail", PREFIX + "get_registration_and_numbers"):
         return True
+    if pair == (PREFIX + "get_game_flow_state", PREFIX + "get_training"):
+        # Only the final flow read after reopening a clean registration editor.
+        return (
+            len(trail) >= 11
+            and trail[-11][0] == trail[-1][0] == "get_registration_and_numbers"
+            and trail[-10][0] == trail[-8][0] == REGISTRATION
+            and trail[-4][0] == "get_registration_and_numbers"
+            and trail[-2][0] == "get_game_flow_state"
+            and items[0].get("args") == {}
+            and items[1].get("args")
+            == {"section": "overview", "include_individual": True}
+            and isinstance(trail[-11][2].get("data"), dict)
+            and trail[-11][2]["data"].get("hasMadeChanges") is False
+        )
     if pair == (PREFIX + "get_game_flow_state", PREFIX + "get_schedule_and_standings"):
         return (
             bool(trail)
@@ -3088,6 +3201,11 @@ def missing(messages, *, request=None, branch=None):
                 trail.clear()
         elif tool == "get_training":
             entry = (tool, args, value, row["id"])
+            # Both halves of the final flow/training read must actually return.
+            if serial and read_pair and read_data(entry, branch):
+                proof = reopened_registration(trail, scope, branch)
+                if proof:
+                    confirmed.append(proof)
             if serial and (
                 proof := recovered_training_focus(trail, entry, scope, branch)
             ):
@@ -3154,7 +3272,7 @@ def missing(messages, *, request=None, branch=None):
                     confirmed.append(proof)
             if tool in ("get_game_flow_state", "get_registration_and_numbers"):
                 confirmed.extend(deadline_registration(trail, scope, branch))
-            if tool == "get_game_flow_state":
+            if tool == "get_game_flow_state" and not pending:
                 proof = reopened_registration(
                     trail, scope, branch
                 ) or reopened_edited_registration(trail, scope, branch)
@@ -3397,6 +3515,11 @@ def missing(messages, *, request=None, branch=None):
             confirmed.append(proof)
     if any(key[:3] == CONTRACT_FAULT for key in problems):
         confirmed.extend(contract_recoveries(rows, ambiguous, actions))
+    # Keep the same message-based issue key if a later replay can prove
+    # one of several independent list submissions. A single missed list
+    # must still match the existing (unsuffixed) single-issue key.
+    registration_fault = (REGISTRATION, "confirm", "Unverified")
+    separate_lists = sum(k[:3] == registration_fault for k in problems) > 1
     for key, message, ids in confirmed:
         if (
             key in problems
@@ -3471,7 +3594,8 @@ def missing(messages, *, request=None, branch=None):
         ):
             continue
         # Keep existing single-issue keys. Separate independent requests even for one operation.
-        distinct[key if multiple else key[:3]] = evidence
+        separate = multiple or (separate_lists and key[:3] == registration_fault)
+        distinct[key if separate else key[:3]] = evidence
     return distinct
 
 

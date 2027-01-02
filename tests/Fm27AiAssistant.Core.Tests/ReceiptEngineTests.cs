@@ -176,11 +176,12 @@ public sealed class ReceiptEngineTests
         var before = new SquadRegistrationSnapshot
         {
             IsPageOpen = true, CompetitionName = "Serie A", HasMadeChanges = true, HasUnconfirmedChanges = true,
-            Players = [new() { PlayerId = 42, IsRegistered = true }, new() { PlayerId = 37, IsRegistered = true }]
+            Players = [new() { PlayerId = 42, IsRegistered = true }, new() { PlayerId = 8 }, new() { PlayerId = 37, IsRegistered = true }]
         };
         var result = ActionReceiptEvidence.Registration("confirm", before, new(), true, "same-key", false);
         var draft = result.GetProperty("before");
         Assert.True(draft.GetProperty("hasMadeChanges").GetBoolean());
+        Assert.Equal("[8,37,42]", draft.GetProperty("playerIds").GetRawText());
         Assert.Equal("[37,42]", draft.GetProperty("selectedIds").GetRawText());
         Assert.Equal("same-key", result.GetProperty("dialogKey").GetString());
         Assert.False(result.GetProperty("dialogAccepted").GetBoolean());

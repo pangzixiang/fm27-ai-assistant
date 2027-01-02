@@ -132,6 +132,7 @@ internal sealed partial class GameToolSession
             "Rejected" when reason == "RequestIdConflict" && !string.IsNullOrWhiteSpace(request) =>
                 new("inspect_original", "check_proposal", new { request_id = request, timeout_seconds = 0 }),
             "Rejected" when reason == "IssuePause" => new("stop"),
+            "Rejected" when reason == "RegistrationReview" => new("verify_in_game", "get_game_flow_state", new { }),
             "Rejected" when reason == "RequestScopeMismatch" => new("verify_scope", "get_status", new { }),
             "Rejected" when !replay && UnsubmittedTraining(data) => ReadIndividualTraining(),
             "Rejected" when BlockedBeforeSubmission(data) => new("verify_in_game", "get_game_flow_state", new { }),
@@ -241,6 +242,7 @@ internal sealed partial class GameToolSession
             try
             {
                 executing.Result ??= result;
+                TrackRegistrationSubmission(executing, result);
                 executing.QueueCompletion.TrySetResult();
                 PersistReceipt(executing);
                 if (ReferenceEquals(_activeProposal, executing))
@@ -249,6 +251,17 @@ internal sealed partial class GameToolSession
                 while (_queuedConfirmations.TryDequeue(out var queued))
                 {
                     queued.Entry.IsQueued = false;
+                    if (queued.Entry.Result is null &&
+                        _registrationReviews.TryGetValue(queued.Entry.Proposal.SaveBranchKey, out var review))
+                    {
+                        queued.Entry.RegistrationBlock = review.ProposalId;
+                        queued.Entry.Result = new ActionExecutionResult
+                        {
+                            ProposalId = queued.Entry.Proposal.ProposalId, OverallStatus = VerificationStatus.Rejected,
+                            Summary = RegistrationInstructions
+                        };
+                        allowNext = false;
+                    }
                     if (!allowNext || queued.Entry.Result is not null)
                     {
                         queued.Entry.Result ??= Stale(queued.Entry, "The preceding proposal did not finish as Applied. Review the current game state.");
@@ -458,6 +471,17 @@ internal sealed partial class GameToolSession
             intent.ProposalId == entry.Proposal.ProposalId)
             return;
         ReserveRequest(new RequestIdentity(id, fingerprint), entry.Proposal.ProposalId, entry.Proposal.SaveBranchKey);
+    }
+
+    // A game-state refusal is a normal reply. Record it like any other direct result
+    // so a retry with the same request ID cannot perform a previously blocked action.
+    private (JsonElement, bool) DirectReceipt(string name, JsonElement data, RequestIdentity? identity)
+    {
+        if (identity is null) return (data, false);
+        var result = (WithRequestId(data, identity.Id, name), false);
+        _directReceipts[identity.Id] = result;
+        SaveReceipt(identity.Id, result);
+        return result;
     }
 
     private JsonElement WithRequestId(JsonElement data, string requestId, string tool)

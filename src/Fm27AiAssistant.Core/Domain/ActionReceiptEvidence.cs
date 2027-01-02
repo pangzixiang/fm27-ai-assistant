@@ -13,6 +13,7 @@ public static class ActionReceiptEvidence
         static object Selection(SquadRegistrationSnapshot value) => new
         {
             competition = value.CompetitionName, pageOpen = value.IsPageOpen, playerCount = value.Players.Count,
+            playerIds = value.Players.Select(p => p.PlayerId).OrderBy(id => id),
             selectedIds = value.Players.Where(p => p.IsRegistered).Select(p => p.PlayerId).OrderBy(id => id),
             allRulesMet = value.Rules.Count == 0 ? (bool?)null : value.AllRulesMet,
             hasMadeChanges = value.HasMadeChanges,

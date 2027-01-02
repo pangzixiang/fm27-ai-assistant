@@ -125,14 +125,24 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             var gameplay = !reading && (SupportsRequestId(name) || name == "confirm_proposal" ||
                 name == "wait_for_match_event" && (ReadBool(arguments, "resume_first", false) ||
                     ReadBool(arguments, "auto_pause_on_event", _autonomy.Policy != "assisted")));
-            if (gameplay && !(name == "manage_save_game" && ReadString(arguments, "operation") == "save") &&
-                !(name == "control_match_flow" && ReadString(arguments, "action") == "pause") &&
-                _issues.BlockingIssue((await game.CaptureLightHeaderAsync(cancellationToken)).Save.SaveBranchKey) is { } blocking)
+            var writeBranch = gameplay && !(name == "manage_save_game" && ReadString(arguments, "operation") == "save") &&
+                !(name == "control_match_flow" && ReadString(arguments, "action") == "pause")
+                    ? (await game.CaptureLightHeaderAsync(cancellationToken)).Save.SaveBranchKey : null;
+            if (writeBranch is not null && _issues.BlockingIssue(writeBranch) is { } blocking)
                 return FinishCall(name, arguments, Reply(new
                 {
                     ok = false, status = "Rejected", reason = "IssuePause", issueId = blocking, submitted = false,
                     message = "Gameplay paused for an open fault. Notify the player, record dispatch=pause and stop. Do not retry."
                 }), null, sw.ElapsedMilliseconds, queueWaitMs);
+
+            RegistrationReview? registrationAnswer = null;
+            if (writeBranch is not null && _registrationReviews.TryGetValue(writeBranch, out var review))
+            {
+                if (!await IsRegistrationAnswerAsync(review, name, arguments, cancellationToken))
+                    return FinishCall(name, arguments, RejectForRegistration(review, name, identity), null,
+                        sw.ElapsedMilliseconds, queueWaitMs);
+                registrationAnswer = review;
+            }
 
             if (_activeProposal is { } active)
             {
@@ -174,7 +184,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
                     "get_diagnostics_bundle" => await GetDiagnosticsBundleAsync(arguments, cancellationToken),
                     "wait_for_match_event" => await WaitForMatchEventAsync(arguments, cancellationToken),
                     "get_match_events" => await GetMatchEventsAsync(arguments, cancellationToken),
-                    _ => await ReadOrStageAsync(name, StripRequestId(arguments), cancellationToken, identity)
+                    _ => await ReadOrStageAsync(name, StripRequestId(arguments), cancellationToken, identity, registrationAnswer)
                 };
             }
         }
@@ -255,7 +265,7 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
     }
 
     private async Task<(JsonElement, bool)> ReadOrStageAsync(string name, JsonElement arguments, CancellationToken cancellationToken,
-        RequestIdentity? identity)
+        RequestIdentity? identity, RegistrationReview? registrationAnswer = null)
     {
         var started = Stopwatch.GetTimestamp();
         if (identity is not null && !GameToolCatalog.IsProposal(name))
@@ -269,6 +279,16 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
             actProp.GetString() is "submit_team" or "kick_off")
         {
             await TryAutoCheckpointAsync(cancellationToken);
+        }
+
+        RegistrationReview? registrationRead = null;
+        if (name == "get_registration_and_numbers" && ReadString(arguments, "section") == "registration" &&
+            ReadBool(arguments, "allow_navigation", false) && _registrationReviews.Count > 0)
+        {
+            var header = await game.CaptureLightHeaderAsync(cancellationToken);
+            if (_registrationReviews.TryGetValue(header.Save.SaveBranchKey, out var review) &&
+                review.Closed && review.Date == header.CurrentDate)
+                registrationRead = review;
         }
 
         var autoPausedForLiveProposal = false;
@@ -288,25 +308,23 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
                 options["pause_on_start"] = true;
                 arguments = JsonSerializer.SerializeToElement(options, Json);
             }
+            // Even if the caller disconnects mid-click, never grant a second attempt.
+            if (registrationAnswer is not null) registrationAnswer.Attempted = true;
             var invocation = await GameToolCatalog.ExecuteAsync(game, name, arguments, cancellationToken);
             if (invocation.Proposal is not { } proposal)
             {
                 var data = invocation.Data!.Value;
-                if (identity is not null) data = WithRequestId(data, identity.Id, name);
-                // Direct game-state rejections (e.g. CanSave=false during a match) are valid reachable responses
-                // and must keep MCP wire IsError=false so client circuit breakers do not trip.
-                var result = (data, false);
-                if (identity is not null)
-                {
-                    _directReceipts[identity.Id] = result;
-                    SaveReceipt(identity.Id, result);
-                }
-                return result;
+                if (registrationAnswer is not null)
+                    registrationAnswer.Closed = RegistrationDialogClosed(registrationAnswer, data);
+                if (registrationRead is not null)
+                    await CheckRegistrationReadAsync(registrationRead, data, cancellationToken);
+                return DirectReceipt(name, data, identity);
             }
 
             entry = new ProposalRecord(proposal, name, arguments.Clone(), PreviewKey(invocation))
             {
                 PreviewNavigation = invocation.PreviewNavigation,
+                PreviewDate = invocation.PreviewSnapshot!.CurrentDate,
                 PreviewMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                 RequestId = identity?.Id,
                 RequestFingerprint = identity?.Fingerprint
@@ -728,6 +746,11 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
 
     private static (JsonElement, bool) Show(ProposalRecord entry, string receiptSource = "cached")
     {
+        if (entry.RegistrationBlock is { } blockedBy)
+            return Reply(new { ok = false, status = "Rejected", reason = "RegistrationReview", submitted = false,
+                blockingProposalId = blockedBy, message = RegistrationInstructions, entry.Proposal.ProposalId,
+                entry.RequestId, requestTool = entry.Name, requestSaveBranchKey = entry.Proposal.SaveBranchKey,
+                entry.Proposal.SaveBranchKey, receiptSource, canRecheck = false });
         if (entry.IsQueued && entry.Execution is null && entry.Result is null)
             return Reply(new { ok = true, entry.Proposal.ProposalId, entry.RequestId, entry.PreviewNavigation, status = "Queued", entry.QueuePosition, entry.Proposal.SaveBranchKey,
                 totalSteps = entry.Proposal.Steps.Count });
@@ -948,12 +971,15 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         };
 
         var saved = _issues.SaveIssueBundle(record, logTails);
+        var blocking = _issues.BlockingIssue(saved.SaveBranchKey);
+        // Only a newly filed, actually blocking fault can take over this branch's stop.
+        if (blocking == saved.IssueId) _registrationReviews.Remove(saved.SaveBranchKey);
         return (Reply(new
         {
             ok = true,
             saved.IssueId,
             active = true,
-            gameplayPaused = _issues.BlockingIssue(saved.SaveBranchKey) is not null,
+            gameplayPaused = blocking is not null,
             saved.Category,
             saved.Severity,
             saved.Title,
@@ -1173,12 +1199,14 @@ internal sealed partial class GameToolSession(IGameGateway game, CancellationTok
         public Task<ActionExecutionResult>? Execution { get; set; }
         public TaskCompletionSource QueueCompletion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool IsQueued { get; set; }
+        public string? RegistrationBlock { get; set; }
         public int QueuePosition { get; set; }
         public bool AutoPausedLiveMatch { get; set; }
         public string? MatchPauseOutcome { get; set; }
         public string? RequestId { get; init; }
         public string? RequestFingerprint { get; init; }
         public NavigationResultSnapshot? PreviewNavigation { get; init; }
+        public required string PreviewDate { get; init; }
         public long PreviewMs { get; init; }
         public long ConfirmationMs { get; set; }
         public long ValidationMs { get; set; }
