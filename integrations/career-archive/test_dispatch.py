@@ -287,6 +287,64 @@ class ProofTests(unittest.TestCase):
             messages, "fm27-site-" + "a" * 32, START["branch"], START["branch"]
         )
 
+    def test_conversation_cannot_hide_a_native_submission_or_pending_reply(self):
+        args = {
+            "action": "reply",
+            "option_index": 1,
+            "expected_conversation_key": "A" * 24,
+        }
+
+        def call(**outcome):
+            return pair(1, "respond_conversation", args, **outcome)
+
+        applied = {"status": "Applied", "ok": True, "submitted": True}
+        unknown = dict(applied, ok=False, status="Unverified")
+        # Older MCPs also returned flat results without journal metadata.
+        self.verify_writes(call(**applied))
+        self.verify_writes(call(**applied, result=applied))
+        for status in ("Busy", "Rejected", "Failed"):
+            refusal = {"status": status, "ok": False, "submitted": False}
+            self.verify_writes(call(**refusal))
+            for native in (unknown, applied, {"submitted": True}):
+                with (
+                    self.subTest(status=status, native=native),
+                    self.assertRaises(proof.Blocked),
+                ):
+                    self.verify_writes(call(**refusal, result=native))
+            with self.subTest(status=status), self.assertRaises(proof.Blocked):
+                self.verify_writes(call(**dict(refusal, submitted=True)))
+
+        for bad in (
+            dict(applied, result=dict(applied, ok=1)),
+            dict(applied, submitted=False, result=dict(applied, submitted=False)),
+            dict(applied, message="ended", result=dict(applied, message="unchanged")),
+            dict(applied, result={"readbackAfter": "A"}, readbackAfter="B"),
+            dict(applied, readbackUnsupported=True),
+            dict(applied, conversation={"isActive": True, "conversationKey": "A" * 24}),
+            dict(applied, status="PendingInGame"),
+            dict(applied, status="PendingInGame", conversation={"note": "unchanged"}),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(proof.Blocked):
+                self.verify_writes(call(**bad))
+
+        # Opening a native dialog can leave the same conversation mounted behind it.
+        self.verify_writes(
+            call(
+                **applied,
+                result=dict(applied, readbackAfter="Dialog:确认"),
+                conversation={"isActive": True, "conversationKey": "A" * 24},
+            )
+        )
+        amount = "Review the amount. Only confirm with explicit authority and this conversation key. Do not repeat the underlying reply."
+        pending = dict(applied, status="PendingInGame", message=amount)
+        self.verify_writes(
+            call(
+                **pending,
+                result=pending,
+                conversation={"note": amount, "conversationType": "PlayerChat"},
+            )
+        )
+
     def test_press_follow_up_requires_distinct_ordered_evidence(self):
         tool = "respond_conversation"
         scope = "a" * 32 + "."
@@ -406,6 +464,38 @@ class ProofTests(unittest.TestCase):
         reads = observed + text
         prefix = start + reads
         self.verify_writes(prefix + answer + save)
+
+        # FM also identifies the press room directly instead of using PlayerChat.
+        def press(chat):
+            return dict(
+                chat, conversationType="PressConference", title="PressConference"
+            )
+
+        press_start = reply(1, a, 1, press(before))
+        press_pending = reply(2, b, 2, press(follow_up), False)
+        press_read = pair(3, "get_active_conversation", data=press(follow_up))
+        press_answer = reply(5, c, 1, press(after))
+        press_turn = press_start + press_pending + press_read
+        press_prefix = press_turn + text
+        press_screen = screen(rows, activeScreen="PressConference")
+        self.verify_writes(press_prefix + press_answer + save)
+        self.verify_writes(press_turn + press_screen + press_answer + save)
+        # The same question submitted again under a new id is not a follow-up.
+        repeated = (
+            press_start
+            + reply(2, b, 2, press(before), False)
+            + pair(3, "get_active_conversation", data=press(before))
+            + reply(5, b, 2, press(after))
+        )
+        for chain in (
+            press_prefix + answer,
+            prefix + press_answer,
+            start + observed + press_screen + answer,
+            press_turn + screen(rows, activeScreen="Other") + press_answer,
+            repeated,
+        ):
+            with self.assertRaises(proof.Blocked):
+                self.verify_writes(chain + save)
 
         # round_messages includes the request to read a manual, but no non-FM results.
         def external(n, name):

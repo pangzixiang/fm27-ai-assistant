@@ -218,6 +218,10 @@ public sealed record ConversationOption
 
 public sealed record ConversationSnapshot
 {
+    // Native response verification only. PromptText already participates in the public key.
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool HasVisiblePressQuestion { get; init; }
+
     public string ConversationKey => InteractionKey.Of(new { IsActive, ConversationType, Title, Speaker, PromptText, Options,
         AvailableGestures, TargetGroups, CanDelegateToAssistant, CanEndTalk });
     public bool IsActive { get; init; }

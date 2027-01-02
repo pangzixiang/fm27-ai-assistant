@@ -204,7 +204,9 @@ def press_answer(action, scope, branch, *, applied):
         and isinstance(chat, dict)
         and chat.get("saveBranchKey", branch) == branch
         and chat.get("isActive") is True
-        and chat.get("conversationType") == chat.get("title") == "PlayerChat"
+        and chat.get("conversationType")
+        == chat.get("title")
+        in ("PlayerChat", "PressConference")
         and isinstance(chat.get("conversationKey"), str)
         and re.fullmatch("[0-9A-F]{24}", chat["conversationKey"])
         and isinstance(chat.get("speaker"), str)
@@ -264,7 +266,7 @@ def press_answer(action, scope, branch, *, applied):
         return texts
 
 
-def explicit_press_followup(action, speaker, branch):
+def explicit_press_followup(action, chat, branch):
     """Bind the prompt to the current speaker, not the list of other journalists."""
     name, args, reply = action
     screen = reply.get("data")
@@ -275,7 +277,12 @@ def explicit_press_followup(action, speaker, branch):
         and set(reply) == {"ok", "data"}
         and reply["ok"] is True
         and isinstance(screen, dict)
-        and screen.get("activeScreen") == "Messages"
+        and (
+            screen.get("activeScreen") == "Messages"
+            or screen.get("activeScreen")
+            == chat["conversationType"]
+            == "PressConference"
+        )
         and screen.get("saveBranchKey", branch) == branch
         and screen.get("requestSaveBranchKey", branch) == branch
         and screen.get("scope") == "screen"
@@ -310,7 +317,7 @@ def explicit_press_followup(action, speaker, branch):
     label, mood, prompt = rows[positions[0] : positions[0] + 3]
     return (
         label.get("name") == mood.get("name") == prompt.get("name") == "text"
-        and mood["text"] == speaker
+        and mood["text"] == chat["speaker"]
         and type(prompt.get("tableId")) is int
         and prompt["tableId"] > 0
         and type(prompt.get("rowIndex")) is int
@@ -342,13 +349,14 @@ def answered_press_followup(actions, index, scope, branch):
         len(set(ids)) == 3
         and len({*keys, new["conversationKey"]}) == 4
         and keys[1:] == [old["conversationKey"], chat["conversationKey"]]
+        and old["conversationType"] == new["conversationType"]
         and old["speaker"] != chat["speaker"]
         and same_json(chat, dict(old, speaker=chat["speaker"], conversationKey=keys[2]))
         and uncertain[1]["option_index"] != answered[1]["option_index"]
         and read[0] == "get_active_conversation"
         and read[1] == {}
         and same_json(read[2], {"ok": True, "data": chat})
-        and explicit_press_followup(screen, chat["speaker"], branch)
+        and explicit_press_followup(screen, chat, branch)
     ):
         return False
     return not any(
@@ -917,7 +925,12 @@ def verify_completed_writes(messages, request, branch, final_branch):
                 not result.get("submitted")
                 and not result.get("submittedToGame")
                 and not result.get("steps")
-                and not result.get("completedSteps"),
+                and not result.get("completedSteps")
+                and (
+                    tool != "respond_conversation"
+                    or "result" not in result
+                    and result.get("ok", False) is False
+                ),
                 "忙碌回执存在提交记录。",
             )
             # This ID belongs to the blocker. It cannot identify the calling operation.
@@ -1205,7 +1218,10 @@ def verify_completed_writes(messages, request, branch, final_branch):
                 confirmed_steps(result) and steps_match(tool, args, result),
                 f"{tool} 提案步骤与原请求不符或未提交。",
             )
-        if not proposal and status in ("Applied", "PendingInGame", "Unverified"):
+        if not proposal and (
+            tool == "respond_conversation"
+            or status in ("Applied", "PendingInGame", "Unverified")
+        ):
             require(
                 direct_matches(
                     tool, args, result, actual or branch, final_branch=final_branch

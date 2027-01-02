@@ -560,6 +560,61 @@ def steps_match(tool, args, result):
     return not continued_lineup or independent_lineup(expected)
 
 
+# ConversationOptionRules.EvaluateResponse only defers a nested cash editor.
+CASH_PANEL_NOTE = (
+    "Review the amount. Only confirm with explicit authority and this conversation key. "
+    "Do not repeat the underlying reply."
+)
+
+
+def conversation_matches(args, reply, native):
+    """Keep the native click and verification intact through the MCP envelope."""
+    status = reply.get("status")
+    ok = status in ("Applied", "PendingInGame")
+    for layer in (reply, native):
+        if layer.get("ok", ok) is not ok or layer.get("submittedToGame"):
+            return False
+    for key in ("message", "readbackBefore", "readbackAfter"):
+        if key in reply and key in native and reply[key] != native[key]:
+            return False
+    if not ok and status != "Unverified":
+        return status in ("Rejected", "Failed", "Cancelled", "Busy") and all(
+            layer.get("submitted", False) is False for layer in (reply, native)
+        )
+    if reply.get("submitted", native.get("submitted")) is not True:
+        return False
+    if not ok:
+        # The caller still requires a separate proof of a press follow-up.
+        return True
+    if (
+        reply.get("readbackUnsupported", native.get("readbackUnsupported", False))
+        is not False
+    ):
+        return False
+    chat = reply.get("conversation", {})
+    if not isinstance(chat, dict):
+        return False
+    message = reply.get("message", native.get("message"))
+    if status == "PendingInGame":
+        return (
+            message == CASH_PANEL_NOTE
+            and chat.get("note", CASH_PANEL_NOTE) == CASH_PANEL_NOTE
+            and chat.get("conversationType", "PlayerChat") == "PlayerChat"
+        )
+    if message == CASH_PANEL_NOTE:
+        return False
+    key = args.get("expected_conversation_key")
+    if key and chat.get("conversationKey") == key:
+        # A modal can cover the original question without advancing it.
+        after = native.get("readbackAfter", reply.get("readbackAfter"))
+        return (
+            isinstance(after, str)
+            and after.startswith("Dialog:")
+            and bool(after[7:].strip())
+        )
+    return True
+
+
 def direct_matches(tool, args, reply, branch, *, final_branch=None):
     """Outer annotations may omit native fields. Reject contradictory duplicates."""
     nested = reply.get("result")
@@ -612,6 +667,8 @@ def direct_matches(tool, args, reply, branch, *, final_branch=None):
             and str(data["messageId"]) != str(args.get("message_id"))
         ):
             return False
+    if tool == "respond_conversation":
+        return conversation_matches(args, reply, nested)
     if tool == "manage_save_game" and args.get("operation") == "save":
         return (
             not reply.get("journalReplay")

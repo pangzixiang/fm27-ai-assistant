@@ -96,7 +96,7 @@ internal static partial class GameActionExecutor
             AssistantActionKind.RespondInboxMessage =>
                 await NativeInboxAndTalk.ExecuteRespondInboxMessageAsync(step, cancellationToken),
             AssistantActionKind.RespondConversation =>
-                await NativeInboxAndTalk.ExecuteRespondConversationAsync(step, cancellationToken),
+                await NativeInboxAndTalk.ExecuteRespondConversationAsync(step, currentSnapshot, cancellationToken),
             AssistantActionKind.ControlMatchFlow =>
                 await NativeMatchDayFlow.ExecuteControlMatchFlowAsync(step, cancellationToken),
             AssistantActionKind.HandleDugoutAdvice =>

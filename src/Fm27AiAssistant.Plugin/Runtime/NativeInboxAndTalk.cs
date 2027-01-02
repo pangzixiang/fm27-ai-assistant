@@ -594,6 +594,7 @@ internal static class NativeInboxAndTalk
         string? title = null;
         var canEnd = false;
         var canDelegate = false;
+        var checkPressQuestion = false;
 
         try
         {
@@ -674,6 +675,9 @@ internal static class NativeInboxAndTalk
             }
             if (options.Count > 0 && continueState is not ("PressConference" or "TeamTalk" or "TunnelInterview"))
                 cash = ReadCashPanel(elements);
+            checkPressQuestion = continueState is "PressConference" or "Messages" &&
+                transcript.Count == 0 && cash is null && canEnd && options.Count >= 2 &&
+                elements.Any(e => e.name == "FinishedText" && NativeUiTableHelper.IsShown(e));
         }
         catch { }
 
@@ -698,7 +702,7 @@ internal static class NativeInboxAndTalk
             canEnd = canDelegate = false;
             gestures.Clear();
         }
-        return new ConversationSnapshot
+        var conversation = new ConversationSnapshot
         {
             Note = cash is not null && convType == "PlayerChat" ? ConversationOptionRules.CashPanelNote : null,
             IsActive = isActive,
@@ -712,6 +716,23 @@ internal static class NativeInboxAndTalk
             CanDelegateToAssistant = canDelegate,
             CanEndTalk = canEnd
         };
+        return checkPressQuestion ? ReadVisiblePressQuestionOnMainThread(conversation) : conversation;
+    }
+
+    private static ConversationSnapshot ReadVisiblePressQuestionOnMainThread(ConversationSnapshot conversation)
+    {
+        try
+        {
+            // Read only foreground UI text, in the same table order as get_screen_snapshot.
+            var screen = NativeScreenSnapshot.Read(new ScreenSnapshotRequest(Section: "text", Limit: 512));
+            if (screen.NextOffset is null)
+                return PressConferenceQuestion.WithVisiblePrompt(conversation, screen);
+        }
+        catch
+        {
+            // Unmounting rows cannot prove that a question changed.
+        }
+        return conversation;
     }
 
     private sealed record CashPanel(string? Amount, SIButton? Button);
@@ -749,7 +770,9 @@ internal static class NativeInboxAndTalk
     private const int ConversationResponsePolls = 8;
     private const int ConversationResponsePollMs = 250;
 
-    public static async Task<GameActionApplyResult> ExecuteRespondConversationAsync(ActionStep step, CancellationToken ct)
+    private static readonly ConversationReplyGuard ReplyGuard = new();
+
+    public static async Task<GameActionApplyResult> ExecuteRespondConversationAsync(ActionStep step, GameSnapshot snapshot, CancellationToken ct)
     {
         var action = step.Parameters.GetValueOrDefault("action", "reply").Trim().ToLowerInvariant();
         var optionIndex = int.TryParse(step.Parameters.GetValueOrDefault("optionIndex"), out var idx) ? idx : -1;
@@ -797,12 +820,25 @@ internal static class NativeInboxAndTalk
             }
         }
 
+        ConversationReplyGuard.Attempt? attempt = null;
         var ok = await MainThreadDispatcher.RunAsync(() =>
-            ReadActiveConversationOnMainThread().ConversationKey == before.ConversationKey &&
-            (before.Note == ConversationOptionRules.CashPanelNote
-                ? ReadCashPanel(NativeUiTableHelper.AllElements()) is { Amount: not null, Button: { } button } &&
-                  NativeUiTableHelper.ClickButton(button)
-                : TryRespondConversationOnMainThread(action, optionIndex, gesture, action == "reply" ? before.Options[optionIndex].Text : null)), ct);
+        {
+            var header = GameStateReader.CaptureLightHeaderOnMainThread();
+            if (header.Save.SaveBranchKey != snapshot.Save.SaveBranchKey || header.CurrentDate != snapshot.CurrentDate ||
+                ReadActiveConversationOnMainThread().ConversationKey != before.ConversationKey) return false;
+            return ReplyGuard.TrySubmit(header.Save.SaveBranchKey, header.CurrentDate, before, optionIndex, () =>
+                before.Note == ConversationOptionRules.CashPanelNote
+                    ? ReadCashPanel(NativeUiTableHelper.AllElements()) is { Amount: not null, Button: { } button } &&
+                      NativeUiTableHelper.ClickButton(button)
+                    : TryRespondConversationOnMainThread(action, optionIndex, gesture,
+                        action == "reply" ? before.Options[optionIndex].Text : null), out attempt);
+        }, ct);
+        if (!ok && attempt is null)
+            return new GameActionApplyResult
+            {
+                Submitted = false, ObservedStatus = VerificationStatus.Rejected, NextAction = "get_active_conversation",
+                Message = "Question changed or a previous answer remains unverified. Nothing submitted. Read the current conversation and screen text. Do not resend."
+            };
         if (!ok)
             return new GameActionApplyResult { Submitted = false, ObservedStatus = VerificationStatus.Failed, Message = $"Could not execute conversation action '{action}'." };
 
@@ -822,6 +858,9 @@ internal static class NativeInboxAndTalk
                 after.Options.Any(o => o.IsEnabled))
                 break;
         }
+
+        if (status is VerificationStatus.Applied or VerificationStatus.PendingInGame)
+            ReplyGuard.Confirm(attempt!);
 
         var flow = await MainThreadDispatcher.RunAsync(NativeGameFlow.ReadGameFlowStateOnMainThread, ct);
         return new GameActionApplyResult

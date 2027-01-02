@@ -78,6 +78,18 @@ public static class ConversationOptionRules
         var transcriptChanged = before.TranscriptTail.Count != after.TranscriptTail.Count ||
                                 !before.TranscriptTail.SequenceEqual(after.TranscriptTail, StringComparer.Ordinal);
 
+        // A press question may mount after the buttons, disappear while a row recycles,
+        // or move between the native transcript and the visible question table.
+        if (before.HasVisiblePressQuestion || after.HasVisiblePressQuestion ||
+            before.ConversationType == "PressConference" && after.ConversationType == "PressConference" &&
+            before.Options.Count >= 2 && after.Options.Count >= 2)
+        {
+            promptChanged = PressConferenceQuestion.Changed(before, after);
+            transcriptChanged = false;
+            optionsChanged = before.Options.Count > 0 && after.Options.Count > 0 &&
+                !before.Options.Select(o => o.Text).SequenceEqual(after.Options.Select(o => o.Text), StringComparer.Ordinal);
+        }
+
         if (promptChanged || optionsChanged || transcriptChanged)
         {
             return (
